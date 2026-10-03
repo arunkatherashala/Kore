@@ -15,6 +15,8 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod executor;
+pub mod spill;
+pub(crate) mod spill_ops;
 
 pub use ast::*;
 pub use executor::{KqlContext, execute, execute_query};
