@@ -755,6 +755,14 @@ fn switches() -> Vec<(&'static str, fn(bool), usize)> {
         v.push(("no_date_accel", testing::set_no_date_accel, usize::MAX));
         v.push(("no_hash_residual", testing::set_no_hash_residual, 3000));
     }
+    v.push(("no_fd_agg", testing::set_no_fd_agg, usize::MAX));
+    v.push(("no_wide_agg", testing::set_no_wide_agg, usize::MAX));
+    v.push(("no_sorted_agg", testing::set_no_sorted_agg, usize::MAX));
+    v.push(("no_substr_dict", testing::set_no_substr_dict, usize::MAX));
+    v.push(("no_par_join", testing::set_no_par_join, usize::MAX));
+    v.push(("no_plan_sip", testing::set_no_plan_sip, usize::MAX));
+    v.push(("no_plan_order", testing::set_no_plan_order, usize::MAX));
+    v.push(("no_plan_lazy_base", testing::set_no_plan_lazy_base, usize::MAX));
     v
 }
 
