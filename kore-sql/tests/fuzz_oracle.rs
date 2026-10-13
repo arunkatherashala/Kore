@@ -755,6 +755,7 @@ fn switches() -> Vec<(&'static str, fn(bool), usize)> {
         v.push(("no_date_accel", testing::set_no_date_accel, usize::MAX));
         v.push(("no_hash_residual", testing::set_no_hash_residual, 3000));
     }
+    v.push(("no_par_join", testing::set_no_par_join, usize::MAX));
     v
 }
 
