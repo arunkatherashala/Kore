@@ -49,6 +49,7 @@ pub fn hits() -> usize { HITS.load(Ordering::Relaxed) }
 /// Wrap a block in an `Arc` and make its date-like string columns eligible for acceleration.
 pub(crate) fn arc(block: DataBlock) -> Arc<DataBlock> {
     let a = Arc::new(block);
+    crate::compact::register(&a);
     let eligible = a.columns.iter().any(|c| matches!(&c.data, ColumnData::Str(v) if v.len() >= MIN_ROWS));
     if eligible {
         let mut g = REG.lock().unwrap();

@@ -28,6 +28,7 @@ pub mod explain;
 pub mod testing;
 pub(crate) mod sipset;
 pub(crate) mod dateaccel;
+pub(crate) mod compact;
 pub mod vecexpr;
 pub mod fusedagg;
 pub mod window;

@@ -44,6 +44,10 @@ impl Win {
 enum Val<'a> {
     I(&'a [Option<i64>]),
     F(&'a [Option<f64>]),
+    /// compact no-NULL mirrors (compact.rs)
+    CI(&'a [i64]),
+    CF(&'a [f64]),
+    CD(&'a [u32], &'a [String]),
     Num(f64),
     /// integer literal (kept exact: BIGINT keys above 2^53 do not survive a trip through f64)
     NumI(i64),
@@ -61,6 +65,8 @@ impl Val<'_> {
         match self {
             Val::I(v) => v[i].map(|x| x as f64),
             Val::F(v) => v[i],
+            Val::CI(v) => Some(v[i] as f64),
+            Val::CF(v) => Some(v[i]),
             Val::Num(c) => Some(*c),
             Val::NumI(c) => Some(*c as f64),
             Val::Owned(v) => v[i],
@@ -71,20 +77,21 @@ impl Val<'_> {
     fn text(&self, i: usize) -> Option<&str> {
         match self {
             Val::S(v) => v[i].as_deref(),
+            Val::CD(codes, dict) => Some(dict[codes[i] as usize].as_str()),
             Val::D(codes, dict) => if codes[i] == u8::MAX { None } else { dict.get(codes[i] as usize).map(|s| s.as_str()) },
             Val::Text(t) => Some(t),
             Val::Sub(inner, start, len) => inner.text(i).map(|s| sub_slice(s, *start, *len)),
             _ => None,
         }
     }
-    fn is_num(&self) -> bool { matches!(self, Val::I(_) | Val::F(_) | Val::Num(_) | Val::NumI(_) | Val::Owned(_)) }
+    fn is_num(&self) -> bool { matches!(self, Val::I(_) | Val::F(_) | Val::CI(_) | Val::CF(_) | Val::Num(_) | Val::NumI(_) | Val::Owned(_)) }
     /// exact integer value of an integer column / literal
     #[inline]
     fn int(&self, i: usize) -> Option<i64> {
-        match self { Val::I(v) => v[i], Val::NumI(c) => Some(*c), _ => None }
+        match self { Val::I(v) => v[i], Val::CI(v) => Some(v[i]), Val::NumI(c) => Some(*c), _ => None }
     }
-    fn is_int(&self) -> bool { matches!(self, Val::I(_) | Val::NumI(_)) }
-    fn is_text(&self) -> bool { matches!(self, Val::S(_) | Val::D(..) | Val::Text(_) | Val::Sub(..)) }
+    fn is_int(&self) -> bool { matches!(self, Val::I(_) | Val::CI(_) | Val::NumI(_)) }
+    fn is_text(&self) -> bool { matches!(self, Val::S(_) | Val::D(..) | Val::CD(..) | Val::Text(_) | Val::Sub(..)) }
 }
 
 /// Characters `start..start+len` of `s` (0-based start) as a slice.
@@ -225,6 +232,11 @@ fn operand<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<V
         Expr::Float(f) => Some(Val::Num(*f)),
         Expr::Str(s) => Some(Val::Text(s.as_str())),
         Expr::Col(_) | Expr::QualCol(..) => match col_of(e, block)? {
+            cd if crate::compact::lookup(block, cd).is_some() => match crate::compact::lookup(block, cd)? {
+                crate::compact::CompactCol::I(v) => Some(Val::CI(&v[w.lo..w.hi])),
+                crate::compact::CompactCol::F(v) => Some(Val::CF(&v[w.lo..w.hi])),
+                crate::compact::CompactCol::D(c, d) => Some(Val::CD(&c[w.lo..w.hi], d)),
+            },
             ColumnData::Int64(v) => Some(Val::I(&v[w.lo..w.hi])),
             ColumnData::Float64(v) => Some(Val::F(&v[w.lo..w.hi])),
             ColumnData::Str(v) => Some(Val::S(&v[w.lo..w.hi])),
@@ -233,7 +245,7 @@ fn operand<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<V
         },
         Expr::FuncCall { name, args } if (name.eq_ignore_ascii_case("SUBSTR") || name.eq_ignore_ascii_case("SUBSTRING")) && (args.len() == 2 || args.len() == 3) => {
             let inner = operand(&args[0], block, w, c)?;
-            if !matches!(inner, Val::S(_) | Val::D(..)) { return None; }
+            if !matches!(inner, Val::S(_) | Val::D(..) | Val::CD(..)) { return None; }
             let Expr::Int(start) = &args[1] else { return None };
             if *start < 1 { return None; }
             let len = match args.get(2) { None => None, Some(Expr::Int(l)) => Some((*l).max(0) as usize), _ => return None };
@@ -298,8 +310,38 @@ fn cmp_loop<T: Copy>(op: &BinOpKind, v: &[Option<T>], lt: impl Fn(T) -> bool + C
 }
 
 /// Column-versus-constant comparisons without per-element operand dispatch; None = use the general loop.
+/// Plain (no-NULL) slice versus constant: no Option tag, 8 bytes per cell.
+fn cmp_plain<T: Copy>(op: &BinOpKind, v: &[T], lt: impl Fn(T) -> bool, le: impl Fn(T) -> bool, gt: impl Fn(T) -> bool,
+                      ge: impl Fn(T) -> bool, eq: impl Fn(T) -> bool, ne: impl Fn(T) -> bool) -> Option<Vec<u8>> {
+    #[inline(always)]
+    fn run<T: Copy>(v: &[T], f: impl Fn(T) -> bool) -> Vec<u8> { v.iter().map(|&x| f(x) as u8).collect() }
+    Some(match op {
+        BinOpKind::Lt => run(v, lt), BinOpKind::Le => run(v, le), BinOpKind::Gt => run(v, gt),
+        BinOpKind::Ge => run(v, ge), BinOpKind::Eq => run(v, eq), BinOpKind::Ne => run(v, ne),
+        _ => return None,
+    })
+}
+
 fn compare_const(op: &BinOpKind, l: &Val, r: &Val) -> Option<Vec<u8>> {
     match (l, r) {
+        (Val::CF(v), Val::Num(_) | Val::NumI(_)) => {
+            let c = match r { Val::Num(c) => *c, Val::NumI(c) => *c as f64, _ => unreachable!() };
+            cmp_plain(op, v, |a| a < c, |a| a <= c, |a| a > c, |a| a >= c, |a| a == c, |a| a != c)
+        }
+        (Val::CI(v), Val::NumI(c)) => {
+            let c = *c;
+            cmp_plain(op, v, |a| a < c, |a| a <= c, |a| a > c, |a| a >= c, |a| a == c, |a| a != c)
+        }
+        (Val::CI(v), Val::Num(c)) => {
+            let c = *c;
+            if !matches!(op, BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge | BinOpKind::Eq | BinOpKind::Ne) { return None; }
+            Some(v.iter().map(|&a| cmp_ok(op, a as f64, c) as u8).collect())
+        }
+        (Val::CD(codes, dict), Val::Text(t)) => {
+            if !matches!(op, BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge | BinOpKind::Eq | BinOpKind::Ne) { return None; }
+            let table: Vec<u8> = dict.iter().map(|s| cmp_text(op, s, t) as u8).collect();
+            Some(codes.iter().map(|&c| table[c as usize]).collect())
+        }
         (Val::F(_) | Val::Owned(_), Val::Num(_) | Val::NumI(_)) => {
             let v: &[Option<f64>] = match l { Val::F(v) => v, Val::Owned(v) => v, _ => unreachable!() };
             let c = match r { Val::Num(c) => *c, Val::NumI(c) => *c as f64, _ => unreachable!() };
@@ -528,7 +570,10 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                 Some(pl) => pl.matches(s),
                 None => crate::executor::like_match(s, p),
             };
-            let out: Vec<u8> = if let Val::D(codes, dict) = &v {
+            let out: Vec<u8> = if let Val::CD(codes, dict) = &v {
+                let table: Vec<u8> = dict.iter().map(|s| if matches(s) { TRUE } else { FALSE }).collect();
+                codes.iter().map(|&c| table[c as usize]).collect()
+            } else if let Val::D(codes, dict) = &v {
                 // dictionary column: decide once per distinct value
                 let table: Vec<u8> = dict.iter().map(|s| if matches(s) { TRUE } else { FALSE }).collect();
                 codes.iter().map(|&c| if c == u8::MAX { NULL } else { table.get(c as usize).copied().unwrap_or(NULL) }).collect()
@@ -626,6 +671,11 @@ fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<
         Expr::Float(f) => Some(vec![Some(*f); n]),
         Expr::Null => Some(vec![None; n]),
         Expr::Col(_) | Expr::QualCol(..) => match col_of(e, block)? {
+            cd if crate::compact::lookup(block, cd).is_some() => match crate::compact::lookup(block, cd)? {
+                crate::compact::CompactCol::I(v) => Some(v[w.lo..w.hi].iter().map(|&i| Some(i as f64)).collect()),
+                crate::compact::CompactCol::F(v) => Some(v[w.lo..w.hi].iter().map(|&f| Some(f)).collect()),
+                _ => None,
+            },
             ColumnData::Int64(v) => Some(v[w.lo..w.hi].iter().map(|x| x.map(|i| i as f64)).collect()),
             ColumnData::Float64(v) => Some(v[w.lo..w.hi].to_vec()),
             _ => None,

@@ -268,3 +268,20 @@ pub(crate) fn no_subq_leftcount() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_SUBQ_LEFTCOUNT.load(Ordering::Relaxed) || env_flag("KORE_NO_SUBQ_LEFTCOUNT", &E)
 }
+
+pub(crate) static NO_COMPACT: AtomicBool = AtomicBool::new(false);
+
+/// Disable the compact column side cache (compact.rs) so results can be compared with the `Option` layout path.
+pub fn set_no_compact(on: bool) { NO_COMPACT.store(on, Ordering::Relaxed); }
+
+#[inline]
+pub(crate) fn no_compact() -> bool {
+    // KORE_NO_COMPACT=1 turns the cache off for A/B timing of whole runs
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_COMPACT.load(Ordering::Relaxed) || *ENV.get_or_init(|| std::env::var_os("KORE_NO_COMPACT").is_some())
+}
+
+/// How many times a compact column was served so far (lets tests assert the path was exercised).
+pub fn compact_hits() -> usize { crate::compact::hits() }
+/// Total bytes of compact columns built so far in this process.
+pub fn compact_bytes() -> usize { crate::compact::built_bytes() }

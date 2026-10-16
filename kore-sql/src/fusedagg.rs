@@ -146,15 +146,15 @@ fn key_hash(k: &Key) -> u64 {
 
 // ─── expression plan with shared sub-expressions ───────────────────────────────────────────────
 
-enum PN<'a> { ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), Const(f64), Bin(BinOpKind, usize, usize), Opaque(&'a Expr) }
+enum PN<'a> { ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), ColFC(&'a [f64]), ColIC(&'a [i64]), Const(f64), Bin(BinOpKind, usize, usize), Opaque(&'a Expr) }
 
 /// A node's values for one window.
-enum R<'a> { B(&'a [Option<f64>]), O(Vec<Option<f64>>), C(f64) }
+enum R<'a> { B(&'a [Option<f64>]), O(Vec<Option<f64>>), C(f64), P(&'a [f64]) }
 
 impl R<'_> {
     #[inline(always)]
     fn at(&self, i: usize) -> Option<f64> {
-        match self { R::B(v) => v[i], R::O(v) => v[i], R::C(c) => Some(*c) }
+        match self { R::B(v) => v[i], R::O(v) => v[i], R::C(c) => Some(*c), R::P(v) => Some(v[i]) }
     }
 }
 
@@ -169,6 +169,11 @@ impl<'a> Plan<'a> {
                 let name = match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => unreachable!() };
                 let col = find_col(block, &name)?;
                 let node = match &col.data {
+                    cd if matches!(crate::compact::lookup(block, cd), Some(_)) => match crate::compact::lookup(block, cd)? {
+                        crate::compact::CompactCol::F(v) => PN::ColFC(v),
+                        crate::compact::CompactCol::I(v) => PN::ColIC(v),
+                        _ => return None,
+                    },
                     ColumnData::Float64(v) => PN::ColF(v),
                     ColumnData::Int64(v) => PN::ColI(v),
                     _ => return None,
@@ -204,15 +209,23 @@ fn apply(op: &BinOpKind, a: f64, b: f64) -> Option<f64> {
 }
 
 fn bin_loop(a: &R, b: &R, n: usize, f: impl Fn(f64, f64) -> Option<f64>) -> Vec<Option<f64>> {
-    fn sl<'x>(r: &'x R) -> Option<&'x [Option<f64>]> { match r { R::B(v) => Some(v), R::O(v) => Some(v), R::C(_) => None } }
+    // operand access without a per-element enum dispatch: one monomorphised loop per layout pair
+    #[inline(always)]
+    fn go(n: usize, x: impl Fn(usize) -> Option<f64>, y: impl Fn(usize) -> Option<f64>, f: &impl Fn(f64, f64) -> Option<f64>) -> Vec<Option<f64>> {
+        (0..n).map(|i| match (x(i), y(i)) { (Some(p), Some(q)) => f(p, q), _ => None }).collect()
+    }
+    enum S<'x> { O(&'x [Option<f64>]), P(&'x [f64]), K(f64) }
+    fn sl<'x>(r: &'x R) -> S<'x> { match r { R::B(v) => S::O(v), R::O(v) => S::O(v), R::P(v) => S::P(v), R::C(c) => S::K(*c) } }
     match (sl(a), sl(b)) {
-        (Some(x), Some(y)) => x.iter().zip(y).map(|(p, q)| match (p, q) { (Some(p), Some(q)) => f(*p, *q), _ => None }).collect(),
-        (Some(x), None) => { let c = if let R::C(c) = b { *c } else { 0.0 }; x.iter().map(|p| p.and_then(|p| f(p, c))).collect() }
-        (None, Some(y)) => { let c = if let R::C(c) = a { *c } else { 0.0 }; y.iter().map(|q| q.and_then(|q| f(c, q))).collect() }
-        (None, None) => {
-            let (R::C(p), R::C(q)) = (a, b) else { unreachable!() };
-            vec![f(*p, *q); n]
-        }
+        (S::O(x), S::O(y)) => go(n, |i| x[i], |i| y[i], &f),
+        (S::O(x), S::P(y)) => go(n, |i| x[i], |i| Some(y[i]), &f),
+        (S::P(x), S::O(y)) => go(n, |i| Some(x[i]), |i| y[i], &f),
+        (S::P(x), S::P(y)) => go(n, |i| Some(x[i]), |i| Some(y[i]), &f),
+        (S::O(x), S::K(c)) => go(n, |i| x[i], |_| Some(c), &f),
+        (S::P(x), S::K(c)) => go(n, |i| Some(x[i]), |_| Some(c), &f),
+        (S::K(c), S::O(y)) => go(n, |_| Some(c), |i| y[i], &f),
+        (S::K(c), S::P(y)) => go(n, |_| Some(c), |i| Some(y[i]), &f),
+        (S::K(p), S::K(q)) => vec![f(p, q); n],
     }
 }
 
@@ -231,6 +244,8 @@ fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc:
     for node in nodes {
         let r = match node {
             PN::ColF(v) => R::B(&v[lo..hi]),
+            PN::ColFC(v) => R::P(&v[lo..hi]),
+            PN::ColIC(v) => R::O(v[lo..hi].iter().map(|&i| Some(i as f64)).collect()),
             PN::ColI(v) => R::O(v[lo..hi].iter().map(|x| x.map(|i| i as f64)).collect()),
             PN::Const(c) => R::C(*c),
             PN::Bin(op, a, b) => R::O(bin(op, &res[*a], &res[*b], n)),
@@ -250,6 +265,8 @@ enum Src<'a> {
     NonNull(&'a Column),
     ColF(&'a [Option<f64>]),
     ColI(&'a [Option<i64>]),
+    ColFC(&'a [f64]),
+    ColIC(&'a [i64]),
     /// index into the plan nodes
     Node(usize),
 }
@@ -399,9 +416,12 @@ impl<'a> Job<'a> {
                 Src::NonNull(c) => for (j, &i) in sel.iter().enumerate() { if !is_null_at(c, lo + i as usize) { cnt[gid[j] as usize] += 1; } },
                 Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt) }
                 Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt) }
+                Src::ColFC(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| Some(v[i]), acc, cnt) }
+                Src::ColIC(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| Some(v[i] as f64), acc, cnt) }
                 Src::Node(k) => match &res[*k] {
                     R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
                     R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
+                    R::P(v) => accum(s.func, sel, gid, |i| Some(v[i]), acc, cnt),
                     R::C(c) => { let c = *c; accum(s.func, sel, gid, |_| Some(c), acc, cnt) }
                 },
             }
@@ -565,6 +585,8 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 Src::NonNull(c) => { if !is_null_at(c, r) { pa.cnt[si][g] += 1; } continue }
                 Src::ColF(v) => v[r],
                 Src::ColI(v) => v[r].map(|x| x as f64),
+                Src::ColFC(v) => Some(v[r]),
+                Src::ColIC(v) => Some(v[r] as f64),
                 Src::Node(_) => { let x = wo.vals[nk][r - wo.lo]; nk += 1; x }
             };
             if let Some(x) = x {
@@ -816,6 +838,14 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
                 } else {
                     let plain = matches!(inner.as_ref(), Expr::Col(_) | Expr::QualCol(..));
                     match (plain, plain.then(|| find_col(block, &col_name)).flatten().map(|c| &c.data)) {
+                        (true, Some(cd)) if crate::compact::lookup(block, cd).is_some() => match crate::compact::lookup(block, cd)? {
+                            crate::compact::CompactCol::F(v) => Src::ColFC(v),
+                            crate::compact::CompactCol::I(v) => {
+                                integral = matches!(func, AggFunc::Sum | AggFunc::Min | AggFunc::Max);
+                                Src::ColIC(v)
+                            }
+                            _ => return None,
+                        },
                         (true, Some(ColumnData::Float64(v))) => Src::ColF(v),
                         (true, Some(ColumnData::Int64(v))) => {
                             // SUM/MIN/MAX of an integer column are integers (checked for exactness below)
