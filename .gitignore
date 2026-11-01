@@ -38,3 +38,6 @@ secrets.toml
 *.csv
 _tpch_tables/
 tpch_lineitem.csv
+
+# test fixtures are real segment files (written by the old/round-1 binaries), keep them
+!kore-self/tests/data/**/*.kore

@@ -484,6 +484,12 @@ pub const ENTITY_TYPES: [&str; 4] = ["belief", "habit", "decision", "rule"];
 /// Event id: hex sha256 of `source|occurred_at|normalised text`
 /// (text trimmed, internal whitespace runs collapsed to one space).
 pub fn event_id(source: &str, occurred_at: &str, text: &str) -> String {
-    let norm = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut norm = String::with_capacity(text.len());
+    for w in text.split_whitespace() {
+        if !norm.is_empty() {
+            norm.push(' ');
+        }
+        norm.push_str(w);
+    }
     sha256_hex(&[source.as_bytes(), b"|", occurred_at.as_bytes(), b"|", norm.as_bytes()])
 }
