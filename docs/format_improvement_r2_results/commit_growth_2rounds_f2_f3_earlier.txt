@@ -1,0 +1,37 @@
+=== round 1 format 2
+format V2 commits 3000 events/commit 1 final MANIFEST 1058274 bytes
+commits     0..100   median 10.73 ms  min 8.47  max 46.58
+commits   500..600   median 11.42 ms  min 9.48  max 18.34
+commits  1000..1100  median 12.04 ms  min 10.61  max 18.42
+commits  1500..1600  median 12.53 ms  min 10.86  max 28.75
+commits  2000..2100  median 14.56 ms  min 11.81  max 33.47
+commits  2500..2600  median 14.30 ms  min 10.99  max 33.68
+all commits: median 12.90 ms, mean 13.68 ms
+=== round 1 format 3
+format V3 commits 3000 events/commit 1 final MANIFEST 1058274 bytes
+commits     0..100   median 8.15 ms  min 6.43  max 20.13
+commits   500..600   median 8.75 ms  min 6.52  max 14.50
+commits  1000..1100  median 7.75 ms  min 6.66  max 14.91
+commits  1500..1600  median 8.62 ms  min 6.37  max 14.75
+commits  2000..2100  median 10.00 ms  min 6.55  max 16.96
+commits  2500..2600  median 7.65 ms  min 6.64  max 14.99
+all commits: median 7.81 ms, mean 8.46 ms
+=== round 2 format 2
+format V2 commits 3000 events/commit 1 final MANIFEST 1058274 bytes
+commits     0..100   median 10.02 ms  min 8.27  max 16.43
+commits   500..600   median 12.68 ms  min 9.64  max 47.06
+commits  1000..1100  median 13.75 ms  min 10.27  max 23.84
+commits  1500..1600  median 12.77 ms  min 10.63  max 110.64
+commits  2000..2100  median 12.50 ms  min 10.75  max 21.17
+commits  2500..2600  median 12.80 ms  min 10.56  max 41.38
+all commits: median 12.61 ms, mean 13.85 ms
+=== round 2 format 3
+format V3 commits 3000 events/commit 1 final MANIFEST 1058274 bytes
+commits     0..100   median 7.98 ms  min 6.59  max 24.24
+commits   500..600   median 7.17 ms  min 6.24  max 9.79
+commits  1000..1100  median 7.15 ms  min 6.36  max 11.83
+commits  1500..1600  median 7.50 ms  min 6.19  max 17.33
+commits  2000..2100  median 9.06 ms  min 6.55  max 13.55
+commits  2500..2600  median 7.33 ms  min 6.30  max 11.38
+all commits: median 7.23 ms, mean 7.71 ms
+FIN

@@ -1,0 +1,25 @@
+== r1 format 2
+format V2 build 5.17s versions 100
+round 0: validate-only 1.34s (100000); append_events no-op pass 2.38s created 0; difference 1.04s
+round 1: validate-only 1.37s (100000); append_events no-op pass 2.34s created 0; difference 0.97s
+reopen 0.25s
+no-op pass on reopened (lazy) log 1.94s
+== new format 2
+format V2 build 5.04s versions 100
+round 0: validate-only 1.09s (100000); append_events no-op pass 1.61s created 0; difference 0.52s
+round 1: validate-only 1.32s (100000); append_events no-op pass 1.74s created 0; difference 0.42s
+reopen 0.21s
+no-op pass on reopened (lazy) log 1.82s
+== r1 format 1
+format V1 build 1.91s versions 100
+round 0: validate-only 1.44s (100000); append_events no-op pass 2.28s created 0; difference 0.84s
+round 1: validate-only 1.35s (100000); append_events no-op pass 2.22s created 0; difference 0.87s
+reopen 0.54s
+no-op pass on reopened (lazy) log 1.97s
+== new format 1
+format V1 build 1.90s versions 100
+round 0: validate-only 1.21s (100000); append_events no-op pass 2.28s created 0; difference 1.06s
+round 1: validate-only 1.62s (100000); append_events no-op pass 2.48s created 0; difference 0.86s
+reopen 0.84s
+no-op pass on reopened (lazy) log 2.41s
+FIN

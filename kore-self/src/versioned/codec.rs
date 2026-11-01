@@ -177,6 +177,31 @@ fn fmt_ts(secs: i64) -> String {
     if m <= 2 {
         y += 1;
     }
+    if (0..=9999).contains(&y) {
+        // canonical form without the formatting machinery (this runs once per timestamp cell on decode)
+        let (h, mi, se) = (rem / 3600, rem % 3600 / 60, rem % 60);
+        let two = |v: i64, o: &mut Vec<u8>| {
+            o.push(b'0' + (v / 10) as u8);
+            o.push(b'0' + (v % 10) as u8);
+        };
+        let mut o = Vec::with_capacity(20);
+        o.push(b'0' + (y / 1000) as u8);
+        o.push(b'0' + (y / 100 % 10) as u8);
+        o.push(b'0' + (y / 10 % 10) as u8);
+        o.push(b'0' + (y % 10) as u8);
+        o.push(b'-');
+        two(m, &mut o);
+        o.push(b'-');
+        two(d, &mut o);
+        o.push(b'T');
+        two(h, &mut o);
+        o.push(b':');
+        two(mi, &mut o);
+        o.push(b':');
+        two(se, &mut o);
+        o.push(b'Z');
+        return String::from_utf8(o).expect("ascii");
+    }
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 

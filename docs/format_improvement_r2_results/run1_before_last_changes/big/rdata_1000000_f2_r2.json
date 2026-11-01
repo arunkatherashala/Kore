@@ -1,0 +1,286 @@
+{
+  "append": {
+    "b1000_events_per_s": {
+      "max": 26379.65600928564,
+      "median": 24737.41236771669,
+      "min": 6992.967871508411,
+      "reps": 5
+    },
+    "b1000_ms_per_batch": {
+      "max": 143.0008,
+      "median": 40.4246,
+      "min": 37.907999999999994,
+      "reps": 5
+    },
+    "b1_commits_per_rep": 100,
+    "b1_events_per_s": {
+      "max": 46.67240675039821,
+      "median": 44.7170235204389,
+      "min": 30.903336033666832,
+      "reps": 5
+    },
+    "b1_ms_per_commit": {
+      "max": 32.358966,
+      "median": 22.362848,
+      "min": 21.425936,
+      "reps": 5
+    },
+    "config": "temp-file write + fsync per segment, rename, fsync MANIFEST.tmp, rename; one version per commit",
+    "verify_after": true
+  },
+  "asof": {
+    "1": {
+      "check": "ff5e991879c1d24a",
+      "events_in_snapshot": 1000,
+      "open_at_s": {
+        "max": 0.0104016,
+        "median": 0.0087211,
+        "min": 0.0084109,
+        "reps": 3
+      },
+      "queries_s": {
+        "max": 0.0013939,
+        "median": 0.001362,
+        "min": 0.001361,
+        "reps": 3
+      },
+      "register_s": {
+        "max": 0.0006954,
+        "median": 0.000599,
+        "min": 0.0005983,
+        "reps": 3
+      },
+      "snapshot_hash": "657aa1bca0730087",
+      "total_s": {
+        "max": 0.0123616,
+        "median": 0.0107133,
+        "min": 0.010468300000000002,
+        "reps": 3
+      }
+    },
+    "1000": {
+      "check": "4b45d7a8dd2e6637",
+      "events_in_snapshot": 1000000,
+      "open_at_s": {
+        "max": 12.6489823,
+        "median": 12.514758,
+        "min": 12.0805794,
+        "reps": 3
+      },
+      "queries_s": {
+        "max": 2.1839641,
+        "median": 2.0432452,
+        "min": 1.8485247,
+        "reps": 3
+      },
+      "register_s": {
+        "max": 2.4231344,
+        "median": 1.1121349,
+        "min": 1.0163931,
+        "reps": 3
+      },
+      "snapshot_hash": "277100a845c7bb3c",
+      "total_s": {
+        "max": 16.3522385,
+        "median": 15.8493395,
+        "min": 15.6701381,
+        "reps": 3
+      }
+    },
+    "500": {
+      "check": "1173929795fa3c82",
+      "events_in_snapshot": 500000,
+      "open_at_s": {
+        "max": 4.9450368000000005,
+        "median": 4.8820761,
+        "min": 3.9152498,
+        "reps": 3
+      },
+      "queries_s": {
+        "max": 1.1038121,
+        "median": 0.9406316,
+        "min": 0.8333473,
+        "reps": 3
+      },
+      "register_s": {
+        "max": 1.0714096,
+        "median": 0.6076168,
+        "min": 0.4622092,
+        "reps": 3
+      },
+      "snapshot_hash": "ae5bc2e69c7df356",
+      "total_s": {
+        "max": 6.8497937,
+        "median": 6.2849169,
+        "min": 5.626678699999999,
+        "reps": 3
+      }
+    }
+  },
+  "asof_versions": [
+    1,
+    500,
+    1000
+  ],
+  "batches": 1000,
+  "build": "cargo --release; versioned log API (commit_batch)",
+  "build_b1000_events_per_s": {
+    "max": 31251.30454664417,
+    "median": 31251.30454664417,
+    "min": 31251.30454664417,
+    "reps": 1
+  },
+  "build_b1000_s": {
+    "max": 31.9986642,
+    "median": 31.9986642,
+    "min": 31.9986642,
+    "reps": 1
+  },
+  "build_clone_cost_s": 0.4500339,
+  "build_reps": 1,
+  "events_column_bytes_v2_actual": {
+    "event_id": 32011000,
+    "kind": 427000,
+    "occurred_at": 829173,
+    "recorded_at": 34000,
+    "redacted": 38000,
+    "source": 440000,
+    "tags": 2072475,
+    "text": 49216855
+  },
+  "file_count": 3002,
+  "fullagg": {
+    "check": "d561709188a27bc3",
+    "native_rust_check": "d561709188a27bc3",
+    "native_rust_loop_s": {
+      "max": 0.152682,
+      "median": 0.144263,
+      "min": 0.1211094,
+      "reps": 3
+    },
+    "sql_end_to_end_s": {
+      "max": 4.0981816,
+      "median": 4.0717247,
+      "min": 3.7280231,
+      "reps": 3
+    },
+    "sql_registered_ctx_s": {
+      "max": 0.9915862,
+      "median": 0.9617605,
+      "min": 0.9507055,
+      "reps": 3
+    }
+  },
+  "get_event_per_op_s": {
+    "max": 0.001251842,
+    "median": 0.001226397,
+    "min": 0.001164327,
+    "reps": 3
+  },
+  "log_format": 2,
+  "lookup": {
+    "check": 45218,
+    "expected_check": 45218,
+    "has_event_existence_only_per_op_s": {
+      "max": 9.1e-8,
+      "median": 9e-8,
+      "min": 9e-8,
+      "reps": 3
+    },
+    "native_scan_per_op_s": {
+      "max": 0.013192945000000001,
+      "median": 0.012286557,
+      "min": 0.011397149,
+      "reps": 3
+    },
+    "sql_end_to_end_ops": 5,
+    "sql_end_to_end_run_readonly_sql_per_op_s": {
+      "max": 7.275729800000001,
+      "median": 7.01484006,
+      "min": 6.517059779999999,
+      "reps": 3
+    },
+    "sql_ops": 5,
+    "sql_registered_ctx_per_op_s": {
+      "max": 3.2984985,
+      "median": 2.47615732,
+      "min": 2.1462622799999997,
+      "reps": 3
+    }
+  },
+  "lookups": 100,
+  "n": 1000000,
+  "open_plus_latest_snapshot_s": {
+    "max": 3.2384519,
+    "median": 2.7277643,
+    "min": 2.681386,
+    "reps": 3
+  },
+  "open_s": {
+    "max": 0.4821358,
+    "median": 0.4382837,
+    "min": 0.4349382,
+    "reps": 3
+  },
+  "range": {
+    "check": "ba51af61a17e1790",
+    "native_rust_check": "ba51af61a17e1790",
+    "native_rust_loop_s": {
+      "max": 0.037415,
+      "median": 0.0355051,
+      "min": 0.0350598,
+      "reps": 3
+    },
+    "sql_end_to_end_s": {
+      "max": 4.9641234,
+      "median": 4.244539,
+      "min": 4.0801771,
+      "reps": 3
+    },
+    "sql_registered_ctx_s": {
+      "max": 1.0508156,
+      "median": 1.0278242,
+      "min": 0.9255963,
+      "reps": 3
+    }
+  },
+  "register_into_s": 1.1791382,
+  "reingest_events": {
+    "event_ids_returned": 1000000,
+    "events_rows_after": 1000000,
+    "events_rows_before": 1000000,
+    "new_versions_created": 0,
+    "seconds": 11.184883899999999,
+    "size_delta_bytes": 0,
+    "verify_ok": true,
+    "versions_after": 1000,
+    "versions_before": 1000
+  },
+  "reingest_revisions_replay": {
+    "new_versions": 0,
+    "note": "replaying an old revision with supersedes=None supersedes the CURRENT head, so it is recorded as a new revision unless identical to the head",
+    "revisions_after": 20000,
+    "revisions_before": 20000,
+    "versions_after": 1000,
+    "versions_before": 1000
+  },
+  "reps": 3,
+  "seed": 7,
+  "size_by_table": {
+    "MANIFEST": 669274,
+    "events": 85166503,
+    "outcomes": 0,
+    "predictions": 0,
+    "revision_causes": 1340000,
+    "revisions": 1980736,
+    "schema_meta": 76
+  },
+  "size_bytes": 89156589,
+  "sql_lookups": 5,
+  "verify_s": {
+    "max": 0.9691953,
+    "median": 0.9666335,
+    "min": 0.9318077,
+    "reps": 3
+  }
+}

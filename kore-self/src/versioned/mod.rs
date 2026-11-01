@@ -1022,7 +1022,6 @@ impl VersionedLog {
     /// Within a batch, revisions may cite events of the same batch, and
     /// outcomes may reference predictions of the same batch.
     pub fn commit_batch(&mut self, batch: Batch) -> Result<CommitInfo, LogError> {
-        self.check_manifest_unchanged()?;
         let last_at = self.entries.last().map(|e| e.recorded_at.clone()).unwrap_or_default();
         let mut now = (self.clock)();
         if now < last_at {
@@ -1049,6 +1048,12 @@ impl VersionedLog {
                 pred_ids,
                 suppressed,
             });
+        }
+        // Conflict check only when something will be written (a no-op re-submission reads nothing from
+        // disk; the log is append-only, so "already stored" cannot become false behind our back).
+        if let Err(e) = self.check_manifest_unchanged() {
+            self.index.rollback(undo);
+            return Err(e);
         }
         let new_rows: BTreeMap<String, usize> = new.iter().map(|(t, r)| (t.name().to_string(), r.len())).collect();
         let ev_rows = new.iter().find(|(t, _)| *t == Table::Events).map(|(_, r)| r.len()).unwrap_or(0);

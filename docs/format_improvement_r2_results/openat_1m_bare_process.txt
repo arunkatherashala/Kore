@@ -1,0 +1,43 @@
+=== round 1 BEFORE r1
+open()                 median 0.361s  all [0.26, 0.361, 0.38]
+open_at(mid)           median 0.356s  all [0.356, 0.367, 0.335]
+open_at(latest)        median 0.698s  all [0.698, 0.777, 0.637]
+open()+open_latest()   median 1.194s  all [1.245, 1.194, 1.14]
+get_event              median 11.305 ms  all [11.31, 9.87, 11.53]
+no-op re-ingest pass   9.27s created 0
+=== round 1 AFTER new
+open()                 median 0.348s  all [0.403, 0.348, 0.285]
+open_at(mid)           median 0.301s  all [0.301, 0.307, 0.282]
+open_at(latest)        median 0.680s  all [0.648, 0.822, 0.68]
+open()+open_latest()   median 0.950s  all [0.95, 0.952, 0.9]
+get_event              median 1.913 ms  all [1.91, 1.94, 1.75]
+no-op re-ingest pass   4.74s created 0
+=== round 2 BEFORE r1
+open()                 median 0.361s  all [0.361, 0.388, 0.325]
+open_at(mid)           median 0.341s  all [0.294, 0.398, 0.341]
+open_at(latest)        median 0.683s  all [0.661, 0.683, 0.783]
+open()+open_latest()   median 1.093s  all [1.093, 1.064, 1.245]
+get_event              median 5.980 ms  all [6.56, 5.98, 5.74]
+no-op re-ingest pass   6.36s created 0
+=== round 2 AFTER new
+open()                 median 0.257s  all [0.203, 0.266, 0.257]
+open_at(mid)           median 0.247s  all [0.241, 0.317, 0.247]
+open_at(latest)        median 0.563s  all [0.54, 0.575, 0.563]
+open()+open_latest()   median 0.853s  all [0.74, 0.884, 0.853]
+get_event              median 1.763 ms  all [1.76, 1.78, 1.69]
+no-op re-ingest pass   5.01s created 0
+=== round 3 BEFORE r1
+open()                 median 0.278s  all [0.243, 0.282, 0.278]
+open_at(mid)           median 0.295s  all [0.28, 0.341, 0.295]
+open_at(latest)        median 0.601s  all [0.67, 0.601, 0.542]
+open()+open_latest()   median 0.884s  all [0.884, 0.837, 0.896]
+get_event              median 2.480 ms  all [3.38, 2.39, 2.48]
+no-op re-ingest pass   6.11s created 0
+=== round 3 AFTER new
+open()                 median 0.258s  all [0.223, 0.258, 0.26]
+open_at(mid)           median 0.267s  all [0.267, 0.283, 0.251]
+open_at(latest)        median 0.590s  all [0.616, 0.59, 0.547]
+open()+open_latest()   median 0.840s  all [0.84, 0.787, 0.885]
+get_event              median 1.427 ms  all [1.43, 1.47, 1.35]
+no-op re-ingest pass   3.80s created 0
+FIN

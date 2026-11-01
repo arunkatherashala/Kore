@@ -1,0 +1,29 @@
+== r1 format 1 round 1
+"10/31/2026 20:01:28.806","100.000000" "10/31/2026 20:01:30.402","100.000000" 
+format V1 build 36.86s versions 1000
+round 0: validate-only 10.47s (1000000); append_events no-op pass 14.79s created 0; difference 4.32s
+round 1: validate-only 7.79s (1000000); append_events no-op pass 12.85s created 0; difference 5.06s
+reopen 2.58s
+no-op pass on reopened (lazy) log 18.23s
+== r1 format 2 round 1
+"10/31/2026 20:03:40.168","100.000000" "10/31/2026 20:03:41.251","100.000000" 
+format V2 build 141.14s versions 1000
+round 0: validate-only 7.62s (1000000); append_events no-op pass 11.26s created 0; difference 3.64s
+round 1: validate-only 8.40s (1000000); append_events no-op pass 12.78s created 0; difference 4.38s
+reopen 0.85s
+no-op pass on reopened (lazy) log 14.32s
+== r1 format 1 round 2
+"10/31/2026 20:07:16.527","100.000000" "10/31/2026 20:07:17.864","100.000000" 
+format V1 build 32.75s versions 1000
+round 0: validate-only 7.11s (1000000); append_events no-op pass 14.90s created 0; difference 7.79s
+round 1: validate-only 12.02s (1000000); append_events no-op pass 25.24s created 0; difference 13.22s
+reopen 4.19s
+no-op pass on reopened (lazy) log 32.92s
+== r1 format 2 round 2
+"10/31/2026 20:10:05.264","100.000000" "10/31/2026 20:10:06.978","100.000000" 
+format V2 build 127.35s versions 1000
+round 0: validate-only 9.65s (1000000); append_events no-op pass 18.08s created 0; difference 8.43s
+round 1: validate-only 9.55s (1000000); append_events no-op pass 15.96s created 0; difference 6.41s
+reopen 0.87s
+no-op pass on reopened (lazy) log 14.56s
+FIN

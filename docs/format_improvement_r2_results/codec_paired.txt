@@ -1,0 +1,81 @@
+== n=10000 round 1 r1
+encode_segment (all cols)    median 0.235s min 0.228s  out 840825
+decode_segment (all cols)    median 0.036s min 0.033s  out 10000
+hz::compress id bodies       median 0.012s min 0.009s  out 321498
+== n=10000 round 1 new
+encode_segment (all cols)    median 0.157s min 0.139s  out 844805
+decode_segment (all cols)    median 0.044s min 0.024s  out 10000
+hz::compress id bodies       median 0.012s min 0.011s  out 321498
+== n=10000 round 2 r1
+encode_segment (all cols)    median 0.255s min 0.217s  out 840825
+decode_segment (all cols)    median 0.040s min 0.039s  out 10000
+hz::compress id bodies       median 0.007s min 0.006s  out 321498
+== n=10000 round 2 new
+encode_segment (all cols)    median 0.142s min 0.142s  out 844805
+decode_segment (all cols)    median 0.049s min 0.046s  out 10000
+hz::compress id bodies       median 0.011s min 0.010s  out 321498
+== n=10000 round 3 r1
+encode_segment (all cols)    median 0.273s min 0.220s  out 840825
+decode_segment (all cols)    median 0.042s min 0.026s  out 10000
+hz::compress id bodies       median 0.007s min 0.007s  out 321498
+== n=10000 round 3 new
+encode_segment (all cols)    median 0.136s min 0.102s  out 844805
+decode_segment (all cols)    median 0.028s min 0.027s  out 10000
+hz::compress id bodies       median 0.012s min 0.012s  out 321498
+== n=10000 round 4 r1
+encode_segment (all cols)    median 0.246s min 0.235s  out 840825
+decode_segment (all cols)    median 0.037s min 0.032s  out 10000
+hz::compress id bodies       median 0.008s min 0.008s  out 321498
+== n=10000 round 4 new
+encode_segment (all cols)    median 0.170s min 0.157s  out 844805
+decode_segment (all cols)    median 0.048s min 0.041s  out 10000
+hz::compress id bodies       median 0.012s min 0.010s  out 321498
+== n=10000 round 5 r1
+encode_segment (all cols)    median 0.254s min 0.241s  out 840825
+decode_segment (all cols)    median 0.044s min 0.025s  out 10000
+hz::compress id bodies       median 0.007s min 0.007s  out 321498
+== n=10000 round 5 new
+encode_segment (all cols)    median 0.140s min 0.137s  out 844805
+decode_segment (all cols)    median 0.037s min 0.031s  out 10000
+hz::compress id bodies       median 0.012s min 0.011s  out 321498
+== n=100000 round 1 r1
+encode_segment (all cols)    median 2.684s min 2.412s  out 8466812
+decode_segment (all cols)    median 0.426s min 0.345s  out 100000
+hz::compress id bodies       median 0.156s min 0.116s  out 3215015
+== n=100000 round 1 new
+encode_segment (all cols)    median 1.583s min 1.280s  out 8509354
+decode_segment (all cols)    median 0.307s min 0.288s  out 100000
+hz::compress id bodies       median 0.145s min 0.128s  out 3215015
+== n=100000 round 2 r1
+encode_segment (all cols)    median 2.629s min 2.376s  out 8466812
+decode_segment (all cols)    median 0.363s min 0.361s  out 100000
+hz::compress id bodies       median 0.095s min 0.079s  out 3215015
+== n=100000 round 2 new
+encode_segment (all cols)    median 1.290s min 1.216s  out 8509354
+decode_segment (all cols)    median 0.310s min 0.310s  out 100000
+hz::compress id bodies       median 0.165s min 0.164s  out 3215015
+== n=100000 round 3 r1
+encode_segment (all cols)    median 2.872s min 2.639s  out 8466812
+decode_segment (all cols)    median 0.371s min 0.350s  out 100000
+hz::compress id bodies       median 0.137s min 0.128s  out 3215015
+== n=100000 round 3 new
+encode_segment (all cols)    median 1.646s min 1.441s  out 8509354
+decode_segment (all cols)    median 0.418s min 0.411s  out 100000
+hz::compress id bodies       median 0.132s min 0.127s  out 3215015
+== n=100000 round 4 r1
+encode_segment (all cols)    median 2.024s min 1.932s  out 8466812
+decode_segment (all cols)    median 0.565s min 0.395s  out 100000
+hz::compress id bodies       median 0.120s min 0.108s  out 3215015
+== n=100000 round 4 new
+encode_segment (all cols)    median 1.394s min 1.196s  out 8509354
+decode_segment (all cols)    median 0.367s min 0.350s  out 100000
+hz::compress id bodies       median 0.201s min 0.177s  out 3215015
+== n=100000 round 5 r1
+encode_segment (all cols)    median 3.014s min 2.484s  out 8466812
+decode_segment (all cols)    median 0.352s min 0.333s  out 100000
+hz::compress id bodies       median 0.149s min 0.145s  out 3215015
+== n=100000 round 5 new
+encode_segment (all cols)    median 1.451s min 1.155s  out 8509354
+decode_segment (all cols)    median 0.269s min 0.253s  out 100000
+hz::compress id bodies       median 0.171s min 0.163s  out 3215015
+FIN

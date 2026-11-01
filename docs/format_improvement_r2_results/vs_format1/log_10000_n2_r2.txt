@@ -1,0 +1,8 @@
+[kore] build rep 0: 0.23s (batch clone inside timer: 0.003s)
+[kore] build rep 1: 0.21s (batch clone inside timer: 0.003s)
+[kore] lookup done
+[kore] range done
+[kore] asof 1 done
+[kore] asof 5 done
+[kore] asof 10 done
+[kore] reingest done
