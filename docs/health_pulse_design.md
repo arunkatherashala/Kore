@@ -54,7 +54,9 @@ rule, and the measurement section turns it into numbers that must hold.
 | Disk free | The scheduler's free-disk function. | 1 call. |
 | Progress | Last step number and its time, from the log tail. | Part of the verify above. |
 
-The pulse never writes to the being's log. It writes one JSON line to `<owner>/pulse.jsonl`, and nothing else. So it
+The pulse never writes to the being's log. It writes one row to its own KORE table `<owner>/pulse/pulse.kore`
+(typed `.kore` rows through the existing `aru_store` writer, temp + fsync + rename; **no JSON anywhere**), and nothing
+else. So it
 cannot change a decision, a fold, a replay, a digest or a checkpoint.
 
 ## Why this is advantage only (each risk and its guard)
@@ -65,9 +67,16 @@ cannot change a decision, a fold, a replay, a digest or a checkpoint.
 | Changes behaviour | It is read-only on the log, and the pulse file lives outside the log. With `health_pulse` absent or off, nothing runs. Both golden tests pass with their files unchanged. |
 | A new failure mode: the pulse crashes the daemon. | It runs in its own thread. A panic is caught and becomes an alert line, and the being keeps running. |
 | False alarms | Every alert carries its measured value and threshold. The thresholds are controller keys with fail-closed ranges. |
-| Disk use | `pulse.jsonl` rotates at `pulse_max_mb` (default 64). |
+| Disk use | the pulse KORE table starts a new segment file at `pulse_max_mb` (default 64) and keeps the last 4. |
 | Lost features | Only template prose is removed. No measured number depended on it (it is not in `docs/measured.md`). |
 | Hides tampering by sampling | A tamper in the new part is caught at the next tick. A tamper in the old part is caught when the rotation reaches it, and always by `verify`. The line states which versions have been covered since the last full verify. |
+
+## Storage: KORE only (owner rule)
+
+Every file the pulse writes is a KORE file. The same rule applies to the scheduler: its health file
+`sched_health.jsonl` (commit 48cddcf2) is converted to a KORE table `<owner>/sched/health.kore` in this track
+(additive: a new file; the JSONL writer is removed; a test checks that no `.json`/`.jsonl` file is created in the owner
+directory by the scheduler or the pulse).
 
 ## Switch
 
