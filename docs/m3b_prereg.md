@@ -1,7 +1,20 @@
-# Track M3b pre-registration: rules over real values (DRAFT for owner approval)
+# Track M3b pre-registration: rules over real values (approved by owner 2026-11-12 with revisions)
 
-**DRAFT.** Written 2026-11-12 before any M3b code, build or run. Nothing is coded. The owner approves this text (and
-the open questions at the end) before code; after that, nothing under "Measurement" changes after a report run.
+**Pre-registration, approved by owner 2026-11-12 with revisions.** Written 2026-11-12 before any M3b code, build or
+run; nothing is coded. First draft 2291e276. From here on, nothing under "Measurement" changes after a report run.
+
+Revisions made at approval (owner, 2026-11-12):
+
+1. PRIMARY moved to the **low-label setting**: per-row labels on only 20% of files, the labelled files fixed by the
+   seed before the life, the same for every policy. Every policy is tuned in this setting; the strongest baseline is
+   named from that tuning. Metric, thresholds and guards unchanged.
+2. Full labels (every file) became secondary S8, with the expectation written before the run: a tie with GE-sup.
+3. Added secondary S9, **drift**: an author-made change to the fare rule at task 150 of 300 (defined below).
+4. Owner answers recorded in the "Owner answers" section at the end. They replace the open questions.
+5. R1 is now defined over the 8 named components in integer cents. The component list was checked against the
+   `docs/m3_design.md` schema and `COMPONENTS` in `world_m3/source.rs`.
+6. R5 is now labelled an author definition (some NULLs are normal) and is reported separately.
+7. Added to Limits: the labels come from the author's truth rules.
 
 ## Why
 
@@ -31,23 +44,36 @@ rule profiler? Product use: a local "check this folder of data files" tool that 
 
 ## Truth rules (fixed now; computed from base-table values, never from rendered bytes)
 
-All in integer cents / seconds / hundredths of a mile. A row is a **violation** if any rule fires. NULL never fires a
-comparison except where stated; in R1 a NULL component counts as 0 (author choice, stated in the cross-check).
+All in integer cents / seconds / hundredths of a mile. A row is a **violation** if any rule in the label set fires
+(the label set is R1..R4, R6, R7 if kept, J1..J3; R5 is not in it, see below). NULL never fires a comparison except
+where stated.
+
+* **R1, exact.** `sum_cents` = fare_amount + extra + mta_tax + tip_amount + tolls_amount + improvement_surcharge +
+  congestion_surcharge + Airport_fee. These are the 8 components, file columns 10, 11, 12, 13, 14, 15, 17, 18, the
+  same as the `docs/m3_design.md` schema and `COMPONENTS` in `world_m3/source.rs`.
+  * Every value is converted once to integer cents by the M3 loader (`round(x * 100)`, asserted exact). After that,
+    no floats are used.
+  * A NULL component counts as 0. Only congestion_surcharge and Airport_fee are ever NULL among the components.
+    This is an author choice, stated in the cross-check.
+  * Fires iff `abs(total_cents - sum_cents) > 1`, i.e. a difference of 2 cents or more. A 1-cent difference is
+    treated as rounding and does not fire. This is M3's definition: 761,838 rows.
 
 | id | kind | rule | note |
 |---|---|---|---|
-| R1 | definitional | `abs(total_amount - sum of 8 components) > 1` | identity violation, not a claim the record is false |
+| R1 | definitional | `abs(total_cents - sum_cents) > 1` (integer cents, above) | identity violation, not a claim the record is false |
 | R2 | definitional | `fare_amount < 0` | |
 | R3 | definitional | `dropoff < pickup` | |
 | R4 | definitional | pickup outside [2024-01-01, 2024-02-01) | the file's month |
-| R5 | definitional | any of the 5 nullable columns is NULL | |
-| R6 | definitional (dictionary, from memory) | RatecodeID not NULL and not in {1..6} | TLC data dictionary from memory, not read |
-| R7 | definitional (fare rule, from memory) | RatecodeID = 2 and fare_amount != 7000 | JFK flat fare $70; kept only if >= 90% of RatecodeID 2 rows have 70.00 (fact step), else dropped before code |
+| R5 | **author definition** | any of the 5 nullable columns is NULL | some NULLs are normal in this data (e.g. RatecodeID, passenger_count missing for some vendors / payment_type 0) and may not be real errors; not in the label set, reported separately (S10) |
+| R6 | definitional (dictionary, from memory) | RatecodeID not NULL and not in {1..6} | TLC data dictionary from memory, not read; kept (owner) |
+| R7 | definitional (fare rule, from memory) | RatecodeID = 2 and fare_amount != 7000 | JFK flat fare $70; kept only if the DuckDB fact step finds >= 90% of RatecodeID 2 rows at 70.00, else dropped before code (owner) |
 | J1 | judgement, author-defined | duration (dropoff - pickup) > 6 h | threshold chosen by the author now |
 | J2 | judgement, author-defined | duration > 0 and distance / duration > 90 mph | NYC streets; author threshold |
 | J3 | judgement, author-defined | trip_distance > 100 miles | author threshold |
 
 * J1 to J3 are the author's definitions of "outlier"; a policy that learns them learns the author's thresholds.
+  They stay in the label set (owner), but their results are reported in a separate table marked "author-defined
+  thresholds", and F1m is also reported over R-rules only (S2).
 * Airport zones (1 Newark, 132 JFK, 138 LaGuardia) are inferred from the file, not proven; no truth rule depends on them.
 * Truth cross-check (gate, before tuning): every label of every row of every file of seeds 101..120 recomputed by an
   independent DuckDB query over the Parquet file and over the rendered file (conda env `engines`, `python -I`,
@@ -56,11 +82,16 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
 ## World M3b (what changes from M3)
 
 * **One task kind, `audit`**, three templates: `audit_all` (any rule), `audit_money` (R1, R2, R7), `audit_time`
-  (R3, R4, J1, J2). The prompt names the family, never the rule, the threshold or the columns involved. R5, R6, J3
-  belong to `audit_all` only.
+  (R3, R4, J1, J2). The prompt names the family, never the rule, the threshold or the columns involved. R6, J3
+  belong to `audit_all` only (R5 too, in S10 only).
 * **Answer**: a set of `trip_id`s, each optionally with one cited rule id of the policy's own (empty set allowed).
-* **Feedback after each task**: the per-row binary label (violation yes / no) of every row of the file. Not which
-  rule fired. The same feedback goes to every policy.
+* **Feedback (low-label, the PRIMARY setting)**: only **20% of files** are labelled, 60 of the 300 tasks.
+  * Which tasks are labelled is drawn from the seed before the life (`mix(seed, task_idx)`, the 60 smallest) and is
+    the same for every policy.
+  * After a labelled task, the per-row binary label (violation yes / no) of every row of the file is revealed. It does
+    not say which rule fired.
+  * After an unlabelled task nothing is revealed, but the task is still scored.
+  * Full-label setting (S8): every file is labelled; otherwise identical.
 * **Files never repeat in a life** (a fresh file per task, rows sampled as in M3 from M3's slices day / vendor / zone /
   night / airport / misc, sizes 40..700), so no policy can memorise labels by file or trip_id.
 * **Stream**: every policy sees the same fixed sequence of 300 tasks per world (no energy-limited life), so all
@@ -105,7 +136,8 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
   * The grammar contains the forms of R1..R7 and J1..J3 and about 2,500 other forms. This is stated as a limit: it
     measures search and verification inside an author-written space, as B2 did, not open discovery.
 * **Examples**: a revealed row (values from the file in the sandbox, label from the outcome event). The outcome event
-  holds the file name, its digest and the positive trip_ids; examples of every third task are held out.
+  holds the file name, its digest and the positive trip_ids. Only labelled tasks give examples; the rows of every
+  third labelled task are held out.
 * **Acceptance** of a form r: never fires on a label-negative row (training or held out); fires on >= `K_TRAIN`
   training and >= `K_VAL` held-out positives not already explained by a smaller accepted rule. A wider threshold that
   explains the same positives is rejected in favour of the stricter one; a later form that explains a superset at
@@ -131,15 +163,20 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
 | random | flag each row with probability p | p 0.02, 0.05, 0.1, 0.2, 0.3, 0.5 |
 | always-X | always pass; always flag; always flag rows with any NULL | none |
 
-* Selection rule for every tuned policy: highest mean PRIMARY metric on 101..120. Grid edge: one extension by two
+* Feedback in the low-label setting:
+  * Label-using policies (B-rules, GE-sup, the bandits) learn from labelled tasks only.
+  * GE-unsup profiles every row it has seen, labelled or not.
+  * Every policy flags on every task.
+* Selection rule for every tuned policy: highest mean F1m on 101..120 **in the low-label (20%) setting**, the
+  PRIMARY setting. The same tuned configurations are used, without re-tuning, in S8 (full labels) and S9 (drift). Grid edge: one extension by two
   values on that side, reported. The being's 6 configurations: (`K_TRAIN`, `K_VAL`) in {(3,1), (5,2), (8,3), (12,4),
   (20,6), (30,10)}, chooser beta 0.5 (M3).
 * GE-sup is designed to be strong: same hypothesis space, same rows, the labels; it lacks only the held-out
-  verification, retirement and logged evidence. A tie with GE-sup is a likely outcome and would be reported as one.
+  verification, retirement and logged evidence. GE-unsup counts toward "strongest baseline" (owner).
 * Reference only, no claim: truth oracle (F1m = 1), and "grammar oracle" (the best fixed set of grammar forms in
   hindsight per world).
 
-## Measurement (pre-registered once approved)
+## Measurement (pre-registered, approved 2026-11-12)
 
 * Seeds: tuning **101..120** only (cross-check, gates, tuning, naming the strongest baseline). Report seeds
   **461..520** (n = 60), never used by any measurement (1..60, 201..260, 261..320, 321..380, 401..460 are used or
@@ -151,16 +188,20 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
   in M3 rewarded cheap plan choice, which a per-file key exploits, and its sign depended on the reward design (S6: 9 of
   9 points); (3) R1 is about 26% of rows and would dominate plain micro-F1, macro recall gives each rule equal weight;
   (4) every policy can be scored, citations not needed. Energy is bounded by the guard instead.
-* **PRIMARY**: B-rules minus the strongest baseline, the one of {GE-sup, GE-unsup, LinUCB+file, LinUCB, UCB1, random,
-  always-X} with the highest tuned F1m on 101..120, named in the log before the report run. Paired 95% t-CI (59 df,
-  2.001): **lower bound > 0 AND mean >= +0.02 AND at least 36 of 60 wins.**
-* **Guard E (energy)**: B-rules' mean energy per world <= 1.5 x the strongest baseline's.
+* **PRIMARY (low-label setting, 20% of files labelled)**:
+  * The comparison is B-rules minus the strongest baseline: the one of {GE-sup, GE-unsup, LinUCB+file, LinUCB, UCB1,
+    random, always-X} with the highest tuned F1m on 101..120 in the 20% setting. It is named in the log before the
+    report run.
+  * F1m is computed over all 300 tasks, labelled and unlabelled.
+  * Pass: paired 95% t-CI (59 df, 2.001) **lower bound > 0 AND mean >= +0.02 AND at least 36 of 60 wins.**
+* **Guard E (energy)**: B-rules' mean energy per world <= 1.5 x the strongest baseline's (in the PRIMARY setting).
 * **Guard W (wrong rules)**: a wrong rule is an accepted rule that fires on any label-negative row of the full month
   table. Wrong rules accepted per life: mean <= 0.1, and no accepted rule with full-table precision < 0.9.
 * **M3b is met** only if the PRIMARY, Guard E, Guard W and S1 all hold.
 * SECONDARY (all reported, W/T/L and paired CI where paired; none claimed as a win):
   * S1: B-rules minus each baseline, one-sided paired t "<= 0", Holm over all baselines at family-wise 0.05.
-  * S2: per truth rule, precision and recall of every policy; median task of first correct flag per rule.
+  * S2: per truth rule, precision and recall of every policy, and the median task of the first correct flag per rule.
+    J1..J3 go in a separate table headed "author-defined thresholds". F1m is also reported over R-rules only.
   * S3: rules: accepted, retired, superseded, wrong (full-table precision), by form; which truth rules were found.
   * S4: citations: share of B-rules' and GE's flagged violations whose cited rule matches a truth rule the row
     violates (fixed form-to-truth mapping, written with the code before tuning); share of flags with a citation.
@@ -170,6 +211,29 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
     OOD pool appears in any stream file of any tuning or report seed, and tuning reads no OOD row. Same population and
     month, so this is held-out rows, not new data. B-rules minus each baseline on F1m.
   * S7: gates G1..G3 numbers; wall time per life, peak memory (< 1 GB target), discovery and profiling cost.
+  * S8 **full labels**: every file is labelled; same seeds; the low-label tuned configurations; not re-tuned. Reports
+    B-rules minus each baseline on F1m, with Holm as in S1. Written before the run: **a tie with GE-sup is expected
+    here (same hypothesis space, same labels).**
+  * S9 **drift (author-made)**: a separate run in the low-label setting, same report seeds, the PRIMARY tuned
+    configurations, not re-tuned. Defined exactly as follows.
+    * Change: from task 150 (0-based, of 300) to the end of the stream, the world generator edits the base-table rows
+      it samples for a file before rendering and before computing the truth. Every RatecodeID 2 row with fare_amount
+      = 7000 gets fare_amount = 7500 and total_amount + 500, so R1 is unchanged on these rows. No other row or column
+      is changed. From task 150, R7 reads "RatecodeID = 2 and fare_amount != 7500"; before task 150 it is unchanged.
+    * Labels: the 20% labelled set is unchanged, so about 30 labelled tasks come after the change.
+    * Cross-check: the DuckDB check applies the same edit on tuning seeds. The edit is in a different code path from
+      the PRIMARY run, and with drift off the stream is byte-identical (test).
+    * Fallback: if R7 was dropped at the fact step, the drift changes J3 instead, from distance > 100 to > 50 miles
+      from task 150 (truth only, no values changed). Which one ran is reported.
+    * Measures, for every policy: F1m over tasks 150..299; R7 precision and recall over tasks 150..299.
+    * Time-to-recover: the first task t >= 150 from which the policy classifies RatecodeID 2 rows correctly on
+      >= 90% in each of the next 3 tasks containing such rows. If this never happens it is censored at 300 and
+      reported as "> 150".
+    * For B-rules, also from the log: tasks from 150 until the old R7 rule is retired, and until the new one is
+      accepted. A static profiler is expected to keep the old expectation; that is what S9 measures.
+    * Paired CI on F1m for B-rules minus each baseline. Median time-to-recover per policy, with the censored count.
+  * S10 **R5 (NULLs) separately**: the PRIMARY setting with R5 added to the label set and to the macro recall. Reports
+    F1m and R5 precision and recall per policy. R5 is never part of the PRIMARY.
 
 ## Decision rule
 
@@ -182,7 +246,7 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
 ## Stop rule
 
 * One fact step, one cross-check pass, gates G1..G3, one tuning pass (plus at most one edge extension), one report run
-  of the PRIMARY, guards, S1..S7. Before the report run the track stops for: hash mismatch, cross-check disagreement,
+  of the PRIMARY, guards, S1..S7, and one report run each of S8, S9 and S10. Before the report run the track stops for: hash mismatch, cross-check disagreement,
   a failed gate, failed golden or replay test, free disk below 4 GB, or a commit without the ORDER BY fix.
 * After the report run no constant, rule, threshold, grammar or checker changes; a fix is a new world version with new
   seeds. Negative results are reported as negative.
@@ -194,8 +258,11 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
   the author's outlier thresholds. A violation of R1 is a broken identity, not proof that a record is wrong.
 * The grammar is author-written and contains the truth forms; derived terms (duration, speed) are given to every
   policy, not found by any.
-* The label reveals violation yes / no for every row after each file; a real folder of files has no such labels.
-  The product setting (no labels) is closest to GE-unsup, not to B-rules.
+* Labels come from the author's truth rules, so this tests whether the being recovers author-defined rules from few
+  labels; it is not a claim that it finds unknown anomalies.
+* Even 20% of files labelled is more than a real folder of files has (none). The product setting without labels is
+  closest to GE-unsup.
+* The S9 drift is made by the author: an edit of real values, not a change observed in the data.
 * Templates, slices, sizes, quirks, energies and the 300-task stream are author-written.
 
 ## What this is not
@@ -204,11 +271,12 @@ comparison except where stated; in R1 a NULL component counts as 0 (author choic
 * Not a data-quality product evaluation on other datasets, and not a claim about other months or cities.
 * Not a claim of thinking, understanding or being alive. No LLM is involved in any policy.
 
-## Open questions for the owner
+## Owner answers (2026-11-12; replace the open questions of the draft)
 
-1. PRIMARY metric F1m (precision x macro recall over truth rules) with an energy guard, as written, or reward per
-   energy as in M3.
-2. Truth set: keep R6, R7 (from memory, R7 subject to the 90% fact check) and J1..J3 with these thresholds?
-3. Feedback: per-row labels after every file (as written), or labels only on a fraction of files (closer to product use).
-4. Include GE-unsup in the "strongest baseline" set, or report it only as a secondary (it does not use the labels).
-5. Approve report seeds 461..520, the 300-task stream, days 25..31 as OOD pool, and thresholds (+0.02, 36/60, 1.5x).
+1. PRIMARY metric F1m with the energy guard: **yes**.
+2. Truth set: R6 **kept**. R7 kept **only if** the >= 90% DuckDB check passes. J1..J3 kept, but **reported
+   separately** as author-defined thresholds.
+3. Feedback: low-label (20% of files) is the PRIMARY. Full labels is S8.
+4. GE-unsup **counts** toward "strongest baseline".
+5. **Approved**: seeds 461..520, the 300-task stream, days 25..31 as the OOD pool, and the thresholds +0.02 /
+   36 of 60 / 1.5x energy.
