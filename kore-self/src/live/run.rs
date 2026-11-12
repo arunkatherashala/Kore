@@ -147,9 +147,21 @@ pub(crate) fn fold(owner: &str) -> Result<State, String> {
 
 pub(crate) fn commit(owner: &str, events: Vec<NewEvent>, revisions: Vec<NewRevision>) -> Result<Vec<String>, String> {
     let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut log = crate::log_tools::open(owner).map_err(|v| v.to_string())?;
-    let info = log.commit_batch(Batch { events, revisions, ..Default::default() }).map_err(|e| e.to_string())?;
-    Ok(info.event_ids)
+    // another process (live-feedback) may append between our open and commit: the log refuses with a conflict;
+    // reopen and retry (the events record the state they were computed from, `basis=`, so the order is safe)
+    let mut last = String::new();
+    for i in 0..10 {
+        let mut log = crate::log_tools::open(owner).map_err(|v| v.to_string())?;
+        match log.commit_batch(Batch { events: events.clone(), revisions: revisions.clone(), ..Default::default() }) {
+            Ok(info) => return Ok(info.event_ids),
+            Err(crate::versioned::LogError::Conflict(e)) => {
+                last = e;
+                std::thread::sleep(Duration::from_millis(50 * (i + 1)));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("the log kept changing during the commit: {last}"))
 }
 
 pub fn ev(source: &str, kind: &str, text: String, tags: Vec<String>) -> NewEvent {
@@ -172,10 +184,10 @@ pub(crate) fn journal(owner: &str, file: &str, rows: Vec<Value>) {
 }
 
 /// The text of the file event (header, name, columns, evidence, value counts, per-family counts).
-pub fn file_text(sha: &str, kind: &str, name: &str, t: &Table, c: &Check, cap: u64, qpd: u64) -> String {
+pub fn file_text(sha: &str, kind: &str, name: &str, t: &Table, c: &Check, cap: u64, qpd: u64, basis: Option<u64>) -> String {
     let mut s = format!(
-        "live file sha={sha} type={kind} status=checked rows={} cols={} forms={} new_forms={} energy={} findings={} logged={} unflagged={} cap={cap} q={qpd}\nN|{name}\n",
-        t.rows, t.names.len(), c.forms_evaluated, c.new_forms, c.energy(t.rows as u64), c.findings_total, c.findings.len(), c.unflagged
+        "live file sha={sha} type={kind} status=checked rows={} cols={} forms={} new_forms={} energy={} findings={} logged={} unflagged={} cap={cap} q={qpd}{}\nN|{name}\n",
+        t.rows, t.names.len(), c.forms_evaluated, c.new_forms, c.energy(t.rows as u64), c.findings_total, c.findings.len(), c.unflagged, basis.map(|b| format!(" basis={b}")).unwrap_or_default()
     );
     for (i, n) in t.names.iter().enumerate() {
         s.push_str(&format!("C|{n}|{}\n", t.types[i].name()));
@@ -204,7 +216,7 @@ fn day_of(ts: &str) -> String {
 fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Check, st: &State, cap: u64, qpd: u64, day: &str) -> (Vec<NewEvent>, Vec<Value>) {
     let ts = now_iso();
     let dtag = format!("day:{day}");
-    let mut evs = vec![ev(SOURCE, "note", file_text(sha, kind, name, t, c, cap, qpd), vec!["live".into(), "live_file".into(), dtag.clone()])];
+    let mut evs = vec![ev(SOURCE, "note", file_text(sha, kind, name, t, c, cap, qpd, Some(st.n_live)), vec!["live".into(), "live_file".into(), dtag.clone()])];
     let mut jr = vec![json!({ "ts": ts, "day": day, "kind": "file", "file": name, "sha": sha, "type": kind, "rows": t.rows as u64, "findings": c.findings_total, "logged": c.findings.len() as u64, "energy": c.energy(t.rows as u64), "text": format!("{} columns, {} forms evaluated, {} new forms", t.names.len(), c.forms_evaluated, c.new_forms) })];
     let mut ex: std::collections::BTreeMap<&str, (String, u64, Vec<String>)> = Default::default();
     for (row, fam, code, rev) in &c.findings {
@@ -243,7 +255,7 @@ pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<u
     let st = fold(owner)?;
     let step = st.steps + 1;
     let ds = st.decide(cfg.max_rules);
-    let mut text = format!("live decide step={step} trigger={trigger} rules_cap={} decisions={}\n", cfg.max_rules, ds.len());
+    let mut text = format!("live decide step={step} trigger={trigger} rules_cap={} decisions={} basis={}\n", cfg.max_rules, ds.len(), st.n_live);
     let mut revs = vec![];
     let mut jr = vec![];
     let ts = now_iso();

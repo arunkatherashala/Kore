@@ -202,6 +202,9 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
             _ => "open".to_string(),
         };
         o.push_str(&format!("  {id} [{status}] {}\n", s(r, "text")));
+        if let Some(q) = st.questions.get(id) {
+            o.push_str(&format!("    row values: {}\n", q.row_text));
+        }
     }
     let unk = unknowns(&st, &events);
     o.push_str(&format!("not known yet ({}):\n", unk.len()));
@@ -315,9 +318,19 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
             continue;
         }
         let head = e.text.lines().next().unwrap_or("");
+        // the state a check or decision was computed from (`basis=`: a feedback event may have landed after it)
+        let basis: Option<u64> = field(head, "basis").and_then(|v| v.parse().ok());
+        let prefix;
+        let base: &State = match basis {
+            Some(b) if b != st.n_live => {
+                prefix = state_at(&events, &ix, b);
+                &prefix
+            }
+            _ => &st,
+        };
         if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_decide") {
             let cap: u64 = field(head, "rules_cap").and_then(|v| v.parse().ok()).unwrap_or(cfg.max_rules);
-            let want = st.decide(cap);
+            let want = base.decide(cap);
             let got: Vec<learn::Decision> = e.text.lines().filter_map(learn::Decision::parse).collect();
             let step = st.steps + 1;
             decisions += got.len().max(want.len()) as u64;
@@ -330,7 +343,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                     let ok = rev.map_or(false, |r| {
                         let mut c: Vec<String> = causes.iter().filter(|c| &c.rev_id == r).map(|c| c.event_id.clone()).collect();
                         c.sort();
-                        c == st.causes(d)
+                        c == base.causes(d)
                     });
                     if !ok {
                         dec_bad += 1;
@@ -358,9 +371,9 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                     };
                     match t {
                         Ok(t) => {
-                            let c = super::check_table(&st, &t, &sha, &day, cap, q);
+                            let c = super::check_table(base, &t, &sha, &day, cap, q);
                             let name = e.text.lines().find_map(|l| l.strip_prefix("N|")).unwrap_or("").to_string();
-                            let mut want: Vec<String> = vec![run::file_text(&sha, field(head, "type").unwrap_or(""), &name, &t, &c, cap, q)];
+                            let mut want: Vec<String> = vec![run::file_text(&sha, field(head, "type").unwrap_or(""), &name, &t, &c, cap, q, basis)];
                             for (row, fam, code, rev) in &c.findings {
                                 want.push(run::finding_text(&sha, *row, fam, code, rev, &run::redact(owner, &t.row_text(*row as usize))));
                             }
@@ -408,4 +421,16 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
         "findings": findings_checked, "finding_mismatches": find_bad, "questions": questions_checked, "file_mismatches": file_bad,
         "mismatches": dec_bad + find_bad + file_bad, "notes": notes,
     }))
+}
+
+/// The state after the first `b` live events.
+fn state_at(events: &[EventRow], ix: &std::collections::HashMap<(String, String), String>, b: u64) -> State {
+    let mut s = State::default();
+    for e in events {
+        if s.n_live >= b {
+            break;
+        }
+        s.apply(e, ix);
+    }
+    s
 }

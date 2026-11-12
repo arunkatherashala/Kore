@@ -118,6 +118,7 @@ pub struct Question {
     pub day: String,
     pub asked_at: String,
     pub text: String,
+    pub row_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +191,8 @@ pub struct State {
     pub random_answered: u64,
     pub random_missed: u64,
     pub event_ids: HashMap<String, usize>,
+    /// Live events applied so far (the "basis" a file check or a decision was computed from).
+    pub n_live: u64,
 }
 
 pub fn tag<'a>(tags: &'a str, k: &str) -> Option<&'a str> {
@@ -224,6 +227,7 @@ impl State {
         if !State::is_live(e) {
             return;
         }
+        self.n_live += 1;
         let n = self.event_ids.len();
         self.event_ids.entry(e.event_id.clone()).or_insert(n);
         let head = e.text.lines().next().unwrap_or("");
@@ -272,9 +276,10 @@ impl State {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
             let firing = e.text.lines().filter_map(|l| l.strip_prefix("X|")).map(str::to_string).collect();
             let text = e.text.lines().find_map(|l| l.strip_prefix("ask: ")).unwrap_or("").to_string();
+            let row_text = e.text.lines().find_map(|l| l.strip_prefix("row: ")).unwrap_or("").to_string();
             let q = Question {
                 id: g("id"), event_id: e.event_id.clone(), kind: g("kind"), random: g("random") == "yes", target: g("target"), sha: g("sha"),
-                row: g("row").parse().unwrap_or(0), firing, day, asked_at: e.occurred_at.clone(), text,
+                row: g("row").parse().unwrap_or(0), firing, day, asked_at: e.occurred_at.clone(), text, row_text,
             };
             self.questions.insert(q.id.clone(), q);
         } else if e.source == SOURCE && has_tag(&e.tags, "live_expired") {
