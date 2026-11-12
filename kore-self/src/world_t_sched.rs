@@ -7,7 +7,7 @@
 //! energy budgets and the free disk of the owner directory. The energy left in the budget is passed to the
 //! gate, which can only lower its own `max_energy_per_run` with it.
 //!
-//! After every chunk: one JSON line in `<owner dir>/sched_health.jsonl` and one `being:sched` note in the
+//! After every chunk: one typed row in the KORE table `<owner dir>/sched/health.kore` and one `being:sched` note in the
 //! log (a new source; no World T reader folds it). At the end: a summary line (`"final": true`) and note,
 //! and the stop reason is audited (source `authorize`, tool `controller_sched_<reason>`).
 //! The scheduler never starts a chunk after the KILL file appeared, and the gate stops a running chunk
@@ -22,7 +22,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub const HEALTH_FILE: &str = "sched_health.jsonl";
+pub const HEALTH_DIR: &str = "sched";
+pub const HEALTH_FILE: &str = "health.kore";
 pub const SOURCE: &str = "being:sched";
 
 /// Why the scheduler stopped: (reason tag, limit, requested/reached, text).
@@ -72,13 +73,19 @@ fn dir_bytes(p: &Path) -> u64 {
         .sum()
 }
 
+/// The health table: `<owner dir>/sched/health.kore` (owner rule: KORE files only, no JSON lines).
+pub fn health_path(owner: &str) -> std::path::PathBuf {
+    crate::safety::owner_dir(owner).join(HEALTH_DIR).join(HEALTH_FILE)
+}
+
+/// One typed row (flat keys only: every value is a number, a bool, a string or null).
 fn append_health(owner: &str, line: &Value) {
-    use std::io::Write;
-    let p = crate::safety::owner_dir(owner).join(HEALTH_FILE);
-    let new = !p.exists();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "{line}");
+    let p = health_path(owner);
+    if let Some(d) = p.parent() {
+        let _ = crate::safety::create_private_dir(d);
     }
+    let new = !p.exists();
+    let _ = crate::kore_rows::append(&p, line.clone());
     if new {
         crate::safety::set_private(&p);
     }
@@ -236,7 +243,7 @@ mod tests {
     }
 
     fn health(dir: &Path) -> Vec<Value> {
-        std::fs::read_to_string(dir.join(HEALTH_FILE)).unwrap_or_default().lines().map(|l| serde_json::from_str(l).expect("well-formed JSON line")).collect()
+        crate::kore_rows::read(&dir.join(HEALTH_DIR).join(HEALTH_FILE)).expect("a readable KORE health table")
     }
 
     #[test]
@@ -256,7 +263,7 @@ mod tests {
         assert!(run_sched_with(o, 3, Some(800), &plenty).unwrap_err().contains("fail closed"));
         assert!(audited(o, "sched_controller_closed"));
         assert!(!status_world_t(o).unwrap()["exists"].as_bool().unwrap());
-        assert!(!dir.join(HEALTH_FILE).exists());
+        assert!(!dir.join(HEALTH_DIR).join(HEALTH_FILE).exists());
     }
 
     #[test]
@@ -271,6 +278,11 @@ mod tests {
         assert_eq!((s["steps"].as_u64(), s["replay_mismatches"].as_u64()), (Some(60), Some(0)));
         let h = health(&dir);
         assert_eq!(h.len(), 4);
+        // owner rule: the health table is a typed KORE file (no JSON text column) and no JSON / JSON-lines file is written
+        let b = kore_store::KoreReader::read_file(&dir.join(HEALTH_DIR).join(HEALTH_FILE)).unwrap();
+        assert!(b.columns.iter().all(|c| !c.name.ends_with(":json")), "{:?}", b.columns.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(!dir.join("sched_health.jsonl").exists());
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| { let n = e.file_name().to_string_lossy().to_lowercase(); !n.ends_with(".json") && !n.ends_with(".jsonl") }));
         for (i, l) in h[..3].iter().enumerate() {
             assert_eq!(l["chunk"], i as u64 + 1);
             assert_eq!(l["steps"], 20);
@@ -360,7 +372,7 @@ mod tests {
         let h = std::thread::spawn(move || {
             // wait for the first chunk's health line, then KILL during the second chunk
             let t = Instant::now();
-            while !kd.join(HEALTH_FILE).exists() && t.elapsed() < Duration::from_secs(600) {
+            while !kd.join(HEALTH_DIR).join(HEALTH_FILE).exists() && t.elapsed() < Duration::from_secs(600) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             std::thread::sleep(Duration::from_millis(300));
