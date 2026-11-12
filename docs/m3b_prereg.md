@@ -263,6 +263,11 @@ where stated.
 * Even 20% of files labelled is more than a real folder of files has (none). The product setting without labels is
   closest to GE-unsup.
 * The S9 drift is made by the author: an edit of real values, not a change observed in the data.
+* S8 and S9 reuse the 20%-label tuning without re-tuning (owner-approved 2026-11-12). This affects the being and every
+  baseline the same way; the report says "20%-label tuning reused" next to S8 and S9.
+* KORE SQL: M3b runs on a commit containing the stable multi-key ORDER BY fix (a80d3e86). A single-key sort on a block
+  estimated above 256 MB still uses the old external sort (ties unordered); M3b files are far smaller, and stop gate G3
+  (native SQL = KORE SQL) would catch it.
 * Templates, slices, sizes, quirks, energies and the 300-task stream are author-written.
 
 ## What this is not
