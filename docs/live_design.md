@@ -132,8 +132,21 @@ added every few minutes. The 24-hour command for the owner (controller with `liv
 `live_max_polls = 1440`, `live_watch = on`, `live_folder = <folder>`; `live_watch` under `[L2]`):
 
 ```
-KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home C:/Users/skathera/kw/target-dev/release/kore-self.exe demo live C:/Users/skathera/kw/live-demo/folder
+# once, by hand (a fresh home; the folder holds the files to watch; the owner adds files during the day)
+mkdir -p C:/Users/skathera/kw/live-demo-home/day1/demo
+printf '[L2]\nlive_watch\n' > C:/Users/skathera/kw/live-demo-home/day1/demo/autonomy_policy.txt
+printf 'live_watch = on\nlive_folder = C:/Users/skathera/kw/live-demo/folder\nlive_poll_secs = 60\nlive_max_polls = 1440\nlive_questions_per_day = 10\n' > C:/Users/skathera/kw/live-demo-home/day1/demo/controller.txt
+# the run (about 24 h: 1440 polls of 60 s); stop early with: touch C:/Users/skathera/kw/live-demo-home/day1/demo/KILL
+KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home/day1 C:/Users/skathera/kw/target-dev/release/kore-self.exe demo live C:/Users/skathera/kw/live-demo/folder
+# afterwards (read-only)
+KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home/day1 C:/Users/skathera/kw/target-dev/release/kore-self.exe demo live-report
+KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home/day1 C:/Users/skathera/kw/target-dev/release/kore-self.exe demo live-replay
 ```
+
+Answers during the run: `kore-self demo live-feedback <id> right|wrong [note]` from another shell (same
+`KORE_SELF_HOME`). A file check or decision records the state it was computed from (`basis=` = number of live
+events folded), so an answer written by the other process between the fold and the commit does not break the
+replay; the commit retries when the log changed under it.
 
 ## Limits (stated now)
 
