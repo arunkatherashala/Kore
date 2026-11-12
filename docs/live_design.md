@@ -46,7 +46,7 @@ Controller keys (range; default). Any value outside its range: the controller is
 | `live_max_file_mb` | 1..1024 | 64 |
 | `live_max_rows_per_file` | 1..1000000 | 100000 |
 | `live_max_findings_per_file` | 0..100000 | 1000 |
-| `live_max_rules` | 1..1000 | 64 |
+| `live_max_rules` | 1..1000 | 200 (raised from 64 after a dry run on the taxi slices reached 64) |
 | `live_questions_per_day` | 0..50 | 10 |
 | `live_min_free_disk_mb` | 1024..1048576 | 4096 |
 
@@ -84,14 +84,17 @@ J1 = dur > 6 h; J2 = speed > 90; J3 = thr(trip_distance > 10000) (hundredths of 
 
 ## Evidence and acceptance (B2 shape)
 
-* Example = one processed file in which the form applies to >= 20 rows. Positive if violations <= 1 per mille of
-  the applicable rows, else negative. Per form, examples in log order; every third (3rd, 6th, ...) is held out.
+* Example = one processed file in which the form applies to >= 20 rows. Positive if violations <= 10 per mille
+  (1%) of the applicable rows, else negative. Per form, examples in log order; every third (3rd, 6th, ...) is held
+  out. (Changed while building, before any demo run: a 1-per-mille floor retired a rule as soon as a file had a
+  few findings; 1% keeps the rule and flags them.)
 * Owner feedback per form: right / wrong counts (below).
 * Accept (profiling path): >= 3 training and >= 1 held-out positives, precision (pos / (pos + neg)) >= 0.9 on
   training AND on held-out, and feedback precision >= 0.9 when there is feedback.
 * Accept (feedback path): >= 3 owner "right" answers and feedback precision >= 0.9 (for forms that are common, so
   not rare enough for profiling, e.g. negative fares on 1.3% of taxi rows).
-* Family winner: among passing forms the most positive support, ties by grammar order (smallest k first).
+* Family winner: among passing forms, first those whose pooled violation share is <= 1 per mille (so a threshold
+  flags at most about 0.1% of rows, not 1%), then the most positive support, then grammar order (smallest k first).
 * Retire: an accepted rule that no longer passes (new negative examples or "wrong" answers), or is replaced by a
   better family member. At most `live_max_rules` accepted at once (most support first).
 * Each acceptance / retirement is a `rule` revision, key `live/<family>`, author `rule:live-b2`, `caused_by` the
@@ -139,3 +142,16 @@ KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home C:/Users/skathera/kw/target-d
 * One file = one example: few files give weak support (3 + 1 examples, the weakest part, as in B2).
 * Question placement favours the first files of a day; the random draw covers one file, not the whole day.
 * The log grows by about 25 KB per file (evidence lines); a 24-hour run at one file a minute is ~36 MB.
+
+## Week 2 (design notes only, nothing built)
+
+* Nightly consolidation (a batch job, run once a day under the same gate and a new key, default off): fold the
+  day's log once, write a compact state table (per-form counts, accepted set, open questions) as a KORE file
+  so that a restart folds only the tail (today every step folds the whole log); drop forms that were never
+  near acceptance after N files; re-run every decision from the compact state and compare (replay as the guard).
+* Curiosity budget: a share of the daily question budget (key, default 0, fail closed) for forms whose
+  acceptance is closest to flipping (one more example or answer decides it), measured against the plain
+  "most uncertain" order on the same days before it may be switched on.
+* Needed first: a test that the compact state equals the full fold; per-day random draws over the whole day
+  (not the first files); a recall estimate per rule family; the 24-hour run's health numbers (fold time per
+  step as the log grows).

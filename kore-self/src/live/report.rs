@@ -128,6 +128,25 @@ pub fn unknowns(st: &State, events: &[EventRow]) -> Vec<String> {
             None => out.push(format!("column {c} ({t}): not known yet (no candidate rule)")),
         }
     }
+    // rule families with candidates but no accepted rule (most supported first)
+    let mut fams: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for code in st.candidates() {
+        let Some(f) = super::forms::Form::from_code(&code) else { continue };
+        let fam = f.family();
+        if st.accepted.contains_key(&fam) {
+            continue;
+        }
+        let sup = st.stats(&code).support() + st.fb_of(&code).0;
+        let e = fams.entry(fam).or_insert((sup, code.clone()));
+        if sup > e.0 || (sup == e.0 && code < e.1) {
+            *e = (sup, code);
+        }
+    }
+    let mut fl: Vec<(u64, String, String)> = fams.into_iter().map(|(f, (s, c))| (s, f, c)).collect();
+    fl.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, fam, code) in fl {
+        out.push(format!("rule family {fam}: not known yet (no form with enough support; best {code}: {})", st.summary(&code)));
+    }
     out
 }
 
@@ -186,11 +205,11 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
     }
     let unk = unknowns(&st, &events);
     o.push_str(&format!("not known yet ({}):\n", unk.len()));
-    for u in unk.iter().take(40) {
+    for u in unk.iter().take(500) {
         o.push_str(&format!("  {u}\n"));
     }
-    if unk.len() > 40 {
-        o.push_str(&format!("  ... {} more\n", unk.len() - 40));
+    if unk.len() > 500 {
+        o.push_str(&format!("  ... {} more\n", unk.len() - 500));
     }
     let hd: Vec<&Value> = hr.iter().filter(|r| s(r, "day") == day).collect();
     let energy: u64 = hd.iter().filter(|r| r["final"].is_null()).map(|r| n(r, "energy")).sum();

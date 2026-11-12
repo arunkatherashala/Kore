@@ -15,6 +15,8 @@ pub mod run;
 pub mod table;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod demo;
 
 use forms::{bind, categories, propose, Bound, Form};
 use learn::{State, MAX_FORMS, NEAR_FACTOR, VIOL_PM};

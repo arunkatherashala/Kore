@@ -11,7 +11,7 @@
 //! live_max_file_mb           = 64       # larger files are refused (1..=1024)
 //! live_max_rows_per_file     = 100000   # files with more rows are refused (1..=1000000)
 //! live_max_findings_per_file = 1000     # finding events per file; the rest are counted (0..=100000)
-//! live_max_rules             = 64       # accepted rules at the same time (1..=1000)
+//! live_max_rules             = 200      # accepted rules at the same time (1..=1000)
 //! live_questions_per_day     = 10       # owner questions per day (0..=50)
 //! live_min_free_disk_mb      = 4096     # stop below this free disk (1024..=1048576)
 //! ```
@@ -44,7 +44,7 @@ pub const RANGES: [(&str, u64, u64, u64); 11] = [
     (KEY_FILE_MB, 1, 1024, 64),
     (KEY_FILE_ROWS, 1, 1_000_000, 100_000),
     (KEY_FINDINGS, 0, 100_000, 1000),
-    (KEY_RULES, 1, 1000, 64),
+    (KEY_RULES, 1, 1000, 200),
     (KEY_QUESTIONS, 0, 50, 10),
     (KEY_DISK, 1024, 1_048_576, 4096),
 ];
