@@ -1,0 +1,181 @@
+//! Keys of `controller.txt` for the live folder checker (pure: parsing only; the tool layer `live/` reads the file).
+//!
+//! ```text
+//! live_watch                 = on       # may the live folder checker run (default off)
+//! live_folder                = C:/data  # the one folder it may read (required; must equal the CLI folder)
+//! live_poll_secs             = 60       # pause between polls (5..=3600)
+//! live_max_polls             = 1440     # polls per run (1..=1000000)
+//! live_max_files_per_run     = 1000     # files checked per run (1..=100000)
+//! live_max_rows_per_run      = 10000000 # rows checked per run (1..=1000000000)
+//! live_max_energy_per_run    = 1000000000 # energy units per run (1..=1000000000000)
+//! live_max_file_mb           = 64       # larger files are refused (1..=1024)
+//! live_max_rows_per_file     = 100000   # files with more rows are refused (1..=1000000)
+//! live_max_findings_per_file = 1000     # finding events per file; the rest are counted (0..=100000)
+//! live_max_rules             = 64       # accepted rules at the same time (1..=1000)
+//! live_questions_per_day     = 10       # owner questions per day (0..=50)
+//! live_min_free_disk_mb      = 4096     # stop below this free disk (1024..=1048576)
+//! ```
+//!
+//! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
+//! makes the whole controller invalid (`Controller::parse` calls `validate_key`).
+
+pub const KEY_WATCH: &str = "live_watch";
+pub const KEY_FOLDER: &str = "live_folder";
+pub const KEY_POLL: &str = "live_poll_secs";
+pub const KEY_POLLS: &str = "live_max_polls";
+pub const KEY_FILES: &str = "live_max_files_per_run";
+pub const KEY_ROWS: &str = "live_max_rows_per_run";
+pub const KEY_ENERGY: &str = "live_max_energy_per_run";
+pub const KEY_FILE_MB: &str = "live_max_file_mb";
+pub const KEY_FILE_ROWS: &str = "live_max_rows_per_file";
+pub const KEY_FINDINGS: &str = "live_max_findings_per_file";
+pub const KEY_RULES: &str = "live_max_rules";
+pub const KEY_QUESTIONS: &str = "live_questions_per_day";
+pub const KEY_DISK: &str = "live_min_free_disk_mb";
+pub const MAX_FOLDER_LEN: usize = 1024;
+
+/// (key, min, max, default) of the numeric keys.
+pub const RANGES: [(&str, u64, u64, u64); 11] = [
+    (KEY_POLL, 5, 3600, 60),
+    (KEY_POLLS, 1, 1_000_000, 1_000_000),
+    (KEY_FILES, 1, 100_000, 1000),
+    (KEY_ROWS, 1, 1_000_000_000, 10_000_000),
+    (KEY_ENERGY, 1, 1_000_000_000_000, 1_000_000_000),
+    (KEY_FILE_MB, 1, 1024, 64),
+    (KEY_FILE_ROWS, 1, 1_000_000, 100_000),
+    (KEY_FINDINGS, 0, 100_000, 1000),
+    (KEY_RULES, 1, 1000, 64),
+    (KEY_QUESTIONS, 0, 50, 10),
+    (KEY_DISK, 1024, 1_048_576, 4096),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveCfg {
+    pub watch: bool,
+    pub folder: Option<String>,
+    pub poll_secs: u64,
+    pub max_polls: u64,
+    pub max_files: u64,
+    pub max_rows: u64,
+    pub max_energy: u64,
+    pub max_file_mb: u64,
+    pub max_rows_per_file: u64,
+    pub max_findings_per_file: u64,
+    pub max_rules: u64,
+    pub questions_per_day: u64,
+    pub min_free_disk_mb: u64,
+}
+
+fn d(k: &str) -> u64 {
+    RANGES.iter().find(|r| r.0 == k).map(|r| r.3).unwrap_or(0)
+}
+
+impl Default for LiveCfg {
+    fn default() -> LiveCfg {
+        LiveCfg {
+            watch: false,
+            folder: None,
+            poll_secs: d(KEY_POLL),
+            max_polls: d(KEY_POLLS),
+            max_files: d(KEY_FILES),
+            max_rows: d(KEY_ROWS),
+            max_energy: d(KEY_ENERGY),
+            max_file_mb: d(KEY_FILE_MB),
+            max_rows_per_file: d(KEY_FILE_ROWS),
+            max_findings_per_file: d(KEY_FINDINGS),
+            max_rules: d(KEY_RULES),
+            questions_per_day: d(KEY_QUESTIONS),
+            min_free_disk_mb: d(KEY_DISK),
+        }
+    }
+}
+
+pub fn is_key(k: &str) -> bool {
+    k == KEY_WATCH || k == KEY_FOLDER || RANGES.iter().any(|r| r.0 == k)
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Some(true),
+        "off" | "false" | "no" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn num(k: &str, v: &str) -> Result<u64, String> {
+    let (_, lo, hi, _) = RANGES.iter().find(|r| r.0 == k).copied().ok_or_else(|| format!("unknown key '{k}'"))?;
+    let x: u64 = v.parse().map_err(|_| format!("'{k}' needs a non-negative integer"))?;
+    if !(lo..=hi).contains(&x) {
+        return Err(format!("'{k}' must be {lo}..={hi}"));
+    }
+    Ok(x)
+}
+
+fn folder(v: &str) -> Result<String, String> {
+    if v.is_empty() || v.len() > MAX_FOLDER_LEN || v.contains('\0') {
+        return Err(format!("'{KEY_FOLDER}' needs a path of 1..={MAX_FOLDER_LEN} bytes"));
+    }
+    Ok(v.to_string())
+}
+
+/// Check the value (called by `Controller::parse`; an error makes the whole file invalid).
+pub fn validate_key(k: &str, v: &str) -> Result<(), String> {
+    match k {
+        KEY_WATCH => parse_bool(v).map(|_| ()).ok_or_else(|| format!("'{k}' needs on or off")),
+        KEY_FOLDER => folder(v).map(|_| ()),
+        _ => num(k, v).map(|_| ()),
+    }
+}
+
+/// The live settings of a controller text. Err: the file is missing or invalid (fail closed).
+/// A valid file without the keys gives `watch = false` and the defaults.
+pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
+    let text = text.ok_or_else(|| "controller.txt is missing".to_string())?;
+    super::controller::Controller::parse(text).map_err(|e| format!("controller.txt is not valid: {e}"))?;
+    let mut c = LiveCfg::default();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            KEY_WATCH => c.watch = parse_bool(v).unwrap_or(false),
+            KEY_FOLDER => c.folder = Some(folder(v)?),
+            KEY_POLL => c.poll_secs = num(k, v)?,
+            KEY_POLLS => c.max_polls = num(k, v)?,
+            KEY_FILES => c.max_files = num(k, v)?,
+            KEY_ROWS => c.max_rows = num(k, v)?,
+            KEY_ENERGY => c.max_energy = num(k, v)?,
+            KEY_FILE_MB => c.max_file_mb = num(k, v)?,
+            KEY_FILE_ROWS => c.max_rows_per_file = num(k, v)?,
+            KEY_FINDINGS => c.max_findings_per_file = num(k, v)?,
+            KEY_RULES => c.max_rules = num(k, v)?,
+            KEY_QUESTIONS => c.questions_per_day = num(k, v)?,
+            KEY_DISK => c.min_free_disk_mb = num(k, v)?,
+            _ => {}
+        }
+    }
+    Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::being::controller::Controller;
+
+    #[test]
+    fn live_keys_default_off_and_out_of_range_values_make_the_controller_invalid() {
+        assert!(from_text(None).is_err());
+        let c = from_text(Some("max_steps_per_run = 40\n")).unwrap();
+        assert!(!c.watch && c.folder.is_none());
+        assert_eq!(c, LiveCfg::default());
+        assert_eq!((c.poll_secs, c.questions_per_day, c.min_free_disk_mb), (60, 10, 4096));
+        let c = from_text(Some("live_watch = on\nlive_folder = C:/x/y\nlive_poll_secs = 5\nlive_questions_per_day = 0\n")).unwrap();
+        assert!(c.watch && c.folder.as_deref() == Some("C:/x/y") && c.poll_secs == 5 && c.questions_per_day == 0);
+        for bad in ["live_watch = maybe", "live_poll_secs = 4", "live_poll_secs = 3601", "live_questions_per_day = 51", "live_min_free_disk_mb = 10", "live_max_rules = 0", "live_max_file_mb = 2000", "live_folder =", "live_max_rows_per_file = -1"] {
+            assert!(Controller::parse(bad).is_err(), "{bad}");
+            assert!(Controller::parse_or_closed(bad).is_closed());
+            assert!(from_text(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(Controller::parse("live_watch = on\nlive_watch = on\n").is_err());
+    }
+}

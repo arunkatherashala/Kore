@@ -36,6 +36,7 @@
 //! l2_meta_prior         = on      # World O: may a new being use the Track L2 meta-prior across families (default off)
 //! checkpoint_every      = 5000    # write a state checkpoint every N steps so a restart folds only the tail (D1b; default 0 = off; 100..=1000000)
 //! sched_run             = on      # may the unattended scheduler run World T chunks (default off; more sched_* keys in `sched_ctl`)
+//! live_watch            = on      # may the live folder checker read the one opted-in folder (default off; more live_* keys in `live_ctl`)
 //! ```
 //!
 //! The B9 keys fail closed on their own: without `experiments = on` AND a non-zero energy share AND a
@@ -212,6 +213,8 @@ impl Controller {
                 // Track D1c key (fast open of a format-5 log, default off) is read by `fast_open_ctl::on_from_text`; here it is only validated
                 _ if super::fast_open_ctl::is_key(k) => super::fast_open_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 _ if super::sched_ctl::is_key(k) => super::sched_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
+                // Live folder checker keys (default off) are read by `live_ctl::from_text`; here they are only validated
+                _ if super::live_ctl::is_key(k) => super::live_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);
