@@ -1,0 +1,141 @@
+# Live folder checker (`live`), week 1: design
+
+Written 2026-11-12 before the code. Branch `live-w1` from `dev` 8589a219. A local, rule-based data checker: no
+language model, no network, no camera or microphone. It reads one folder the owner opts in to, checks CSV and
+Parquet files with rules it has accepted from evidence, cites the evidence for every flag, and asks the owner a few
+questions a day. Plain labels only: "nightly consolidation" (week 2) is a batch job, nothing more.
+
+## What this is not
+
+* Not open-ended discovery: rules come from one bounded, author-written grammar (below), as in B2 and M3b.
+* Not a judge of truth: a finding means "this row breaks a rule that held on the files seen so far", nothing more.
+* Not a writer of the folder: the watched folder is read-only for the program (never written, moved or deleted).
+* Not an OS file watcher: it polls. Not a 24-hour result: the week-1 demo is about 30 minutes.
+
+## Commands (`kore-self <owner> <mode> ...`; the owner calls the binary `dl`)
+
+* `live <folder>`: the polling loop (gate below). The old `live [port]` MCP daemon is unchanged: with no argument,
+  a port number, or an argument starting with `--`, `live` is the daemon as before; any other argument is a folder.
+* `live-report [--day YYYY-MM-DD]`: the day's journal as text (numbers only).
+* `live-feedback <finding_or_question_id> right|wrong [note]`: one owner outcome event (author owner).
+* `live-why <finding_id>`: rule text, the rule revision, its evidence events, feedback; from the log only.
+* `live-replay`: re-derives every rule decision and every finding from the log (and from the file bytes when a file
+  with the same SHA-256 is still in the folder); prints mismatches.
+
+## Gate (fail closed, each refusal audited, source `authorize`)
+
+1. `controller.txt` parses (`Controller::parse`; an out-of-range `live_*` value makes the whole file invalid).
+2. `live_watch = on` (default off). With the key absent nothing is read, nothing is written.
+3. `live_folder` equals the CLI folder after canonicalisation (same rules as `safety::safe_path`: no `..`, no NUL,
+   symlinks resolved); the folder must exist, be a directory, not be a symlink, and not overlap the owner directory.
+4. No `KILL` file. KILL is checked again before every file and every step, and during the poll sleep (100 ms).
+5. `authorize()` allows the internal tool `live_watch` at tier L2 (listed under `[L2]` in `autonomy_policy.txt`).
+6. Disk guard: free disk of the owner directory (the scheduler's `free_disk_mb`) >= `live_min_free_disk_mb`.
+
+Controller keys (range; default). Any value outside its range: the controller is invalid (fail closed).
+
+| key | range | default |
+|---|---|---|
+| `live_watch` | on / off | off |
+| `live_folder` | a path, 1..1024 bytes | none (required) |
+| `live_poll_secs` | 5..3600 | 60 |
+| `live_max_polls` | 1..1000000 | 1000000 |
+| `live_max_files_per_run` | 1..100000 | 1000 |
+| `live_max_rows_per_run` | 1..1000000000 | 10000000 |
+| `live_max_energy_per_run` | 1..1000000000000 | 1000000000 |
+| `live_max_file_mb` | 1..1024 | 64 |
+| `live_max_rows_per_file` | 1..1000000 | 100000 |
+| `live_max_findings_per_file` | 0..100000 | 1000 |
+| `live_max_rules` | 1..1000 | 64 |
+| `live_questions_per_day` | 0..50 | 10 |
+| `live_min_free_disk_mb` | 1024..1048576 | 4096 |
+
+Energy: one unit per 1,000 (row x form) evaluations, plus 1 per file.
+
+## Files (untrusted data)
+
+* Only regular files directly in the folder named `*.csv` / `*.parquet` (any case); no recursion, no symlinks; the
+  canonical path must stay inside the canonical folder. Sorted by name.
+* Identity = SHA-256 of the bytes (blake3 is not in the offline crate registry; SHA-256 is already used). A file is
+  processed once per content; the processed set is folded from the log, so a restart skips what is done. A refused
+  file (too large, malformed) is also recorded once, with the reason.
+* Caps: file size, rows, 64 columns, 64 KiB per line, 4 KiB per cell, column names 1..64 printable characters.
+  Over a cap or malformed: the file is refused with a reason, never a panic (Parquet decoding also runs under
+  `catch_unwind`). Parquet: hashed before and after the decode; a change in between skips the file for this poll.
+* Column types: Int; Dec2 (every value has at most 2 decimals and the column is not Int: kept as integer cents, so
+  money sums are exact integers); Ts (`YYYY-MM-DD hh:mm:ss` text, or a Parquet timestamp; seconds); Str.
+
+## Rule grammar (bounded, author-written; the M3b forms R1..R7, J1..J3 are expressible, none is built in)
+
+Each form is a violation predicate; NULL never fires except `notnull`. Families (one accepted rule per family):
+
+* `notnull(c)`; `neg(c)` (c < 0, Int/Dec2); `thr(c > k)`, k on the ladder {1, 2, 5} x 10^e, e = 0..8 (stored units);
+* `order(a, b)`: b < a, two Ts columns; `dur(a, b) > h` hours {1, 2, 4, 6, 12, 24}; `speed(a, b, d) > m` mph
+  {50, 70, 90, 120} for a Dec2 column d whose name contains "distance" (hundredths of a mile);
+* `month(c, YYYY-MM)`: Ts c outside that month (the month of >= 90% of the file's rows when first proposed);
+* `dom(c, V)`: c not in V, for a column with at most 32 distinct values; V = values with a pooled share of at least
+  1 per mille over every file seen (recomputed from per-file value counts stored in the log);
+* `sum(y, S, tol 1)`: |y - sum S| > 1 cent, y a Dec2 column, S = all other Dec2 columns, or all but one (NULL = 0);
+* `imp(c = v -> d = k)`: c categorical, d Dec2, k the value of d on >= 90% of the file's rows with c = v (>= 20 rows).
+
+Taxi mapping: R1 = sum(total_amount, all but trip_distance); R2 = neg(fare_amount); R3 = order(pickup, dropoff);
+R4 = month(pickup, 2024-01); R5 = notnull(c); R6 = dom(RatecodeID, V); R7 = imp(RatecodeID = 2 -> fare = 7000);
+J1 = dur > 6 h; J2 = speed > 90; J3 = thr(trip_distance > 10000) (hundredths of a mile).
+
+## Evidence and acceptance (B2 shape)
+
+* Example = one processed file in which the form applies to >= 20 rows. Positive if violations <= 1 per mille of
+  the applicable rows, else negative. Per form, examples in log order; every third (3rd, 6th, ...) is held out.
+* Owner feedback per form: right / wrong counts (below).
+* Accept (profiling path): >= 3 training and >= 1 held-out positives, precision (pos / (pos + neg)) >= 0.9 on
+  training AND on held-out, and feedback precision >= 0.9 when there is feedback.
+* Accept (feedback path): >= 3 owner "right" answers and feedback precision >= 0.9 (for forms that are common, so
+  not rare enough for profiling, e.g. negative fares on 1.3% of taxi rows).
+* Family winner: among passing forms the most positive support, ties by grammar order (smallest k first).
+* Retire: an accepted rule that no longer passes (new negative examples or "wrong" answers), or is replaced by a
+  better family member. At most `live_max_rules` accepted at once (most support first).
+* Each acceptance / retirement is a `rule` revision, key `live/<family>`, author `rule:live-b2`, `caused_by` the
+  evidence events (the most recent 64 example files plus every feedback event on the form, capped at 64),
+  `supersedes` the family's previous revision. A decision step runs after every file and before every poll when new
+  feedback exists; its decisions are listed in a `live_decide` event so replay can compare them.
+
+## Findings, questions, feedback
+
+* Finding = one event per (file, row, rule): finding id, file SHA-256, row index, the accepted rule revision id
+  (whose causes are the evidence). At most `live_max_findings_per_file` events per file; the rest are counted.
+* Questions (owner's time budget, `live_questions_per_day`, default 10): 3 of 10 (`(3q + 5) / 10`) are reserved
+  for RANDOM UNFLAGGED rows, drawn by a seeded draw (seed = SHA-256 of file hash and day, logged) over the rows of
+  the file just checked; the rest go to the most uncertain item of that file: fewest owner answers on the form
+  first, then the least support; candidates near the threshold (pooled violation share <= 10x the floor) count.
+  At most one question of each kind per file, so the first files of a day use the budget (limit).
+* Answers: finding question / finding: right = the flag is correct, wrong = the row is fine. Row question:
+  right = the row is fine, wrong = it should have been flagged; every candidate form firing on that row gets a
+  "right" (on wrong) or "wrong" (on right), and a random-row "wrong" counts as a miss.
+* Questions expire after 48 h: logged as `live_expired`, never counted as right. An expired id is refused.
+* Recall estimate: TP = flagged rows x feedback precision; FN = unflagged rows x miss share of answered random-row
+  questions; recall = TP / (TP + FN), printed with both sample sizes, "too few samples" when random answers < 10 or
+  finding answers < 5.
+
+## Storage (KORE only)
+
+* The versioned log (sources `live`, `live-owner`), `<owner>/live/journal.kore` (typed rows, no JSON text column),
+  `<owner>/live/health.kore`; and `<owner>/sched/health.kore` replaces the scheduler's `sched_health.jsonl`
+  (the JSONL writer is removed). A test checks the owner directory holds no `.json` / `.jsonl` file.
+
+## Demo and the 24-hour run
+
+Demo: `kw/live-demo/` (taxi slices, never committed), temp home `kw/live-demo-home/`, about 30 minutes, one slice
+added every few minutes. The 24-hour command for the owner (controller with `live_poll_secs = 60`,
+`live_max_polls = 1440`, `live_watch = on`, `live_folder = <folder>`; `live_watch` under `[L2]`):
+
+```
+KORE_SELF_HOME=C:/Users/skathera/kw/live-demo-home C:/Users/skathera/kw/target-dev/release/kore-self.exe demo live C:/Users/skathera/kw/live-demo/folder
+```
+
+## Limits (stated now)
+
+* The grammar is author-written; R1 (26% of taxi rows) and R2 (1.3%) are not rare, so profiling cannot accept them;
+  only owner answers can. Thresholds come from a ladder, not from the data.
+* One file = one example: few files give weak support (3 + 1 examples, the weakest part, as in B2).
+* Question placement favours the first files of a day; the random draw covers one file, not the whole day.
+* The log grows by about 25 KB per file (evidence lines); a 24-hour run at one file a minute is ~36 MB.
