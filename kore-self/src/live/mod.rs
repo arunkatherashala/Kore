@@ -1,0 +1,199 @@
+//! Live folder checker (week 1, docs/live_design.md): polls one opted-in folder, checks each new CSV / Parquet
+//! file with the rules it has accepted from evidence, logs every finding with its citations, asks the owner a
+//! few questions a day and learns from the answers. Rule-based only: no language model, no network.
+//!
+//! * `table.rs`: untrusted file parsing under caps; `forms.rs`: the bounded rule grammar;
+//! * `learn.rs`: the state folded from the log and the rule decisions (pure);
+//! * `check_table` below: findings, evidence and questions of one file (pure: the same function serves the
+//!   loop and the replay);
+//! * `run.rs`: the gate and the polling loop; `report.rs`: report, why, feedback and replay.
+
+pub mod forms;
+pub mod learn;
+pub mod report;
+pub mod run;
+pub mod table;
+#[cfg(test)]
+mod tests;
+
+use forms::{bind, categories, propose, Bound, Form};
+use learn::{State, MAX_FORMS, NEAR_FACTOR, VIOL_PM};
+use std::collections::{BTreeMap, BTreeSet};
+use table::Table;
+
+pub fn short_hash(parts: &[&str], n: usize) -> String {
+    let j = parts.join("|");
+    crate::versioned::sha256_hex(&[j.as_bytes()])[..n].to_string()
+}
+
+pub fn finding_id(sha: &str, row: u64, family: &str) -> String {
+    format!("F{}", short_hash(&[sha, &row.to_string(), family], 12))
+}
+
+pub fn question_id(sha: &str, row: u64, kind: &str, day: &str) -> String {
+    format!("Q{}", short_hash(&[sha, &row.to_string(), kind, day], 12))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QPlan {
+    pub id: String,
+    /// finding | row
+    pub kind: String,
+    pub random: bool,
+    pub target: String,
+    pub row: u64,
+    pub firing: Vec<String>,
+    pub seed: String,
+    pub draw: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Check {
+    /// (code, applicable rows, violating rows), sorted by code (dom forms are not here: see `values`).
+    pub evidence: Vec<(String, u64, u64)>,
+    /// (column, value, count) of categorical columns.
+    pub values: Vec<(String, String, u64)>,
+    /// Logged findings: (row, family, code, rev id), sorted by (row, family).
+    pub findings: Vec<(u64, String, String, String)>,
+    pub findings_total: u64,
+    /// family -> rows flagged in this file.
+    pub per_family: BTreeMap<String, u64>,
+    pub questions: Vec<QPlan>,
+    pub forms_evaluated: u64,
+    pub new_forms: u64,
+    pub unflagged: u64,
+}
+
+impl Check {
+    pub fn energy(&self, rows: u64) -> u64 {
+        1 + rows.saturating_mul(self.forms_evaluated) / 1000
+    }
+}
+
+pub const MAX_FIRING: usize = 200;
+
+/// Check one parsed table against the state folded before it (pure and deterministic).
+pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64) -> Check {
+    let mut out = Check::default();
+    let cats = categories(t);
+    for (c, m) in cats.iter().enumerate() {
+        if let Some(m) = m {
+            for (v, n) in m {
+                out.values.push((t.names[c].clone(), v.clone(), *n));
+            }
+        }
+    }
+    // the forms: every form evidenced so far, the new proposals of this file (capped), the current dom candidates
+    let mut codes: BTreeSet<String> = st.forms.keys().cloned().collect();
+    let mut room = MAX_FORMS.saturating_sub(codes.len());
+    for f in propose(t, &cats) {
+        let c = f.code();
+        if !codes.contains(&c) && room > 0 {
+            codes.insert(c);
+            room -= 1;
+            out.new_forms += 1;
+        }
+    }
+    let accepted: BTreeMap<String, (String, String)> = st.accepted.iter().map(|(fam, a)| (a.code.clone(), (fam.clone(), a.rev.clone()))).collect();
+    let mut dom_codes: BTreeSet<String> = st.dom.keys().filter_map(|c| st.dom_set(c).map(|s| Form::Dom(c.clone(), s).code())).collect();
+    for code in accepted.keys() {
+        if code.starts_with("dom|") {
+            dom_codes.insert(code.clone());
+        }
+    }
+    let mut bound: Vec<(String, Form, Bound)> = vec![];
+    for c in codes.iter().chain(dom_codes.iter()) {
+        if let Some(f) = Form::from_code(c) {
+            if let Some(b) = bind(&f, t) {
+                bound.push((c.clone(), f, b));
+            }
+        }
+    }
+    out.forms_evaluated = bound.len() as u64;
+    let rows = t.rows;
+    let mut flagged = vec![false; rows];
+    let mut pairs: Vec<(u64, String, String, String)> = vec![];
+    // candidate firings kept for the question choice: code -> (violations, first rows)
+    let mut cand: BTreeMap<String, (u64, u64, Vec<u64>)> = BTreeMap::new();
+    for (code, f, b) in &bound {
+        let (mut n, mut v) = (0u64, 0u64);
+        let acc = accepted.get(code);
+        let mut first: Vec<u64> = vec![];
+        for r in 0..rows {
+            let (a, x) = b.eval(t, r);
+            if a {
+                n += 1;
+            }
+            if x {
+                v += 1;
+                if let Some((fam, rev)) = acc {
+                    flagged[r] = true;
+                    pairs.push((r as u64, fam.clone(), code.clone(), rev.clone()));
+                } else if first.len() < 64 {
+                    first.push(r as u64);
+                }
+            }
+        }
+        if !matches!(f, Form::Dom(..)) {
+            out.evidence.push((code.clone(), n, v));
+        }
+        if acc.is_none() {
+            cand.insert(code.clone(), (n, v, first));
+        }
+    }
+    out.evidence.sort();
+    pairs.sort();
+    out.findings_total = pairs.len() as u64;
+    for p in &pairs {
+        *out.per_family.entry(p.1.clone()).or_insert(0) += 1;
+    }
+    pairs.truncate(cap as usize);
+    out.findings = pairs;
+    out.unflagged = flagged.iter().filter(|x| !**x).count() as u64;
+
+    // questions (owner's time budget): a random unflagged row, and the most uncertain item of this file
+    let (r_used, o_used) = st.questions_on(day);
+    let r_quota = learn::random_share(qpd);
+    let o_quota = qpd - r_quota;
+    let firing_at = |row: u64| -> Vec<String> {
+        let mut v: Vec<String> = bound.iter().filter(|(c, _, b)| !accepted.contains_key(c) && b.eval(t, row as usize).1).map(|(c, _, _)| c.clone()).collect();
+        v.truncate(MAX_FIRING);
+        v
+    };
+    if r_used < r_quota && out.unflagged > 0 {
+        let seed = short_hash(&["live-row-question", sha, day], 16);
+        let k = u64::from_str_radix(&seed, 16).unwrap_or(0) % out.unflagged;
+        let row = flagged.iter().enumerate().filter(|(_, f)| !**f).nth(k as usize).map(|(i, _)| i as u64).unwrap_or(0);
+        out.questions.push(QPlan { id: question_id(sha, row, "row", day), kind: "row".into(), random: true, target: String::new(), row, firing: firing_at(row), seed, draw: format!("{k}/{}", out.unflagged) });
+    }
+    if o_used < o_quota {
+        // (answers on the form, rank, code, kind, row, target)
+        let mut items: Vec<(u64, u64, String, &str, u64, String)> = vec![];
+        let mut seen_fam: BTreeSet<&str> = BTreeSet::new();
+        for (row, fam, code, _) in &out.findings {
+            if seen_fam.insert(fam.as_str()) {
+                let (r, w) = st.fb_of(code);
+                items.push((r + w, st.stats(code).support(), code.clone(), "finding", *row, finding_id(sha, *row, fam)));
+            }
+        }
+        for (code, (n, v, first)) in &cand {
+            let s = st.stats(code);
+            let (pn, pv) = (s.pooled_n + n, s.pooled_v + v);
+            if *v == 0 || pn == 0 || pv * 1000 > pn * VIOL_PM * NEAR_FACTOR {
+                continue;
+            }
+            if let Some(&row) = first.iter().find(|&&r| !flagged[r as usize]) {
+                let (r, w) = st.fb_of(code);
+                items.push((r + w, 10_000 + pv * 1000 / pn, code.clone(), "row", row, String::new()));
+            }
+        }
+        items.sort();
+        let taken: Option<u64> = out.questions.first().map(|q| q.row);
+        if let Some(it) = items.into_iter().find(|it| Some(it.4) != taken) {
+            let (kind, row, target) = (it.3, it.4, it.5);
+            let firing = if kind == "row" { firing_at(row) } else { vec![] };
+            out.questions.push(QPlan { id: question_id(sha, row, kind, day), kind: kind.into(), random: false, target, row, firing, seed: String::new(), draw: format!("most uncertain: {} answers, rank {}, {}", it.0, it.1, it.2) });
+        }
+    }
+    out
+}

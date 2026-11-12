@@ -54,6 +54,7 @@ mod world_t_sandbox;
 mod world_t_tools;
 mod world_m3_tools;
 mod world_t_sched;
+mod live;
 #[cfg(test)]
 mod world_t_demo;
 mod authorize;
@@ -5053,6 +5054,62 @@ fn main() {
             Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(2); }
         };
         run_http_api(owner, addr, token);
+        return;
+    }
+
+    // kore-self <owner> live <folder> → the live folder checker (controller: live_watch = on, live_folder = <folder>).
+    // `live`, `live <port>` and `live --bind ...` stay the MCP daemon below (unchanged).
+    if mode == "live" {
+        if let Some(folder) = cli_args.get(3).filter(|a| a.parse::<u16>().is_err() && !a.starts_with("--")) {
+            match live::run::run_live(&owner, folder) {
+                Ok(v) => println!("{v}"),
+                Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+            }
+            return;
+        }
+    }
+    if mode == "live-report" {
+        let day = cli_args.iter().position(|a| a == "--day").and_then(|i| cli_args.get(i + 1)).map(|s| s.as_str());
+        if let Some(d) = day {
+            if d.len() != 10 || live::table::parse_ts(&format!("{d} 00:00:00")).is_none() {
+                eprintln!("[kore-self] --day needs YYYY-MM-DD");
+                std::process::exit(2);
+            }
+        }
+        match live::report::report(&owner, day) {
+            Ok(t) => print!("{t}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
+    if mode == "live-feedback" {
+        let (Some(id), Some(verdict)) = (cli_args.get(3), cli_args.get(4)) else {
+            eprintln!("[kore-self] usage: kore-self <owner> live-feedback <finding_or_question_id> right|wrong [note]");
+            std::process::exit(2);
+        };
+        let note = cli_args.get(5..).map(|v| v.join(" ")).unwrap_or_default();
+        match live::report::feedback(&owner, id, verdict, &note) {
+            Ok(t) => println!("{t}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
+    if mode == "live-why" {
+        let Some(id) = cli_args.get(3) else {
+            eprintln!("[kore-self] usage: kore-self <owner> live-why <finding_id>");
+            std::process::exit(2);
+        };
+        match live::report::why(&owner, id) {
+            Ok(t) => print!("{t}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
+    if mode == "live-replay" {
+        match live::report::replay(&owner, cli_args.get(3).map(|s| s.as_str())) {
+            Ok(v) => println!("{v}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
         return;
     }
 

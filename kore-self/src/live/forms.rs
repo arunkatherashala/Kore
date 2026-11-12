@@ -1,0 +1,386 @@
+//! The bounded, author-written rule grammar of the live checker. Every form is a VIOLATION predicate over one row;
+//! NULL never fires except in `notnull`. Forms are proposed by profiling the files seen (below); none is accepted
+//! here (acceptance is `learn.rs`). The M3b truth forms R1..R7 and J1..J3 are expressible (docs/live_design.md).
+//!
+//! A form has a machine code (`kind|arg|...`, column names never contain `|`) stored in the log, a family (one
+//! accepted rule per family) and a human text.
+
+use super::table::{Table, Ty};
+use std::collections::BTreeMap;
+
+pub const DUR_HOURS: [i64; 6] = [1, 2, 4, 6, 12, 24];
+pub const SPEED_MPH: [i64; 4] = [50, 70, 90, 120];
+/// Categorical: at most this many distinct values in a file.
+pub const MAX_CATEGORIES: usize = 32;
+pub const IMP_MIN_ROWS: usize = 20;
+pub const IMP_SHARE_PM: u64 = 900;
+pub const MONTH_SHARE_PM: u64 = 900;
+
+/// The threshold ladder {1, 2, 5} x 10^e, e = 0..8.
+pub fn ladder() -> Vec<i64> {
+    let mut v = vec![];
+    let mut p = 1i64;
+    for _ in 0..=8 {
+        v.extend([p, 2 * p, 5 * p]);
+        p *= 10;
+    }
+    v
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Form {
+    NotNull(String),
+    Neg(String),
+    Thr(String, i64),
+    Order(String, String),
+    Dur(String, String, i64),
+    Speed(String, String, String, i64),
+    Month(String, i64, i64),
+    /// c not in V (V sorted).
+    Dom(String, Vec<String>),
+    /// |y - sum S| > 1 (S sorted, NULL = 0).
+    Sum(String, Vec<String>),
+    /// c = v and d != k.
+    Imp(String, String, String, i64),
+}
+
+impl Form {
+    pub fn code(&self) -> String {
+        match self {
+            Form::NotNull(c) => format!("notnull|{c}"),
+            Form::Neg(c) => format!("neg|{c}"),
+            Form::Thr(c, k) => format!("thr|{c}|{k}"),
+            Form::Order(a, b) => format!("order|{a}|{b}"),
+            Form::Dur(a, b, h) => format!("dur|{a}|{b}|{h}"),
+            Form::Speed(a, b, d, m) => format!("speed|{a}|{b}|{d}|{m}"),
+            Form::Month(c, y, m) => format!("month|{c}|{y}|{m}"),
+            Form::Dom(c, v) => format!("dom|{c}|{}", v.join(";")),
+            Form::Sum(y, s) => format!("sum|{y}|{}", s.join(";")),
+            Form::Imp(c, v, d, k) => format!("imp|{c}|{v}|{d}|{k}"),
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Form> {
+        let p: Vec<&str> = s.split('|').collect();
+        let i = |x: &str| x.parse::<i64>().ok();
+        let list = |x: &str| if x.is_empty() { vec![] } else { x.split(';').map(str::to_string).collect::<Vec<_>>() };
+        Some(match (p.first().copied()?, p.len()) {
+            ("notnull", 2) => Form::NotNull(p[1].into()),
+            ("neg", 2) => Form::Neg(p[1].into()),
+            ("thr", 3) => Form::Thr(p[1].into(), i(p[2])?),
+            ("order", 3) => Form::Order(p[1].into(), p[2].into()),
+            ("dur", 4) => Form::Dur(p[1].into(), p[2].into(), i(p[3])?),
+            ("speed", 5) => Form::Speed(p[1].into(), p[2].into(), p[3].into(), i(p[4])?),
+            ("month", 4) => Form::Month(p[1].into(), i(p[2])?, i(p[3])?),
+            ("dom", 3) => Form::Dom(p[1].into(), list(p[2])),
+            ("sum", 3) => Form::Sum(p[1].into(), list(p[2])),
+            ("imp", 5) => Form::Imp(p[1].into(), p[2].into(), p[3].into(), i(p[4])?),
+            _ => return None,
+        })
+    }
+
+    /// One accepted rule per family.
+    pub fn family(&self) -> String {
+        match self {
+            Form::NotNull(c) => format!("notnull:{c}"),
+            Form::Neg(c) => format!("neg:{c}"),
+            Form::Thr(c, _) => format!("thr:{c}"),
+            Form::Order(a, b) => format!("order:{a}:{b}"),
+            Form::Dur(a, b, _) => format!("dur:{a}:{b}"),
+            Form::Speed(a, b, d, _) => format!("speed:{a}:{b}:{d}"),
+            Form::Month(c, _, _) => format!("month:{c}"),
+            Form::Dom(c, _) => format!("dom:{c}"),
+            Form::Sum(y, _) => format!("sum:{y}"),
+            Form::Imp(c, v, d, _) => format!("imp:{c}={v}:{d}"),
+        }
+    }
+
+    /// The key owner feedback is counted under (a value set changes the dom code, not its feedback).
+    pub fn fb_key(&self) -> String {
+        match self {
+            Form::Dom(c, _) => format!("dom|{c}"),
+            _ => self.code(),
+        }
+    }
+
+    /// Grammar order inside a family: the smaller threshold first, then the code.
+    pub fn order_key(&self) -> (i64, String) {
+        let k = match self {
+            Form::Thr(_, k) | Form::Dur(_, _, k) | Form::Speed(_, _, _, k) => *k,
+            Form::Sum(_, s) => -(s.len() as i64),
+            _ => 0,
+        };
+        (k, self.code())
+    }
+
+    pub fn columns(&self) -> Vec<&str> {
+        match self {
+            Form::NotNull(c) | Form::Neg(c) | Form::Thr(c, _) | Form::Month(c, _, _) | Form::Dom(c, _) => vec![c],
+            Form::Order(a, b) | Form::Dur(a, b, _) => vec![a, b],
+            Form::Speed(a, b, d, _) => vec![a, b, d],
+            Form::Sum(y, s) => std::iter::once(y.as_str()).chain(s.iter().map(|x| x.as_str())).collect(),
+            Form::Imp(c, _, d, _) => vec![c, d],
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Form::NotNull(c) => format!("{c} is not NULL"),
+            Form::Neg(c) => format!("{c} >= 0"),
+            Form::Thr(c, k) => format!("{c} <= {k} (stored units)"),
+            Form::Order(a, b) => format!("{a} <= {b}"),
+            Form::Dur(a, b, h) => format!("{b} - {a} <= {h} h"),
+            Form::Speed(a, b, d, m) => format!("{d} / ({b} - {a}) <= {m} mph"),
+            Form::Month(c, y, m) => format!("{c} in {y:04}-{m:02}"),
+            Form::Dom(c, v) => format!("{c} in {{{}}}", v.join(", ")),
+            Form::Sum(y, s) => format!("|{y} - ({})| <= 0.01", s.join(" + ")),
+            Form::Imp(c, v, d, k) => format!("{c} = {v} implies {d} = {}", super::table::dec2_text(*k)),
+        }
+    }
+}
+
+fn month_bounds(y: i64, m: i64) -> (i64, i64) {
+    let a = super::table::days_from_civil(y, m, 1) * 86_400;
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    (a, super::table::days_from_civil(ny, nm, 1) * 86_400)
+}
+
+/// A form bound to the columns of one table. None: a column is missing or has another type.
+pub struct Bound {
+    f: Form,
+    idx: Vec<usize>,
+    set: Vec<String>,
+    lim: (i64, i64),
+}
+
+pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
+    let ix = |c: &str, ok: &dyn Fn(Ty) -> bool| t.col(c).filter(|&i| ok(t.types[i]));
+    let num = |ty: Ty| ty == Ty::Int || ty == Ty::Dec2;
+    let ts = |ty: Ty| ty == Ty::Ts;
+    let dec = |ty: Ty| ty == Ty::Dec2;
+    let cat = |ty: Ty| ty == Ty::Int || ty == Ty::Str;
+    let any = |_: Ty| true;
+    let (idx, set, lim) = match f {
+        Form::NotNull(c) => (vec![ix(c, &any)?], vec![], (0, 0)),
+        Form::Neg(c) | Form::Thr(c, _) => (vec![ix(c, &num)?], vec![], (0, 0)),
+        Form::Order(a, b) | Form::Dur(a, b, _) => (vec![ix(a, &ts)?, ix(b, &ts)?], vec![], (0, 0)),
+        Form::Speed(a, b, d, _) => (vec![ix(a, &ts)?, ix(b, &ts)?, ix(d, &dec)?], vec![], (0, 0)),
+        Form::Month(c, y, m) => (vec![ix(c, &ts)?], vec![], month_bounds(*y, *m)),
+        Form::Dom(c, v) => (vec![ix(c, &cat)?], v.clone(), (0, 0)),
+        Form::Sum(y, s) => {
+            let mut v = vec![ix(y, &dec)?];
+            for c in s {
+                v.push(ix(c, &dec)?);
+            }
+            (v, vec![], (0, 0))
+        }
+        Form::Imp(c, v, d, _) => (vec![ix(c, &cat)?, ix(d, &dec)?], vec![v.clone()], (0, 0)),
+    };
+    Some(Bound { f: f.clone(), idx, set, lim })
+}
+
+impl Bound {
+    /// (applies, violates) on row r.
+    pub fn eval(&self, t: &Table, r: usize) -> (bool, bool) {
+        let n = |k: usize| t.num(self.idx[k], r);
+        match &self.f {
+            Form::NotNull(_) => (true, t.is_null(self.idx[0], r)),
+            Form::Neg(_) => match n(0) {
+                Some(x) => (true, x < 0),
+                None => (false, false),
+            },
+            Form::Thr(_, k) => match n(0) {
+                Some(x) => (true, x > *k),
+                None => (false, false),
+            },
+            Form::Order(..) => match (n(0), n(1)) {
+                (Some(a), Some(b)) => (true, b < a),
+                _ => (false, false),
+            },
+            Form::Dur(_, _, h) => match (n(0), n(1)) {
+                (Some(a), Some(b)) => (true, b.saturating_sub(a) > h * 3600),
+                _ => (false, false),
+            },
+            Form::Speed(_, _, _, m) => match (n(0), n(1), n(2)) {
+                (Some(a), Some(b), Some(d)) if b > a => (true, (d as i128) * 36 > (*m as i128) * ((b - a) as i128)),
+                _ => (false, false),
+            },
+            Form::Month(..) => match n(0) {
+                Some(x) => (true, x < self.lim.0 || x >= self.lim.1),
+                None => (false, false),
+            },
+            Form::Dom(..) => match t.cat(self.idx[0], r) {
+                Some(v) => (true, self.set.binary_search(&v).is_err()),
+                None => (false, false),
+            },
+            Form::Sum(..) => match n(0) {
+                Some(y) => {
+                    let s: i128 = self.idx[1..].iter().map(|&c| t.num(c, r).unwrap_or(0) as i128).sum();
+                    (true, (y as i128 - s).abs() > 1)
+                }
+                None => (false, false),
+            },
+            Form::Imp(_, _, _, k) => match (t.cat(self.idx[0], r), t.num(self.idx[1], r)) {
+                (Some(c), Some(d)) if c == self.set[0] => (true, d != *k),
+                _ => (false, false),
+            },
+        }
+    }
+}
+
+/// Distinct values of categorical columns (Int or Str with at most MAX_CATEGORIES distinct non-null values,
+/// each value 1..=32 characters of [A-Za-z0-9_.-]); None for other columns.
+pub fn categories(t: &Table) -> Vec<Option<BTreeMap<String, u64>>> {
+    (0..t.names.len())
+        .map(|c| {
+            if !(t.types[c] == Ty::Int || t.types[c] == Ty::Str) {
+                return None;
+            }
+            let mut m: BTreeMap<String, u64> = BTreeMap::new();
+            for r in 0..t.rows {
+                if let Some(v) = t.cat(c, r) {
+                    if v.is_empty() || v.len() > 32 || !v.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-') {
+                        return None;
+                    }
+                    *m.entry(v).or_insert(0) += 1;
+                    if m.len() > MAX_CATEGORIES {
+                        return None;
+                    }
+                }
+            }
+            (!m.is_empty()).then_some(m)
+        })
+        .collect()
+}
+
+/// Forms proposed by profiling one table (bounded grammar; dom forms are built from pooled counts in `learn`).
+pub fn propose(t: &Table, cats: &[Option<BTreeMap<String, u64>>]) -> Vec<Form> {
+    let mut out = vec![];
+    let names = &t.names;
+    let lad = ladder();
+    let tss: Vec<usize> = (0..names.len()).filter(|&c| t.types[c] == Ty::Ts).collect();
+    let decs: Vec<usize> = (0..names.len()).filter(|&c| t.types[c] == Ty::Dec2).collect();
+    for c in 0..names.len() {
+        out.push(Form::NotNull(names[c].clone()));
+        if t.types[c] == Ty::Int || t.types[c] == Ty::Dec2 {
+            out.push(Form::Neg(names[c].clone()));
+            for k in &lad {
+                out.push(Form::Thr(names[c].clone(), *k));
+            }
+        }
+    }
+    for (i, &a) in tss.iter().enumerate() {
+        for &b in &tss[i + 1..] {
+            out.push(Form::Order(names[a].clone(), names[b].clone()));
+            for h in DUR_HOURS {
+                out.push(Form::Dur(names[a].clone(), names[b].clone(), h));
+            }
+            for &d in &decs {
+                if names[d].to_ascii_lowercase().contains("distance") {
+                    for m in SPEED_MPH {
+                        out.push(Form::Speed(names[a].clone(), names[b].clone(), names[d].clone(), m));
+                    }
+                }
+            }
+        }
+    }
+    for &c in &tss {
+        let mut by: BTreeMap<(i64, i64), u64> = BTreeMap::new();
+        let mut n = 0u64;
+        for r in 0..t.rows {
+            if let Some(x) = t.num(c, r) {
+                let (y, m, _) = crate::being::world_m3::source::civil(x.div_euclid(86_400));
+                *by.entry((y, m)).or_insert(0) += 1;
+                n += 1;
+            }
+        }
+        if let Some(((y, m), k)) = by.iter().max_by_key(|(ym, k)| (**k, std::cmp::Reverse(**ym))) {
+            if n > 0 && k * 1000 >= n * MONTH_SHARE_PM {
+                out.push(Form::Month(names[c].clone(), *y, *m));
+            }
+        }
+    }
+    if decs.len() >= 3 {
+        for &y in &decs {
+            let mut s: Vec<String> = decs.iter().filter(|&&c| c != y).map(|&c| names[c].clone()).collect();
+            s.sort();
+            out.push(Form::Sum(names[y].clone(), s.clone()));
+            for z in 0..s.len() {
+                if s.len() > 2 {
+                    let mut s2 = s.clone();
+                    s2.remove(z);
+                    out.push(Form::Sum(names[y].clone(), s2));
+                }
+            }
+        }
+    }
+    for (c, cat) in cats.iter().enumerate() {
+        let Some(cat) = cat else { continue };
+        for (v, &cnt) in cat {
+            if (cnt as usize) < IMP_MIN_ROWS {
+                continue;
+            }
+            for &d in &decs {
+                let mut m: BTreeMap<i64, u64> = BTreeMap::new();
+                let mut n = 0u64;
+                for r in 0..t.rows {
+                    if t.cat(c, r).as_deref() == Some(v.as_str()) {
+                        if let Some(x) = t.num(d, r) {
+                            *m.entry(x).or_insert(0) += 1;
+                            n += 1;
+                        }
+                    }
+                }
+                if let Some((k, kc)) = m.iter().max_by_key(|(k, c)| (**c, std::cmp::Reverse(**k))) {
+                    if n as usize >= IMP_MIN_ROWS && kc * 1000 >= n * IMP_SHARE_PM {
+                        out.push(Form::Imp(names[c].clone(), v.clone(), names[d].clone(), *k));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::table::parse_csv;
+
+    #[test]
+    fn codes_round_trip_and_the_m3b_forms_are_expressible() {
+        let forms = [
+            Form::Sum("total_amount".into(), vec!["Airport_fee".into(), "congestion_surcharge".into(), "extra".into(), "fare_amount".into()]),
+            Form::Neg("fare_amount".into()),
+            Form::Order("tpep_pickup_datetime".into(), "tpep_dropoff_datetime".into()),
+            Form::Month("tpep_pickup_datetime".into(), 2024, 1),
+            Form::NotNull("RatecodeID".into()),
+            Form::Dom("RatecodeID".into(), (1..=6).map(|i| i.to_string()).collect()),
+            Form::Imp("RatecodeID".into(), "2".into(), "fare_amount".into(), 7000),
+            Form::Dur("tpep_pickup_datetime".into(), "tpep_dropoff_datetime".into(), 6),
+            Form::Speed("tpep_pickup_datetime".into(), "tpep_dropoff_datetime".into(), "trip_distance".into(), 90),
+            Form::Thr("trip_distance".into(), 10000),
+        ];
+        for f in &forms {
+            assert_eq!(Form::from_code(&f.code()).as_ref(), Some(f), "{}", f.code());
+        }
+        assert!(ladder().contains(&10000));
+        assert!(Form::from_code("bogus|x").is_none() && Form::from_code("thr|x|y").is_none());
+        let t = parse_csv(b"p,d,dist,a,b,tot,cat\n2024-01-01 10:00:00,2024-01-01 10:30:00,1.00,1.00,2.00,3.00,2\n2024-01-01 10:00:00,2024-01-01 09:00:00,200.00,1.00,2.00,9.00,2\n", 10).unwrap();
+        let ev = |f: &Form, r: usize| bind(f, &t).unwrap().eval(&t, r);
+        assert_eq!(ev(&Form::Order("p".into(), "d".into()), 1), (true, true));
+        assert_eq!(ev(&Form::Order("p".into(), "d".into()), 0), (true, false));
+        assert_eq!(ev(&Form::Sum("tot".into(), vec!["a".into(), "b".into()]), 0), (true, false));
+        assert_eq!(ev(&Form::Sum("tot".into(), vec!["a".into(), "b".into()]), 1), (true, true));
+        assert_eq!(ev(&Form::Speed("p".into(), "d".into(), "dist".into(), 50), 0), (true, false));
+        assert_eq!(ev(&Form::Speed("p".into(), "d".into(), "dist".into(), 50), 1), (false, false));
+        assert_eq!(ev(&Form::Month("p".into(), 2024, 1), 0), (true, false));
+        assert_eq!(ev(&Form::Month("p".into(), 2023, 12), 0), (true, true));
+        assert!(bind(&Form::Neg("p".into()), &t).is_none());
+        let cats = categories(&t);
+        let p = propose(&t, &cats);
+        assert!(p.contains(&Form::Order("p".into(), "d".into())));
+        assert!(p.contains(&Form::Sum("tot".into(), vec!["a".into(), "b".into(), "dist".into()])));
+        assert!(p.contains(&Form::Month("p".into(), 2024, 1)));
+    }
+}

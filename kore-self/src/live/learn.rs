@@ -1,0 +1,542 @@
+//! The state of the live checker, folded from its log events only (pure: no file access), and the rule
+//! decisions (B2 shape: every third example held out, minimum support, precision floor; owner feedback).
+//!
+//! Example = one checked file in which a form applies to at least `MIN_ROWS` rows; positive when at most
+//! `VIOL_PM` per mille of those rows violate it. See docs/live_design.md.
+
+use super::forms::Form;
+use crate::versioned::{EventRow, RevisionRow};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub const SOURCE: &str = "live";
+pub const OWNER_SOURCE: &str = "live-owner";
+pub const AUTHOR: &str = "rule:live-b2";
+pub const MIN_ROWS: u64 = 20;
+pub const VIOL_PM: u64 = 10;
+/// Family winner: forms whose pooled violation share is at most this (per mille) come first (strict thresholds).
+pub const SEL_PM: u64 = 1;
+pub const K_TRAIN: u64 = 3;
+pub const K_VAL: u64 = 1;
+/// Precision floor 0.9 as a fraction (num / den).
+pub const FLOOR: (u64, u64) = (9, 10);
+pub const K_FEEDBACK: u64 = 3;
+/// Dom: values with a pooled share of at least this many per mille are the normal set.
+pub const DOM_SHARE_PM: u64 = 1;
+pub const NEAR_FACTOR: u64 = 10;
+pub const MAX_CAUSES: usize = 64;
+pub const MAX_FORMS: usize = 5000;
+pub const QUESTION_TTL_SECS: i64 = 48 * 3600;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stats {
+    pub train_pos: u64,
+    pub train_neg: u64,
+    pub held_pos: u64,
+    pub held_neg: u64,
+    pub pooled_n: u64,
+    pub pooled_v: u64,
+    /// Example file events, most recent last (all kept; causes take the last MAX_CAUSES).
+    pub examples: Vec<String>,
+}
+
+impl Stats {
+    fn add(&mut self, ev: &str, n: u64, v: u64) {
+        self.pooled_n += n;
+        self.pooled_v += v;
+        if n < MIN_ROWS {
+            return;
+        }
+        let k = self.train_pos + self.train_neg + self.held_pos + self.held_neg;
+        let pos = v * 1000 <= n * VIOL_PM;
+        match (k % 3 == 2, pos) {
+            (true, true) => self.held_pos += 1,
+            (true, false) => self.held_neg += 1,
+            (false, true) => self.train_pos += 1,
+            (false, false) => self.train_neg += 1,
+        }
+        self.examples.push(ev.to_string());
+    }
+    pub fn support(&self) -> u64 {
+        self.train_pos + self.held_pos
+    }
+    /// Pooled violations per mille (rounded down).
+    pub fn viol_pm(&self) -> u64 {
+        if self.pooled_n == 0 { 1000 } else { self.pooled_v * 1000 / self.pooled_n }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fb {
+    pub right: u64,
+    pub wrong: u64,
+    pub events: Vec<String>,
+}
+
+fn prec_ok(pos: u64, neg: u64) -> bool {
+    pos * FLOOR.1 >= FLOOR.0 * (pos + neg)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRec {
+    pub event_id: String,
+    pub sha: String,
+    pub name: String,
+    pub kind: String,
+    pub day: String,
+    pub status: String,
+    pub rows: u64,
+    pub findings: u64,
+    pub logged: u64,
+    pub energy: u64,
+    pub cap: u64,
+    pub questions: u64,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finding {
+    pub id: String,
+    pub event_id: String,
+    pub sha: String,
+    pub row: u64,
+    pub family: String,
+    pub code: String,
+    pub rev: String,
+    pub day: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub id: String,
+    pub event_id: String,
+    pub kind: String,
+    pub random: bool,
+    pub target: String,
+    pub sha: String,
+    pub row: u64,
+    pub firing: Vec<String>,
+    pub day: String,
+    pub asked_at: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub event_id: String,
+    pub verdict: String,
+    pub note: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accepted {
+    pub code: String,
+    pub rev: String,
+    pub step: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Decision {
+    pub family: String,
+    /// accept | retire | replace
+    pub action: String,
+    pub old: String,
+    pub new: String,
+    pub why: String,
+}
+
+impl Decision {
+    pub fn line(&self) -> String {
+        // tab separated: codes contain '|'
+        format!("D\t{}\t{}\t{}\t{}\t{}", self.action, self.family, self.old, self.new, self.why.replace(['\t', '\n'], " "))
+    }
+    pub fn parse(l: &str) -> Option<Decision> {
+        let r = l.strip_prefix("D\t")?;
+        let mut p = r.splitn(5, '\t');
+        Some(Decision { action: p.next()?.into(), family: p.next()?.into(), old: p.next()?.into(), new: p.next()?.into(), why: p.next().unwrap_or("").into() })
+    }
+    pub fn key(&self) -> String {
+        format!("live/{}", self.family)
+    }
+    /// The code the revision states (retire: the old code).
+    pub fn code(&self) -> &str {
+        if self.action == "retire" { &self.old } else { &self.new }
+    }
+    pub fn stance(&self, step: u64) -> String {
+        let verb = if self.action == "retire" { "retired" } else { "accepted" };
+        format!("{verb} step {step}: {}", self.code())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct State {
+    pub files: BTreeMap<String, FileRec>,
+    pub file_order: Vec<String>,
+    pub forms: BTreeMap<String, Stats>,
+    /// dom: column -> per file event (event id, value counts).
+    pub dom: BTreeMap<String, Vec<(String, BTreeMap<String, u64>)>>,
+    pub fb: BTreeMap<String, Fb>,
+    pub accepted: BTreeMap<String, Accepted>,
+    pub findings: BTreeMap<String, Finding>,
+    pub questions: BTreeMap<String, Question>,
+    pub answers: BTreeMap<String, Answer>,
+    pub expired: BTreeSet<String>,
+    pub steps: u64,
+    /// Feedback events since the last decision step.
+    pub fb_pending: u64,
+    /// Rule decisions in log order: (step, decision, rev id).
+    pub history: Vec<(u64, Decision, String)>,
+    /// Random-row answers: (answered, said "should have been flagged").
+    pub random_answered: u64,
+    pub random_missed: u64,
+    pub event_ids: HashMap<String, usize>,
+}
+
+pub fn tag<'a>(tags: &'a str, k: &str) -> Option<&'a str> {
+    tags.split(',').find_map(|t| t.strip_prefix(k).and_then(|r| r.strip_prefix(':')))
+}
+
+fn has_tag(tags: &str, t: &str) -> bool {
+    tags.split(',').any(|x| x == t)
+}
+
+/// `k=v` fields of a header line (values never contain spaces, except `name`, which is last before `|` fields
+/// and is percent-free sanitised by the writer).
+pub fn field<'a>(line: &'a str, k: &str) -> Option<&'a str> {
+    line.split(' ').find_map(|w| w.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+}
+
+impl State {
+    pub fn fold(events: &[EventRow], revs: &[RevisionRow]) -> State {
+        let ix = rev_index(revs);
+        let mut s = State::default();
+        for e in events {
+            s.apply(e, &ix);
+        }
+        s
+    }
+
+    pub fn is_live(e: &EventRow) -> bool {
+        (e.source == SOURCE || e.source == OWNER_SOURCE) && has_tag(&e.tags, "live")
+    }
+
+    pub fn apply(&mut self, e: &EventRow, revs: &HashMap<(String, String), String>) {
+        if !State::is_live(e) {
+            return;
+        }
+        let n = self.event_ids.len();
+        self.event_ids.entry(e.event_id.clone()).or_insert(n);
+        let head = e.text.lines().next().unwrap_or("");
+        let day = tag(&e.tags, "day").unwrap_or("").to_string();
+        if e.source == SOURCE && has_tag(&e.tags, "live_file") {
+            let sha = field(head, "sha").unwrap_or("").to_string();
+            if sha.is_empty() || self.files.contains_key(&sha) {
+                return;
+            }
+            let num = |k: &str| field(head, k).and_then(|v| v.parse().ok()).unwrap_or(0u64);
+            let name = e.text.lines().find_map(|l| l.strip_prefix("N|")).unwrap_or("").to_string();
+            let rec = FileRec {
+                event_id: e.event_id.clone(), sha: sha.clone(), name, kind: field(head, "type").unwrap_or("").into(), day: day.clone(),
+                status: field(head, "status").unwrap_or("").into(), rows: num("rows"), findings: num("findings"), logged: num("logged"),
+                energy: num("energy"), cap: num("cap"), questions: num("q"), at: e.occurred_at.clone(),
+            };
+            for l in e.text.lines() {
+                if let Some(r) = l.strip_prefix("E|") {
+                    let mut p = r.rsplitn(3, '|');
+                    let (Some(v), Some(n), Some(code)) = (p.next(), p.next(), p.next()) else { continue };
+                    let (Ok(n), Ok(v)) = (n.parse::<u64>(), v.parse::<u64>()) else { continue };
+                    if !self.forms.contains_key(code) && self.forms.len() >= MAX_FORMS {
+                        continue;
+                    }
+                    self.forms.entry(code.to_string()).or_default().add(&e.event_id, n, v);
+                } else if let Some(r) = l.strip_prefix("V|") {
+                    let p: Vec<&str> = r.split('|').collect();
+                    if p.len() == 3 {
+                        if let Ok(c) = p[2].parse::<u64>() {
+                            let list = self.dom.entry(p[0].to_string()).or_default();
+                            if list.last().map(|x| x.0 != e.event_id).unwrap_or(true) {
+                                list.push((e.event_id.clone(), BTreeMap::new()));
+                            }
+                            list.last_mut().unwrap().1.insert(p[1].to_string(), c);
+                        }
+                    }
+                }
+            }
+            self.files.insert(sha.clone(), rec);
+            self.file_order.push(sha);
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_finding") {
+            let g = |k: &str| field(head, k).unwrap_or("").to_string();
+            let f = Finding { id: g("id"), event_id: e.event_id.clone(), sha: g("sha"), row: g("row").parse().unwrap_or(0), family: g("family"), code: g("code"), rev: g("rev"), day };
+            self.findings.insert(f.id.clone(), f);
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_question") {
+            let g = |k: &str| field(head, k).unwrap_or("").to_string();
+            let firing = e.text.lines().filter_map(|l| l.strip_prefix("X|")).map(str::to_string).collect();
+            let text = e.text.lines().find_map(|l| l.strip_prefix("ask: ")).unwrap_or("").to_string();
+            let q = Question {
+                id: g("id"), event_id: e.event_id.clone(), kind: g("kind"), random: g("random") == "yes", target: g("target"), sha: g("sha"),
+                row: g("row").parse().unwrap_or(0), firing, day, asked_at: e.occurred_at.clone(), text,
+            };
+            self.questions.insert(q.id.clone(), q);
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_expired") {
+            if let Some(id) = field(head, "id") {
+                if !self.answers.contains_key(id) {
+                    self.expired.insert(id.to_string());
+                }
+            }
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_decide") {
+            self.steps += 1;
+            let step = self.steps;
+            for d in e.text.lines().filter_map(Decision::parse) {
+                let rev = revs.get(&(d.key(), d.stance(step))).cloned().unwrap_or_default();
+                if d.action == "retire" {
+                    self.accepted.remove(&d.family);
+                } else {
+                    self.accepted.insert(d.family.clone(), Accepted { code: d.new.clone(), rev: rev.clone(), step });
+                }
+                self.history.push((step, d, rev));
+            }
+            self.fb_pending = 0;
+        } else if e.source == OWNER_SOURCE && has_tag(&e.tags, "live_feedback") {
+            let target = field(head, "target").unwrap_or("").to_string();
+            let verdict = field(head, "verdict").unwrap_or("").to_string();
+            if self.answers.contains_key(&target) || !(verdict == "right" || verdict == "wrong") {
+                return;
+            }
+            let note = e.text.lines().find_map(|l| l.strip_prefix("note: ")).unwrap_or("").to_string();
+            let right = verdict == "right";
+            let mut credit: Vec<(String, bool)> = vec![];
+            let mut also: Option<String> = None;
+            if let Some(f) = self.findings.get(&target) {
+                credit.push((fb_key(&f.code), right));
+            } else if let Some(q) = self.questions.get(&target) {
+                if self.expired.contains(&q.id) {
+                    return;
+                }
+                if q.kind == "finding" {
+                    if let Some(f) = self.findings.get(&q.target) {
+                        if self.answers.contains_key(&f.id) {
+                            return;
+                        }
+                        credit.push((fb_key(&f.code), right));
+                        also = Some(f.id.clone());
+                    }
+                } else {
+                    // a row that was not flagged: right = it is fine, wrong = it should have been flagged
+                    for c in &q.firing {
+                        credit.push((fb_key(c), !right));
+                    }
+                    if q.random {
+                        self.random_answered += 1;
+                        if !right {
+                            self.random_missed += 1;
+                        }
+                    }
+                }
+            } else {
+                return;
+            }
+            for (k, r) in credit {
+                let f = self.fb.entry(k).or_default();
+                if r { f.right += 1 } else { f.wrong += 1 }
+                f.events.push(e.event_id.clone());
+            }
+            let a = Answer { event_id: e.event_id.clone(), verdict, note, at: e.occurred_at.clone() };
+            if let Some(fid) = also {
+                self.answers.insert(fid, a.clone());
+            }
+            // a finding answered directly also answers its finding question
+            if let Some(qid) = self.questions.values().find(|q| q.kind == "finding" && q.target == target).map(|q| q.id.clone()) {
+                self.answers.entry(qid).or_insert(a.clone());
+            }
+            self.answers.insert(target, a);
+            self.fb_pending += 1;
+        }
+    }
+
+    pub fn fb_of(&self, code: &str) -> (u64, u64) {
+        self.fb.get(&fb_key(code)).map(|f| (f.right, f.wrong)).unwrap_or((0, 0))
+    }
+
+    /// The normal value set of a dom column from the pooled counts (None: no counts or too many values).
+    pub fn dom_set(&self, col: &str) -> Option<Vec<String>> {
+        let list = self.dom.get(col)?;
+        let mut pooled: BTreeMap<&str, u64> = BTreeMap::new();
+        for (_, m) in list {
+            for (v, c) in m {
+                *pooled.entry(v).or_insert(0) += c;
+            }
+        }
+        let n: u64 = pooled.values().sum();
+        let v: Vec<String> = pooled.iter().filter(|(_, &c)| c * 1000 >= n * DOM_SHARE_PM).map(|(v, _)| v.to_string()).collect();
+        (!v.is_empty() && v.len() <= super::forms::MAX_CATEGORIES).then_some(v)
+    }
+
+    /// Statistics of a code (dom codes are evaluated from the stored value counts).
+    pub fn stats(&self, code: &str) -> Stats {
+        if let Some(Form::Dom(c, set)) = Form::from_code(code) {
+            let mut s = Stats::default();
+            for (ev, m) in self.dom.get(&c).map(|l| l.as_slice()).unwrap_or(&[]) {
+                let n: u64 = m.values().sum();
+                let v: u64 = m.iter().filter(|(k, _)| set.binary_search(k).is_err()).map(|(_, c)| *c).sum();
+                s.add(ev, n, v);
+            }
+            return s;
+        }
+        self.forms.get(code).cloned().unwrap_or_default()
+    }
+
+    /// Every code that can be decided now: the evidenced forms and one dom form per dom column.
+    pub fn candidates(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.forms.keys().cloned().collect();
+        for c in self.dom.keys() {
+            if let Some(set) = self.dom_set(c) {
+                v.push(Form::Dom(c.clone(), set).code());
+            }
+        }
+        v
+    }
+
+    /// Ok(total positive support) when the code passes, else the reason.
+    pub fn check(&self, code: &str) -> Result<u64, String> {
+        let s = self.stats(code);
+        let (r, w) = self.fb_of(code);
+        let fb_ok = r + w == 0 || prec_ok(r, w);
+        let prof = s.train_pos >= K_TRAIN && s.held_pos >= K_VAL && prec_ok(s.train_pos, s.train_neg) && prec_ok(s.held_pos, s.held_neg);
+        let fbpath = r >= K_FEEDBACK && prec_ok(r, w);
+        if (prof && fb_ok) || fbpath {
+            return Ok(s.support() + r);
+        }
+        Err(if !fb_ok {
+            format!("owner feedback precision {r}/{} below 0.9", r + w)
+        } else {
+            format!("support train {}+/{}- held {}+/{}- (needs >= {K_TRAIN}+ and >= {K_VAL}+ at precision >= 0.9), feedback {r}+/{w}-", s.train_pos, s.train_neg, s.held_pos, s.held_neg)
+        })
+    }
+
+    pub fn summary(&self, code: &str) -> String {
+        let s = self.stats(code);
+        let (r, w) = self.fb_of(code);
+        format!("train {}+/{}- held {}+/{}- feedback {r}+/{w}- pooled {}/{} rows", s.train_pos, s.train_neg, s.held_pos, s.held_neg, s.pooled_v, s.pooled_n)
+    }
+
+    /// The rule decisions for the current state (pure, deterministic).
+    pub fn decide(&self, max_rules: u64) -> Vec<Decision> {
+        // family winner: pooled share <= SEL_PM first, then the most support, then grammar order (smaller k first)
+        let mut best: BTreeMap<String, (bool, u64, (i64, String))> = BTreeMap::new();
+        for code in self.candidates() {
+            let Some(f) = Form::from_code(&code) else { continue };
+            if let Ok(sup) = self.check(&code) {
+                let st = self.stats(&code);
+                let strict = st.pooled_v * 1000 <= st.pooled_n * SEL_PM;
+                let ok = f.order_key();
+                let e = best.entry(f.family()).or_insert((strict, sup, ok.clone()));
+                if (strict, sup) > (e.0, e.1) || ((strict, sup) == (e.0, e.1) && ok < e.2) {
+                    *e = (strict, sup, ok);
+                }
+            }
+        }
+        let mut ranked: Vec<(u64, String, String)> = best.into_iter().map(|(fam, (_, sup, (_, code)))| (sup, fam, code)).collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ranked.truncate(max_rules as usize);
+        let want: BTreeMap<String, String> = ranked.into_iter().map(|(_, fam, code)| (fam, code)).collect();
+        let mut out = vec![];
+        for (fam, a) in &self.accepted {
+            match want.get(fam) {
+                None => {
+                    let why = match self.check(&a.code) {
+                        Err(e) => e,
+                        Ok(_) => format!("cap live_max_rules {max_rules} reached (less support than the kept rules)"),
+                    };
+                    out.push(Decision { family: fam.clone(), action: "retire".into(), old: a.code.clone(), new: String::new(), why });
+                }
+                Some(c) if *c != a.code => {
+                    out.push(Decision { family: fam.clone(), action: "replace".into(), old: a.code.clone(), new: c.clone(), why: format!("more support or a stricter form: {}", self.summary(c)) });
+                }
+                _ => {}
+            }
+        }
+        for (fam, c) in &want {
+            if !self.accepted.contains_key(fam) {
+                out.push(Decision { family: fam.clone(), action: "accept".into(), old: String::new(), new: c.clone(), why: self.summary(c) });
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Causes of a decision: the last example file events and the feedback events of the code (each capped).
+    pub fn causes(&self, d: &Decision) -> Vec<String> {
+        let code = d.code();
+        let s = self.stats(code);
+        let mut v: Vec<String> = s.examples.iter().rev().take(MAX_CAUSES).cloned().collect();
+        if let Some(f) = self.fb.get(&fb_key(code)) {
+            v.extend(f.events.iter().rev().take(MAX_CAUSES).cloned());
+        }
+        if v.is_empty() {
+            // a retirement for the rules cap has no new example: cite the file events of the old rule
+            v.extend(self.file_order.iter().rev().take(1).filter_map(|s| self.files.get(s)).map(|f| f.event_id.clone()));
+        }
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn questions_on(&self, day: &str) -> (u64, u64) {
+        let r = self.questions.values().filter(|q| q.day == day && q.random).count() as u64;
+        let o = self.questions.values().filter(|q| q.day == day && !q.random).count() as u64;
+        (r, o)
+    }
+}
+
+pub fn fb_key(code: &str) -> String {
+    Form::from_code(code).map(|f| f.fb_key()).unwrap_or_else(|| code.to_string())
+}
+
+pub fn rev_index(revs: &[RevisionRow]) -> HashMap<(String, String), String> {
+    revs.iter().filter(|r| r.author == AUTHOR).map(|r| ((r.key.clone(), r.stance.clone()), r.rev_id.clone())).collect()
+}
+
+/// Random-row reserve of a day budget q: (3q + 5) / 10 (3 of 10).
+pub fn random_share(q: u64) -> u64 {
+    (3 * q + 5) / 10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(id: &str, src: &str, tags: &str, text: &str) -> EventRow {
+        EventRow { event_id: id.into(), occurred_at: "2026-11-12T00:00:00Z".into(), recorded_at: String::new(), source: src.into(), kind: "note".into(), text: text.into(), tags: tags.into(), redacted: false }
+    }
+
+    #[test]
+    fn every_third_example_is_held_out_and_acceptance_needs_support_and_precision() {
+        let mut s = State::default();
+        let ix = HashMap::new();
+        let code = "neg|x";
+        for i in 0..4 {
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file,day:2026-11-12", &format!("live file sha=s{i} status=checked rows=100\nE|{code}|100|0\nE|thr|x|5|100|50")), &ix);
+        }
+        let st = s.stats(code);
+        assert_eq!((st.train_pos, st.held_pos), (3, 1));
+        assert!(s.check(code).is_ok());
+        assert!(s.check("thr|x|5").is_err());
+        let d = s.decide(64);
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].action.as_str(), d[0].new.as_str()), ("accept", code));
+        assert_eq!(random_share(10), 3);
+        assert_eq!(random_share(0), 0);
+        // three files are not enough (no held-out example yet... the 3rd is held out, but only 2 training)
+        let mut s2 = State::default();
+        for i in 0..3 {
+            s2.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i}\nE|{code}|100|0")), &ix);
+        }
+        assert!(s2.check(code).is_err());
+        // a form applying to fewer than MIN_ROWS rows gives no example
+        let mut s3 = State::default();
+        for i in 0..6 {
+            s3.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i}\nE|{code}|5|0")), &ix);
+        }
+        assert!(s3.check(code).is_err());
+    }
+}

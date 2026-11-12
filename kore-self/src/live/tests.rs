@@ -1,0 +1,401 @@
+//! Tests of the live checker through the real gate (controller, KILL, authorize, temp homes only).
+
+use super::learn::{State, OWNER_SOURCE, SOURCE};
+use super::report;
+use super::run::{self, run_live_with, Hooks};
+use crate::authorize;
+use crate::safety;
+use crate::versioned::{EventRow, RevisionRow};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+fn plenty(_: &Path) -> Option<u64> {
+    Some(1_000_000)
+}
+fn nothing(_: &str) {}
+
+fn hooks() -> Hooks<'static> {
+    Hooks { disk: &plenty, after_parse: &nothing, pause_ms: Some(0) }
+}
+
+fn fwd(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// A fresh owner directory and a watched folder outside it; `extra` controller lines.
+fn setup(owner: &str, extra: &str) -> (PathBuf, tempfile::TempDir) {
+    safety::test_support::init();
+    let dir = safety::owner_dir(owner);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("autonomy_policy.txt"), "[L2]\nlive_watch\n").unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(dir.join("controller.txt"), format!("live_watch = on\nlive_folder = {}\nlive_max_polls = 1\nlive_poll_secs = 5\n{extra}", fwd(folder.path()))).unwrap();
+    (dir, folder)
+}
+
+fn events(owner: &str) -> (Vec<EventRow>, Vec<RevisionRow>) {
+    run::load(owner).unwrap()
+}
+
+fn live_events(owner: &str) -> Vec<EventRow> {
+    events(owner).0.into_iter().filter(|e| e.source == SOURCE || e.source == OWNER_SOURCE).collect()
+}
+
+fn audited(owner: &str, tool: &str) -> bool {
+    events(owner).0.iter().any(|e| e.source == authorize::SOURCE && e.tags.contains(&format!("tool:controller_{tool}")))
+}
+
+/// Deterministic CSV: id, t0 <= t1, amount + fee = total (integer cents), cat in {1,2,3}; `bad` rows break the sum.
+fn csv(seed: u64, rows: usize, bad: &[usize]) -> String {
+    let mut s = String::from("id,t0,t1,amount,fee,total,cat\n");
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    for r in 0..rows {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let a = 100 + (x >> 33) % 5000;
+        let f = 50 + (x >> 40) % 300;
+        let tot = if bad.contains(&r) { a + f + 777 } else { a + f };
+        let t0 = 1_704_067_200 + (seed as i64) * 86_400 + (r as i64) * 60;
+        let t1 = t0 + 300 + ((x >> 20) % 1200) as i64;
+        s.push_str(&format!("{},{},{},{},{},{},{}\n", seed * 10_000 + r as u64, super::table::ts_text(t0), super::table::ts_text(t1),
+            super::table::dec2_text(a as i64), super::table::dec2_text(f as i64), super::table::dec2_text(tot as i64), 1 + (x >> 50) % 3));
+    }
+    s
+}
+
+fn snapshot(folder: &Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+    let mut v: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap_or_default(), e.metadata().unwrap().modified().unwrap())).collect();
+    v.sort();
+    v
+}
+
+fn walk(p: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            if e.path().is_dir() {
+                walk(&e.path(), out);
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+}
+
+fn no_json(dir: &Path) {
+    let mut files = vec![];
+    walk(dir, &mut files);
+    for f in &files {
+        let n = f.to_string_lossy().to_lowercase();
+        assert!(!n.ends_with(".json") && !n.ends_with(".jsonl"), "owner rule: {n}");
+    }
+    for t in [run::JOURNAL, run::HEALTH] {
+        let p = dir.join(run::DIR).join(t);
+        if p.exists() {
+            let b = kore_store::KoreReader::read_file(&p).unwrap();
+            assert!(b.columns.iter().all(|c| !c.name.ends_with(":json")), "{t}: a JSON text column");
+        }
+    }
+}
+
+#[test]
+fn off_by_default_nothing_is_read_or_written() {
+    let o = "live-off";
+    let (dir, folder) = setup(o, "");
+    std::fs::write(folder.path().join("a.csv"), csv(1, 50, &[])).unwrap();
+    let before = snapshot(folder.path());
+    for ctl in [String::new(), "max_steps_per_run = 40\n".to_string(), format!("live_watch = off\nlive_folder = {}\n", fwd(folder.path())), "live_watch = on\nlive_poll_secs = 1\n".to_string()] {
+        if ctl.is_empty() {
+            let _ = std::fs::remove_file(dir.join("controller.txt"));
+        } else {
+            std::fs::write(dir.join("controller.txt"), &ctl).unwrap();
+        }
+        let e = run_live_with(o, &fwd(folder.path()), &hooks()).unwrap_err();
+        assert!(e.contains("did not start"), "{e}");
+    }
+    assert!(audited(o, "live_controller_closed") && audited(o, "live_watch_off"));
+    assert!(live_events(o).is_empty());
+    assert!(!dir.join(run::DIR).exists());
+    assert_eq!(snapshot(folder.path()), before);
+    // without the keys the controller parses as before (additive): the defaults of the other keys are unchanged
+    let c = crate::being::controller::Controller::parse("max_steps_per_run = 40\n").unwrap();
+    assert_eq!(c.max_steps_per_run, 40);
+    // the authorize gate: not listed under [L2] is denied
+    let (dir, folder) = setup("live-noauth", "");
+    std::fs::write(dir.join("autonomy_policy.txt"), "[L2]\nworld_t_run\n").unwrap();
+    let e = run_live_with("live-noauth", &fwd(folder.path()), &hooks()).unwrap_err();
+    assert!(e.contains("not allowed"), "{e}");
+    assert!(live_events("live-noauth").is_empty());
+}
+
+#[test]
+fn the_folder_must_be_opted_in_and_cannot_escape() {
+    let o = "live-folder";
+    let (dir, folder) = setup(o, "");
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("x.csv"), csv(1, 30, &[])).unwrap();
+    // another folder than the opted-in one
+    assert!(run_live_with(o, &fwd(other.path()), &hooks()).unwrap_err().contains("not the live_folder"));
+    // `..`, a missing folder, a file instead of a folder
+    let dotdot = format!("{}/../{}", fwd(folder.path()), folder.path().file_name().unwrap().to_string_lossy());
+    assert!(run_live_with(o, &dotdot, &hooks()).unwrap_err().contains(".."));
+    assert!(run_live_with(o, &format!("{}/missing", fwd(folder.path())), &hooks()).is_err());
+    std::fs::write(folder.path().join("f.csv"), "a\n1\n").unwrap();
+    assert!(run_live_with(o, &fwd(&folder.path().join("f.csv")), &hooks()).is_err());
+    // the owner directory itself (or a folder inside it) is refused
+    let inside = dir.join("data");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(dir.join("controller.txt"), format!("live_watch = on\nlive_folder = {}\nlive_max_polls = 1\n", fwd(&inside))).unwrap();
+    assert!(run_live_with(o, &fwd(&inside), &hooks()).unwrap_err().contains("overlaps"));
+    assert!(audited(o, "live_folder"));
+    // a symlink folder (when the OS allows creating one) is refused
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(other.path(), folder.path().join("link")).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(other.path(), folder.path().join("link")).is_ok();
+    if made {
+        let l = folder.path().join("link");
+        std::fs::write(dir.join("controller.txt"), format!("live_watch = on\nlive_folder = {}\nlive_max_polls = 1\n", fwd(&l))).unwrap();
+        assert!(run_live_with(o, &fwd(&l), &hooks()).unwrap_err().contains("symbolic link"));
+    }
+    assert!(live_events(o).iter().all(|e| !e.tags.contains("live_file")));
+}
+
+#[test]
+fn files_are_checked_once_across_restarts_and_malformed_files_are_refused_without_a_panic() {
+    let o = "live-idem";
+    let (dir, folder) = setup(o, "live_max_rows_per_file = 1000\n");
+    let f = folder.path();
+    std::fs::write(f.join("a.csv"), csv(1, 60, &[])).unwrap();
+    std::fs::write(f.join("b.CSV"), csv(2, 60, &[])).unwrap();
+    std::fs::write(f.join("same_as_a.csv"), csv(1, 60, &[])).unwrap();
+    std::fs::write(f.join("notes.txt"), "ignored").unwrap();
+    // malformed inputs (fuzz-ish): truncated, garbage, ragged, wide, too many rows, bad UTF-8, garbage Parquet
+    let full = csv(3, 60, &[]);
+    std::fs::write(f.join("m1_truncated.csv"), &full.as_bytes()[..full.len() / 2 - 3]).unwrap();
+    std::fs::write(f.join("m2_garbage.csv"), [0xffu8, 0x00, 0x13, 0x22, 0x0a, 0x22]).unwrap();
+    std::fs::write(f.join("m3_ragged.csv"), "a,b\n1,2\n3\n").unwrap();
+    std::fs::write(f.join("m4_rows.csv"), csv(4, 1500, &[])).unwrap();
+    std::fs::write(f.join("m5_quote.csv"), "a,b\n\"1,2\n").unwrap();
+    std::fs::write(f.join("m6.parquet"), b"PAR1\x00\x01garbagePAR1").unwrap();
+    let mut x = 7u64;
+    let noise: Vec<u8> = (0..3000).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1); (x >> 56) as u8 }).collect();
+    std::fs::write(f.join("m7_noise.parquet"), &noise).unwrap();
+    let blk = kore_core::DataBlock::new(vec![kore_core::Column::int64("a", (0..50).map(Some).collect()), kore_core::Column::float64("m", (0..50).map(|i| Some(i as f64 * 0.25)).collect())]).unwrap();
+    kore_parquet::ParquetWriter::write_file(&blk, f.join("ok.parquet")).unwrap();
+    let pq = std::fs::read(f.join("ok.parquet")).unwrap();
+    std::fs::write(f.join("m8_cut.parquet"), &pq[..pq.len() - 9]).unwrap();
+    let before = snapshot(f);
+    let v = run_live_with(o, &fwd(f), &hooks()).unwrap();
+    assert_eq!(v["stop"], "max_polls", "{v}");
+    let st = run::fold(o).unwrap();
+    let checked = st.files.values().filter(|x| x.status == "checked").count();
+    let refused = st.files.values().filter(|x| x.status == "refused").count();
+    assert_eq!((checked, refused), (3, 8), "{:?}", st.files.values().map(|x| (&x.name, &x.status)).collect::<Vec<_>>());
+    assert_eq!(snapshot(f), before, "the watched folder is read-only");
+    let n0 = live_events(o).iter().filter(|e| e.tags.contains("live_file")).count();
+    // restart: nothing new is processed
+    let v = run_live_with(o, &fwd(f), &hooks()).unwrap();
+    assert_eq!((v["files"].as_u64(), v["refused"].as_u64()), (Some(0), Some(0)), "{v}");
+    assert_eq!(live_events(o).iter().filter(|e| e.tags.contains("live_file")).count(), n0);
+    // a changed file is a new content: checked once more
+    std::fs::write(f.join("a.csv"), csv(5, 60, &[])).unwrap();
+    let v = run_live_with(o, &fwd(f), &hooks()).unwrap();
+    assert_eq!(v["files"], 1);
+    no_json(&dir);
+}
+
+#[test]
+fn rules_are_accepted_on_evidence_cited_by_findings_and_retired_by_wrong_feedback_and_the_log_replays() {
+    let o = "live-learn";
+    let (dir, folder) = setup(o, "live_questions_per_day = 10\n");
+    let f = folder.path();
+    for i in 1..=4 {
+        std::fs::write(f.join(format!("d{i}.csv")), csv(i, 400, &[])).unwrap();
+    }
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    assert!(st.accepted.contains_key("sum:total"), "{:?}", st.accepted.keys().collect::<Vec<_>>());
+    assert!(st.accepted.contains_key("order:t0:t1"));
+    assert!(st.findings.is_empty(), "no finding on clean files");
+    // a file with two broken sums: two findings citing the accepted revision
+    std::fs::write(f.join("d5.csv"), csv(5, 400, &[7, 99])).unwrap();
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    let fs: Vec<_> = st.findings.values().filter(|x| x.family == "sum:total").cloned().collect();
+    assert_eq!(fs.iter().map(|x| x.row).collect::<Vec<_>>().len(), 2);
+    let rev = &st.accepted["sum:total"].rev;
+    assert!(fs.iter().all(|x| &x.rev == rev) && !rev.is_empty());
+    let why = report::why(o, &fs[0].id).unwrap();
+    assert!(why.contains("rule revision") && why.contains("evidence events cited by the revision (") && why.contains("rows applicable"), "{why}");
+    // the revision cites the example file events
+    let (_, revs) = events(o);
+    assert!(revs.iter().any(|r| &r.rev_id == rev && r.author == super::learn::AUTHOR && r.stance.starts_with("accepted")));
+    // questions: at most the day budget, a random unflagged row among them
+    assert!(!st.questions.is_empty() && st.questions.len() <= 10);
+    assert!(st.questions.values().any(|q| q.random));
+    // owner feedback: both findings wrong -> the rule is retired at the next step (a revision superseding it)
+    for x in &fs {
+        assert!(report::feedback(o, &x.id, "wrong", "these totals are fine").unwrap().contains("recorded"));
+    }
+    assert!(report::feedback(o, &fs[0].id, "right", "").unwrap_err().contains("already answered"));
+    assert!(report::feedback(o, "Fnope", "right", "").is_err());
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    assert!(!st.accepted.contains_key("sum:total"));
+    let (_, revs) = events(o);
+    let ret = revs.iter().find(|r| r.key == "live/sum:total" && r.stance.starts_with("retired")).expect("a retirement revision");
+    assert_eq!(ret.supersedes.as_deref(), Some(rev.as_str()));
+    assert!(ret.rationale.contains("feedback precision"), "{}", ret.rationale);
+    // report: numbers, mistakes, unknowns, recall with its sample sizes
+    let r = report::report(o, None).unwrap();
+    assert!(r.contains("files checked 5") && r.contains("mistakes (findings marked wrong) 2 today") && r.contains("too few samples"), "{r}");
+    assert!(r.contains("not known yet"), "{r}");
+    // replay: every decision and finding re-derived, 0 mismatches
+    let v = report::replay(o, None).unwrap();
+    assert_eq!(v["mismatches"], 0, "{v}");
+    assert_eq!(v["files_rechecked_from_bytes"], 5, "{v}");
+    assert!(v["decisions"].as_u64().unwrap() >= 3);
+    // a removed file is checked against the log only, still 0 mismatches
+    std::fs::remove_file(f.join("d5.csv")).unwrap();
+    let v = report::replay(o, None).unwrap();
+    assert_eq!((v["mismatches"].as_u64(), v["files_checked_against_log_only"].as_u64()), (Some(0), Some(1)), "{v}");
+    no_json(&dir);
+    banned_clean("report", &r);
+    banned_clean("why", &why);
+}
+
+#[test]
+fn kill_before_a_file_mid_file_and_on_the_next_run() {
+    // KILL present before the run: refused, audited, nothing checked
+    let o = "live-kill";
+    let (dir, folder) = setup(o, "");
+    let f = folder.path();
+    std::fs::write(f.join("a.csv"), csv(1, 50, &[])).unwrap();
+    std::fs::write(dir.join("KILL"), "").unwrap();
+    assert!(run_live_with(o, &fwd(f), &hooks()).unwrap_err().contains("KILL"));
+    assert!(audited(o, "live_kill"));
+    assert!(live_events(o).is_empty(), "0 rows added");
+    assert!(report::feedback(o, "Fx", "right", "").unwrap_err().contains("KILL"));
+    std::fs::remove_file(dir.join("KILL")).unwrap();
+    // KILL appearing while a file is read: nothing about that file is written, no further file or step
+    std::fs::write(f.join("b.csv"), csv(2, 50, &[])).unwrap();
+    let kd = dir.clone();
+    let hook = move |_: &str| { std::fs::write(kd.join("KILL"), "").unwrap(); };
+    let h = Hooks { disk: &plenty, after_parse: &hook, pause_ms: Some(0) };
+    let v = run_live_with(o, &fwd(f), &h).unwrap();
+    assert_eq!((v["stop"].as_str(), v["files"].as_u64()), (Some("kill"), Some(0)), "{v}");
+    assert!(live_events(o).iter().all(|e| !e.tags.contains("live_file") && !e.tags.contains("live_decide")));
+    // the next run is refused while KILL is present
+    assert!(run_live_with(o, &fwd(f), &hooks()).unwrap_err().contains("KILL"));
+    std::fs::remove_file(dir.join("KILL")).unwrap();
+    // KILL after the first file is written: the run stops before that file's decision step and before the next file
+    let kd = dir.clone();
+    let calls = std::sync::atomic::AtomicU64::new(0);
+    let hook2 = move |_: &str| {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            std::fs::write(kd.join("KILL"), "").unwrap();
+        }
+    };
+    let h = Hooks { disk: &plenty, after_parse: &hook2, pause_ms: Some(0) };
+    std::fs::write(dir.join("controller.txt"), format!("live_watch = on\nlive_folder = {}\nlive_max_polls = 3\nlive_poll_secs = 5\n", fwd(f))).unwrap();
+    let v = run_live_with(o, &fwd(f), &h).unwrap();
+    assert_eq!((v["stop"].as_str(), v["files"].as_u64()), (Some("kill"), Some(1)), "{v}");
+    let fe = live_events(o).iter().filter(|e| e.tags.contains("live_file")).count();
+    assert_eq!(fe, 1);
+    std::fs::remove_file(dir.join("KILL")).unwrap();
+    let v = report::replay(o, None).unwrap();
+    assert_eq!(v["mismatches"], 0, "{v}");
+    // the disk guard stops a run too
+    let low = |_: &Path| Some(100u64);
+    let h = Hooks { disk: &low, after_parse: &nothing, pause_ms: Some(0) };
+    assert_eq!(run_live_with(o, &fwd(f), &h).unwrap()["stop"], "disk_low");
+}
+
+#[test]
+fn row_question_answers_teach_a_common_rule_and_unanswered_questions_never_count_as_right() {
+    use crate::versioned::EventRow;
+    let ix = std::collections::HashMap::new();
+    let e = |id: &str, src: &str, tags: &str, text: String| EventRow { event_id: id.into(), occurred_at: "2026-11-12T00:00:00Z".into(), recorded_at: String::new(), source: src.into(), kind: "note".into(), text, tags: tags.into(), redacted: false };
+    let mut st = State::default();
+    // a form violated on 3% of rows: never a positive example, so profiling cannot accept it
+    for i in 0..6 {
+        st.apply(&e(&format!("f{i}"), SOURCE, "live,live_file", format!("live file sha=s{i} status=checked rows=1000\nE|neg|fare|1000|30")), &ix);
+    }
+    assert!(st.check("neg|fare").is_err());
+    for i in 0..4 {
+        st.apply(&e(&format!("q{i}"), SOURCE, "live,live_question,day:2026-11-12", format!("live question id=Q{i} kind=row random=no target=- sha=s1 row={i}\nX|neg|fare\nX|thr|fare|1")), &ix);
+    }
+    // Q3 is never answered: it does not count
+    for i in 0..3 {
+        st.apply(&e(&format!("a{i}"), OWNER_SOURCE, "live,live_feedback", format!("live feedback target=Q{i} verdict=wrong author=owner")), &ix);
+    }
+    assert_eq!(st.fb_of("neg|fare"), (3, 0));
+    assert!(st.check("neg|fare").is_ok(), "{:?}", st.check("neg|fare"));
+    let d = st.decide(64);
+    assert!(d.iter().any(|x| x.family == "neg:fare" && x.action == "accept"));
+    assert_eq!(st.random_answered, 0);
+    assert_eq!(report::recall(&st).contains("too few samples"), true);
+    // an answer "right" (row ok) on a row the form fires on counts against it
+    st.apply(&e("a9", OWNER_SOURCE, "live,live_feedback", "live feedback target=Q3 verdict=right author=owner".into()), &ix);
+    assert_eq!(st.fb_of("neg|fare"), (3, 1));
+    assert!(st.check("neg|fare").is_err(), "3 of 4 is below the 0.9 floor");
+    // expired questions are not answerable in the fold
+    let mut st2 = State::default();
+    st2.apply(&e("q", SOURCE, "live,live_question", "live question id=QX kind=row random=yes target=- sha=s row=1\nX|neg|fare".into()), &ix);
+    st2.apply(&e("x", SOURCE, "live,live_expired", "live expired id=QX".into()), &ix);
+    st2.apply(&e("a", OWNER_SOURCE, "live,live_feedback", "live feedback target=QX verdict=right author=owner".into()), &ix);
+    assert!(st2.answers.is_empty() && st2.fb_of("neg|fare") == (0, 0) && st2.random_answered == 0);
+}
+
+const BANNED: &[&str] = &[
+    "conscious", "truly alive", "sentient", "soul", "alive", "digital life", "living ai", "artificial life", "it thinks", "thinking", "understand", "dream", "aware",
+];
+
+fn banned_clean(what: &str, text: &str) {
+    let low = text.to_lowercase();
+    for b in BANNED {
+        assert!(!low.contains(b), "{what} contains banned word '{b}'");
+    }
+    for (idx, _) in low.match_indices("feel") {
+        let before_ok = idx == 0 || !low.as_bytes()[idx - 1].is_ascii_alphanumeric();
+        assert!(!before_ok, "{what} contains the word 'feel'");
+    }
+}
+
+#[test]
+fn no_banned_words_in_the_live_sources_design_or_controller_keys() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut n = 0;
+    for f in std::fs::read_dir(root.join("src").join("live")).unwrap().flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        if name == "tests.rs" {
+            continue; // holds the list itself
+        }
+        banned_clean(&name, &std::fs::read_to_string(f.path()).unwrap());
+        n += 1;
+    }
+    assert!(n >= 6);
+    banned_clean("live_ctl.rs", &std::fs::read_to_string(root.join("src/being/live_ctl.rs")).unwrap());
+    if let Ok(d) = std::fs::read_to_string(root.join("../docs/live_design.md")) {
+        banned_clean("docs/live_design.md", &d);
+    }
+}
+
+#[test]
+fn the_journal_rows_are_typed_and_readable() {
+    let o = "live-journal";
+    let (dir, folder) = setup(o, "");
+    std::fs::write(folder.path().join("a.csv"), csv(1, 80, &[])).unwrap();
+    run_live_with(o, &fwd(folder.path()), &hooks()).unwrap();
+    let rows: Vec<Value> = crate::kore_rows::read(&dir.join(run::DIR).join(run::JOURNAL)).unwrap();
+    assert!(rows.iter().any(|r| r["kind"] == "file" && r["rows"] == 80));
+    for r in &rows {
+        for (_, v) in r.as_object().unwrap() {
+            assert!(!v.is_object() && !v.is_array());
+        }
+        banned_clean("journal", &r.to_string());
+    }
+    let h = crate::kore_rows::read(&dir.join(run::DIR).join(run::HEALTH)).unwrap();
+    assert!(h.iter().any(|r| r["final"] == true) && h.iter().any(|r| r["poll"] == 1));
+    no_json(&dir);
+}
