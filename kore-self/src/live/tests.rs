@@ -399,3 +399,75 @@ fn the_journal_rows_are_typed_and_readable() {
     assert!(h.iter().any(|r| r["final"] == true) && h.iter().any(|r| r["poll"] == 1));
     no_json(&dir);
 }
+
+/// d5 of the learning test, with row 7 breaking two accepted rules at once (the sum and the time order).
+fn two_rule_file() -> String {
+    let mut lines: Vec<String> = csv(5, 400, &[7]).lines().map(str::to_string).collect();
+    let mut p: Vec<String> = lines[8].split(',').map(str::to_string).collect();
+    p.swap(1, 2);
+    lines[8] = p.join(",");
+    lines.join("\n") + "\n"
+}
+
+fn two_rule_question(o: &str) -> (std::path::PathBuf, tempfile::TempDir, super::learn::Question) {
+    let (dir, folder) = setup(o, "live_questions_per_day = 10\n");
+    let f = folder.path();
+    for i in 1..=4 {
+        std::fs::write(f.join(format!("d{i}.csv")), csv(i, 400, &[])).unwrap();
+    }
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    std::fs::write(f.join("d5.csv"), two_rule_file()).unwrap();
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    let q = st.questions.values().find(|q| q.kind == "finding" && q.row == 7).cloned().expect("a finding question on row 7");
+    (dir, folder, q)
+}
+
+/// Week 2 answers per rule (docs/live_design.md): a finding question lists every rule that fired on its row;
+/// the question id answers rule 1 only, a finding id answers its own rule, --all-rules answers every listed rule.
+#[test]
+fn a_finding_question_lists_every_rule_that_fired_and_each_answer_reaches_only_its_rule() {
+    let o = "live-per-rule";
+    let (dir, folder, q) = two_rule_question(o);
+    let codes: Vec<&str> = q.rules.iter().map(|r| r.1.as_str()).collect();
+    assert!(q.rules.len() >= 2 && q.rules[0].0 == q.target, "{:?}", q.rules);
+    assert!(codes.iter().any(|c| c.starts_with("sum|total")) && codes.contains(&"order|t0|t1"), "{codes:?}");
+    assert!(q.text.contains("Rules that fired on this row: 1 = ") && q.text.contains("--all-rules"), "{}", q.text);
+    // the question id: rule 1 only
+    report::feedback(o, &q.id, "wrong", "").unwrap();
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.fb_of(&q.rules[0].1), (0, 1));
+    for (_, c) in &q.rules[1..] {
+        assert_eq!(st.fb_of(c), (0, 0), "{c} got the answer of rule 1");
+    }
+    // rule 2 by its finding id, with its own answer
+    report::feedback(o, &q.rules[1].0, "right", "").unwrap();
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.fb_of(&q.rules[1].1), (1, 0));
+    assert!(report::report(o, None).unwrap().contains("    rule 2: "));
+    // --all-rules needs a finding question with open rules
+    assert!(report::feedback_scoped(o, &q.id, "wrong", true, "").unwrap_err().contains("already answered"));
+    let open_f = st.findings.keys().find(|k| !st.answers.contains_key(*k)).cloned().expect("an open finding");
+    assert!(report::feedback_scoped(o, &open_f, "wrong", true, "").unwrap_err().contains("only with a question id"));
+    let rowq = st.questions.values().find(|x| x.kind == "row" && !st.answers.contains_key(&x.id)).map(|x| x.id.clone());
+    if let Some(r) = rowq {
+        assert!(report::feedback_scoped(o, &r, "right", true, "").unwrap_err().contains("lists no rules"));
+    }
+    drop(folder);
+    no_json(&dir);
+
+    // another owner: one --all-rules answer reaches every listed rule
+    let o2 = "live-per-rule-all";
+    let (dir2, folder2, q2) = two_rule_question(o2);
+    report::feedback_scoped(o2, &q2.id, "wrong", true, "the row is fine").unwrap();
+    let st = run::fold(o2).unwrap();
+    for (fid, c) in &q2.rules {
+        assert_eq!(st.fb_of(c), (0, 1), "{c}");
+        assert!(st.answers.contains_key(fid));
+    }
+    assert!(st.answers.contains_key(&q2.id));
+    let v = report::replay(o2, None).unwrap();
+    assert_eq!(v["mismatches"], 0, "{v}");
+    drop(folder2);
+    no_json(&dir2);
+}

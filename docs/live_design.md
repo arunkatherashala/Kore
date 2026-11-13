@@ -198,6 +198,16 @@ replay; the commit retries when the log changed under it.
   4 other rules (speed, distance, fare, total): one answer reaches only the rule behind that question. A question
   on a flagged row must list every rule that fired on it, and the owner answers each rule (right/wrong per rule);
   a row-level "the row is fine" answer is recorded as wrong on every listed rule only when the owner says so.
+  *As built (branch live-w2):* a finding question lists every accepted rule that fired on its row (`R|finding id|code`
+  lines in the question event; logged findings only, so each listed rule has an id that can be answered); rule 1 is
+  the question's own finding. The question text names them ("Rules that fired on this row: 1 = ... (F...); 2 = ...")
+  and `live-report` shows each with its own status. `live-feedback <question id> right|wrong` answers rule 1 only (as
+  in week 1); `live-feedback <finding id> ...` answers that rule; `live-feedback <question id> right|wrong --all-rules`
+  gives the one answer to every listed rule that is still open (event field `scope=all`). No key: it adds text and
+  one option, and an answer without `--all-rules` does exactly what it did in week 1. Questions asked before this
+  build list no rules. Test: `a_finding_question_lists_every_rule_that_fired_and_each_answer_reaches_only_its_rule`
+  (a row breaking the sum and the time order: the question id credits only rule 1; `--all-rules` credits both;
+  replay 0 mismatches).
 * **Conditional sign rule `neg-unless`.** q9 (Q5d9a9f119e88, row 1567 of file 7) and q10 (Q497a529b3293, row 2768
   of file 8) are dispute/refund rows (payment_type = 4) where every amount is negative, flagged only by
   `Airport_fee >= 0`. Owner: negatives are normal on payment_type 3/4 rows and wrong on normal paid trips. The

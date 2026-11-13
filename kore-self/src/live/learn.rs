@@ -167,6 +167,8 @@ pub struct Question {
     pub sha: String,
     pub row: u64,
     pub firing: Vec<String>,
+    /// Finding questions (Week 2): every rule that fired on the row as (finding id, code); rule 1 = the target.
+    pub rules: Vec<(String, String)>,
     pub day: String,
     pub asked_at: String,
     pub text: String,
@@ -327,11 +329,12 @@ impl State {
         } else if e.source == SOURCE && has_tag(&e.tags, "live_question") {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
             let firing = e.text.lines().filter_map(|l| l.strip_prefix("X|")).map(str::to_string).collect();
+            let rules = e.text.lines().filter_map(|l| l.strip_prefix("R|")).filter_map(|r| r.split_once('|')).map(|(f, c)| (f.to_string(), c.to_string())).collect();
             let text = e.text.lines().find_map(|l| l.strip_prefix("ask: ")).unwrap_or("").to_string();
             let row_text = e.text.lines().find_map(|l| l.strip_prefix("row: ")).unwrap_or("").to_string();
             let q = Question {
                 id: g("id"), event_id: e.event_id.clone(), kind: g("kind"), random: g("random") == "yes", target: g("target"), sha: g("sha"),
-                row: g("row").parse().unwrap_or(0), firing, day, asked_at: e.occurred_at.clone(), text, row_text,
+                row: g("row").parse().unwrap_or(0), firing, rules, day, asked_at: e.occurred_at.clone(), text, row_text,
             };
             self.questions.insert(q.id.clone(), q);
         } else if e.source == SOURCE && has_tag(&e.tags, "live_expired") {
@@ -362,20 +365,32 @@ impl State {
             let note = e.text.lines().find_map(|l| l.strip_prefix("note: ")).unwrap_or("").to_string();
             let right = verdict == "right";
             let mut credit: Vec<(String, bool)> = vec![];
-            let mut also: Option<String> = None;
+            let mut also: Vec<String> = vec![];
+            // Week 2: `scope=all` (the owner's --all-rules) gives the one answer to every rule listed on the question
+            let all_rules = field(head, "scope") == Some("all");
             if let Some(f) = self.findings.get(&target) {
                 credit.push((fb_key(&f.code), right));
             } else if let Some(q) = self.questions.get(&target) {
                 if self.expired.contains(&q.id) {
                     return;
                 }
-                if q.kind == "finding" {
+                if q.kind == "finding" && all_rules && !q.rules.is_empty() {
+                    for (fid, code) in &q.rules {
+                        if self.findings.contains_key(fid) && !self.answers.contains_key(fid) {
+                            credit.push((fb_key(code), right));
+                            also.push(fid.clone());
+                        }
+                    }
+                    if credit.is_empty() {
+                        return;
+                    }
+                } else if q.kind == "finding" {
                     if let Some(f) = self.findings.get(&q.target) {
                         if self.answers.contains_key(&f.id) {
                             return;
                         }
                         credit.push((fb_key(&f.code), right));
-                        also = Some(f.id.clone());
+                        also.push(f.id.clone());
                     }
                 } else {
                     // a row that was not flagged: right = it is fine, wrong = it should have been flagged
@@ -398,7 +413,7 @@ impl State {
                 f.events.push(e.event_id.clone());
             }
             let a = Answer { event_id: e.event_id.clone(), verdict, note, at: e.occurred_at.clone() };
-            if let Some(fid) = also {
+            for fid in also {
                 self.answers.insert(fid, a.clone());
             }
             // a finding answered directly also answers its finding question

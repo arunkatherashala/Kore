@@ -5084,11 +5084,13 @@ fn main() {
     }
     if mode == "live-feedback" {
         let (Some(id), Some(verdict)) = (cli_args.get(3), cli_args.get(4)) else {
-            eprintln!("[kore-self] usage: kore-self <owner> live-feedback <finding_or_question_id> right|wrong [note]");
+            eprintln!("[kore-self] usage: kore-self <owner> live-feedback <finding_or_question_id> right|wrong [--all-rules] [note]");
             std::process::exit(2);
         };
-        let note = cli_args.get(5..).map(|v| v.join(" ")).unwrap_or_default();
-        match live::report::feedback(&owner, id, verdict, &note) {
+        let rest: Vec<String> = cli_args.get(5..).map(|v| v.to_vec()).unwrap_or_default();
+        let all_rules = rest.first().map(|s| s.as_str()) == Some("--all-rules");
+        let note = rest[usize::from(all_rules)..].join(" ");
+        match live::report::feedback_scoped(&owner, id, verdict, all_rules, &note) {
             Ok(t) => println!("{t}"),
             Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
         }

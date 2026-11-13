@@ -236,13 +236,24 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
     for q in &c.questions {
         let rt = redact(owner, &t.row_text(q.row as usize));
         let ask = if q.kind == "finding" {
-            format!("Finding {} flagged row {} of {name}. Answer right if the flag is correct, wrong if the row is fine.", q.target, q.row)
+            let mut a = format!("Finding {} flagged row {} of {name}. Answer right if the flag is correct, wrong if the row is fine.", q.target, q.row);
+            if !q.rules.is_empty() {
+                let list: Vec<String> = q.rules.iter().enumerate().map(|(i, (fid, code))| format!("{} = {} ({fid})", i + 1, super::forms::Form::from_code(code).map(|f| f.text()).unwrap_or_else(|| code.clone()))).collect();
+                a.push_str(&format!(
+                    " Rules that fired on this row: {}. One answer reaches only the rule it names: this question id answers rule 1; answer another rule with its finding id, or every listed rule at once with --all-rules.",
+                    list.join("; ")
+                ));
+            }
+            a
         } else {
             format!("Row {} of {name} was not flagged{}. Answer right if the row is fine, wrong if it should have been flagged.", q.row, if q.random { " (random draw)" } else { "" })
         };
         let mut s = format!("live question id={} kind={} random={} target={} sha={sha} row={} seed={}\nask: {ask}\nrow: {rt}\ndraw: {}\n", q.id, q.kind, if q.random { "yes" } else { "no" }, if q.target.is_empty() { "-" } else { &q.target }, q.row, if q.seed.is_empty() { "-" } else { &q.seed }, q.draw);
         for f in &q.firing {
             s.push_str(&format!("X|{f}\n"));
+        }
+        for (fid, code) in &q.rules {
+            s.push_str(&format!("R|{fid}|{code}\n"));
         }
         evs.push(ev(SOURCE, "note", s, vec!["live".into(), "live_question".into(), dtag.clone()]));
         jr.push(json!({ "ts": ts, "day": day, "kind": "question", "file": name, "sha": sha, "qid": q.id, "qkind": q.kind, "random": q.random, "target": q.target, "text": ask }));

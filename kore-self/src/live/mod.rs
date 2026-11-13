@@ -45,6 +45,9 @@ pub struct QPlan {
     pub target: String,
     pub row: u64,
     pub firing: Vec<String>,
+    /// Finding questions: every accepted rule that fired on the row, as (finding id, code), rule 1 = the target
+    /// (Week 2 answers per rule; only logged findings, so each listed rule can be answered by its finding id).
+    pub rules: Vec<(String, String)>,
     pub seed: String,
     pub draw: String,
 }
@@ -166,7 +169,7 @@ pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u
         let seed = short_hash(&["live-row-question", sha, day], 16);
         let k = u64::from_str_radix(&seed, 16).unwrap_or(0) % out.unflagged;
         let row = flagged.iter().enumerate().filter(|(_, f)| !**f).nth(k as usize).map(|(i, _)| i as u64).unwrap_or(0);
-        out.questions.push(QPlan { id: question_id(sha, row, "row", day), kind: "row".into(), random: true, target: String::new(), row, firing: firing_at(row), seed, draw: format!("{k}/{}", out.unflagged) });
+        out.questions.push(QPlan { id: question_id(sha, row, "row", day), kind: "row".into(), random: true, target: String::new(), row, firing: firing_at(row), rules: vec![], seed, draw: format!("{k}/{}", out.unflagged) });
     }
     if o_used < o_quota {
         // (answers on the form, rank, code, kind, row, target)
@@ -194,7 +197,17 @@ pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u
         if let Some(it) = items.into_iter().find(|it| Some(it.4) != taken) {
             let (kind, row, target) = (it.3, it.4, it.5);
             let firing = if kind == "row" { firing_at(row) } else { vec![] };
-            out.questions.push(QPlan { id: question_id(sha, row, kind, day), kind: kind.into(), random: false, target, row, firing, seed: String::new(), draw: format!("most uncertain: {} answers, rank {}, {}", it.0, it.1, it.2) });
+            let mut rules: Vec<(String, String)> = vec![];
+            if kind == "finding" {
+                for (r, fam, code, _) in &out.findings {
+                    if *r == row {
+                        let fid = finding_id(sha, row, fam);
+                        let one = (fid.clone(), code.clone());
+                        if fid == target { rules.insert(0, one) } else { rules.push(one) }
+                    }
+                }
+            }
+            out.questions.push(QPlan { id: question_id(sha, row, kind, day), kind: kind.into(), random: false, target, row, firing, rules, seed: String::new(), draw: format!("most uncertain: {} answers, rank {}, {}", it.0, it.1, it.2) });
         }
     }
     out

@@ -17,6 +17,11 @@ fn audit(owner: &str, cap: &str, what: &str) {
 
 /// `live-feedback <id> right|wrong [note]`: one owner outcome event (author owner).
 pub fn feedback(owner: &str, id: &str, verdict: &str, note: &str) -> Result<String, String> {
+    feedback_scoped(owner, id, verdict, false, note)
+}
+
+/// `all_rules` (the owner's `--all-rules`, Week 2): one answer to every rule listed on a finding question.
+pub fn feedback_scoped(owner: &str, id: &str, verdict: &str, all_rules: bool, note: &str) -> Result<String, String> {
     let c = live_ctl::from_text(run::controller_text(owner).as_deref());
     match c {
         Err(e) => {
@@ -53,12 +58,21 @@ pub fn feedback(owner: &str, id: &str, verdict: &str, note: &str) -> Result<Stri
         if st.expired.contains(id) || now - at > learn::QUESTION_TTL_SECS {
             return Err(format!("{id} expired (unanswered after {} h); it stays unanswered", learn::QUESTION_TTL_SECS / 3600));
         }
-        if q.kind == "finding" && st.answers.contains_key(&q.target) {
+        if q.kind == "finding" && st.answers.contains_key(&q.target) && !all_rules {
             return Err(format!("its finding {} is already answered", q.target));
         }
+        if all_rules && (q.kind != "finding" || q.rules.is_empty()) {
+            return Err(format!("{id} lists no rules: --all-rules works only on a finding question that lists the rules that fired"));
+        }
+        if all_rules && q.rules.iter().all(|(f, _)| st.answers.contains_key(f) || !st.findings.contains_key(f)) {
+            return Err(format!("every rule listed on {id} is already answered"));
+        }
+    } else if all_rules {
+        return Err("--all-rules works only with a question id".into());
     }
     let note = crate::safety::trunc(&run::redact(owner, note), 300).to_string();
-    let text = format!("live feedback target={id} verdict={verdict} author=owner nonce={}\nnote: {note}", authorize::nonce());
+    let scope = if all_rules { " scope=all" } else { "" };
+    let text = format!("live feedback target={id} verdict={verdict}{scope} author=owner nonce={}\nnote: {note}", authorize::nonce());
     run::commit(owner, vec![ev(OWNER_SOURCE, "outcome", text, vec!["live".into(), "live_feedback".into(), "author:owner".into(), format!("verdict:{verdict}"), format!("day:{}", &now_iso()[..10])])], vec![])?;
     journal(owner, JOURNAL, vec![json!({ "ts": now_iso(), "day": &now_iso()[..10], "kind": "feedback", "target": id, "action": verdict, "text": note })]);
     Ok(format!("recorded: {id} {verdict} (author owner); rules are re-decided at the next step of the live run"))
@@ -204,6 +218,11 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
         o.push_str(&format!("  {id} [{status}] {}\n", s(r, "text")));
         if let Some(q) = st.questions.get(id) {
             o.push_str(&format!("    row values: {}\n", q.row_text));
+            for (i, (fid, code)) in q.rules.iter().enumerate() {
+                let t = super::forms::Form::from_code(code).map(|f| f.text()).unwrap_or_else(|| code.clone());
+                let a = st.answers.get(fid).map(|a| format!("answered {}", a.verdict)).unwrap_or_else(|| "open".into());
+                o.push_str(&format!("    rule {}: {t} ({fid}) [{a}]\n", i + 1));
+            }
         }
     }
     let unk = unknowns(&st, &events);
