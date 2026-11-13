@@ -329,8 +329,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
             _ => &st,
         };
         if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_decide") {
-            let cap: u64 = field(head, "rules_cap").and_then(|v| v.parse().ok()).unwrap_or(cfg.max_rules);
-            let want = base.decide(cap);
+            let want = base.decide_with(&learn::Opts::from_header(head, cfg.max_rules));
             let got: Vec<learn::Decision> = e.text.lines().filter_map(learn::Decision::parse).collect();
             let step = st.steps + 1;
             decisions += got.len().max(want.len()) as u64;

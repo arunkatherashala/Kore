@@ -37,6 +37,11 @@ pub struct Stats {
     pub pooled_v: u64,
     /// Example file events, most recent last (all kept; causes take the last MAX_CAUSES).
     pub examples: Vec<String>,
+    /// Applicable rows of the examples per split (Week 2 robust evidence: judged by rows, not files).
+    pub train_pos_rows: u64,
+    pub train_neg_rows: u64,
+    pub held_pos_rows: u64,
+    pub held_neg_rows: u64,
 }
 
 impl Stats {
@@ -49,10 +54,22 @@ impl Stats {
         let k = self.train_pos + self.train_neg + self.held_pos + self.held_neg;
         let pos = v * 1000 <= n * VIOL_PM;
         match (k % 3 == 2, pos) {
-            (true, true) => self.held_pos += 1,
-            (true, false) => self.held_neg += 1,
-            (false, true) => self.train_pos += 1,
-            (false, false) => self.train_neg += 1,
+            (true, true) => {
+                self.held_pos += 1;
+                self.held_pos_rows += n;
+            }
+            (true, false) => {
+                self.held_neg += 1;
+                self.held_neg_rows += n;
+            }
+            (false, true) => {
+                self.train_pos += 1;
+                self.train_pos_rows += n;
+            }
+            (false, false) => {
+                self.train_neg += 1;
+                self.train_neg_rows += n;
+            }
         }
         self.examples.push(ev.to_string());
     }
@@ -74,6 +91,41 @@ pub struct Fb {
 
 fn prec_ok(pos: u64, neg: u64) -> bool {
     pos * FLOOR.1 >= FLOOR.0 * (pos + neg)
+}
+
+/// Options of one decision step, written in the decide event header so the replay uses the same ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Opts {
+    pub max_rules: u64,
+    /// Week 2 poisoning fix (`live_robust_evidence`): an accepted rule is judged by the rows of its examples,
+    /// not by the count of files, and it is not loosened while it still passes.
+    pub robust: bool,
+}
+
+impl Opts {
+    pub fn plain(max_rules: u64) -> Opts {
+        Opts { max_rules, robust: false }
+    }
+    /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
+    pub fn header(&self) -> String {
+        if self.robust { " robust=on".into() } else { String::new() }
+    }
+    pub fn from_header(head: &str, default_cap: u64) -> Opts {
+        let cap = field(head, "rules_cap").and_then(|v| v.parse().ok()).unwrap_or(default_cap);
+        Opts { max_rules: cap, robust: field(head, "robust") == Some("on") }
+    }
+}
+
+/// True when `c` is a stricter form than `inc` of the same family (a smaller threshold, a smaller normal set).
+pub fn stricter(c: &str, inc: &str) -> bool {
+    match (Form::from_code(c), Form::from_code(inc)) {
+        (Some(a), Some(b)) if a.family() == b.family() => match (&a, &b) {
+            (Form::Thr(_, x), Form::Thr(_, y)) | (Form::Dur(_, _, x), Form::Dur(_, _, y)) | (Form::Speed(_, _, _, x), Form::Speed(_, _, _, y)) => x < y,
+            (Form::Dom(_, x), Form::Dom(_, y)) => x.len() < y.len() && x.iter().all(|v| y.contains(v)),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,6 +470,27 @@ impl State {
         })
     }
 
+    /// The robust check of an accepted rule (Week 2): the same support and feedback conditions, but the precision
+    /// of each split is measured on the applicable rows of its examples, so one small file cannot outweigh many.
+    pub fn check_robust(&self, code: &str) -> Result<u64, String> {
+        let s = self.stats(code);
+        let (r, w) = self.fb_of(code);
+        let fb_ok = r + w == 0 || prec_ok(r, w);
+        let prof = s.train_pos >= K_TRAIN && s.held_pos >= K_VAL && prec_ok(s.train_pos_rows, s.train_neg_rows) && prec_ok(s.held_pos_rows, s.held_neg_rows);
+        let fbpath = r >= K_FEEDBACK && prec_ok(r, w);
+        if (prof && fb_ok) || fbpath {
+            return Ok(s.support() + r);
+        }
+        Err(if !fb_ok {
+            format!("owner feedback precision {r}/{} below 0.9", r + w)
+        } else {
+            format!(
+                "rows train {}+/{}- held {}+/{}- (needs >= {K_TRAIN}+ and >= {K_VAL}+ example files at row precision >= 0.9), feedback {r}+/{w}-",
+                s.train_pos_rows, s.train_neg_rows, s.held_pos_rows, s.held_neg_rows
+            )
+        })
+    }
+
     pub fn summary(&self, code: &str) -> String {
         let s = self.stats(code);
         let (r, w) = self.fb_of(code);
@@ -426,17 +499,47 @@ impl State {
 
     /// The rule decisions for the current state (pure, deterministic).
     pub fn decide(&self, max_rules: u64) -> Vec<Decision> {
+        self.decide_with(&Opts::plain(max_rules))
+    }
+
+    /// The robust or the plain check (robust only for a rule that is accepted now).
+    fn check_for(&self, code: &str, o: &Opts) -> Result<u64, String> {
+        if o.robust && self.accepted.values().any(|a| a.code == code) { self.check_robust(code) } else { self.check(code) }
+    }
+
+    pub fn decide_with(&self, o: &Opts) -> Vec<Decision> {
+        let max_rules = o.max_rules;
+        let mut cands = self.candidates();
+        if o.robust {
+            // an accepted dom rule keeps its own normal set as a candidate
+            for a in self.accepted.values() {
+                if !cands.contains(&a.code) {
+                    cands.push(a.code.clone());
+                }
+            }
+        }
         // family winner: pooled share <= SEL_PM first, then the most support, then grammar order (smaller k first)
         let mut best: BTreeMap<String, (bool, u64, (i64, String))> = BTreeMap::new();
-        for code in self.candidates() {
+        for code in cands {
             let Some(f) = Form::from_code(&code) else { continue };
-            if let Ok(sup) = self.check(&code) {
+            if let Ok(sup) = self.check_for(&code, o) {
                 let st = self.stats(&code);
                 let strict = st.pooled_v * 1000 <= st.pooled_n * SEL_PM;
                 let ok = f.order_key();
                 let e = best.entry(f.family()).or_insert((strict, sup, ok.clone()));
                 if (strict, sup) > (e.0, e.1) || ((strict, sup) == (e.0, e.1) && ok < e.2) {
                     *e = (strict, sup, ok);
+                }
+            }
+        }
+        if o.robust {
+            // an accepted rule that still passes stays unless the family winner is a stricter form of it
+            for (fam, a) in &self.accepted {
+                if let (Ok(sup), Some(e)) = (self.check_robust(&a.code), best.get_mut(fam)) {
+                    if e.2 .1 != a.code && !stricter(&e.2 .1, &a.code) {
+                        let ok = Form::from_code(&a.code).map(|f| f.order_key()).unwrap_or((0, a.code.clone()));
+                        *e = (e.0, sup, ok);
+                    }
                 }
             }
         }
@@ -448,7 +551,7 @@ impl State {
         for (fam, a) in &self.accepted {
             match want.get(fam) {
                 None => {
-                    let why = match self.check(&a.code) {
+                    let why = match self.check_for(&a.code, o) {
                         Err(e) => e,
                         Ok(_) => format!("cap live_max_rules {max_rules} reached (less support than the kept rules)"),
                     };
@@ -543,5 +646,40 @@ mod tests {
             s3.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i}\nE|{code}|5|0")), &ix);
         }
         assert!(s3.check(code).is_err());
+    }
+
+    /// Week 2 poisoning fix (docs/live_design.md): one small file with outliers does not loosen an accepted rule
+    /// under `robust`; plain mode loosens it (the day1 finding); a "wrong" owner answer still replaces it.
+    #[test]
+    fn robust_evidence_keeps_an_accepted_rule_against_one_small_file_but_not_against_the_owner() {
+        let ix = HashMap::new();
+        let (d4, d24) = ("dur|p|d|4", "dur|p|d|24");
+        let mut s = State::default();
+        for i in 0..9 {
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=3000\nE|{d4}|3000|1\nE|{d24}|3000|0")), &ix);
+        }
+        let d = s.decide(64);
+        assert_eq!((d.len(), d[0].new.as_str()), (1, d4));
+        s.apply(&ev("d1", SOURCE, "live,live_decide", &format!("live decide step=1\n{}", d[0].line())), &ix);
+        assert_eq!(s.accepted["dur:p:d"].code, d4);
+        // the poisoning file: 44 rows, one breaks the 4 h rule (2.3% > 1%)
+        s.apply(&ev("p", SOURCE, "live,live_file", &format!("live file sha=poison status=checked rows=44\nE|{d4}|44|1\nE|{d24}|44|0")), &ix);
+        let plain = s.decide(64);
+        assert_eq!(plain.len(), 1);
+        assert_eq!((plain[0].action.as_str(), plain[0].new.as_str()), ("replace", d24), "plain mode loosens 4 h -> 24 h");
+        let robust = Opts { max_rules: 64, robust: true };
+        assert!(s.decide_with(&robust).is_empty(), "robust: the accepted 4 h rule stays");
+        assert!(s.check_robust(d4).is_ok() && s.check(d4).is_err());
+        // a stricter form may still replace it; a looser one may not
+        assert!(stricter("dur|p|d|2", d4) && !stricter(d24, d4) && !stricter("thr|x|5", d4));
+        assert!(stricter("dom|c|1;2", "dom|c|1;2;3") && !stricter("dom|c|1;4", "dom|c|1;2;3"));
+        // one "wrong" owner answer on the rule: it is replaced even under robust
+        s.fb.insert(d4.into(), Fb { right: 0, wrong: 1, events: vec!["fb".into()] });
+        let after = s.decide_with(&robust);
+        assert_eq!((after.len(), after[0].action.as_str(), after[0].new.as_str()), (1, "replace", d24));
+        // header round trip; all options off leave the header unchanged
+        assert_eq!(Opts::plain(5).header(), "");
+        assert_eq!(Opts::from_header(&format!("live decide step=2 rules_cap=7{} decisions=0", robust.header()), 1), Opts { max_rules: 7, robust: true });
+        assert_eq!(Opts::from_header("live decide step=2 rules_cap=7 decisions=0", 1), Opts::plain(7));
     }
 }

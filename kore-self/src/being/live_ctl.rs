@@ -14,6 +14,7 @@
 //! live_max_rules             = 200      # accepted rules at the same time (1..=1000)
 //! live_questions_per_day     = 10       # owner questions per day (0..=50)
 //! live_min_free_disk_mb      = 4096     # stop below this free disk (1024..=1048576)
+//! live_robust_evidence       = on       # Week 2 poisoning fix: an accepted rule is judged by rows (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -32,7 +33,11 @@ pub const KEY_FINDINGS: &str = "live_max_findings_per_file";
 pub const KEY_RULES: &str = "live_max_rules";
 pub const KEY_QUESTIONS: &str = "live_questions_per_day";
 pub const KEY_DISK: &str = "live_min_free_disk_mb";
+pub const KEY_ROBUST: &str = "live_robust_evidence";
 pub const MAX_FOLDER_LEN: usize = 1024;
+
+/// The on/off keys after `live_watch` (each default off).
+pub const BOOL_KEYS: [&str; 1] = [KEY_ROBUST];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -64,6 +69,8 @@ pub struct LiveCfg {
     pub max_rules: u64,
     pub questions_per_day: u64,
     pub min_free_disk_mb: u64,
+    /// `live_robust_evidence` (Week 2 poisoning fix, docs/live_design.md).
+    pub robust: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -86,12 +93,13 @@ impl Default for LiveCfg {
             max_rules: d(KEY_RULES),
             questions_per_day: d(KEY_QUESTIONS),
             min_free_disk_mb: d(KEY_DISK),
+            robust: false,
         }
     }
 }
 
 pub fn is_key(k: &str) -> bool {
-    k == KEY_WATCH || k == KEY_FOLDER || RANGES.iter().any(|r| r.0 == k)
+    k == KEY_WATCH || k == KEY_FOLDER || BOOL_KEYS.contains(&k) || RANGES.iter().any(|r| r.0 == k)
 }
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -121,7 +129,7 @@ fn folder(v: &str) -> Result<String, String> {
 /// Check the value (called by `Controller::parse`; an error makes the whole file invalid).
 pub fn validate_key(k: &str, v: &str) -> Result<(), String> {
     match k {
-        KEY_WATCH => parse_bool(v).map(|_| ()).ok_or_else(|| format!("'{k}' needs on or off")),
+        _ if k == KEY_WATCH || BOOL_KEYS.contains(&k) => parse_bool(v).map(|_| ()).ok_or_else(|| format!("'{k}' needs on or off")),
         KEY_FOLDER => folder(v).map(|_| ()),
         _ => num(k, v).map(|_| ()),
     }
@@ -151,6 +159,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_RULES => c.max_rules = num(k, v)?,
             KEY_QUESTIONS => c.questions_per_day = num(k, v)?,
             KEY_DISK => c.min_free_disk_mb = num(k, v)?,
+            KEY_ROBUST => c.robust = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -177,5 +186,10 @@ mod tests {
             assert!(from_text(Some(bad)).is_err(), "{bad}");
         }
         assert!(Controller::parse("live_watch = on\nlive_watch = on\n").is_err());
+        // Week 2 keys: default off, on/off only
+        assert!(!LiveCfg::default().robust);
+        assert!(from_text(Some("live_robust_evidence = on\n")).unwrap().robust);
+        assert!(!from_text(Some("live_robust_evidence = off\n")).unwrap().robust);
+        assert!(from_text(Some("live_robust_evidence = maybe\n")).is_err());
     }
 }

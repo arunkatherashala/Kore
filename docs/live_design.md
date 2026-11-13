@@ -181,6 +181,19 @@ replay; the commit retries when the log changed under it.
   before and after the fix. Pass = after the fix no accepted rule is retired or loosened by that file, all 4
   outlier rows are still flagged, and a "wrong" owner answer still retires or replaces the rule it names.
   Before the fix the test is expected to fail (it did on 2026-11-13).
+  *As built (branch live-w2):* key `live_robust_evidence` (default off, on/off only; off = the decisions and the
+  log are byte-identical to week 1). When on, a rule that is accepted now is judged by `check_robust`: the same
+  support and feedback conditions, but each split's precision is measured on the applicable rows of its example
+  files, not on the count of files; and it stays while it passes unless the family winner is a *stricter* form of
+  it (smaller threshold, smaller normal set). Rules not accepted yet are decided as in week 1. The decide event
+  header carries ` robust=on`, so `live-replay` re-derives each step with the options it was taken with.
+  What was built differs from the sentence above in one point: rows that break an accepted rule still count (as
+  rows) against it; one small file cannot outweigh many, a large file with many broken rows still can.
+  *Result (2026-11-13, copies of the day1 state after 11 files, binary live-w2):* plain: the poisoning file made
+  6 decisions (retired dom:passenger_count and the speed rule; duration 4 h -> 24 h; distance 50 -> 500 mi, fare
+  and total $200 -> $1,000): **fail**, as expected. Robust: 0 decisions; all 4 outlier rows flagged (11 findings:
+  speed, distance, fare, total, duration, passenger count); one "wrong" answer on the 4 h rule then replaced it
+  with 24 h at the next step: **pass** on all three. `live-replay` on both copies: 0 mismatches.
 * **Answers per rule.** q7 (210.82 mi, 3 h 06 min) was answered "wrong (row fine)", but the row is still flagged by
   4 other rules (speed, distance, fare, total): one answer reaches only the rule behind that question. A question
   on a flagged row must list every rule that fired on it, and the owner answers each rule (right/wrong per rule);
