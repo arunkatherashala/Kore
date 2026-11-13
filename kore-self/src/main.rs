@@ -55,6 +55,7 @@ mod world_t_tools;
 mod world_m3_tools;
 mod world_t_sched;
 mod live;
+mod senses;
 #[cfg(test)]
 mod world_t_demo;
 mod authorize;
@@ -5114,6 +5115,14 @@ fn main() {
         };
         match live::run::recheck_with(&owner, folder, &live::run::Hooks::default()) {
             Ok(v) => println!("{v}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
+    if mode == "live-say" {
+        let dry = cli_args.iter().skip(3).any(|a| a == "--dry");
+        match senses::talk::say_questions(&owner, &senses::talk::WindowsVoice, dry) {
+            Ok(t) => print!("{t}"),
             Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
         }
         return;

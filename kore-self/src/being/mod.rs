@@ -20,6 +20,7 @@ pub mod fast_open_ctl;
 /// Digital Life item 4: unattended-run scheduler keys (off by default; `sched_run`).
 pub mod sched_ctl;
 pub mod live_ctl;
+pub mod talk_ctl;
 pub mod chooser;
 pub mod controller;
 pub mod discover;
