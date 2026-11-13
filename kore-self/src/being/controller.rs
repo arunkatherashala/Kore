@@ -215,6 +215,8 @@ impl Controller {
                 _ if super::sched_ctl::is_key(k) => super::sched_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 // Live folder checker keys (default off) are read by `live_ctl::from_text`; here they are only validated
                 _ if super::live_ctl::is_key(k) => super::live_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
+                // Voice output keys (senses T1, default off) are read by `talk_ctl::from_text`; here they are only validated
+                _ if super::talk_ctl::is_key(k) => super::talk_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);
