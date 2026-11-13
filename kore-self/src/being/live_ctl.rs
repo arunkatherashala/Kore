@@ -15,6 +15,7 @@
 //! live_questions_per_day     = 10       # owner questions per day (0..=50)
 //! live_min_free_disk_mb      = 4096     # stop below this free disk (1024..=1048576)
 //! live_robust_evidence       = on       # Week 2 poisoning fix: an accepted rule is judged by rows (default off)
+//! live_neg_unless            = on       # Week 2 rule form "d >= 0 unless c in V" (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -34,10 +35,11 @@ pub const KEY_RULES: &str = "live_max_rules";
 pub const KEY_QUESTIONS: &str = "live_questions_per_day";
 pub const KEY_DISK: &str = "live_min_free_disk_mb";
 pub const KEY_ROBUST: &str = "live_robust_evidence";
+pub const KEY_NEG_UNLESS: &str = "live_neg_unless";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 1] = [KEY_ROBUST];
+pub const BOOL_KEYS: [&str; 2] = [KEY_ROBUST, KEY_NEG_UNLESS];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -71,6 +73,8 @@ pub struct LiveCfg {
     pub min_free_disk_mb: u64,
     /// `live_robust_evidence` (Week 2 poisoning fix, docs/live_design.md).
     pub robust: bool,
+    /// `live_neg_unless` (Week 2 form `neg-unless`, docs/live_design.md).
+    pub neg_unless: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -94,6 +98,7 @@ impl Default for LiveCfg {
             questions_per_day: d(KEY_QUESTIONS),
             min_free_disk_mb: d(KEY_DISK),
             robust: false,
+            neg_unless: false,
         }
     }
 }
@@ -160,6 +165,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_QUESTIONS => c.questions_per_day = num(k, v)?,
             KEY_DISK => c.min_free_disk_mb = num(k, v)?,
             KEY_ROBUST => c.robust = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_NEG_UNLESS => c.neg_unless = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -191,5 +197,8 @@ mod tests {
         assert!(from_text(Some("live_robust_evidence = on\n")).unwrap().robust);
         assert!(!from_text(Some("live_robust_evidence = off\n")).unwrap().robust);
         assert!(from_text(Some("live_robust_evidence = maybe\n")).is_err());
+        assert!(!LiveCfg::default().neg_unless);
+        assert!(from_text(Some("live_neg_unless = on\n")).unwrap().neg_unless);
+        assert!(from_text(Some("live_neg_unless = 2\n")).is_err());
     }
 }

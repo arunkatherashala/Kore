@@ -67,6 +67,10 @@ pub struct Check {
     pub forms_evaluated: u64,
     pub new_forms: u64,
     pub unflagged: u64,
+    /// Week 2 `live_neg_unless`: true when the counts below were taken (file header `negu=on`).
+    pub negu: bool,
+    /// (d, c, value of c or "" for NULL, rows with d < 0): the categorical values on the negative rows of d.
+    pub negs: Vec<(String, String, String, u64)>,
 }
 
 impl Check {
@@ -76,11 +80,45 @@ impl Check {
 }
 
 pub const MAX_FIRING: usize = 200;
+/// At most this many `U|` count lines per file (`live_neg_unless`).
+pub const MAX_NEG_LINES: usize = 4000;
 
 /// Check one parsed table against the state folded before it (pure and deterministic).
 pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64) -> Check {
+    check_table_with(st, t, sha, day, cap, qpd, false)
+}
+
+/// `negu`: also count the categorical values on the negative rows of each number column (Week 2 `neg-unless`).
+pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool) -> Check {
     let mut out = Check::default();
     let cats = categories(t);
+    if negu {
+        out.negu = true;
+        'd: for d in 0..t.names.len() {
+            if !(t.types[d] == table::Ty::Int || t.types[d] == table::Ty::Dec2) {
+                continue;
+            }
+            let neg: Vec<usize> = (0..t.rows).filter(|&r| t.num(d, r).map_or(false, |x| x < 0)).collect();
+            if neg.is_empty() {
+                continue;
+            }
+            for (c, m) in cats.iter().enumerate() {
+                if c == d || m.is_none() {
+                    continue;
+                }
+                let mut by: BTreeMap<String, u64> = BTreeMap::new();
+                for &r in &neg {
+                    *by.entry(t.cat(c, r).unwrap_or_default()).or_insert(0) += 1;
+                }
+                for (v, n) in by {
+                    if out.negs.len() >= MAX_NEG_LINES {
+                        break 'd;
+                    }
+                    out.negs.push((t.names[d].clone(), t.names[c].clone(), v, n));
+                }
+            }
+        }
+    }
     for (c, m) in cats.iter().enumerate() {
         if let Some(m) = m {
             for (v, n) in m {
@@ -102,7 +140,7 @@ pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u
     let accepted: BTreeMap<String, (String, String)> = st.accepted.iter().map(|(fam, a)| (a.code.clone(), (fam.clone(), a.rev.clone()))).collect();
     let mut dom_codes: BTreeSet<String> = st.dom.keys().filter_map(|c| st.dom_set(c).map(|s| Form::Dom(c.clone(), s).code())).collect();
     for code in accepted.keys() {
-        if code.starts_with("dom|") {
+        if code.starts_with("dom|") || code.starts_with("neg-unless|") {
             dom_codes.insert(code.clone());
         }
     }
@@ -139,7 +177,7 @@ pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u
                 }
             }
         }
-        if !matches!(f, Form::Dom(..)) {
+        if !matches!(f, Form::Dom(..) | Form::NegUnless(..)) {
             out.evidence.push((code.clone(), n, v));
         }
         if acc.is_none() {

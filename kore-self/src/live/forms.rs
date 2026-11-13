@@ -42,6 +42,8 @@ pub enum Form {
     Sum(String, Vec<String>),
     /// c = v and d != k.
     Imp(String, String, String, i64),
+    /// Week 2 (`live_neg_unless`): d < 0 and c not in V (V sorted): "d >= 0 unless c in V". Family of `neg(d)`.
+    NegUnless(String, String, Vec<String>),
 }
 
 impl Form {
@@ -57,6 +59,7 @@ impl Form {
             Form::Dom(c, v) => format!("dom|{c}|{}", v.join(";")),
             Form::Sum(y, s) => format!("sum|{y}|{}", s.join(";")),
             Form::Imp(c, v, d, k) => format!("imp|{c}|{v}|{d}|{k}"),
+            Form::NegUnless(d, c, v) => format!("neg-unless|{d}|{c}|{}", v.join(";")),
         }
     }
 
@@ -75,6 +78,7 @@ impl Form {
             ("dom", 3) => Form::Dom(p[1].into(), list(p[2])),
             ("sum", 3) => Form::Sum(p[1].into(), list(p[2])),
             ("imp", 5) => Form::Imp(p[1].into(), p[2].into(), p[3].into(), i(p[4])?),
+            ("neg-unless", 4) if !p[3].is_empty() => Form::NegUnless(p[1].into(), p[2].into(), list(p[3])),
             _ => return None,
         })
     }
@@ -92,6 +96,7 @@ impl Form {
             Form::Dom(c, _) => format!("dom:{c}"),
             Form::Sum(y, _) => format!("sum:{y}"),
             Form::Imp(c, v, d, _) => format!("imp:{c}={v}:{d}"),
+            Form::NegUnless(d, _, _) => format!("neg:{d}"),
         }
     }
 
@@ -108,6 +113,8 @@ impl Form {
         let k = match self {
             Form::Thr(_, k) | Form::Dur(_, _, k) | Form::Speed(_, _, _, k) => *k,
             Form::Sum(_, s) => -(s.len() as i64),
+            // the refinement wins a tie with `neg(d)` (same strictness and support)
+            Form::NegUnless(..) => -1,
             _ => 0,
         };
         (k, self.code())
@@ -120,6 +127,7 @@ impl Form {
             Form::Speed(a, b, d, _) => vec![a, b, d],
             Form::Sum(y, s) => std::iter::once(y.as_str()).chain(s.iter().map(|x| x.as_str())).collect(),
             Form::Imp(c, _, d, _) => vec![c, d],
+            Form::NegUnless(d, c, _) => vec![d, c],
         }
     }
 
@@ -135,6 +143,7 @@ impl Form {
             Form::Dom(c, v) => format!("{c} in {{{}}}", v.join(", ")),
             Form::Sum(y, s) => format!("|{y} - ({})| <= 0.01", s.join(" + ")),
             Form::Imp(c, v, d, k) => format!("{c} = {v} implies {d} = {}", super::table::dec2_text(*k)),
+            Form::NegUnless(d, c, v) => format!("{d} >= 0 unless {c} in {{{}}}", v.join(", ")),
         }
     }
 }
@@ -175,6 +184,7 @@ pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
             (v, vec![], (0, 0))
         }
         Form::Imp(c, v, d, _) => (vec![ix(c, &cat)?, ix(d, &dec)?], vec![v.clone()], (0, 0)),
+        Form::NegUnless(d, c, v) => (vec![ix(d, &num)?, ix(c, &cat)?], v.clone(), (0, 0)),
     };
     Some(Bound { f: f.clone(), idx, set, lim })
 }
@@ -223,6 +233,10 @@ impl Bound {
             Form::Imp(_, _, _, k) => match (t.cat(self.idx[0], r), t.num(self.idx[1], r)) {
                 (Some(c), Some(d)) if c == self.set[0] => (true, d != *k),
                 _ => (false, false),
+            },
+            Form::NegUnless(..) => match n(0) {
+                Some(x) => (true, x < 0 && t.cat(self.idx[1], r).map_or(true, |c| self.set.binary_search(&c).is_err())),
+                None => (false, false),
             },
         }
     }

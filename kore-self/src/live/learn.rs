@@ -26,6 +26,12 @@ pub const NEAR_FACTOR: u64 = 10;
 pub const MAX_CAUSES: usize = 64;
 pub const MAX_FORMS: usize = 5000;
 pub const QUESTION_TTL_SECS: i64 = 48 * 3600;
+/// `neg-unless` (Week 2): V covers at least this share of the pooled negative rows of d (per mille) ...
+pub const NEGU_COVER_PM: u64 = 900;
+/// ... V is rare: at most this share of all rows of c (per mille, pooled value counts) ...
+pub const NEGU_RARE_PM: u64 = 100;
+/// ... and has at most this many values.
+pub const NEGU_MAX_VALUES: usize = 4;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
@@ -100,20 +106,36 @@ pub struct Opts {
     /// Week 2 poisoning fix (`live_robust_evidence`): an accepted rule is judged by the rows of its examples,
     /// not by the count of files, and it is not loosened while it still passes.
     pub robust: bool,
+    /// Week 2 `live_neg_unless`: `neg-unless(d, c, V)` forms are candidates.
+    pub neg_unless: bool,
 }
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false }
+        Opts { max_rules, robust: false, neg_unless: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
-        if self.robust { " robust=on".into() } else { String::new() }
+        format!("{}{}", if self.robust { " robust=on" } else { "" }, if self.neg_unless { " neg_unless=on" } else { "" })
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
         let cap = field(head, "rules_cap").and_then(|v| v.parse().ok()).unwrap_or(default_cap);
-        Opts { max_rules: cap, robust: field(head, "robust") == Some("on") }
+        Opts { max_rules: cap, robust: field(head, "robust") == Some("on"), neg_unless: field(head, "neg_unless") == Some("on") }
     }
+}
+
+/// True when `c` is `neg-unless(d, ..)` and `inc` is `neg(d)`: the exception explains rows the plain rule flags.
+pub fn refines(c: &str, inc: &str) -> bool {
+    matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::NegUnless(d, _, _)), Some(Form::Neg(e))) if d == e)
+}
+
+/// One file checked with `negu=on`: its event, `neg|d` evidence (applicable, negative rows) and the value counts
+/// of each categorical column c on the negative rows of d.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NeguFile {
+    pub event: String,
+    pub neg: BTreeMap<String, (u64, u64)>,
+    pub counts: BTreeMap<(String, String), BTreeMap<String, u64>>,
 }
 
 /// True when `c` is a stricter form than `inc` of the same family (a smaller threshold, a smaller normal set).
@@ -247,6 +269,8 @@ pub struct State {
     pub event_ids: HashMap<String, usize>,
     /// Live events applied so far (the "basis" a file check or a decision was computed from).
     pub n_live: u64,
+    /// Files checked with `negu=on` (Week 2), in log order.
+    pub negu: Vec<NeguFile>,
 }
 
 pub fn tag<'a>(tags: &'a str, k: &str) -> Option<&'a str> {
@@ -298,11 +322,22 @@ impl State {
                 status: field(head, "status").unwrap_or("").into(), rows: num("rows"), findings: num("findings"), logged: num("logged"),
                 energy: num("energy"), cap: num("cap"), questions: num("q"), at: e.occurred_at.clone(),
             };
+            let mut nf = (field(head, "negu") == Some("on")).then(|| NeguFile { event: e.event_id.clone(), ..Default::default() });
             for l in e.text.lines() {
+                if let (Some(r), Some(nf)) = (l.strip_prefix("U|"), nf.as_mut()) {
+                    let mut p = r.rsplitn(3, '|');
+                    let (Some(n), Some(v), Some(dc)) = (p.next(), p.next(), p.next()) else { continue };
+                    let (Ok(n), Some((d, c))) = (n.parse::<u64>(), dc.split_once('|')) else { continue };
+                    nf.counts.entry((d.to_string(), c.to_string())).or_default().insert(v.to_string(), n);
+                    continue;
+                }
                 if let Some(r) = l.strip_prefix("E|") {
                     let mut p = r.rsplitn(3, '|');
                     let (Some(v), Some(n), Some(code)) = (p.next(), p.next(), p.next()) else { continue };
                     let (Ok(n), Ok(v)) = (n.parse::<u64>(), v.parse::<u64>()) else { continue };
+                    if let (Some(nf), Some(d)) = (nf.as_mut(), code.strip_prefix("neg|")) {
+                        nf.neg.insert(d.to_string(), (n, v));
+                    }
                     if !self.forms.contains_key(code) && self.forms.len() >= MAX_FORMS {
                         continue;
                     }
@@ -322,6 +357,9 @@ impl State {
             }
             self.files.insert(sha.clone(), rec);
             self.file_order.push(sha);
+            if let Some(nf) = nf {
+                self.negu.push(nf);
+            }
         } else if e.source == SOURCE && has_tag(&e.tags, "live_finding") {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
             let f = Finding { id: g("id"), event_id: e.event_id.clone(), sha: g("sha"), row: g("row").parse().unwrap_or(0), family: g("family"), code: g("code"), rev: g("rev"), day };
@@ -445,6 +483,16 @@ impl State {
 
     /// Statistics of a code (dom codes are evaluated from the stored value counts).
     pub fn stats(&self, code: &str) -> Stats {
+        if let Some(Form::NegUnless(d, c, set)) = Form::from_code(code) {
+            // from the counts of the files checked with negu=on (older files carry no counts: no example)
+            let mut s = Stats::default();
+            for f in &self.negu {
+                let Some(&(n, vneg)) = f.neg.get(&d) else { continue };
+                let exc: u64 = f.counts.get(&(d.clone(), c.clone())).map_or(0, |m| m.iter().filter(|(k, _)| set.binary_search(k).is_ok()).map(|(_, x)| *x).sum());
+                s.add(&f.event, n, vneg.saturating_sub(exc));
+            }
+            return s;
+        }
         if let Some(Form::Dom(c, set)) = Form::from_code(code) {
             let mut s = Stats::default();
             for (ev, m) in self.dom.get(&c).map(|l| l.as_slice()).unwrap_or(&[]) {
@@ -455,6 +503,66 @@ impl State {
             return s;
         }
         self.forms.get(code).cloned().unwrap_or_default()
+    }
+
+    /// `neg-unless` proposals from the pooled counts: per number column d with at least MIN_ROWS negative rows,
+    /// the categorical column c whose smallest value set V covering >= NEGU_COVER_PM of them is rarest overall
+    /// (at most NEGU_RARE_PM of the rows of c, at most NEGU_MAX_VALUES values, NULL never in V; ties: column name).
+    pub fn negu_candidates(&self) -> Vec<String> {
+        let mut by_d: BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>> = BTreeMap::new();
+        for f in &self.negu {
+            for ((d, c), m) in &f.counts {
+                let e = by_d.entry(d.clone()).or_default().entry(c.clone()).or_default();
+                for (v, n) in m {
+                    *e.entry(v.clone()).or_insert(0) += n;
+                }
+            }
+        }
+        let mut out = vec![];
+        for (d, cols) in by_d {
+            let mut best: Option<(u64, String, Vec<String>)> = None;
+            for (c, m) in cols {
+                let total: u64 = m.values().sum();
+                if total < MIN_ROWS {
+                    continue;
+                }
+                let mut vs: Vec<(&String, &u64)> = m.iter().collect();
+                vs.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                let (mut set, mut cov) = (vec![], 0u64);
+                for (v, n) in vs {
+                    if cov * 1000 >= total * NEGU_COVER_PM || v.is_empty() {
+                        break;
+                    }
+                    set.push(v.clone());
+                    cov += n;
+                }
+                if set.is_empty() || set.len() > NEGU_MAX_VALUES || cov * 1000 < total * NEGU_COVER_PM {
+                    continue;
+                }
+                // rarity of V among all rows of c (value counts of every file seen)
+                let (mut all, mut inv) = (0u64, 0u64);
+                for (_, vc) in self.dom.get(&c).map(|l| l.as_slice()).unwrap_or(&[]) {
+                    for (v, n) in vc {
+                        all += n;
+                        if set.contains(v) {
+                            inv += n;
+                        }
+                    }
+                }
+                if all == 0 || inv * 1000 > all * NEGU_RARE_PM {
+                    continue;
+                }
+                let share = inv * 1000 / all;
+                set.sort();
+                if best.as_ref().map_or(true, |b| (share, &c) < (b.0, &b.1)) {
+                    best = Some((share, c, set));
+                }
+            }
+            if let Some((_, c, set)) = best {
+                out.push(Form::NegUnless(d, c, set).code());
+            }
+        }
+        out
     }
 
     /// Every code that can be decided now: the evidenced forms and one dom form per dom column.
@@ -525,6 +633,9 @@ impl State {
     pub fn decide_with(&self, o: &Opts) -> Vec<Decision> {
         let max_rules = o.max_rules;
         let mut cands = self.candidates();
+        if o.neg_unless {
+            cands.extend(self.negu_candidates());
+        }
         if o.robust {
             // an accepted dom rule keeps its own normal set as a candidate
             for a in self.accepted.values() {
@@ -551,7 +662,7 @@ impl State {
             // an accepted rule that still passes stays unless the family winner is a stricter form of it
             for (fam, a) in &self.accepted {
                 if let (Ok(sup), Some(e)) = (self.check_robust(&a.code), best.get_mut(fam)) {
-                    if e.2 .1 != a.code && !stricter(&e.2 .1, &a.code) {
+                    if e.2 .1 != a.code && !stricter(&e.2 .1, &a.code) && !refines(&e.2 .1, &a.code) {
                         let ok = Form::from_code(&a.code).map(|f| f.order_key()).unwrap_or((0, a.code.clone()));
                         *e = (e.0, sup, ok);
                     }
@@ -682,7 +793,7 @@ mod tests {
         let plain = s.decide(64);
         assert_eq!(plain.len(), 1);
         assert_eq!((plain[0].action.as_str(), plain[0].new.as_str()), ("replace", d24), "plain mode loosens 4 h -> 24 h");
-        let robust = Opts { max_rules: 64, robust: true };
+        let robust = Opts { robust: true, ..Opts::plain(64) };
         assert!(s.decide_with(&robust).is_empty(), "robust: the accepted 4 h rule stays");
         assert!(s.check_robust(d4).is_ok() && s.check(d4).is_err());
         // a stricter form may still replace it; a looser one may not
@@ -694,7 +805,52 @@ mod tests {
         assert_eq!((after.len(), after[0].action.as_str(), after[0].new.as_str()), (1, "replace", d24));
         // header round trip; all options off leave the header unchanged
         assert_eq!(Opts::plain(5).header(), "");
-        assert_eq!(Opts::from_header(&format!("live decide step=2 rules_cap=7{} decisions=0", robust.header()), 1), Opts { max_rules: 7, robust: true });
+        assert_eq!(Opts::from_header(&format!("live decide step=2 rules_cap=7{} decisions=0", robust.header()), 1), Opts { robust: true, ..Opts::plain(7) });
+        let both = Opts { robust: true, neg_unless: true, ..Opts::plain(7) };
+        assert_eq!(both.header(), " robust=on neg_unless=on");
+        assert_eq!(Opts::from_header(&format!("live decide step=2 rules_cap=7{} decisions=0", both.header()), 1), both);
         assert_eq!(Opts::from_header("live decide step=2 rules_cap=7 decisions=0", 1), Opts::plain(7));
+    }
+
+    /// Week 2 `neg-unless`: refund rows (pay 4) are the only negative fees; V = {3, 4} is proposed only with the
+    /// key, wins the family over `neg(fee)`, and replaces an accepted `neg(fee)` even under robust.
+    #[test]
+    fn neg_unless_is_proposed_from_pooled_counts_and_refines_the_plain_sign_rule() {
+        let ix = HashMap::new();
+        let mut s = State::default();
+        for i in 0..6 {
+            // 3000 rows: 2900 pay=1, 80 pay=2, 15 pay=4, 5 pay=3; 6 negative fees: 4 on pay 4, 2 on pay 3
+            let text = format!(
+                "live file sha=s{i} status=checked rows=3000 negu=on\nE|neg|fee|3000|6\nV|pay|1|2900\nV|pay|2|80\nV|pay|3|5\nV|pay|4|15\nV|vendor|1|600\nV|vendor|2|2400\nU|fee|pay|3|2\nU|fee|pay|4|4\nU|fee|vendor|2|6"
+            );
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &text), &ix);
+        }
+        assert_eq!(s.negu.len(), 6);
+        // vendor 2 covers every negative row but is 80% of all rows: not an exception
+        assert_eq!(s.negu_candidates(), vec!["neg-unless|fee|pay|3;4".to_string()]);
+        let nu = "neg-unless|fee|pay|3;4";
+        let st = s.stats(nu);
+        assert_eq!((st.pooled_n, st.pooled_v, st.support()), (18000, 0, 6));
+        assert!(refines(nu, "neg|fee") && !refines("neg|fee", nu) && !refines(nu, "neg|tip"));
+        // without the key the week 1 grammar decides; with it the refinement wins the family
+        assert_eq!(s.decide(64).iter().find(|d| d.family == "neg:fee").map(|d| d.new.as_str()), Some("neg|fee"));
+        let on = Opts { neg_unless: true, ..Opts::plain(64) };
+        let d = s.decide_with(&on);
+        assert_eq!(d.iter().find(|d| d.family == "neg:fee").map(|d| d.new.as_str()), Some(nu));
+        // an accepted neg(fee) is replaced by it, also under robust
+        s.apply(&ev("d1", SOURCE, "live,live_decide", "live decide step=1\nD\taccept\tneg:fee\t\tneg|fee\tw"), &ix);
+        let both = Opts { robust: true, neg_unless: true, ..Opts::plain(64) };
+        let d = s.decide_with(&both);
+        assert_eq!(d.iter().find(|d| d.family == "neg:fee").map(|d| (d.action.as_str(), d.new.as_str())), Some(("replace", nu)));
+        // fewer than MIN_ROWS pooled negative rows: no proposal
+        let mut few = State::default();
+        few.apply(&ev("f", SOURCE, "live,live_file", "live file sha=f status=checked rows=3000 negu=on\nE|neg|fee|3000|6\nV|pay|1|2985\nV|pay|4|15\nU|fee|pay|4|6"), &ix);
+        assert!(few.negu_candidates().is_empty());
+        // the form itself: d < 0 outside V flags, inside V does not, NULL c flags
+        let t = crate::live::table::parse_csv(b"fee,pay\n-1.75,4\n-1.75,1\n2.00,1\n-1.00,\n", 10).unwrap();
+        let f = Form::from_code(nu).unwrap();
+        assert_eq!(f.family(), "neg:fee");
+        let b = super::super::forms::bind(&f, &t).unwrap();
+        assert_eq!((0..4).map(|r| b.eval(&t, r)).collect::<Vec<_>>(), vec![(true, false), (true, true), (true, false), (true, true)]);
     }
 }

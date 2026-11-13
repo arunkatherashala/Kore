@@ -221,5 +221,30 @@ replay; the commit retries when the log changed under it.
   synthetic payment_type = 1 row with Airport_fee -1.75 is still flagged; with the key off, findings are identical
   to today. q9 and q10 stay open (owner, 2026-11-13) until this is built, so their answers are not taken against
   the whole `neg` rule.
+  *As built (branch live-w2):* key `live_neg_unless` (default off). When on, each checked file also stores, for
+  every number column d with negative rows, the value counts of each categorical column on those rows (`U|` lines,
+  file header `negu=on`); `neg-unless` statistics come from these counts (files checked before carry none: no
+  example). Proposal per d, from the pooled counts: at least 20 negative rows; V = the most frequent values of c
+  until they cover >= 90% of them (NULL never in V, at most 4 values); one guard added before the first run: V
+  must be rare, at most 10% of all rows of c (otherwise "unless VendorID = 2", 75% of all rows, would qualify);
+  the rarest qualifying c wins. Family `neg:d`; on a tie with `neg(d)` the refinement wins, and under
+  `live_robust_evidence` it may replace an accepted `neg(d)` (it is not loosening by one file: it needs its own
+  B2 support). The decide event header carries ` neg_unless=on`. Unit test
+  `neg_unless_is_proposed_from_pooled_counts_and_refines_the_plain_sign_rule`.
+  *Deviation from the written test:* it cannot run "on a copy of the day1 state": the day1 file events carry no
+  counts and files already checked are not checked again. Run instead: three fresh homes fed the same 11 day1 file
+  copies one by one in the day1 order, then the synthetic payment_type = 1 row (41-row file): A = week 1 binary,
+  B = live-w2 key off, C = live-w2 key on.
+  *Result (2026-11-13):* key off identical: A and B have the same findings and decisions (196 findings, 73
+  decisions); the only difference is the per-rule question text of the item above: **pass**. Key on (C):
+  `neg-unless` was never proposed, so `neg|Airport_fee` was not replaced: **fail**; rows 1567 and 2768 still
+  flagged: **fail**; the synthetic payment_type = 1 row flagged: **pass** (by `neg|Airport_fee`); replay 0
+  mismatches. Why: the data does not support "unless payment_type 3 or 4". In the 6 CSV day1 files 11 rows have a
+  negative Airport_fee: 7 on payment_type 4, 1 on 3, **3 on 2 (cash)**, so {3, 4} covers 73% (< 90%), and {2, 3, 4}
+  is 18% of all rows (not rare). The 3 cash rows are full reversals too (fare, surcharge, total and Airport_fee
+  all negative). The pattern in the data is "the whole row is a reversal", not a payment type. No threshold was
+  changed after this run (that would be tuning on the test); a different form is the owner's decision.
+  Seen on the way: in the fresh runs `neg|Airport_fee` was itself retired by the last, 41-row file (1 negative
+  row = 2.4% > 1%), the poisoning weakness again; with `live_robust_evidence` on it would stay.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
