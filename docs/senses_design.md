@@ -37,6 +37,21 @@ model trained by someone else will make mistakes; we measure its error rate inst
 
 Order: T1, L1, L2, V1, then V2 last. V2 waits until V1 has measured numbers.
 
+### T1 as built (branch senses-t1)
+
+- Command `kore-self <owner> live-say [--dry]`: speaks the live checker's open questions, oldest first, as
+  "Question i of n. <text>. Row values: <values>." and prints `i = <question id>` so the owner answers with
+  `live-feedback <id> right|wrong`. `--dry` lists them and speaks nothing.
+- Gates (fail closed): controller valid with `talk_voice = on`; no KILL; `talk_voice` under [L2] (a new internal
+  tool, being actor only). KILL is checked before each question and every 50 ms while speaking; the speech process
+  is stopped at once. A question is stopped after 120 s.
+- Voice: Windows System.Speech in a child PowerShell; the text goes through an environment variable, never the
+  command line; output to the default audio device only, no audio file.
+- Deviation from section 3: the `said` record is a row in `<owner>/senses/said.kore` (day, time, number, question
+  id, characters, 16-hex text hash, outcome), not an event in the main log, so the live replay is unchanged.
+- Not checked: the real voice on this laptop (listing voices was not permitted from the agent shell); the owner runs
+  `live-say` the first time.
+
 ## 4. How senses feed the mind
 
 - Each `heard` / `seen` event is a normal log row, so the existing rule learner, replay and `live-why` work unchanged.
