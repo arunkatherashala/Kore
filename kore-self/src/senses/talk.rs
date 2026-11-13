@@ -152,7 +152,7 @@ pub fn open_questions(owner: &str, max_chars: usize) -> Result<Vec<(String, Stri
     Ok(qs
         .iter()
         .enumerate()
-        .map(|(i, q)| (q.id.clone(), speakable(&format!("Question {} of {n}. {}. Row values: {}.", i + 1, q.text, q.row_text), max_chars)))
+        .map(|(i, q)| (q.id.clone(), speakable(&format!("Question {} of {n}. {}. Row values: {}.", i + 1, q.text.trim_end_matches('.'), q.row_text), max_chars)))
         .collect())
 }
 
