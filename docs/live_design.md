@@ -185,5 +185,18 @@ replay; the commit retries when the log changed under it.
   4 other rules (speed, distance, fare, total): one answer reaches only the rule behind that question. A question
   on a flagged row must list every rule that fired on it, and the owner answers each rule (right/wrong per rule);
   a row-level "the row is fine" answer is recorded as wrong on every listed rule only when the owner says so.
+* **Conditional sign rule `neg-unless`.** q9 (Q5d9a9f119e88, row 1567 of file 7) and q10 (Q497a529b3293, row 2768
+  of file 8) are dispute/refund rows (payment_type = 4) where every amount is negative, flagged only by
+  `Airport_fee >= 0`. Owner: negatives are normal on payment_type 3/4 rows and wrong on normal paid trips. The
+  grammar cannot say this today (`neg` has no condition; `imp` is "c = v implies d = k", not "unless c in V").
+  New form `neg-unless(d, c, V)`: d < 0 and c not in V, c categorical with at most 32 values, V = the values of c
+  on which d is negative on >= 90% of the negative rows (>= 20 negative rows), one family with `neg(d)` (the
+  stricter form with the same support wins, as today). Additive: a new form in the grammar behind a key (default
+  off, fail closed); existing accepted rules unchanged while it is off. Test, pass/fail written down before it is
+  built: on a copy of the day1 state with the key on, `neg|Airport_fee` is replaced by
+  `neg-unless|Airport_fee|payment_type|3;4`; rows 1567 (file 7) and 2768 (file 8) are no longer flagged; a
+  synthetic payment_type = 1 row with Airport_fee -1.75 is still flagged; with the key off, findings are identical
+  to today. q9 and q10 stay open (owner, 2026-11-13) until this is built, so their answers are not taken against
+  the whole `neg` rule.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
