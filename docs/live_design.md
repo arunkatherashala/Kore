@@ -168,3 +168,22 @@ replay; the commit retries when the log changed under it.
 * Needed first: a test that the compact state equals the full fold; per-day random draws over the whole day
   (not the first files); a recall estimate per rule family; the 24-hour run's health numbers (fold time per
   step as the log grows).
+
+### Week 2 additions from the 24-hour run (owner, 2026-11-13)
+
+* **Poisoning fix.** Found on a throwaway copy of day1: one 44-row file with 4 outlier rows (9%) retired the speed
+  and passenger-count rules and loosened duration (4 h -> 24 h) and the distance/fare/total thresholds 2.5-5x,
+  because a file counts against a rule when more than 1% of its rows break it. Fix: weigh evidence by rows, not
+  files; rows that break an accepted rule are not evidence against it; a rule supported by many files cannot be
+  retired by one small file. **Owner feedback can still change or retire a rule even when data cannot.**
+  Test, pass/fail written down before the fix is built: the same 44-row poisoning file (4 outliers: 210.82 mi in
+  3 h 06 min, the same in 3 s, 2.14 mi in 23 h, 3 s / 0.08 mi / 8 passengers) is fed to a copy of the same state
+  before and after the fix. Pass = after the fix no accepted rule is retired or loosened by that file, all 4
+  outlier rows are still flagged, and a "wrong" owner answer still retires or replaces the rule it names.
+  Before the fix the test is expected to fail (it did on 2026-11-13).
+* **Answers per rule.** q7 (210.82 mi, 3 h 06 min) was answered "wrong (row fine)", but the row is still flagged by
+  4 other rules (speed, distance, fare, total): one answer reaches only the rule behind that question. A question
+  on a flagged row must list every rule that fired on it, and the owner answers each rule (right/wrong per rule);
+  a row-level "the row is fine" answer is recorded as wrong on every listed rule only when the owner says so.
+* **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
+  (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
