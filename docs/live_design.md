@@ -246,5 +246,38 @@ replay; the commit retries when the log changed under it.
   changed after this run (that would be tuning on the test); a different form is the owner's decision.
   Seen on the way: in the fresh runs `neg|Airport_fee` was itself retired by the last, 41-row file (1 negative
   row = 2.4% > 1%), the poisoning weakness again; with `live_robust_evidence` on it would stay.
+  Owner (2026-11-13): `live_neg_unless` stays off.
+* **Generic sign rule `neg-with` (owner, 2026-11-13; written before any code).** "d < 0 is fine when another
+  column e of the same row is also < 0", with e learned from the data, never named by hand. Form
+  `neg-with(d, e)`: violation = d < 0 and not e < 0 (e NULL counts as not negative). Family `neg:d` (one rule per
+  d, as today). Key `live_neg_with`, default off, on/off only; off = week 1 decisions and log.
+  How e is learned (fixed now, before any run): each file checked with the key on stores, for every number column
+  d, its negative rows n_d and, for every other number column e, how many of them also have e < 0 (`W|` lines),
+  plus the rows with e < 0 per column. Pooled over those files, a candidate e for d needs: at least 20 negative
+  rows of d; e < 0 on at least 90% of them; e < 0 on at most 10% of all rows (a rare sign, like the rarity guard of
+  `neg-unless`). The best e: the highest share, then the rarest, then the column name. The statistics of
+  `neg-with(d, e)` come from the same counts, and acceptance is B2 as today (3 + 1 example files at precision
+  0.9). On a tie with `neg(d)` the refinement wins; under robust it may replace an accepted `neg(d)`.
+  **Test, pass/fail written down before the build:**
+  - Data. Training: the 12 day1 slices (offsets k x 240,000, k = 0..11), fed one by one in that order to a fresh
+    home with the key on (home B: the same with the key off). Held-out: 12 new slices of 3,000 rows at offsets
+    k x 240,000 + 120,000 of the same January file (rows never used by day1 or any test), made by the same
+    `demo.rs` helper with an offset, then fed one by one to a copy of each trained home. If the held-out slices
+    hold fewer than 20 rows with Airport_fee < 0, more slices are added at offsets k x 240,000 + 60,000, then
+    + 180,000, before anything else is looked at; if still fewer than 20, the test is "not decidable".
+  - Ground truth on held-out rows with Airport_fee < 0 (owner's words: "negatives are normal on reversal rows,
+    wrong on normal paid trips"): a row is a reversal when fare_amount < 0 and total_amount < 0; else it is a
+    normal trip whose negative Airport_fee is wrong.
+  - P1: after training, the accepted rule of family `neg:Airport_fee` is `neg-with|Airport_fee|e` for some e the
+    brain chose (any e passes; which e is reported).
+  - P2: on held-out, at most 10% of the reversal rows with Airport_fee < 0 are flagged by the `neg:Airport_fee`
+    rule (week 1 flags all of them while `neg|Airport_fee` is accepted).
+  - P3: on held-out, every normal-trip row with Airport_fee < 0 is flagged; and one synthetic held-out row
+    (payment_type 1, positive fare and total, Airport_fee -1.75) added as the last file is flagged.
+  - P4: every other `neg-with(d, e)` the brain accepts (generic: any d) is listed, and on held-out each one
+    breaks on at most 1% of its applicable rows (a valid rule, not a hole).
+  - P5: key off (home B) gives the same findings and decisions as the week 1 binary on the same feed.
+  - P6: `live-replay` 0 mismatches on both homes.
+  Pass = P1..P6 all pass. Nothing is tuned after the held-out run; a failure is reported as it is.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
