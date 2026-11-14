@@ -517,3 +517,103 @@ fn dir_bytes(p: &Path) -> u64 {
 pub fn owner_source() -> &'static str {
     OWNER_SOURCE
 }
+
+/// Parse a file of the folder again (the same caps as the live run).
+pub(crate) fn parse_again(path: &Path, kind: &str, bytes: &[u8], max_rows: usize) -> Result<Table, String> {
+    match kind {
+        "csv" => table::parse_csv(bytes, max_rows),
+        _ => table::parse_parquet(path, max_rows),
+    }
+}
+
+/// The text of one `live_recheck` event (pure: the same function serves `live-recheck` and the replay).
+pub fn recheck_text(st: &State, sha: &str, c: &Check, cap: u64, basis: u64) -> String {
+    let old: std::collections::BTreeMap<&str, &str> = st.findings.values().filter(|f| f.sha == sha).map(|f| (f.id.as_str(), f.family.as_str())).collect();
+    let now: std::collections::BTreeSet<String> = c.findings.iter().map(|(row, fam, _, _)| finding_id(sha, *row, fam)).collect();
+    let new: Vec<&(u64, String, String, String)> = c.findings.iter().filter(|(row, fam, _, _)| !old.contains_key(finding_id(sha, *row, fam).as_str())).collect();
+    // when the findings of now were capped, a logged finding missing from them is not known to be cleared
+    let complete = c.findings_total as usize == c.findings.len();
+    let cleared: Vec<(&str, &str)> = if complete { old.iter().filter(|(id, _)| !now.contains(**id)).map(|(id, fam)| (*id, *fam)).collect() } else { vec![] };
+    let mut s = format!(
+        "live recheck sha={sha} step={} basis={basis} cap={cap} now={} new={} cleared={}{}\n",
+        st.steps,
+        c.findings_total,
+        new.len(),
+        cleared.len(),
+        if complete { "" } else { " cleared_unknown=yes" }
+    );
+    for (row, fam, code, rev) in new.iter().take(cap as usize) {
+        s.push_str(&format!("+|{row}|{fam}|{code}|{rev}\n"));
+    }
+    for (id, fam) in cleared.iter().take(cap as usize) {
+        s.push_str(&format!("-|{id}|{fam}\n"));
+    }
+    s
+}
+
+/// `live-recheck <folder>` (Week 2, key `live_recheck`, default off): the files already in the log are checked
+/// again with the rules accepted now; one `live_recheck` event per file, nothing else changes.
+pub fn recheck_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Value, String> {
+    let (cfg, folder) = match settings(owner, cli_folder) {
+        Ok(x) => x,
+        Err((cap, why)) => {
+            audit(owner, &format!("recheck_{cap}"), 0, 0, &why);
+            return Err(format!("the re-check did not start: {why}"));
+        }
+    };
+    if !cfg.recheck {
+        let why = format!("{} is not on in controller.txt (default off)", live_ctl::KEY_RECHECK);
+        audit(owner, "recheck_off", 0, 0, &why);
+        return Err(format!("the re-check did not start: {why}"));
+    }
+    if authorize::kill_active(owner) {
+        let why = "the KILL file exists: the re-check was refused before it started (no file read)";
+        audit(owner, "recheck_kill", 0, 0, why);
+        return Err(why.into());
+    }
+    let d = {
+        let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        authorize::authorize_locked(owner, BEING_ACTOR, AUTH_TOOL, &json!({ "folder": crate::safety::trunc(&folder.to_string_lossy(), 200), "what": "recheck" }))
+    };
+    if d.outcome != Outcome::Allow {
+        return Err(format!("{AUTH_TOOL} was not allowed ({}): {}", d.outcome.name(), d.reason));
+    }
+    let odir = crate::safety::owner_dir(owner);
+    match (hooks.disk)(&odir) {
+        None => return Err("the free disk space could not be read (fail closed)".into()),
+        Some(f) if f < cfg.min_free_disk_mb => {
+            let why = format!("free disk {f} MB is below live_min_free_disk_mb {}", cfg.min_free_disk_mb);
+            audit(owner, "recheck_disk_low", cfg.min_free_disk_mb, f, &why);
+            return Err(why);
+        }
+        _ => {}
+    }
+    let st = fold(owner)?;
+    let day = day_of(&now_iso());
+    let cap = cfg.max_findings_per_file;
+    let (mut files, mut skipped, mut new, mut cleared) = (0u64, 0u64, 0u64, 0u64);
+    let mut stop = "done";
+    for (_, path, kind) in list_files(&folder) {
+        if authorize::kill_active(owner) {
+            stop = "kill";
+            break;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { skipped += 1; continue };
+        let sha = crate::being::world_m3::source::sha256_file(&bytes);
+        if st.files.get(&sha).map_or(true, |f| f.status != "checked") || bytes.len() as u64 > cfg.max_file_mb * 1024 * 1024 {
+            // not checked yet (the live run does that) or no longer within the caps
+            skipped += 1;
+            continue;
+        }
+        let Ok(t) = parse_again(&path, kind, &bytes, cfg.max_rows_per_file as usize) else { skipped += 1; continue };
+        let c = check_table_with(&st, &t, &sha, &day, cap, 0, false, false);
+        let text = recheck_text(&st, &sha, &c, cap, st.n_live + files);
+        let h = text.lines().next().unwrap_or("");
+        new += learn::field(h, "new").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        cleared += learn::field(h, "cleared").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        commit(owner, vec![ev(SOURCE, "note", text, vec!["live".into(), "live_recheck".into(), format!("day:{day}")])], vec![])?;
+        files += 1;
+    }
+    audit(owner, &format!("recheck_{stop}"), 0, files, &format!("{files} files re-checked, {new} new, {cleared} cleared, {skipped} skipped"));
+    Ok(json!({ "stop": stop, "files": files, "skipped": skipped, "new": new, "cleared": cleared }))
+}

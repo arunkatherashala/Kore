@@ -225,6 +225,15 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
             }
         }
     }
+    if !st.rechecks.is_empty() {
+        let (n, c): (u64, u64) = st.rechecks.iter().fold((0, 0), |a, r| (a.0 + r.new, a.1 + r.cleared));
+        o.push_str(&format!("re-check (live-recheck, all days): {} file re-checks, {n} findings the rules give now that were not logged, {c} logged findings they no longer give\n", st.rechecks.len()));
+        for r in st.rechecks.iter().rev().take(5) {
+            let name = st.files.get(&r.sha).map(|f| f.name.as_str()).unwrap_or("?");
+            let ex: Vec<String> = r.plus.iter().take(3).map(|(row, fam, _)| format!("row {row} {fam}")).collect();
+            o.push_str(&format!("  {name} ({}): new {}, cleared {}{}\n", r.day, r.new, r.cleared, if ex.is_empty() { String::new() } else { format!("; e.g. {}", ex.join(", ")) }));
+        }
+    }
     let unk = unknowns(&st, &events);
     o.push_str(&format!("not known yet ({}):\n", unk.len()));
     for u in unk.iter().take(500) {
@@ -332,6 +341,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
     let mut st = State::default();
     let (mut decisions, mut dec_bad, mut files_bytes, mut files_log, mut findings_checked, mut find_bad, mut questions_checked, mut file_bad) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut notes: Vec<String> = vec![];
+    let (mut rechecks, mut rechecks_log_only) = (0u64, 0u64);
     for e in &events {
         if !State::is_live(e) {
             continue;
@@ -368,6 +378,31 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                         notes.push(format!("decision step {step} {}: revision or its causes differ", d.family));
                     }
                 }
+            }
+        } else if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_recheck") {
+            // a re-check event: re-derived from the state at its basis and the file bytes (when still in the folder)
+            let sha = field(head, "sha").unwrap_or("").to_string();
+            rechecks += 1;
+            match (avail.get(&sha), base.files.get(&sha)) {
+                (Some((p, kind)), Some(fr)) => {
+                    let cap: u64 = field(head, "cap").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let basis_now: u64 = field(head, "basis").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let parsed = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| run::parse_again(p, kind, &b, fr.rows.max(1) as usize));
+                    match parsed {
+                        Ok(t) => {
+                            let c = super::check_table_with(base, &t, &sha, "", cap, 0, false, false);
+                            if run::recheck_text(base, &sha, &c, cap, basis_now) != e.text {
+                                file_bad += 1;
+                                notes.push(format!("re-check of file {}: the event text differs", &sha[..12.min(sha.len())]));
+                            }
+                        }
+                        Err(er) => {
+                            file_bad += 1;
+                            notes.push(format!("re-check of file {}: could not be parsed again: {er}", &sha[..12.min(sha.len())]));
+                        }
+                    }
+                }
+                _ => rechecks_log_only += 1,
             }
         } else if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_file") && field(head, "status") == Some("checked") {
             let sha = field(head, "sha").unwrap_or("").to_string();
@@ -437,7 +472,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
         "decision_steps": st.steps, "decisions": decisions, "decision_mismatches": dec_bad,
         "files_rechecked_from_bytes": files_bytes, "files_checked_against_log_only": files_log,
         "findings": findings_checked, "finding_mismatches": find_bad, "questions": questions_checked, "file_mismatches": file_bad,
-        "mismatches": dec_bad + find_bad + file_bad, "notes": notes,
+        "mismatches": dec_bad + find_bad + file_bad, "notes": notes, "rechecks": rechecks, "rechecks_log_only": rechecks_log_only,
     }))
 }
 

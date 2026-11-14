@@ -471,3 +471,66 @@ fn a_finding_question_lists_every_rule_that_fired_and_each_answer_reaches_only_i
     drop(folder2);
     no_json(&dir2);
 }
+
+/// Week 2 `live-recheck` (docs/live_design.md): a rule accepted after a file was checked gives `+` lines on a
+/// re-check; a retired rule gives `-` lines; rules and questions are unchanged; key off and KILL refuse; replay 0.
+#[test]
+fn recheck_finds_what_later_rules_would_flag_and_changes_nothing_else() {
+    let o = "live-recheck";
+    let (dir, folder) = setup(o, "live_questions_per_day = 10\n");
+    let f = folder.path();
+    // d0 has two broken sums before any rule exists: checked, no finding
+    std::fs::write(f.join("d0.csv"), csv(9, 400, &[7, 99])).unwrap();
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    assert!(run::fold(o).unwrap().findings.is_empty());
+    for i in 1..=4 {
+        std::fs::write(f.join(format!("d{i}.csv")), csv(i, 400, &[])).unwrap();
+    }
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st0 = run::fold(o).unwrap();
+    assert!(st0.accepted.contains_key("sum:total"));
+    // key off: refused and audited, nothing written
+    let n0 = events(o).0.len();
+    assert!(run::recheck_with(o, &fwd(f), &hooks()).unwrap_err().contains("live_recheck is not on"));
+    assert!(audited(o, "live_recheck_off"));
+    let ctl = std::fs::read_to_string(dir.join("controller.txt")).unwrap();
+    std::fs::write(dir.join("controller.txt"), format!("{ctl}live_recheck = on\n")).unwrap();
+    // KILL: refused before any file is read
+    std::fs::write(dir.join("KILL"), "").unwrap();
+    assert!(run::recheck_with(o, &fwd(f), &hooks()).unwrap_err().contains("KILL"));
+    std::fs::remove_file(dir.join("KILL")).unwrap();
+    let n1 = events(o).0.iter().filter(|e| e.source == SOURCE && e.tags.split(',').any(|t| t == "live_recheck")).count();
+    assert_eq!(n1, 0, "{n0}");
+    // on: d0's broken sums are what the rule accepted later flags
+    let v = run::recheck_with(o, &fwd(f), &hooks()).unwrap();
+    assert_eq!((v["files"].as_u64(), v["new"].as_u64(), v["cleared"].as_u64()), (Some(5), Some(2), Some(0)), "{v}");
+    let st1 = run::fold(o).unwrap();
+    assert_eq!(st1.rechecks.len(), 5);
+    let r0 = st1.rechecks.iter().find(|r| r.new == 2).unwrap();
+    assert_eq!(r0.plus.iter().map(|p| (p.0, p.1.as_str())).collect::<Vec<_>>(), vec![(7, "sum:total"), (99, "sum:total")]);
+    // nothing else changed: the same rules, findings and questions
+    assert_eq!(st1.accepted, st0.accepted);
+    assert_eq!(st1.findings, st0.findings);
+    assert_eq!(st1.questions, st0.questions);
+    assert!(report::report(o, None).unwrap().contains("re-check (live-recheck, all days): 5 file re-checks, 2 findings"));
+    // a file checked with the rule, its findings answered wrong: the rule is retired; a re-check lists them as cleared
+    std::fs::write(f.join("d5.csv"), csv(5, 400, &[3, 50])).unwrap();
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    let fs: Vec<String> = st.findings.values().filter(|x| x.family == "sum:total").map(|x| x.id.clone()).collect();
+    assert_eq!(fs.len(), 2);
+    for id in &fs {
+        report::feedback(o, id, "wrong", "").unwrap();
+    }
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    assert!(!run::fold(o).unwrap().accepted.contains_key("sum:total"));
+    let v = run::recheck_with(o, &fwd(f), &hooks()).unwrap();
+    assert_eq!(v["cleared"].as_u64(), Some(2), "{v}");
+    let st2 = run::fold(o).unwrap();
+    let minus: Vec<&String> = st2.rechecks.iter().flat_map(|r| r.minus.iter().map(|m| &m.0)).collect();
+    assert!(fs.iter().all(|id| minus.contains(&id)), "{minus:?}");
+    // replay re-derives every re-check event
+    let v = report::replay(o, None).unwrap();
+    assert_eq!((v["mismatches"].as_u64(), v["rechecks"].as_u64()), (Some(0), Some(11)), "{v}");
+    no_json(&dir);
+}

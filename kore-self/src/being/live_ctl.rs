@@ -17,6 +17,7 @@
 //! live_robust_evidence       = on       # Week 2 poisoning fix: an accepted rule is judged by rows (default off)
 //! live_neg_unless            = on       # Week 2 rule form "d >= 0 unless c in V" (default off)
 //! live_neg_with              = on       # Week 2 rule form "d >= 0 unless e < 0", e learned (default off)
+//! live_recheck               = on       # Week 2 live-recheck: old files with today's rules (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -38,10 +39,11 @@ pub const KEY_DISK: &str = "live_min_free_disk_mb";
 pub const KEY_ROBUST: &str = "live_robust_evidence";
 pub const KEY_NEG_UNLESS: &str = "live_neg_unless";
 pub const KEY_NEG_WITH: &str = "live_neg_with";
+pub const KEY_RECHECK: &str = "live_recheck";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 3] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH];
+pub const BOOL_KEYS: [&str; 4] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -79,6 +81,8 @@ pub struct LiveCfg {
     pub neg_unless: bool,
     /// `live_neg_with` (Week 2 form `neg-with`, docs/live_design.md).
     pub neg_with: bool,
+    /// `live_recheck` (Week 2 `live-recheck`, docs/live_design.md).
+    pub recheck: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -104,6 +108,7 @@ impl Default for LiveCfg {
             robust: false,
             neg_unless: false,
             neg_with: false,
+            recheck: false,
         }
     }
 }
@@ -172,6 +177,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_ROBUST => c.robust = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_NEG_UNLESS => c.neg_unless = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_NEG_WITH => c.neg_with = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_RECHECK => c.recheck = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -209,5 +215,8 @@ mod tests {
         assert!(!LiveCfg::default().neg_with);
         assert!(from_text(Some("live_neg_with = on\n")).unwrap().neg_with);
         assert!(from_text(Some("live_neg_with = x\n")).is_err());
+        assert!(!LiveCfg::default().recheck);
+        assert!(from_text(Some("live_recheck = on\n")).unwrap().recheck);
+        assert!(from_text(Some("live_recheck = sometimes\n")).is_err());
     }
 }

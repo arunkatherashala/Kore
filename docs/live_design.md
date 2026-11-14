@@ -326,5 +326,22 @@ replay; the commit retries when the log changed under it.
   - P3: findings on rows that were not planted: at most 5 more than the control run on the same rows.
   - P4: `live-replay` 0 mismatches on both homes.
   Pass = P1..P4. Nothing is tuned after the run; misses are listed by type with the rule that would be needed.
+* **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
+  earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
+  re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
+  accepted now. Key `live_recheck` (default off, on/off only). Gate as for `live`: valid controller,
+  `live_watch = on`, `live_recheck = on`, the CLI folder equal to `live_folder`, no KILL (checked before every
+  file), `live_watch` allowed under [L2], free disk above `live_min_free_disk_mb`; each refusal is audited.
+  What it writes: one `live_recheck` event per file: header `live recheck sha=... step=<decision steps so far>
+  basis=<live events so far> now=<findings now> new=<n> cleared=<m>`, then `+|row|family|code|rev` for each finding
+  the rules give now whose finding id was not logged before, and `-|finding id|family` for each logged finding of
+  that file the rules now accepted do not give (capped at `live_max_findings_per_file` lines each). Nothing else:
+  no evidence, no learning, no questions, no rule decisions; the original findings stay as they were (append only).
+  `live-report` gets a "re-check" section (files re-checked, new, cleared, examples); `live-replay` re-derives each
+  re-check event from the state at its basis and the file bytes (when the file is still in the folder).
+  "Night": the owner runs it (or schedules it later; no scheduler is added now). Files no longer in the folder or
+  changed are skipped and counted. Tests: key off -> refused and audited; a rule accepted after a file was checked
+  gives `+` lines on a re-check; a retired rule gives `-` lines; the accepted rules and the open questions are the
+  same before and after; KILL before a file stops it; replay 0 mismatches.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.

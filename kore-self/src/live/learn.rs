@@ -298,6 +298,21 @@ pub struct State {
     pub negu: Vec<NeguFile>,
     /// Files checked with `negw=on` (Week 2), in log order.
     pub negw: Vec<NegwFile>,
+    /// `live-recheck` results (Week 2), in log order. They never change rules, findings or questions.
+    pub rechecks: Vec<Recheck>,
+}
+
+/// One `live_recheck` event: the findings the rules of its time give on an old file that were not logged before
+/// (`plus`: row, family, code) and the logged ones they no longer give (`cleared`: finding id, family).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Recheck {
+    pub event_id: String,
+    pub sha: String,
+    pub day: String,
+    pub new: u64,
+    pub cleared: u64,
+    pub plus: Vec<(u64, String, String)>,
+    pub minus: Vec<(String, String)>,
 }
 
 pub fn tag<'a>(tags: &'a str, k: &str) -> Option<&'a str> {
@@ -401,6 +416,21 @@ impl State {
             if let Some(wf) = wf {
                 self.negw.push(wf);
             }
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_recheck") {
+            let num = |k: &str| field(head, k).and_then(|v| v.parse().ok()).unwrap_or(0u64);
+            let mut r = Recheck { event_id: e.event_id.clone(), sha: field(head, "sha").unwrap_or("").into(), day, new: num("new"), cleared: num("cleared"), ..Default::default() };
+            for l in e.text.lines() {
+                if let Some(x) = l.strip_prefix("+|") {
+                    let p: Vec<&str> = x.splitn(3, '|').collect();
+                    if p.len() == 3 {
+                        let code = p[2].rsplit_once('|').map(|(c, _)| c).unwrap_or(p[2]);
+                        r.plus.push((p[0].parse().unwrap_or(0), p[1].to_string(), code.to_string()));
+                    }
+                } else if let Some((id, fam)) = l.strip_prefix("-|").and_then(|x| x.split_once('|')) {
+                    r.minus.push((id.to_string(), fam.to_string()));
+                }
+            }
+            self.rechecks.push(r);
         } else if e.source == SOURCE && has_tag(&e.tags, "live_finding") {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
             let f = Finding { id: g("id"), event_id: e.event_id.clone(), sha: g("sha"), row: g("row").parse().unwrap_or(0), family: g("family"), code: g("code"), rev: g("rev"), day };

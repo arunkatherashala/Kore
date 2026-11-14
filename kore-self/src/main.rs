@@ -5107,6 +5107,17 @@ fn main() {
         }
         return;
     }
+    if mode == "live-recheck" {
+        let Some(folder) = cli_args.get(3) else {
+            eprintln!("[kore-self] usage: kore-self <owner> live-recheck <folder> (needs live_recheck = on)");
+            std::process::exit(2);
+        };
+        match live::run::recheck_with(&owner, folder, &live::run::Hooks::default()) {
+            Ok(v) => println!("{v}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
     if mode == "live-replay" {
         match live::report::replay(&owner, cli_args.get(3).map(|s| s.as_str())) {
             Ok(v) => println!("{v}"),
