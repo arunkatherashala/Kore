@@ -299,5 +299,32 @@ replay; the commit retries when the log changed under it.
   - P6 **pass**: `live-replay` 0 mismatches on W and WB.
   Effect: with the key on, 436 findings instead of 523 over the same 25 files. Not tested (no labels): a reversal
   row that is itself wrong is no longer flagged by these sign rules; other rules (sum, thresholds) still apply.
+* **Planted-errors recall test (owner, 2026-11-14; written before any data is made).** How many known errors does
+  the checker find? Nothing here touches the day1 or day2 homes; everything runs in fresh homes under scratch.
+  - Training: a fresh home fed the 12 day1 slices (scratch copies) one by one, with the day2 settings
+    (`live_robust_evidence = on`, every other Week 2 key off), binary live-w2.
+  - Test files: 4 new slices of 3,000 rows at offsets k x 240,000 + 180,000, k = 0..3 (rows used by no day1, day2,
+    held-out, smoke or 44-row file; checked by range before planting), written as CSV. 100 errors are planted, 25
+    per file, in rows chosen by a fixed seed (different rows for every error, none in the first 40 rows), 10 of each
+    type below. Each plant changes only the named fields; `total_amount` is recomputed so the sum stays right,
+    except in type 1.
+    1. total wrong: `total_amount` + 5.00.
+    2. time order: dropoff 10 minutes before pickup.
+    3. long trip: dropoff = pickup + 10 h (distance unchanged).
+    4. too fast: distance 80 miles, dropoff = pickup + 10 min.
+    5. negative tip on a card trip: payment_type 1, `tip_amount` -3.00.
+    6. passengers: `passenger_count` 9.
+    7. rate code: `RatecodeID` 7 (not a TLC code).
+    8. wrong month: pickup and dropoff moved to 2023-06 (same times of day).
+    9. huge fare: `fare_amount` 900.00 (distance and times unchanged).
+    10. old surcharge: payment_type 1, `improvement_surcharge` 0.30.
+  - Control: the same 4 files without the plants, fed to a second copy of the trained home.
+  - "Caught" = at least one finding (any rule) on the planted row. The answer key (file, row, type) is written to a
+    file before the test files are fed.
+  - P1: at least 80 of the 100 planted rows are caught.
+  - P2: each type: at least 7 of 10 caught (a type below that is a named gap, reported as such).
+  - P3: findings on rows that were not planted: at most 5 more than the control run on the same rows.
+  - P4: `live-replay` 0 mismatches on both homes.
+  Pass = P1..P4. Nothing is tuned after the run; misses are listed by type with the rule that would be needed.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
