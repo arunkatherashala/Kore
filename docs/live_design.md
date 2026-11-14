@@ -279,5 +279,25 @@ replay; the commit retries when the log changed under it.
   - P5: key off (home B) gives the same findings and decisions as the week 1 binary on the same feed.
   - P6: `live-replay` 0 mismatches on both homes.
   Pass = P1..P6 all pass. Nothing is tuned after the held-out run; a failure is reported as it is.
+  *As built (branch live-w2, 3c82b9d3):* as written above (`W|d|e|n` lines, file header `negw=on`, decide header
+  ` neg_with=on`); `demo.rs` takes `LIVE_DEMO_OFFSET` (held-out slices) and `LIVE_DEMO_ALL_CSV` (CSV copies of the
+  same rows, used only to count the ground truth, never fed). Unit test
+  `neg_with_learns_the_companion_column_from_counts_and_refines_the_plain_sign_rule`.
+  *Result (2026-11-13; training = the 12 day1 slices regenerated, the 11 compared byte-identical to day1's; held-out
+  = 12 slices at + 120,000, 36,000 rows, 56 with Airport_fee < 0, so decidable; homes W key on, WB key off, WA week
+  1 binary):*
+  - P1 **pass**: `neg|Airport_fee` was replaced during training by `neg-with|Airport_fee|fare_amount` (e chosen by
+    the brain).
+  - P2 **pass**: held-out reversal rows with Airport_fee < 0 flagged by the rule: 0 of 56 (key off: 56 of 56).
+  - P3 **pass**, with a limit: the held-out slices hold no normal trip with a negative Airport_fee (all 56 are
+    reversals), so only the synthetic row tests it; it is flagged.
+  - P4 **pass**: 8 `neg-with` rules accepted (Airport_fee, congestion_surcharge, extra, improvement_surcharge,
+    mta_tax, tolls_amount, total_amount with e = fare_amount; fare_amount with e = improvement_surcharge); each
+    breaks on 0 of 36,000 held-out rows.
+  - P5 **pass**: WB and WA have the same findings and decisions (523 findings); the reports differ only in the
+    free-disk number.
+  - P6 **pass**: `live-replay` 0 mismatches on W and WB.
+  Effect: with the key on, 436 findings instead of 523 over the same 25 files. Not tested (no labels): a reversal
+  row that is itself wrong is no longer flagged by these sign rules; other rules (sum, thresholds) still apply.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.

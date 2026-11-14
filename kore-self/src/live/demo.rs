@@ -5,7 +5,8 @@
 //!     cargo test -p kore-self --offline --release live::demo -- --ignored --nocapture
 //!
 //! LIVE_DEMO_OFFSET (default 0, below the stride) shifts every slice: e.g. 120000 gives held-out slices whose rows
-//! no default slice contains (Week 2 `neg-with` test).
+//! no default slice contains (Week 2 `neg-with` test). LIVE_DEMO_ALL_CSV=1 writes every slice as CSV (the same rows;
+//! used to count the ground truth of a test, never fed to the checker).
 
 use crate::being::world_m3::source::{check_hash, SOURCE_ROWS};
 use kore_core::{Column, ColumnData, DataBlock};
@@ -75,7 +76,7 @@ fn live_demo_slices() {
     assert!(fields.iter().all(|f| !f.1.starts_with("Timestamp(") || f.1.contains("Microsecond")), "{fields:?}");
     for (k, s) in slices.iter().enumerate() {
         let name = format!("taxi_{:02}_rows_{}", k + 1, k * STRIDE + off);
-        if k % 2 == 0 {
+        if k % 2 == 0 || std::env::var("LIVE_DEMO_ALL_CSV").is_ok() {
             let mut t = String::new();
             crate::csvio::write_record(&mut t, &fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>());
             for r in 0..s[0].len() {
