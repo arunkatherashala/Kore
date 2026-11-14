@@ -71,6 +71,10 @@ pub struct Check {
     pub negu: bool,
     /// (d, c, value of c or "" for NULL, rows with d < 0): the categorical values on the negative rows of d.
     pub negs: Vec<(String, String, String, u64)>,
+    /// Week 2 `live_neg_with`: true when the counts below were taken (file header `negw=on`).
+    pub negw: bool,
+    /// (d, e, rows with d < 0 and e < 0), e another number column; pairs with 0 rows are left out.
+    pub negw_counts: Vec<(String, String, u64)>,
 }
 
 impl Check {
@@ -85,13 +89,34 @@ pub const MAX_NEG_LINES: usize = 4000;
 
 /// Check one parsed table against the state folded before it (pure and deterministic).
 pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64) -> Check {
-    check_table_with(st, t, sha, day, cap, qpd, false)
+    check_table_with(st, t, sha, day, cap, qpd, false, false)
 }
 
 /// `negu`: also count the categorical values on the negative rows of each number column (Week 2 `neg-unless`).
-pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool) -> Check {
+/// `negw`: also count, per number column d, its negative rows on which another number column is negative too.
+#[allow(clippy::too_many_arguments)]
+pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool) -> Check {
     let mut out = Check::default();
     let cats = categories(t);
+    if negw {
+        out.negw = true;
+        let nums: Vec<usize> = (0..t.names.len()).filter(|&c| t.types[c] == table::Ty::Int || t.types[c] == table::Ty::Dec2).collect();
+        for &d in &nums {
+            let neg: Vec<usize> = (0..t.rows).filter(|&r| t.num(d, r).map_or(false, |x| x < 0)).collect();
+            if neg.is_empty() {
+                continue;
+            }
+            for &e in &nums {
+                if e == d || out.negw_counts.len() >= MAX_NEG_LINES {
+                    continue;
+                }
+                let k = neg.iter().filter(|&&r| t.num(e, r).map_or(false, |y| y < 0)).count() as u64;
+                if k > 0 {
+                    out.negw_counts.push((t.names[d].clone(), t.names[e].clone(), k));
+                }
+            }
+        }
+    }
     if negu {
         out.negu = true;
         'd: for d in 0..t.names.len() {
@@ -140,7 +165,7 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
     let accepted: BTreeMap<String, (String, String)> = st.accepted.iter().map(|(fam, a)| (a.code.clone(), (fam.clone(), a.rev.clone()))).collect();
     let mut dom_codes: BTreeSet<String> = st.dom.keys().filter_map(|c| st.dom_set(c).map(|s| Form::Dom(c.clone(), s).code())).collect();
     for code in accepted.keys() {
-        if code.starts_with("dom|") || code.starts_with("neg-unless|") {
+        if code.starts_with("dom|") || code.starts_with("neg-unless|") || code.starts_with("neg-with|") {
             dom_codes.insert(code.clone());
         }
     }
@@ -177,7 +202,7 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
                 }
             }
         }
-        if !matches!(f, Form::Dom(..) | Form::NegUnless(..)) {
+        if !matches!(f, Form::Dom(..) | Form::NegUnless(..) | Form::NegWith(..)) {
             out.evidence.push((code.clone(), n, v));
         }
         if acc.is_none() {

@@ -389,7 +389,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                     };
                     match t {
                         Ok(t) => {
-                            let c = super::check_table_with(base, &t, &sha, &day, cap, q, field(head, "negu") == Some("on"));
+                            let c = super::check_table_with(base, &t, &sha, &day, cap, q, field(head, "negu") == Some("on"), field(head, "negw") == Some("on"));
                             let name = e.text.lines().find_map(|l| l.strip_prefix("N|")).unwrap_or("").to_string();
                             let mut want: Vec<String> = vec![run::file_text(&sha, field(head, "type").unwrap_or(""), &name, &t, &c, cap, q, basis)];
                             for (row, fam, code, rev) in &c.findings {

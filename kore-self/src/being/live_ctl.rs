@@ -16,6 +16,7 @@
 //! live_min_free_disk_mb      = 4096     # stop below this free disk (1024..=1048576)
 //! live_robust_evidence       = on       # Week 2 poisoning fix: an accepted rule is judged by rows (default off)
 //! live_neg_unless            = on       # Week 2 rule form "d >= 0 unless c in V" (default off)
+//! live_neg_with              = on       # Week 2 rule form "d >= 0 unless e < 0", e learned (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -36,10 +37,11 @@ pub const KEY_QUESTIONS: &str = "live_questions_per_day";
 pub const KEY_DISK: &str = "live_min_free_disk_mb";
 pub const KEY_ROBUST: &str = "live_robust_evidence";
 pub const KEY_NEG_UNLESS: &str = "live_neg_unless";
+pub const KEY_NEG_WITH: &str = "live_neg_with";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 2] = [KEY_ROBUST, KEY_NEG_UNLESS];
+pub const BOOL_KEYS: [&str; 3] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -75,6 +77,8 @@ pub struct LiveCfg {
     pub robust: bool,
     /// `live_neg_unless` (Week 2 form `neg-unless`, docs/live_design.md).
     pub neg_unless: bool,
+    /// `live_neg_with` (Week 2 form `neg-with`, docs/live_design.md).
+    pub neg_with: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -99,6 +103,7 @@ impl Default for LiveCfg {
             min_free_disk_mb: d(KEY_DISK),
             robust: false,
             neg_unless: false,
+            neg_with: false,
         }
     }
 }
@@ -166,6 +171,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_DISK => c.min_free_disk_mb = num(k, v)?,
             KEY_ROBUST => c.robust = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_NEG_UNLESS => c.neg_unless = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_NEG_WITH => c.neg_with = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -200,5 +206,8 @@ mod tests {
         assert!(!LiveCfg::default().neg_unless);
         assert!(from_text(Some("live_neg_unless = on\n")).unwrap().neg_unless);
         assert!(from_text(Some("live_neg_unless = 2\n")).is_err());
+        assert!(!LiveCfg::default().neg_with);
+        assert!(from_text(Some("live_neg_with = on\n")).unwrap().neg_with);
+        assert!(from_text(Some("live_neg_with = x\n")).is_err());
     }
 }
