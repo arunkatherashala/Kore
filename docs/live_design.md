@@ -326,7 +326,9 @@ replay; the commit retries when the log changed under it.
   - P3: findings on rows that were not planted: at most 5 more than the control run on the same rows.
   - P4: `live-replay` 0 mismatches on both homes.
   Pass = P1..P4. Nothing is tuned after the run; misses are listed by type with the rule that would be needed.
-  *Result (2026-11-14, binary live-w2 w2c, robust on; answer key sha256 fbe2fb52...):* P1 **pass**: 90 of 100
+  *Result (2026-11-14, binary live-w2 w2c, robust on; answer key sha256 fbe2fb52...):* **90% on the 10 known
+  planted types; this is not the real recall** (real errors are of unknown kinds and frequencies; the random
+  unflagged-row answers are the only real-recall estimate, still too few). P1 **pass**: 90 of 100
   caught (all 90 by a finding the control does not have). P2 **fail**: types 2-10 caught 10 of 10 each; type 1
   (total + 5.00) **0 of 10**, a named gap. P3 **pass**: on the other rows the test and the control have the same
   findings (difference 0). P4 **pass**: replay 0 mismatches on both homes. Overall: **fail** (P2).
@@ -336,6 +338,32 @@ replay; the commit retries when the log changed under it.
   columns cannot hold for both kinds of rows. Needed: a sum rule with a learned condition (which rows count
   `congestion_surcharge` inside `extra`), or the owner's reading of the TLC data dictionary (Week 3 "trusted
   reading"). Not built; nothing tuned.
+* **Conditional sum `sum-if` (owner, 2026-11-14; written before any code).** The brain learns the condition
+  itself; no column or value is named by hand. Form `sum-if(y, S, z, c, V)`: on rows with c in V, y = sum of S
+  without z; on the other rows, y = sum of S (S, z: Dec2 columns as in `sum`; NULL = 0; tolerance 1 cent).
+  Family `sum:y` (one rule per y, as today). Key `live_sum_if`, default off, on/off only; off = week 1.
+  How it is learned (fixed now): each file checked with the key on stores, for every `sum` form (y, S) it
+  evaluates whose violation share in that file is between 1% and 50%, and for every z in S and every categorical
+  column c (at most 32 values): per value v of c, the rows, the violations of sum(y, S) and of sum(y, S - z). Pooled
+  over those files, V = the values of c on which sum(y, S - z) breaks on at most 1% of the rows while sum(y, S)
+  breaks on more than 50%; the candidate needs >= 20 rows in V, sum(y, S) breaking on at most 1% of the rows
+  outside V, and V not all values of c. The best candidate per y: the fewest pooled violations, then the fewest
+  values in V, then the codes. Its statistics come from the same counts; acceptance is B2 as today.
+  **Test, pass/fail written down before the build:**
+  - Training: a fresh home fed the 12 day1 slice copies one by one, `live_robust_evidence = on` and
+    `live_sum_if = on` (every other Week 2 key off). Control home: the same with `live_sum_if` off.
+  - Test: the same 4 planted files and answer key as the planted-errors test (sha256 fbe2fb52...), fed after the
+    training to a copy of each home; the unplanted control files to a second copy.
+  - P1: after training, a `sum-if` rule for `total_amount` is accepted (c, V and z are whatever the brain chose;
+    reported).
+  - P2: type 1 (total + 5.00): at least 7 of 10 caught.
+  - P3: types 2-10 each still at least 7 of 10; on the unplanted rows the key-on test copy has at most 5 more
+    findings than its own control copy.
+  - P4: on the frozen held-out rows (read only, evaluated by a script, never fed) the learned rule breaks on at
+    most 1% of the rows.
+  - P5: with the key off, findings and decisions equal the planted-errors run (the earlier binary, same feed).
+  - P6: `live-replay` 0 mismatches on every home.
+  Pass = P1..P6. Nothing is tuned after the test; a failure is reported as it is.
 * **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
   earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
   re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
