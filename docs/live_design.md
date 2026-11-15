@@ -364,6 +364,17 @@ replay; the commit retries when the log changed under it.
   - P5: with the key off, findings and decisions equal the planted-errors run (the earlier binary, same feed).
   - P6: `live-replay` 0 mismatches on every home.
   Pass = P1..P6. Nothing is tuned after the test; a failure is reported as it is.
+  *As built (d5dac2fc):* as written (`S|z|c|v|n|vf|vm|code` lines, file header `sumif=on`, decide header
+  ` sum_if=on`); unit test `sum_if_learns_the_condition_from_counts_and_refines_the_plain_sum`.
+  *Result (2026-11-14, binary w2d; homes S key on, K key off):* P1 **fail**: no `sum-if` rule was proposed.
+  P2 **fail**: type 1 caught 0 of 10. P3 **pass** (no change: 483 / 360 findings, as without the key). P4 not
+  reached (no rule). P5 **pass**: key off gives 483 / 360 findings, as the earlier planted-errors run. P6 **pass**:
+  replay 0 mismatches on all 4 homes. Overall **fail**.
+  Why (measured on the 36,000 training rows): for VendorID 1 (8,892 rows) the full sum breaks on 93.4%, the sum
+  without congestion_surcharge on 5.0%, the sum without congestion_surcharge **and** Airport_fee on 0.0%; for
+  VendorID 2 (27,108 rows) the full sum breaks on 0.2%. VendorID 1 rows carry both the congestion surcharge and
+  the airport fee inside `extra`. The form drops one column z; one column is not enough (5.0% > 1%), so V stayed
+  empty. Needed: z as a set of up to 2 columns (learned the same way). Not built; nothing tuned.
 * **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
   earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
   re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
