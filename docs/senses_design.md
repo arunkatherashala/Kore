@@ -52,6 +52,21 @@ Order: T1, L1, L2, V1, then V2 last. V2 waits until V1 has measured numbers.
 - Not checked: the real voice on this laptop (listing voices was not permitted from the agent shell); the owner runs
   `live-say` the first time.
 
+### T1b (owner, 2026-11-14; branch senses-w2 = T1 on top of live-w2)
+
+- Step 0: the 4 T1 commits were brought onto live-w2 (one conflict in `main.rs`, both modes kept).
+- Spoken form: "Question i of n. Flagged row R. Rule 1: <rule in words>. Rule 2: ..." for a flagged row (every rule
+  that fired, from the Week 2 per-rule list), "Question i of n. Row R was not flagged. Is it fine?" otherwise.
+  Rules in words: `Airport fee at least 0`, `trip distance at most 5000` (symbols and stored-unit notes removed).
+  Row values only with `live-say --values` (owner: default = rule names only).
+- Pass/fail (written with the plan, before code): P1 dry run on a copy of the day2 home names the rules of every
+  open question; P2 KILL stops mid-question; P3 no audio file and no JSON before/after; P4 the owner hears it and
+  says it is understandable.
+- Results (2026-11-14): P1 **pass** (copy of the day2 home: 5 open questions, each "Flagged row R. Rule 1: Airport
+  fee at least 0."; `--values` adds the row values); P2 and P3 **pass** (tests, kept from T1; new test
+  `questions_are_spoken_with_rule_names_and_row_values_only_on_request`); P4 **open**: the owner has not heard
+  the voice yet.
+
 ## 4. How senses feed the mind
 
 - Each `heard` / `seen` event is a normal log row, so the existing rule learner, replay and `live-why` work unchanged.

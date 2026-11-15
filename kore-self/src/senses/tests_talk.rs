@@ -181,3 +181,32 @@ fn speakable_text_has_no_control_characters_and_is_cut_on_a_char_boundary() {
     let s = speakable(&"తెలుగు ".repeat(50), 20);
     assert!(s.ends_with(" ... cut") && s.chars().count() == 28);
 }
+
+/// T1b (owner, 2026-11-14): by default a question is spoken with its rule names only; `--values` adds the row values;
+/// every finding question names its rules as words.
+#[test]
+fn questions_are_spoken_with_rule_names_and_row_values_only_on_request() {
+    let o = "talk-t1b";
+    let (dir, _f) = setup(o, "talk_voice = on\ntalk_max_chars = 2000\n", "[L2]\nlive_watch\ntalk_voice\n");
+    assert_eq!(talk::rule_words("neg|Airport_fee"), "Airport fee at least 0");
+    assert_eq!(talk::rule_words("thr|trip_distance|5000"), "trip distance at most 5000");
+    let plain = talk::open_questions_with(o, 2000, false).unwrap();
+    let with = talk::open_questions_with(o, 2000, true).unwrap();
+    assert_eq!(plain.len(), with.len());
+    assert!(plain.iter().all(|(_, t)| !t.contains("Row values")), "{plain:?}");
+    assert!(with.iter().all(|(_, t)| t.contains("Row values: ")), "{with:?}");
+    let st = run::fold(o).unwrap();
+    for (id, t) in &plain {
+        let q = &st.questions[id];
+        if q.kind == "finding" {
+            assert!(t.contains("Flagged row ") && t.contains("Rule 1: "), "{t}");
+        } else {
+            assert!(t.contains("was not flagged") && t.ends_with("Is it fine?"), "{t}");
+        }
+    }
+    assert!(plain.iter().any(|(id, _)| st.questions[id].kind == "finding"), "the setup has a finding question");
+    let v = fake();
+    let out = talk::say_questions_with(o, &v, true, false).unwrap();
+    assert!(out.contains("dry run") && v.said.borrow().is_empty());
+    no_audio_no_json(&dir);
+}

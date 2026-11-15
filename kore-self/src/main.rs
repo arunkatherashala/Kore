@@ -5121,7 +5121,8 @@ fn main() {
     }
     if mode == "live-say" {
         let dry = cli_args.iter().skip(3).any(|a| a == "--dry");
-        match senses::talk::say_questions(&owner, &senses::talk::WindowsVoice, dry) {
+        let values = cli_args.iter().skip(3).any(|a| a == "--values");
+        match senses::talk::say_questions_with(&owner, &senses::talk::WindowsVoice, dry, values) {
             Ok(t) => print!("{t}"),
             Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
         }

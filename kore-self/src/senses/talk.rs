@@ -136,8 +136,43 @@ pub fn speakable(s: &str, max: usize) -> String {
     out
 }
 
+/// A rule as words for the voice: "Airport fee at least 0" (no symbols, no stored-unit notes).
+pub fn rule_words(code: &str) -> String {
+    let t = crate::live::forms::Form::from_code(code).map(|f| f.text()).unwrap_or_else(|| code.to_string());
+    let t = t.replace(" (stored units)", "").replace(">=", "at least").replace("<=", "at most").replace(" - ", " minus ").replace(" / ", " per ");
+    t.replace('_', " ").replace(['|', '{', '}', '(', ')'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// T1b (owner, 2026-11-14): the spoken form of one question. By default only the rule names; `values` adds the row
+/// values (`live-say --values`).
+pub fn spoken(i: usize, n: usize, q: &learn::Question, st: &learn::State, values: bool) -> String {
+    let mut s = format!("Question {i} of {n}. ");
+    if q.kind == "finding" {
+        let mut rules: Vec<String> = q.rules.iter().map(|(_, c)| rule_words(c)).collect();
+        if rules.is_empty() {
+            if let Some(f) = st.findings.get(&q.target) {
+                rules.push(rule_words(&f.code));
+            }
+        }
+        s.push_str(&format!("Flagged row {}. ", q.row));
+        let list: Vec<String> = rules.iter().enumerate().map(|(k, r)| format!("Rule {}: {r}", k + 1)).collect();
+        s.push_str(&list.join(". "));
+        s.push('.');
+    } else {
+        s.push_str(&format!("Row {} was not flagged{}. Is it fine?", q.row, if q.random { ", random draw" } else { "" }));
+    }
+    if values {
+        s.push_str(&format!(" Row values: {}.", q.row_text.trim_end_matches('.')));
+    }
+    s
+}
+
 /// The open questions (not answered, not expired, younger than the question TTL), oldest first: (id, spoken text).
 pub fn open_questions(owner: &str, max_chars: usize) -> Result<Vec<(String, String)>, String> {
+    open_questions_with(owner, max_chars, false)
+}
+
+pub fn open_questions_with(owner: &str, max_chars: usize, values: bool) -> Result<Vec<(String, String)>, String> {
     let st = run::fold(owner)?;
     let now = table::parse_ts(&now_iso().replace('Z', "")).unwrap_or(0);
     let mut qs: Vec<&learn::Question> = st
@@ -152,7 +187,7 @@ pub fn open_questions(owner: &str, max_chars: usize) -> Result<Vec<(String, Stri
     Ok(qs
         .iter()
         .enumerate()
-        .map(|(i, q)| (q.id.clone(), speakable(&format!("Question {} of {n}. {}. Row values: {}.", i + 1, q.text.trim_end_matches('.'), q.row_text), max_chars)))
+        .map(|(i, q)| (q.id.clone(), speakable(&spoken(i + 1, n, q, &st, values), max_chars)))
         .collect())
 }
 
@@ -173,8 +208,13 @@ fn record(owner: &str, rows: Vec<Value>) {
 /// `live-say [--dry]`: speak each open question (dry: list them, speak nothing). The summary maps the spoken
 /// number to the question id, so the owner answers with `live-feedback <id> right|wrong`.
 pub fn say_questions(owner: &str, voice: &dyn Voice, dry: bool) -> Result<String, String> {
+    say_questions_with(owner, voice, dry, false)
+}
+
+/// `values`: `live-say --values` also speaks the row values (default: the rule names only).
+pub fn say_questions_with(owner: &str, voice: &dyn Voice, dry: bool, values: bool) -> Result<String, String> {
     let cfg = gate(owner)?;
-    let qs = open_questions(owner, cfg.max_chars as usize)?;
+    let qs = open_questions_with(owner, cfg.max_chars as usize, values)?;
     if qs.is_empty() {
         return Ok("no open questions: nothing spoken\n".into());
     }
