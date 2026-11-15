@@ -234,6 +234,13 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
             o.push_str(&format!("  {name} ({}): new {}, cleared {}{}\n", r.day, r.new, r.cleared, if ex.is_empty() { String::new() } else { format!("; e.g. {}", ex.join(", ")) }));
         }
     }
+    if !st.sumf.is_empty() {
+        let (combos, cands) = st.sumif_survey();
+        o.push_str(&format!("sum-if survey (live_sum_if): {combos} (sum, Z, c) combinations counted, {} candidates\n", cands.len()));
+        for (_, viol, _, _, code) in cands.iter().take(50) {
+            o.push_str(&format!("  candidate {code}: pooled violations {viol}\n"));
+        }
+    }
     let unk = unknowns(&st, &events);
     o.push_str(&format!("not known yet ({}):\n", unk.len()));
     for u in unk.iter().take(500) {

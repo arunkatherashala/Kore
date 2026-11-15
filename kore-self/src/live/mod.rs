@@ -91,8 +91,9 @@ pub const MAX_FIRING: usize = 200;
 /// At most this many `U|` count lines per file (`live_neg_unless`).
 pub const MAX_NEG_LINES: usize = 4000;
 
-/// `sum-if` counts of one file: for every `sum` form whose violation share here is between 1% and 50%, for every z in
-/// its S and every categorical column c: per value of c the rows and the violations with and without z.
+/// `sum-if` counts of one file: for every `sum` form whose violation share here is between 1% and 50%, for every set
+/// Z of 1 or 2 columns of its S and every categorical column c: per value of c the rows and the violations with and
+/// without Z (Z written as its sorted columns joined by `;`).
 fn sum_counts(t: &Table, cats: &[Option<BTreeMap<String, u64>>], evidence: &[(String, u64, u64)], out: &mut Vec<(String, String, String, String, u64, u64, u64)>) {
     for (code, n, v) in evidence {
         let Some(Form::Sum(y, s)) = Form::from_code(code) else { continue };
@@ -100,7 +101,14 @@ fn sum_counts(t: &Table, cats: &[Option<BTreeMap<String, u64>>], evidence: &[(St
             continue;
         }
         let (Some(yi), Some(si)) = (t.col(&y), s.iter().map(|c| t.col(c)).collect::<Option<Vec<usize>>>()) else { continue };
-        for (zp, z) in s.iter().enumerate() {
+        let mut zsets: Vec<Vec<usize>> = (0..s.len()).map(|a| vec![a]).collect();
+        for a in 0..s.len() {
+            for b in a + 1..s.len() {
+                zsets.push(vec![a, b]);
+            }
+        }
+        for zs in &zsets {
+            let z = zs.iter().map(|&k| s[k].as_str()).collect::<Vec<_>>().join(";");
             for (c, m) in cats.iter().enumerate() {
                 if m.is_none() || c == yi || si.contains(&c) {
                     continue;
@@ -109,7 +117,7 @@ fn sum_counts(t: &Table, cats: &[Option<BTreeMap<String, u64>>], evidence: &[(St
                 for r in 0..t.rows {
                     let (Some(yv), Some(cv)) = (t.num(yi, r), t.cat(c, r)) else { continue };
                     let full: i128 = si.iter().map(|&k| t.num(k, r).unwrap_or(0) as i128).sum();
-                    let minus = full - t.num(si[zp], r).unwrap_or(0) as i128;
+                    let minus = full - zs.iter().map(|&k| t.num(si[k], r).unwrap_or(0) as i128).sum::<i128>();
                     let e = by.entry(cv).or_insert((0, 0, 0));
                     e.0 += 1;
                     e.1 += ((yv as i128 - full).abs() > 1) as u64;

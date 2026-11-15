@@ -589,7 +589,7 @@ impl State {
     pub fn stats(&self, code: &str) -> Stats {
         if let Some(Form::SumIf(y, s, z, c, set)) = Form::from_code(code) {
             // from the counts of the files checked with sumif=on (older files carry none: no example)
-            let key = (Form::Sum(y, s).code(), z, c);
+            let key = (Form::Sum(y, s).code(), z.join(";"), c);
             let mut st = Stats::default();
             for f in &self.sumf {
                 let Some(m) = f.counts.get(&key) else { continue };
@@ -741,6 +741,19 @@ impl State {
     /// sum without z holds (<= 1% broken) and the full sum does not (> 50% broken); >= MIN_ROWS rows in V; the full
     /// sum holds outside V (<= 1%); V is not every value. Best per y: fewest pooled violations, fewest values, code.
     pub fn sumif_candidates(&self) -> Vec<String> {
+        let mut best: BTreeMap<String, (u64, usize, usize, String)> = BTreeMap::new();
+        for (y, viol, nz, nv, code) in self.sumif_survey().1 {
+            let cand = (viol, nz, nv, code);
+            if best.get(&y).map_or(true, |b| cand < *b) {
+                best.insert(y, cand);
+            }
+        }
+        best.into_values().map(|b| b.3).collect()
+    }
+
+    /// Every (sum, Z, c) combination counted, and the candidates meeting the proposal criteria as
+    /// (y, pooled violations, columns in Z, values in V, code), in key order.
+    pub fn sumif_survey(&self) -> (u64, Vec<(String, u64, usize, usize, String)>) {
         let mut pooled: BTreeMap<&(String, String, String), BTreeMap<&str, (u64, u64, u64)>> = BTreeMap::new();
         for f in &self.sumf {
             for (k, m) in &f.counts {
@@ -753,7 +766,8 @@ impl State {
                 }
             }
         }
-        let mut best: BTreeMap<String, (u64, usize, String)> = BTreeMap::new();
+        let combos = pooled.len() as u64;
+        let mut out = vec![];
         for ((sum, z, c), m) in pooled {
             let Some(Form::Sum(y, s)) = Form::from_code(sum) else { continue };
             let set: Vec<String> = m.iter().filter(|(_, x)| x.0 > 0 && x.2 * 100 <= x.0 * SUMIF_IN_PCT && x.1 * 2 > x.0).map(|(v, _)| v.to_string()).collect();
@@ -773,13 +787,11 @@ impl State {
             if n_in < MIN_ROWS || v_out * 100 > n_out * SUMIF_OUT_PCT {
                 continue;
             }
-            let code = Form::SumIf(y.clone(), s, z.clone(), c.clone(), set.clone()).code();
-            let cand = (v_in + v_out, set.len(), code);
-            if best.get(&y).map_or(true, |b| cand < *b) {
-                best.insert(y, cand);
-            }
+            let zs: Vec<String> = z.split(';').map(str::to_string).collect();
+            let code = Form::SumIf(y.clone(), s, zs.clone(), c.clone(), set.clone()).code();
+            out.push((y, v_in + v_out, zs.len(), set.len(), code));
         }
-        best.into_values().map(|b| b.2).collect()
+        (combos, out)
     }
 
     /// Every code that can be decided now: the evidenced forms and one dom form per dom column.
@@ -1108,6 +1120,18 @@ mod tests {
         assert_eq!(f.family(), "sum:tot");
         let b = super::super::forms::bind(&f, &t).unwrap();
         assert_eq!((0..4).map(|r| b.eval(&t, r).1).collect::<Vec<_>>(), vec![false, true, false, true]);
+        // a 2-column set Z: vendor 1 without cong and air
+        let two = "sum-if|tot|air;cong;extra;fare|air;cong|vendor|1";
+        let f2 = Form::from_code(two).unwrap();
+        assert_eq!(f2.code(), two);
+        assert!(Form::from_code("sum-if|tot|air;cong;extra;fare|air;cong;extra|vendor|1").is_none(), "at most 2 columns");
+        assert!(Form::from_code("sum-if|tot|cong;extra;fare|air|vendor|1").is_none(), "Z inside S");
+        let t2 = crate::live::table::parse_csv(b"tot,air,cong,extra,fare,vendor\n13.50,1.75,2.50,3.50,10.00,1\n17.75,1.75,2.50,3.50,10.00,1\n17.75,1.75,2.50,3.50,10.00,2\n", 10).unwrap();
+        let b2 = super::super::forms::bind(&f2, &t2).unwrap();
+        assert_eq!((0..3).map(|r| b2.eval(&t2, r).1).collect::<Vec<_>>(), vec![false, true, false]);
+        // the survey counts every combination and lists the candidates
+        let (combos, cands) = s.sumif_survey();
+        assert_eq!((combos, cands.len()), (3, 1));
     }
 
     /// Week 2 `neg-with`: e is chosen from the counts only (fare is negative on every negative-fee row and rare
