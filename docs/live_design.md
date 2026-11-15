@@ -375,6 +375,24 @@ replay; the commit retries when the log changed under it.
   VendorID 2 (27,108 rows) the full sum breaks on 0.2%. VendorID 1 rows carry both the congestion surcharge and
   the airport fee inside `extra`. The form drops one column z; one column is not enough (5.0% > 1%), so V stayed
   empty. Needed: z as a set of up to 2 columns (learned the same way). Not built; nothing tuned.
+* **`sum-if` with a 2-column set (owner, 2026-11-14; written before any code; final limit: 2 columns; if this
+  fails, the next route is the Week 3 dictionary, not a bigger form).** z becomes a set Z of 1 or 2 columns of S:
+  on rows with c in V the sum is S without Z. Code `sum-if|y|S|Z|c|V` (Z, S, V sorted, `;`-joined; old 1-column
+  codes read the same). Counts: as before, for every sum form with a 1%..50% violation share in the file, now for
+  every Z (each column and each pair of columns of S). Proposal and thresholds unchanged (inside V: S - Z breaks
+  on <= 1% and S on > 50%; >= 20 rows in V; outside V: S breaks on <= 1%; V not every value); best per y: fewest
+  pooled violations, then fewer columns in Z, then fewer values in V, then the code. Same key `live_sum_if`.
+  **Test (same data, homes and answer key as the 1-column test):**
+  - P1: after training a `sum-if` rule for `total_amount` is accepted (Z, c, V reported).
+  - P2: type 1: at least 7 of 10 caught.
+  - P3: types 2-10 each at least 7 of 10; unplanted rows: at most 5 more findings than the own control copy.
+  - **P4 (must pass): on the frozen held-out rows (read only, script, never fed) the accepted rule breaks on at
+    most 1% of the rows.**
+  - P5: key off = the earlier planted-errors run (findings and decisions). P6: replay 0 mismatches on every home.
+  - Reported in any case: how many (sum, Z, c) combinations were counted, how many met the proposal criteria
+    (candidates), and for every candidate its break rate on the held-out rows; a candidate breaking on more than
+    1% there is counted as a fake rule.
+  Pass = P1..P6.
 * **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
   earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
   re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
