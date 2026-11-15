@@ -114,19 +114,22 @@ pub struct Opts {
     pub neg_unless: bool,
     /// Week 2 `live_neg_with`: `neg-with(d, e)` forms are candidates.
     pub neg_with: bool,
+    /// Week 2 `live_sum_if`: `sum-if(y, S, z, c, V)` forms are candidates.
+    pub sum_if: bool,
 }
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
-            if self.neg_with { " neg_with=on" } else { "" }
+            if self.neg_with { " neg_with=on" } else { "" },
+            if self.sum_if { " sum_if=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -136,6 +139,7 @@ impl Opts {
             robust: field(head, "robust") == Some("on"),
             neg_unless: field(head, "neg_unless") == Some("on"),
             neg_with: field(head, "neg_with") == Some("on"),
+            sum_if: field(head, "sum_if") == Some("on"),
         }
     }
 }
@@ -143,7 +147,21 @@ impl Opts {
 /// True when `c` is `neg-unless(d, ..)` and `inc` is `neg(d)`: the exception explains rows the plain rule flags.
 pub fn refines(c: &str, inc: &str) -> bool {
     matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::NegUnless(d, _, _) | Form::NegWith(d, _)), Some(Form::Neg(e))) if d == e)
+        || matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::SumIf(y, ..)), Some(Form::Sum(x, _))) if y == x)
 }
+
+/// One file checked with `sumif=on`: per (sum code, z, c) the per-value (rows, violations of the sum, violations of
+/// the sum without z).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SumFile {
+    pub event: String,
+    pub counts: BTreeMap<(String, String, String), BTreeMap<String, (u64, u64, u64)>>,
+}
+
+/// SUM_IF thresholds (docs/live_design.md): inside V the sum without z breaks on at most 1% of the rows and the
+/// full sum on more than 50%; outside V the full sum breaks on at most 1%.
+pub const SUMIF_IN_PCT: u64 = 1;
+pub const SUMIF_OUT_PCT: u64 = 1;
 
 /// One file checked with `negw=on`: its event, `neg|x` evidence (applicable, negative rows) of every number
 /// column, and per (d, e) the rows with d < 0 and e < 0.
@@ -300,6 +318,8 @@ pub struct State {
     pub negw: Vec<NegwFile>,
     /// `live-recheck` results (Week 2), in log order. They never change rules, findings or questions.
     pub rechecks: Vec<Recheck>,
+    /// Files checked with `sumif=on` (Week 2), in log order.
+    pub sumf: Vec<SumFile>,
 }
 
 /// One `live_recheck` event: the findings the rules of its time give on an old file that were not logged before
@@ -366,7 +386,17 @@ impl State {
             };
             let mut nf = (field(head, "negu") == Some("on")).then(|| NeguFile { event: e.event_id.clone(), ..Default::default() });
             let mut wf = (field(head, "negw") == Some("on")).then(|| NegwFile { event: e.event_id.clone(), ..Default::default() });
+            let mut sf = (field(head, "sumif") == Some("on")).then(|| SumFile { event: e.event_id.clone(), ..Default::default() });
             for l in e.text.lines() {
+                if let (Some(r), Some(sf)) = (l.strip_prefix("S|"), sf.as_mut()) {
+                    let p: Vec<&str> = r.splitn(7, '|').collect();
+                    if p.len() == 7 {
+                        if let (Ok(n), Ok(vf), Ok(vm)) = (p[3].parse::<u64>(), p[4].parse::<u64>(), p[5].parse::<u64>()) {
+                            sf.counts.entry((p[6].to_string(), p[0].to_string(), p[1].to_string())).or_default().insert(p[2].to_string(), (n, vf, vm));
+                        }
+                    }
+                    continue;
+                }
                 if let (Some(r), Some(wf)) = (l.strip_prefix("W|"), wf.as_mut()) {
                     let mut p = r.rsplitn(2, '|');
                     let (Some(n), Some(de)) = (p.next(), p.next()) else { continue };
@@ -415,6 +445,9 @@ impl State {
             }
             if let Some(wf) = wf {
                 self.negw.push(wf);
+            }
+            if let Some(sf) = sf {
+                self.sumf.push(sf);
             }
         } else if e.source == SOURCE && has_tag(&e.tags, "live_recheck") {
             let num = |k: &str| field(head, k).and_then(|v| v.parse().ok()).unwrap_or(0u64);
@@ -554,6 +587,18 @@ impl State {
 
     /// Statistics of a code (dom codes are evaluated from the stored value counts).
     pub fn stats(&self, code: &str) -> Stats {
+        if let Some(Form::SumIf(y, s, z, c, set)) = Form::from_code(code) {
+            // from the counts of the files checked with sumif=on (older files carry none: no example)
+            let key = (Form::Sum(y, s).code(), z, c);
+            let mut st = Stats::default();
+            for f in &self.sumf {
+                let Some(m) = f.counts.get(&key) else { continue };
+                let n: u64 = m.values().map(|x| x.0).sum();
+                let v: u64 = m.iter().map(|(val, x)| if set.binary_search(val).is_ok() { x.2 } else { x.1 }).sum();
+                st.add(&f.event, n, v);
+            }
+            return st;
+        }
         if let Some(Form::NegWith(d, e)) = Form::from_code(code) {
             // from the counts of the files checked with negw=on (older files carry none: no example)
             let mut s = Stats::default();
@@ -692,6 +737,51 @@ impl State {
         out
     }
 
+    /// `sum-if` proposals from the pooled counts (docs/live_design.md): per (sum, z, c), V = the values of c where the
+    /// sum without z holds (<= 1% broken) and the full sum does not (> 50% broken); >= MIN_ROWS rows in V; the full
+    /// sum holds outside V (<= 1%); V is not every value. Best per y: fewest pooled violations, fewest values, code.
+    pub fn sumif_candidates(&self) -> Vec<String> {
+        let mut pooled: BTreeMap<&(String, String, String), BTreeMap<&str, (u64, u64, u64)>> = BTreeMap::new();
+        for f in &self.sumf {
+            for (k, m) in &f.counts {
+                let e = pooled.entry(k).or_default();
+                for (v, x) in m {
+                    let p = e.entry(v.as_str()).or_insert((0, 0, 0));
+                    p.0 += x.0;
+                    p.1 += x.1;
+                    p.2 += x.2;
+                }
+            }
+        }
+        let mut best: BTreeMap<String, (u64, usize, String)> = BTreeMap::new();
+        for ((sum, z, c), m) in pooled {
+            let Some(Form::Sum(y, s)) = Form::from_code(sum) else { continue };
+            let set: Vec<String> = m.iter().filter(|(_, x)| x.0 > 0 && x.2 * 100 <= x.0 * SUMIF_IN_PCT && x.1 * 2 > x.0).map(|(v, _)| v.to_string()).collect();
+            if set.is_empty() || set.len() == m.len() {
+                continue;
+            }
+            let (mut n_in, mut n_out, mut v_out, mut v_in) = (0u64, 0u64, 0u64, 0u64);
+            for (v, x) in &m {
+                if set.iter().any(|s| s == v) {
+                    n_in += x.0;
+                    v_in += x.2;
+                } else {
+                    n_out += x.0;
+                    v_out += x.1;
+                }
+            }
+            if n_in < MIN_ROWS || v_out * 100 > n_out * SUMIF_OUT_PCT {
+                continue;
+            }
+            let code = Form::SumIf(y.clone(), s, z.clone(), c.clone(), set.clone()).code();
+            let cand = (v_in + v_out, set.len(), code);
+            if best.get(&y).map_or(true, |b| cand < *b) {
+                best.insert(y, cand);
+            }
+        }
+        best.into_values().map(|b| b.2).collect()
+    }
+
     /// Every code that can be decided now: the evidenced forms and one dom form per dom column.
     pub fn candidates(&self) -> Vec<String> {
         let mut v: Vec<String> = self.forms.keys().cloned().collect();
@@ -765,6 +855,9 @@ impl State {
         }
         if o.neg_with {
             cands.extend(self.negw_candidates());
+        }
+        if o.sum_if {
+            cands.extend(self.sumif_candidates());
         }
         if o.robust {
             // an accepted dom rule keeps its own normal set as a candidate
@@ -982,6 +1075,39 @@ mod tests {
         assert_eq!(f.family(), "neg:fee");
         let b = super::super::forms::bind(&f, &t).unwrap();
         assert_eq!((0..4).map(|r| b.eval(&t, r)).collect::<Vec<_>>(), vec![(true, false), (true, true), (true, false), (true, true)]);
+    }
+
+    /// Week 2 `sum-if`: vendor 1 counts the surcharge inside extra; the condition (vendor in {1}, without cong) is
+    /// learned from the per-value counts; a column whose values do not separate the rows gives no candidate.
+    #[test]
+    fn sum_if_learns_the_condition_from_counts_and_refines_the_plain_sum() {
+        let ix = HashMap::new();
+        let sum = "sum|tot|cong;extra;fare";
+        let mut s = State::default();
+        for i in 0..6 {
+            // vendor 1: 700 rows, the full sum breaks on 690, without cong on 2; vendor 2: 2300 rows, full sum breaks on 3
+            // pay: both values mixed (no separation)
+            let text = format!(
+                "live file sha=s{i} status=checked rows=3000 sumif=on\nE|{sum}|3000|693\nS|cong|vendor|1|700|690|2|{sum}\nS|cong|vendor|2|2300|3|2290|{sum}\nS|cong|pay|1|2000|460|1530|{sum}\nS|cong|pay|2|1000|233|762|{sum}\nS|extra|vendor|1|700|690|700|{sum}\nS|extra|vendor|2|2300|3|2300|{sum}"
+            );
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &text), &ix);
+        }
+        assert_eq!(s.sumf.len(), 6);
+        let si = "sum-if|tot|cong;extra;fare|cong|vendor|1";
+        assert_eq!(s.sumif_candidates(), vec![si.to_string()]);
+        let st = s.stats(si);
+        assert_eq!((st.pooled_n, st.pooled_v, st.support()), (18000, 30, 6));
+        assert!(refines(si, sum) && !refines(si, "sum|other|a;b"));
+        let on = Opts { sum_if: true, ..Opts::plain(64) };
+        assert_eq!(s.decide_with(&on).iter().find(|d| d.family == "sum:tot").map(|d| d.new.as_str()), Some(si));
+        assert!(s.decide(64).iter().all(|d| d.family != "sum:tot"), "without the key no sum rule passes");
+        assert_eq!(on.header(), " sum_if=on");
+        // the form on rows: vendor 1 without cong, vendor 2 with it
+        let t = crate::live::table::parse_csv(b"tot,cong,extra,fare,vendor\n13.50,2.50,3.50,10.00,1\n16.00,2.50,3.50,10.00,1\n16.00,2.50,3.50,10.00,2\n13.50,2.50,3.50,10.00,2\n", 10).unwrap();
+        let f = Form::from_code(si).unwrap();
+        assert_eq!(f.family(), "sum:tot");
+        let b = super::super::forms::bind(&f, &t).unwrap();
+        assert_eq!((0..4).map(|r| b.eval(&t, r).1).collect::<Vec<_>>(), vec![false, true, false, true]);
     }
 
     /// Week 2 `neg-with`: e is chosen from the counts only (fare is negative on every negative-fee row and rare

@@ -186,10 +186,11 @@ pub(crate) fn journal(owner: &str, file: &str, rows: Vec<Value>) {
 /// The text of the file event (header, name, columns, evidence, value counts, per-family counts).
 pub fn file_text(sha: &str, kind: &str, name: &str, t: &Table, c: &Check, cap: u64, qpd: u64, basis: Option<u64>) -> String {
     let mut s = format!(
-        "live file sha={sha} type={kind} status=checked rows={} cols={} forms={} new_forms={} energy={} findings={} logged={} unflagged={} cap={cap} q={qpd}{}{}{}\nN|{name}\n",
+        "live file sha={sha} type={kind} status=checked rows={} cols={} forms={} new_forms={} energy={} findings={} logged={} unflagged={} cap={cap} q={qpd}{}{}{}{}\nN|{name}\n",
         t.rows, t.names.len(), c.forms_evaluated, c.new_forms, c.energy(t.rows as u64), c.findings_total, c.findings.len(), c.unflagged, basis.map(|b| format!(" basis={b}")).unwrap_or_default(),
         if c.negu { " negu=on" } else { "" },
-        if c.negw { " negw=on" } else { "" }
+        if c.negw { " negw=on" } else { "" },
+        if c.sumif { " sumif=on" } else { "" }
     );
     for (i, n) in t.names.iter().enumerate() {
         s.push_str(&format!("C|{n}|{}\n", t.types[i].name()));
@@ -208,6 +209,9 @@ pub fn file_text(sha: &str, kind: &str, name: &str, t: &Table, c: &Check, cap: u
     }
     for (d, e, n) in &c.negw_counts {
         s.push_str(&format!("W|{d}|{e}|{n}\n"));
+    }
+    for (code, z, col, v, n, vf, vm) in &c.sum_counts {
+        s.push_str(&format!("S|{z}|{col}|{v}|{n}|{vf}|{vm}|{code}\n"));
     }
     s
 }
@@ -273,7 +277,7 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
 pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<usize, String> {
     let st = fold(owner)?;
     let step = st.steps + 1;
-    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with };
+    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if };
     let ds = st.decide_with(&o);
     let mut text = format!("live decide step={step} trigger={trigger} rules_cap={}{} decisions={} basis={}\n", cfg.max_rules, o.header(), ds.len(), st.n_live);
     let mut revs = vec![];
@@ -392,7 +396,7 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
             return Ok(FileOutcome::Done);
         }
     };
-    let c = check_table_with(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with);
+    let c = check_table_with(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with, cfg.sum_if);
     let (evs, jr) = file_events(owner, &sha, kind, &sname, &t, &c, &st, cfg.max_findings_per_file, cfg.questions_per_day, &day);
     commit(owner, evs, vec![])?;
     journal(owner, JOURNAL, jr);
@@ -606,7 +610,7 @@ pub fn recheck_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Valu
             continue;
         }
         let Ok(t) = parse_again(&path, kind, &bytes, cfg.max_rows_per_file as usize) else { skipped += 1; continue };
-        let c = check_table_with(&st, &t, &sha, &day, cap, 0, false, false);
+        let c = check_table_with(&st, &t, &sha, &day, cap, 0, false, false, false);
         let text = recheck_text(&st, &sha, &c, cap, st.n_live + files);
         let h = text.lines().next().unwrap_or("");
         new += learn::field(h, "new").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);

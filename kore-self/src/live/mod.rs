@@ -75,6 +75,10 @@ pub struct Check {
     pub negw: bool,
     /// (d, e, rows with d < 0 and e < 0), e another number column; pairs with 0 rows are left out.
     pub negw_counts: Vec<(String, String, u64)>,
+    /// Week 2 `live_sum_if`: true when the counts below were taken (file header `sumif=on`).
+    pub sumif: bool,
+    /// (sum code, z, c, value of c, rows, violations of the sum, violations of the sum without z).
+    pub sum_counts: Vec<(String, String, String, String, u64, u64, u64)>,
 }
 
 impl Check {
@@ -87,15 +91,50 @@ pub const MAX_FIRING: usize = 200;
 /// At most this many `U|` count lines per file (`live_neg_unless`).
 pub const MAX_NEG_LINES: usize = 4000;
 
+/// `sum-if` counts of one file: for every `sum` form whose violation share here is between 1% and 50%, for every z in
+/// its S and every categorical column c: per value of c the rows and the violations with and without z.
+fn sum_counts(t: &Table, cats: &[Option<BTreeMap<String, u64>>], evidence: &[(String, u64, u64)], out: &mut Vec<(String, String, String, String, u64, u64, u64)>) {
+    for (code, n, v) in evidence {
+        let Some(Form::Sum(y, s)) = Form::from_code(code) else { continue };
+        if *n == 0 || *v * 100 < *n || *v * 2 > *n {
+            continue;
+        }
+        let (Some(yi), Some(si)) = (t.col(&y), s.iter().map(|c| t.col(c)).collect::<Option<Vec<usize>>>()) else { continue };
+        for (zp, z) in s.iter().enumerate() {
+            for (c, m) in cats.iter().enumerate() {
+                if m.is_none() || c == yi || si.contains(&c) {
+                    continue;
+                }
+                let mut by: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+                for r in 0..t.rows {
+                    let (Some(yv), Some(cv)) = (t.num(yi, r), t.cat(c, r)) else { continue };
+                    let full: i128 = si.iter().map(|&k| t.num(k, r).unwrap_or(0) as i128).sum();
+                    let minus = full - t.num(si[zp], r).unwrap_or(0) as i128;
+                    let e = by.entry(cv).or_insert((0, 0, 0));
+                    e.0 += 1;
+                    e.1 += ((yv as i128 - full).abs() > 1) as u64;
+                    e.2 += ((yv as i128 - minus).abs() > 1) as u64;
+                }
+                for (val, (rn, vf, vm)) in by {
+                    if out.len() >= MAX_NEG_LINES {
+                        return;
+                    }
+                    out.push((code.clone(), z.clone(), t.names[c].clone(), val, rn, vf, vm));
+                }
+            }
+        }
+    }
+}
+
 /// Check one parsed table against the state folded before it (pure and deterministic).
 pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64) -> Check {
-    check_table_with(st, t, sha, day, cap, qpd, false, false)
+    check_table_with(st, t, sha, day, cap, qpd, false, false, false)
 }
 
 /// `negu`: also count the categorical values on the negative rows of each number column (Week 2 `neg-unless`).
 /// `negw`: also count, per number column d, its negative rows on which another number column is negative too.
 #[allow(clippy::too_many_arguments)]
-pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool) -> Check {
+pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool, sumif: bool) -> Check {
     let mut out = Check::default();
     let cats = categories(t);
     if negw {
@@ -165,7 +204,7 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
     let accepted: BTreeMap<String, (String, String)> = st.accepted.iter().map(|(fam, a)| (a.code.clone(), (fam.clone(), a.rev.clone()))).collect();
     let mut dom_codes: BTreeSet<String> = st.dom.keys().filter_map(|c| st.dom_set(c).map(|s| Form::Dom(c.clone(), s).code())).collect();
     for code in accepted.keys() {
-        if code.starts_with("dom|") || code.starts_with("neg-unless|") || code.starts_with("neg-with|") {
+        if code.starts_with("dom|") || code.starts_with("neg-unless|") || code.starts_with("neg-with|") || code.starts_with("sum-if|") {
             dom_codes.insert(code.clone());
         }
     }
@@ -202,7 +241,7 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
                 }
             }
         }
-        if !matches!(f, Form::Dom(..) | Form::NegUnless(..) | Form::NegWith(..)) {
+        if !matches!(f, Form::Dom(..) | Form::NegUnless(..) | Form::NegWith(..) | Form::SumIf(..)) {
             out.evidence.push((code.clone(), n, v));
         }
         if acc.is_none() {
@@ -210,6 +249,10 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
         }
     }
     out.evidence.sort();
+    if sumif {
+        out.sumif = true;
+        sum_counts(t, &cats, &out.evidence, &mut out.sum_counts);
+    }
     pairs.sort();
     out.findings_total = pairs.len() as u64;
     for p in &pairs {

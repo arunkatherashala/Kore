@@ -46,6 +46,9 @@ pub enum Form {
     NegUnless(String, String, Vec<String>),
     /// Week 2 (`live_neg_with`): d < 0 and not e < 0: "d >= 0 unless e < 0 in the same row". Family of `neg(d)`.
     NegWith(String, String),
+    /// Week 2 (`live_sum_if`): |y - sum| > 1 where the sum is S without z on rows with c in V, S elsewhere (S, V
+    /// sorted; z in S; NULL = 0). Family of `sum(y, ..)`.
+    SumIf(String, Vec<String>, String, String, Vec<String>),
 }
 
 impl Form {
@@ -63,6 +66,7 @@ impl Form {
             Form::Imp(c, v, d, k) => format!("imp|{c}|{v}|{d}|{k}"),
             Form::NegUnless(d, c, v) => format!("neg-unless|{d}|{c}|{}", v.join(";")),
             Form::NegWith(d, e) => format!("neg-with|{d}|{e}"),
+            Form::SumIf(y, s, z, c, v) => format!("sum-if|{y}|{}|{z}|{c}|{}", s.join(";"), v.join(";")),
         }
     }
 
@@ -83,6 +87,9 @@ impl Form {
             ("imp", 5) => Form::Imp(p[1].into(), p[2].into(), p[3].into(), i(p[4])?),
             ("neg-unless", 4) if !p[3].is_empty() => Form::NegUnless(p[1].into(), p[2].into(), list(p[3])),
             ("neg-with", 3) if p[1] != p[2] => Form::NegWith(p[1].into(), p[2].into()),
+            ("sum-if", 6) if !p[2].is_empty() && !p[5].is_empty() && list(p[2]).iter().any(|x| x == p[3]) => {
+                Form::SumIf(p[1].into(), list(p[2]), p[3].into(), p[4].into(), list(p[5]))
+            }
             _ => return None,
         })
     }
@@ -101,6 +108,7 @@ impl Form {
             Form::Sum(y, _) => format!("sum:{y}"),
             Form::Imp(c, v, d, _) => format!("imp:{c}={v}:{d}"),
             Form::NegUnless(d, _, _) | Form::NegWith(d, _) => format!("neg:{d}"),
+            Form::SumIf(y, ..) => format!("sum:{y}"),
         }
     }
 
@@ -119,6 +127,8 @@ impl Form {
             Form::Sum(_, s) => -(s.len() as i64),
             // the refinement wins a tie with `neg(d)` (same strictness and support)
             Form::NegUnless(..) | Form::NegWith(..) => -1,
+            // the refinement wins a tie with any plain `sum(y, ..)`
+            Form::SumIf(..) => -1000,
             _ => 0,
         };
         (k, self.code())
@@ -133,6 +143,7 @@ impl Form {
             Form::Imp(c, _, d, _) => vec![c, d],
             Form::NegUnless(d, c, _) => vec![d, c],
             Form::NegWith(d, e) => vec![d, e],
+            Form::SumIf(y, s, _, c, _) => std::iter::once(y.as_str()).chain(s.iter().map(|x| x.as_str())).chain(std::iter::once(c.as_str())).collect(),
         }
     }
 
@@ -150,6 +161,7 @@ impl Form {
             Form::Imp(c, v, d, k) => format!("{c} = {v} implies {d} = {}", super::table::dec2_text(*k)),
             Form::NegUnless(d, c, v) => format!("{d} >= 0 unless {c} in {{{}}}", v.join(", ")),
             Form::NegWith(d, e) => format!("{d} >= 0 unless {e} < 0"),
+            Form::SumIf(y, s, z, c, v) => format!("|{y} - ({})| <= 0.01, without {z} when {c} in {{{}}}", s.join(" + "), v.join(", ")),
         }
     }
 }
@@ -192,6 +204,16 @@ pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
         Form::Imp(c, v, d, _) => (vec![ix(c, &cat)?, ix(d, &dec)?], vec![v.clone()], (0, 0)),
         Form::NegUnless(d, c, v) => (vec![ix(d, &num)?, ix(c, &cat)?], v.clone(), (0, 0)),
         Form::NegWith(d, e) => (vec![ix(d, &num)?, ix(e, &num)?], vec![], (0, 0)),
+        Form::SumIf(y, s, z, c, v) => {
+            // idx: y, the columns of S, then c; lim.0 = position of z in S
+            let mut ids = vec![ix(y, &dec)?];
+            for x in s {
+                ids.push(ix(x, &dec)?);
+            }
+            ids.push(ix(c, &cat)?);
+            let zp = s.iter().position(|x| x == z)? as i64;
+            (ids, v.clone(), (zp, 0))
+        }
     };
     Some(Bound { f: f.clone(), idx, set, lim })
 }
@@ -247,6 +269,15 @@ impl Bound {
             },
             Form::NegWith(..) => match n(0) {
                 Some(x) => (true, x < 0 && !n(1).map_or(false, |y| y < 0)),
+                None => (false, false),
+            },
+            Form::SumIf(..) => match n(0) {
+                Some(y) => {
+                    let k = self.idx.len() - 1;
+                    let skip = t.cat(self.idx[k], r).map_or(false, |c| self.set.binary_search(&c).is_ok());
+                    let s: i128 = self.idx[1..k].iter().enumerate().filter(|(j, _)| !(skip && *j as i64 == self.lim.0)).map(|(_, &c)| t.num(c, r).unwrap_or(0) as i128).sum();
+                    (true, (y as i128 - s).abs() > 1)
+                }
                 None => (false, false),
             },
         }

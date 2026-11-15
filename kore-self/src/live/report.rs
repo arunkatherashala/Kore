@@ -390,7 +390,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                     let parsed = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| run::parse_again(p, kind, &b, fr.rows.max(1) as usize));
                     match parsed {
                         Ok(t) => {
-                            let c = super::check_table_with(base, &t, &sha, "", cap, 0, false, false);
+                            let c = super::check_table_with(base, &t, &sha, "", cap, 0, false, false, false);
                             if run::recheck_text(base, &sha, &c, cap, basis_now) != e.text {
                                 file_bad += 1;
                                 notes.push(format!("re-check of file {}: the event text differs", &sha[..12.min(sha.len())]));
@@ -424,7 +424,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                     };
                     match t {
                         Ok(t) => {
-                            let c = super::check_table_with(base, &t, &sha, &day, cap, q, field(head, "negu") == Some("on"), field(head, "negw") == Some("on"));
+                            let c = super::check_table_with(base, &t, &sha, &day, cap, q, field(head, "negu") == Some("on"), field(head, "negw") == Some("on"), field(head, "sumif") == Some("on"));
                             let name = e.text.lines().find_map(|l| l.strip_prefix("N|")).unwrap_or("").to_string();
                             let mut want: Vec<String> = vec![run::file_text(&sha, field(head, "type").unwrap_or(""), &name, &t, &c, cap, q, basis)];
                             for (row, fam, code, rev) in &c.findings {
