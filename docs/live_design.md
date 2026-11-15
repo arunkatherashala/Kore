@@ -326,6 +326,16 @@ replay; the commit retries when the log changed under it.
   - P3: findings on rows that were not planted: at most 5 more than the control run on the same rows.
   - P4: `live-replay` 0 mismatches on both homes.
   Pass = P1..P4. Nothing is tuned after the run; misses are listed by type with the rule that would be needed.
+  *Result (2026-11-14, binary live-w2 w2c, robust on; answer key sha256 fbe2fb52...):* P1 **pass**: 90 of 100
+  caught (all 90 by a finding the control does not have). P2 **fail**: types 2-10 caught 10 of 10 each; type 1
+  (total + 5.00) **0 of 10**, a named gap. P3 **pass**: on the other rows the test and the control have the same
+  findings (difference 0). P4 **pass**: replay 0 mismatches on both homes. Overall: **fail** (P2).
+  Why type 1 is missed: no `sum(total_amount, ...)` rule was ever accepted. In the 12 training slices 23.2% of the
+  rows break every sum form: 7,863 of 36,000 have total = parts - 2.50 (on these rows `extra` already holds the
+  2.50 congestion surcharge, e.g. extra 3.50 = 1.00 + 2.50), 257 have -4.25, 189 have -1.75. One sum over fixed
+  columns cannot hold for both kinds of rows. Needed: a sum rule with a learned condition (which rows count
+  `congestion_surcharge` inside `extra`), or the owner's reading of the TLC data dictionary (Week 3 "trusted
+  reading"). Not built; nothing tuned.
 * **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
   earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
   re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
