@@ -393,6 +393,15 @@ replay; the commit retries when the log changed under it.
     (candidates), and for every candidate its break rate on the held-out rows; a candidate breaking on more than
     1% there is counted as a fake rule.
   Pass = P1..P6.
+  *Result (2026-11-15, c96bf75c, binary w2e; homes S2 key on, K2 key off):* **pass**.
+  - P1 pass: `sum-if|total_amount|<the 8 parts>|Airport_fee;congestion_surcharge|VendorID|1` accepted (Z, c and V
+    chosen by the brain). Survey: 180 (sum, Z, c) combinations counted, 1 candidate.
+  - P2 pass: type 1 caught 10 of 10. P3 pass: types 2-10 10 of 10 each; unplanted rows: test - control = 0.
+  - P4 pass: frozen held-out, 36,000 rows: the rule breaks on 73 (0.20%; VendorID 1: 0 of 8,669; VendorID 2: 73 of
+    27,331). Fake rules: 0 of 1 candidate.
+  - P5 pass: key off 483 / 360 findings, as the earlier run. P6 pass: replay 0 mismatches on all 4 homes.
+  On the known planted types: 100 of 100 (not the real recall). With the key on, the control files get 61 more
+  findings (421 vs 360): real rows where the learned sum breaks; not yet reviewed by the owner.
 * **Night re-check (owner, 2026-11-14; plan before code).** Rules learned later never reach files checked
   earlier: a row that today's rules would flag stays unflagged in the log. `kore-self <owner> live-recheck <folder>`
   re-checks every file of the opted-in folder whose bytes are already in the log (same SHA-256), with the rules
