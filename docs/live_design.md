@@ -421,3 +421,56 @@ replay; the commit retries when the log changed under it.
   same before and after; KILL before a file stops it; replay 0 mismatches.
 * **Builds.** One `CARGO_TARGET_DIR` per worktree: a shared target folder reused another worktree's stale crate
   (cargo trusts file times). The live binary always runs from a copy in `kw/live-bin/`, never from a target folder.
+
+## Day2 result and robust compare (2026-11-16)
+
+* Day2 (binary w2c, robust on): 12/12 files, 36,000 rows, 328 findings, 1 decision (retire
+  `imp:passenger_count=5:improvement_surcharge`, held 7+/1-), 20 questions (10 answered right, refund rows open),
+  replay 0 mismatches. Three stops from outside: 11-14 11:55 disk_low (254 MB); 11-15 ~20:23 feeder and live killed
+  from outside (restart 11-16 00:12); 11-16 ~10:22 live stopped after the last file (no exit line); KILL 16:05.
+* Robust on vs off on day2-start copies, same 12 files: on 328 findings (equal to the real run), off 247; off
+  loosens `thr:extra` 10 -> 20 and `thr:tolls_amount` 20 -> 50. With the owner's answers matched by file + row only
+  1 of 8 matched (all compare runs in one day, cap 10 questions a day) and changed nothing. The 81 rows only robust
+  flags: 68 `extra` (CSV part: VendorID 1, pickup LGA, extra 10.25 / 11.75) and 13 `tolls_amount` 20..50 (mostly
+  RatecodeID 3, Newark). They look like normal rows: robust kept the old strict thresholds (too careful here).
+
+## Week 3 (pre-registered 2026-11-16, before any code)
+
+### Trusted reading (owner ok 2026-11-16)
+
+1. Sources: only files the owner approves, listed with their SHA-256 (TLC data dictionary: the PDF SHA-256 and the
+   owner's .txt copy SHA-256 are both recorded). Local only, no network; key `read_trusted` default off, fail closed.
+2. What is read is stored only as a guess (".kore" event: claim, source SHA-256, line), never as a rule.
+3. Each guess is tested on the training slices: supported / contradicted / not testable. The frozen held-out is the
+   final check only.
+4. A guess becomes a rule only with the owner's approval; without approval no decision changes (key off: replay and
+   decisions identical).
+5. Cross-checks to run: the +2.50 sum breaks (owner: reporting quirk), VendorID 1 `extra`, refund rows, RatecodeID 99,
+   passenger_count 0 (owner: missing value).
+* Pass/fail: P1 every guess cites source SHA-256 + line; P2 no network use (test); P3 no rule changes without approval;
+  P4 approved rules do not raise the frozen held-out break rate; P5 every contradicted guess is in the report.
+
+### thr-if: a threshold with a condition (owner ok 2026-11-16)
+
+Form `ThrIf(x, c, V, T)`: for rows with `c = V`, `x <= T`; other rows keep the plain `thr:x` threshold. Code
+`thr-if|x|c|V|T`, family `thr:x`, may refine `thr:x` under robust. The brain picks `c`, `V` and `T` itself from the
+data (one condition column with few distinct values, one value); no column names are written in the code. Key
+`live_thr_if` default off.
+* P1 learning: on the day2-start copy + day2 files with the key on, the brain itself proposes and accepts a `thr-if`
+  for `extra` and for `tolls_amount`; the report lists how many (x, c, V) candidates were tried and which.
+* P2 the 81 rows: at least 90% of the 81 rows that only robust flags are no longer flagged, robust still on.
+* P3 no loss: rows with `c != V` get exactly the findings they get with the key off; on the planted test (+180000)
+  the planted threshold types are still caught 10/10 each (on known planted types; not real recall).
+* P4 frozen held-out (compulsory): each accepted `thr-if` breaks on at most 0.5% of the held-out rows with `c = V`;
+  fake rules (accepted, then more than 1% breaks on held-out) = 0; candidates tried and fakes are reported.
+* P5 key off: findings and decisions equal to before. P6 replay 0 mismatches.
+* Limit: one condition column, one value. If it fails, the conditions go to the dictionary route.
+
+### Day3 (owner ok 2026-11-16)
+
+Home = day2 end copy (`kw/live-demo-home/day3`, untouched start copy `day3-start`); controller = day2 plus
+`live_neg_with = on` only (robust on, sum-if off); binary w2e; data offset +30000 (overlap 0 by range and by row
+content with day1, day2, held-out, planted, smoke, poison and synthetic files).
+* Pass/fail: P1 refund rows (fare < 0) stop getting `neg` findings once a `neg-with` rule is accepted; P2 the refund
+  questions stop; P3 other findings behave as in day2 (no new rule family beyond what the data supports); P4 replay 0
+  mismatches; P5 disk never below 8 GB.
