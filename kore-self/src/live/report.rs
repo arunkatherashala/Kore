@@ -259,6 +259,11 @@ pub fn report(owner: &str, day: Option<&str>) -> Result<String, String> {
         "health: polls {}; energy used {energy}; free disk {} MB at the last poll, {} MB now; mistakes (findings marked wrong) {mistakes_day} today, {mistakes} in total\n",
         hd.iter().filter(|r| r["final"].is_null()).count(), free.map(|f| f.to_string()).unwrap_or("-".into()), free_disk.map(|f| f.to_string()).unwrap_or("-".into())
     ));
+    // Week 3 (`live_auto_resume` on): starts, clean stops and resumes of the day (the restart count)
+    if live_ctl::from_text(run::controller_text(owner).as_deref()).map_or(false, |c| c.auto_resume) {
+        let runs = |p: &str| events.iter().filter(|e| e.source == SOURCE && e.tags.split(',').any(|t| t == "live_run") && e.text.starts_with(p) && e.recorded_at.starts_with(&day)).count();
+        o.push_str(&format!("runs: {} started, {} stopped with a stop event, {} resumed after a run without a stop event (live_auto_resume)\n", runs("live run start"), runs("live run stop"), run::resumes_on(&events, &day)));
+    }
     o.push_str(&format!("recall: {}\n", recall(&st)));
     Ok(o)
 }

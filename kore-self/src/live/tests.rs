@@ -534,3 +534,91 @@ fn recheck_finds_what_later_rules_would_flag_and_changes_nothing_else() {
     assert_eq!((v["mismatches"].as_u64(), v["rechecks"].as_u64()), (Some(0), Some(11)), "{v}");
     no_json(&dir);
 }
+
+fn low_disk(_: &Path) -> Option<u64> {
+    Some(5000)
+}
+
+fn resumes(o: &str) -> usize {
+    live_events(o).iter().filter(|e| e.tags.split(',').any(|t| t == "live_resume")).count()
+}
+
+/// A run start without its stop event, as a crash or a reboot leaves it.
+fn crashed_start(o: &str) {
+    // a unique nonce: events with the same text in the same second are one event (idempotent log)
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    run::commit(o, vec![run::ev(SOURCE, "note", format!("live run start folder_hash=x poll_secs=5 nonce=crash{n}"), vec!["live".into(), "live_run".into()])], vec![]).unwrap();
+}
+
+#[test]
+fn auto_resume_one_run_per_owner_and_a_logged_resume_after_a_run_without_a_stop_event() {
+    let o = "live-resume";
+    let (dir, folder) = setup(o, "live_auto_resume = on\n");
+    let f = fwd(folder.path());
+    std::fs::write(folder.path().join("a.csv"), csv(1, 60, &[])).unwrap();
+    run_live_with(o, &f, &hooks()).unwrap();
+    assert!(dir.join(run::DIR).join(run::LOCK).exists());
+    assert_eq!(resumes(o), 0, "a clean previous run is not a resume");
+    // P1: a second start while a run holds the lock is refused and audited
+    let held = run::take_lock(o).unwrap();
+    let e = run_live_with(o, &f, &hooks()).unwrap_err();
+    assert!(e.contains("already running"), "{e}");
+    assert!(audited(o, "live_running"));
+    drop(held);
+    // P2: after a run without its stop event the next run resumes and logs it; P4: no file is checked twice
+    crashed_start(o);
+    std::fs::write(folder.path().join("b.csv"), csv(2, 60, &[])).unwrap();
+    let v = run_live_with(o, &f, &hooks()).unwrap();
+    assert_eq!(v["files"], 1, "{v}");
+    assert_eq!(resumes(o), 1);
+    let r = report::replay(o, Some(&f)).unwrap();
+    assert_eq!(r["mismatches"], 0, "{r}");
+    assert!(report::report(o, None).unwrap().contains("1 resumed after a run without a stop event"));
+    // P5: at most 3 resumes a day; the 4th is refused and audited
+    for _ in 0..2 {
+        crashed_start(o);
+        run_live_with(o, &f, &hooks()).unwrap();
+    }
+    assert_eq!(resumes(o), 3);
+    crashed_start(o);
+    let e = run_live_with(o, &f, &hooks()).unwrap_err();
+    assert!(e.contains("limit 3"), "{e}");
+    assert!(audited(o, "live_resume_limit"));
+    assert_eq!(resumes(o), 3);
+    no_json(&dir);
+}
+
+#[test]
+fn auto_resume_refused_on_low_disk_and_kill_and_nothing_changes_with_the_key_off() {
+    // low disk (above live_min_free_disk_mb, below the resume floor): not resumed
+    let o = "live-resume-disk";
+    let (_dir, folder) = setup(o, "live_auto_resume = on\n");
+    let f = fwd(folder.path());
+    crashed_start(o);
+    let h = Hooks { disk: &low_disk, after_parse: &nothing, pause_ms: Some(0) };
+    let e = run_live_with(o, &f, &h).unwrap_err();
+    assert!(e.contains("not resumed"), "{e}");
+    assert!(audited(o, "live_resume_disk_low"));
+    // P3: KILL present: refused before any resume
+    let o = "live-resume-kill";
+    let (dir, folder) = setup(o, "live_auto_resume = on\n");
+    crashed_start(o);
+    std::fs::write(dir.join("KILL"), "").unwrap();
+    assert!(run_live_with(o, &fwd(folder.path()), &hooks()).unwrap_err().contains("KILL"));
+    assert_eq!(resumes(o), 0);
+    // P6: key off: no lock file, no resume event, the run goes on as before
+    let o = "live-resume-off";
+    let (dir, folder) = setup(o, "");
+    crashed_start(o);
+    run_live_with(o, &fwd(folder.path()), &hooks()).unwrap();
+    assert!(!dir.join(run::DIR).join(run::LOCK).exists(), "key off: no lock file");
+    // a held lock does not matter with the key off
+    let held = run::take_lock(o).unwrap();
+    std::fs::write(folder.path().join("a.csv"), csv(1, 60, &[])).unwrap();
+    let v = run_live_with(o, &fwd(folder.path()), &hooks()).unwrap();
+    assert_eq!(v["files"], 1, "{v}");
+    assert_eq!(resumes(o), 0);
+    drop(held);
+    assert!(!report::report(o, None).unwrap().contains("runs:"));
+}

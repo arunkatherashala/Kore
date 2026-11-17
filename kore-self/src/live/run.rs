@@ -21,6 +21,80 @@ pub const DIR: &str = "live";
 pub const JOURNAL: &str = "journal.kore";
 pub const HEALTH: &str = "health.kore";
 pub const MAX_LISTED: usize = 10_000;
+/// Week 3 (`live_auto_resume`): the run lock file and the resume limits (docs/live_design.md).
+pub const LOCK: &str = "run_lock.kore";
+pub const MAX_RESUMES_PER_DAY: usize = 3;
+pub const RESUME_MIN_FREE_MB: u64 = 8192;
+
+/// A held run lock: an OS file lock on `run_lock.kore`, released by the OS when the process ends (also after a
+/// crash or a reboot), so a stale lock never blocks a new run.
+pub struct RunLock {
+    _f: std::fs::File,
+}
+
+/// Take the run lock of `owner`. Err: another live run of this owner holds it (or the file cannot be used).
+pub fn take_lock(owner: &str) -> Result<RunLock, String> {
+    let d = live_dir(owner);
+    let _ = crate::safety::create_private_dir(&d);
+    let p = d.join(LOCK);
+    if !p.exists() {
+        let row = json!({ "purpose": "live run lock: an OS file lock is held on this file while a live run of the owner runs", "created": now_iso() });
+        if crate::kore_rows::write(&p, &[row]).is_ok() {
+            crate::safety::set_private(&p);
+        }
+    }
+    let f = std::fs::File::open(&p).map_err(|e| format!("the run lock {LOCK} cannot be opened: {e}"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(RunLock { _f: f }),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("another live run of this owner holds the run lock {LOCK} (already running)")),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("the run lock {LOCK} cannot be taken: {e}")),
+    }
+}
+
+fn tagged(e: &EventRow, t: &str) -> bool {
+    e.source == SOURCE && e.tags.split(',').any(|x| x == t)
+}
+
+/// How many runs ended without their stop event (a crash, a reboot or a kill from outside) and are not yet
+/// covered by a `live resume` event: starts - stops - covered. Counting does not depend on the order of the
+/// events (they carry whole seconds only). Call it before this run writes its own start event.
+pub fn stopless_runs(events: &[EventRow]) -> u64 {
+    let live = |p: &str| events.iter().filter(|e| tagged(e, "live_run") && e.text.starts_with(p)).count() as u64;
+    let covered: u64 = events.iter().filter(|e| tagged(e, "live_resume")).filter_map(|e| learn::field(e.text.lines().next().unwrap_or(""), "stopless_runs").and_then(|v| v.parse::<u64>().ok())).sum();
+    live("live run start").saturating_sub(live("live run stop")).saturating_sub(covered)
+}
+
+/// `live resume` events of the UTC day `day`.
+pub fn resumes_on(events: &[EventRow], day: &str) -> usize {
+    events.iter().filter(|e| tagged(e, "live_resume") && day_of(&e.recorded_at) == day).count()
+}
+
+/// The resume step (key on, lock held): if the previous run ended without its stop event, check the limits and
+/// log a `live resume` event. Err: (audit cap, reason): the run does not start.
+fn resume_check(owner: &str, hooks: &Hooks, odir: &Path) -> Result<(), (String, String)> {
+    let (evs, _) = load(owner).map_err(|e| ("resume_log".to_string(), e))?;
+    let k = stopless_runs(&evs);
+    if k == 0 {
+        return Ok(());
+    }
+    let today = day_of(&now_iso());
+    let n = resumes_on(&evs, &today);
+    if n >= MAX_RESUMES_PER_DAY {
+        return Err(("resume_limit".into(), format!("{n} resumes today already (limit {MAX_RESUMES_PER_DAY}): not resumed ({k} runs without a stop event)")));
+    }
+    let free = match (hooks.disk)(odir) {
+        Some(f) if f >= RESUME_MIN_FREE_MB => f,
+        f => return Err(("resume_disk_low".into(), format!("free disk {} MB is below {RESUME_MIN_FREE_MB} MB: not resumed", f.map(|x| x.to_string()).unwrap_or("-".into())))),
+    };
+    let r = super::report::replay(owner, None).map_err(|e| ("resume_replay".to_string(), format!("the replay before the resume failed: {e}")))?;
+    let mm = r["mismatches"].as_u64();
+    if mm != Some(0) {
+        return Err(("resume_replay".into(), format!("the replay before the resume shows {} mismatches: not resumed", mm.map(|x| x.to_string()).unwrap_or("-".into()))));
+    }
+    commit(owner, vec![ev(SOURCE, "note", format!("live resume stopless_runs={k} reason=no_stop_event resumes_today={} replay_mismatches=0 free_disk_mb={free} nonce={}", n + 1, authorize::nonce()), vec!["live".into(), "live_resume".into(), format!("day:{today}")])], vec![])
+        .map_err(|e| ("resume_log".to_string(), e))?;
+    Ok(())
+}
 
 pub struct Hooks<'a> {
     pub disk: &'a dyn Fn(&Path) -> Option<u64>,
@@ -430,6 +504,19 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
         audit(owner, "kill", 0, 0, why);
         return Err(why.into());
     }
+    // Week 3 (`live_auto_resume`, default off): one run per owner, an OS file lock taken before anything is
+    // written, so a second start is refused by the lock itself. Key off: no lock file, nothing changes.
+    let _lock = if cfg0.auto_resume {
+        match take_lock(owner) {
+            Ok(l) => Some(l),
+            Err(why) => {
+                audit(owner, "running", 0, 0, &why);
+                return Err(format!("the live checker did not start: {why}"));
+            }
+        }
+    } else {
+        None
+    };
     let d = {
         let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         authorize::authorize_locked(owner, BEING_ACTOR, AUTH_TOOL, &json!({ "folder": crate::safety::trunc(&folder.to_string_lossy(), 200) }))
@@ -438,6 +525,14 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
         return Err(format!("{AUTH_TOOL} was not allowed ({}): {}. To allow it, list {AUTH_TOOL} under [L2] in autonomy_policy.txt (edit that file by hand)", d.outcome.name(), d.reason));
     }
     let odir = crate::safety::owner_dir(owner);
+    // Week 3 (`live_auto_resume`, default off): a resume after a run that ended without its stop event (the lock
+    // is already held, taken before the authorize step).
+    if _lock.is_some() {
+        if let Err((cap, why)) = resume_check(owner, hooks, &odir) {
+            audit(owner, &cap, 0, 0, &why);
+            return Err(format!("the live checker did not start: {why}"));
+        }
+    }
     let t0 = Instant::now();
     let mut tot = Totals::default();
     commit(owner, vec![ev(SOURCE, "note", format!("live run start folder_hash={} poll_secs={} nonce={}", super::short_hash(&[&folder.to_string_lossy()], 16), cfg0.poll_secs, authorize::nonce()), vec!["live".into(), "live_run".into()])], vec![])?;

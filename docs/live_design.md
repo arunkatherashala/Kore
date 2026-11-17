@@ -474,3 +474,30 @@ content with day1, day2, held-out, planted, smoke, poison and synthetic files).
 * Pass/fail: P1 refund rows (fare < 0) stop getting `neg` findings once a `neg-with` rule is accepted; P2 the refund
   questions stop; P3 other findings behave as in day2 (no new rule family beyond what the data supports); P4 replay 0
   mismatches; P5 disk never below 8 GB.
+
+### Auto-resume after a reboot or a sleep (owner ok 2026-11-17; used from day4)
+
+Why: the day1 and day2 runs stopped 3 times because the laptop rebooted unexpectedly (Kernel-Power 41, bugcheck 0,
+one 0x133 on 11-13); day3 slept 01:18-10:03 (Kernel-Power 506/507), the process lived but the feeder's 2-hour
+counter paused.
+
+| # | Part | As built |
+|---|---|---|
+| A1 | Run lock | `<home>/demo/live/run_lock.kore` (KORE rows, written once) with an OS file lock (`File::try_lock`) held for the whole run, taken after the KILL check and before the authorize step. The OS drops the lock when the process ends, also on a crash or a reboot, so a stale lock never blocks. A second start is refused and audited (`live_running`). |
+| A2 | Start script | `scripts/live_run.sh`: starts the live checker; if it ends within 10 s (refused, e.g. already running) no feeder is started. |
+| A3 | Feeder by the clock | the next file is due `interval` seconds after the last `added ... epoch=` line of feeder.log; an overdue file (after a sleep or a reboot) is added at once, one at a time. |
+| A4 | Start after logon | a Task Scheduler task at logon of the owner's user, created by the owner by hand. |
+| A5 | Safety | resume = the log has runs without a stop event (`live run start` minus `live run stop` minus the runs already covered by a `live resume` event; counted, not ordered: events carry whole seconds). Before a resume: KILL absent, at most 3 resumes per UTC day, free disk at least 8192 MB, replay 0 mismatches; otherwise refused and audited (`live_resume_limit`, `live_resume_disk_low`, `live_resume_replay`). |
+| A6 | Key | `live_auto_resume`, default off: no lock file, no resume, nothing changes. |
+| A7 | Report | `live resume stopless_runs=k ...` event; with the key on, `live-report` adds `runs: n started, m stopped with a stop event, r resumed`. |
+
+* Limits: the run resumes **only after the owner logs on** (a logon task, not a service; nothing runs before logon).
+  A sleep is not a stop: the process continues after wake and the feeder catches up by the clock. The reboots
+  themselves are a laptop problem (reported to IT by the owner), not fixed here.
+* Results (2026-11-17, branch resume-w3, binary kore-self-resume-w3 cfb8d0e2...): kore-self tests 728 passed,
+  0 failed (golden tests unchanged). P1 duplicate start refused by the lock (test and script: `live exit=3 at start
+  ... no feeder`, one feeder) **pass**; P2 resume after a run without a stop event logged **pass**; P3 KILL: no resume
+  **pass**; P4 replay 0 mismatches after a resume, no file checked twice **pass**; P5 the 4th resume on one day refused
+  **pass**; P6 key off: no lock file, no resume, run as before **pass**; P7 script on a scratch home: an overdue file
+  added at once, then one file per interval (21 s, 21 s with interval 20 s), `runs:` line in the report, replay 0
+  **pass**. Not tested: a real reboot and the logon task (the owner creates it for day4).
