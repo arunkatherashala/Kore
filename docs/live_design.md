@@ -594,3 +594,20 @@ exceptions of the same body the one with the fewest pooled breaks wins, then the
   * Tests: kore-self 731 passed, 0 failed (`--no-fail-fast`). One earlier full run had 1 failure in
     `kill_during_a_run_stops_it...`, a timing test (kill switch against 5000 steps in 300 ms) under load. It passed 3 of 3
     alone and in the full rerun. It is not live code.
+
+### Own ideas S1c: back-check of a new idea on the files already seen (owner ok 2026-12-04 "yes fix chayu"; pre-registered before code)
+
+Why: in the S1b run the right tolls exceptions were born at files 2, 3 and 8, but each new idea starts with no
+evidence, so it waits 4 more files for the gate (train 3, held 1). What: a key `live_idea_backcheck` (default off,
+used only with `live_idea_search` on). When a file gives new own ideas, the brain reads again the files it already
+checked that are still in the folder with the same sha (the most recent first, at most 6), counts only the new ideas
+on them, and writes one `live_backcheck` event per file (`E|code|rows|breaks` lines, like a file event). The fold adds
+these counts as evidence of that file (once per idea and file). The idea was built from the new file only, so the
+older files are evidence it did not see. The gate is unchanged. The replay re-derives every back-check from the bytes.
+* T1 (main): `thr:tolls_amount` findings at most 32 (the S1b target).
+* T2 fake rules: on the frozen held-out every accepted own-idea rule breaks on at most 1% of its applicable rows.
+* T3 S1 P1 still 3 of 3.
+* T4 total findings at most the S1b run's 239.
+* T5 replay 0 mismatches, back-checks re-derived from bytes; with the key off the run equals the S1b run (239).
+* T6 tests pass; at most 20 own-idea rules accepted.
+* Limits: only files still in the folder (the day1 files of the history are elsewhere and are not read); at most 6.
