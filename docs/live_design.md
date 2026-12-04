@@ -541,3 +541,28 @@ normal forms: they are counted on the next files and accepted only on evidence (
     check with the key off equals the check before.
   * P3 **open**: a new rule for the owner to judge.
   * Tests: kore-self 730 passed, 0 failed.
+
+### Own ideas S1b: a value set in the condition (owner ok 2026-12-04 "81 rows (tolls)"; pre-registered before code)
+
+Why (read-only diagnosis of the S1 run): `tolls_amount <= 20` broke on 46 rows in the 12 day2 files; the S1 exception
+`unless RatecodeID = 3` was born only at file 4 (the first file where one value explained 90% of the breaks) and was
+accepted after file 8, so 43 rows were still flagged. On the 6 day2 CSV files the 16 breaking rows are trips to
+Newark or out of the city: `RatecodeID` in {3, 4} explains 10 of 16 (the set holds on 87 of 18,000 rows),
+`DOLocationID` in {1, 265} explains 12 of 16 (95 rows); no single value explains 90%.
+What: a key `live_idea_sets` (default off, used only with `live_idea_search` on). New condition piece
+`c not in {v1, v2, v3}` (code `out:c:v1;v2;v3`, an exception: same family, may refine the plain rule). Search: for each
+Int or Str column that is not a body column (values 1..32 characters of [A-Za-z0-9_.-]), take the values of the
+breaking rows by count (each at least 2 breaking rows), at most 3, until they explain at least 70% of the breaks; the
+set must hold on at most half of the rule's rows, its share of breaks must be at least 10 times its share of rows,
+and outside the set the rule may break on at most 2 per mille. A one-value set of a categorical column is skipped
+(that is the S1 `c != v`). Own reflection, only when a value-set exception is among the candidates: among strict
+exceptions of the same body the one with the fewest pooled breaks wins, then the wider one. The gate is unchanged
+(train 3, held 1, precision 0.9, strict 1 per mille).
+* T1 (main): `thr:tolls_amount` findings at most 32 (25% fewer than the S1 run's 43), and the accepted tolls rule is a
+  value-set exception.
+* T2 fake rules: on the frozen held-out every accepted own-idea rule breaks on at most 1% of its applicable rows.
+* T3 S1 P1 still 3 of 3 (sum-if, neg-with, thr-if found).
+* T4 total findings at most the S1 run's 266.
+* T5 replay 0 mismatches; with `live_idea_sets` off the run equals the S1 run (266 findings); unit test.
+* T6 tests pass; at most 20 own-idea rules accepted.
+* Limits: one column per condition (no "or" across columns), at most 3 values, the same taxi data.
