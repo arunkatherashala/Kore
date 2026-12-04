@@ -501,3 +501,21 @@ counter paused.
   **pass**; P6 key off: no lock file, no resume, run as before **pass**; P7 script on a scratch home: an overdue file
   added at once, then one file per interval (21 s, 21 s with interval 20 s), `runs:` line in the report, replay 0
   **pass**. Not tested: a real reboot and the logon task (the owner creates it for day4).
+
+### Own ideas (S1, owner ok 2026-12-03; pre-registered before code)
+
+What: a key `live_idea_search` (default off). The brain is not given whole rules: it gets pieces, a condition
+(`c = V`, `c != V`, `e < 0`, `e >= 0`) and a body (`x <= k`, `x >= 0`, `y = sum S`). After each file it looks at the
+rows where its own plain rules break, searches for the condition that explains at least 90% of those breaks, and
+writes new rules from the pieces: the plain rule "unless the condition" (same family, may refine it) and, on the
+rows of the condition, its own body (a threshold, or a sum without 1..3 columns found by search). New rules are
+normal forms: they are counted on the next files and accepted only on evidence (train and held files, precision
+0.9), like every other rule. No column name and no value is written in the code. Not "thinking": a bounded search.
+* P1 blind test (main): with `live_neg_with` and `live_sum_if` off and no thr-if form, on the day2-start copy and the
+  day2 files, the brain accepts own-idea rules equivalent to at least 2 of 3: neg-with (Airport_fee unless fare < 0),
+  sum-if (total without Airport_fee and congestion when VendorID = 1), thr-if (extra or tolls with a condition).
+* P2 fake rules: on the frozen held-out, every accepted own-idea rule breaks on at most 1% of its applicable rows.
+* P3 a new rule we never wrote that the owner marks right (owner's answer).
+* P4 the 81 rows only robust flags: fewer flagged with the key on.
+* P5 replay 0 mismatches. P6 key off: findings and decisions equal to before.
+* Limits: one condition per rule; condition values must be categorical; taxi table data only.
