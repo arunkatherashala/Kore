@@ -4,7 +4,7 @@
 //! Example = one checked file in which a form applies to at least `MIN_ROWS` rows; positive when at most
 //! `VIOL_PM` per mille of those rows violate it. See docs/live_design.md.
 
-use super::forms::Form;
+use super::forms::{Form, Guard};
 use crate::versioned::{EventRow, RevisionRow};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -920,6 +920,10 @@ impl State {
                 _ => a.code.clone(),
             };
             let mut pick: Option<(u64, u64, String)> = None;
+            // S1b: when a value-set exception of this body is among the candidates, the fewest pooled breaks per
+            // checked row wins (then the wider one); without one the S1 order (the widest) is kept unchanged
+            let fewest = ideas.iter().any(|code| matches!(Form::from_code(code), Some(Form::Idea(Guard::Out(..), b)) if b.code() == base));
+            let mut pick_v = 0u64;
             for code in &ideas {
                 let Some(Form::Idea(g, b)) = Form::from_code(code) else { continue };
                 if !g.is_exception() || b.code() != base {
@@ -930,8 +934,19 @@ impl State {
                 if st.pooled_v * 1000 > st.pooled_n * SEL_PM {
                     continue;
                 }
-                if pick.as_ref().map_or(true, |p| (st.pooled_n, std::cmp::Reverse(code)) > (p.0, std::cmp::Reverse(&p.2))) {
+                let better = match &pick {
+                    None => true,
+                    Some(p) if fewest => {
+                        // st.v / st.n < p.v / p.n, then the larger n, then the code
+                        let a = st.pooled_v as u128 * p.0 as u128;
+                        let b = pick_v as u128 * st.pooled_n as u128;
+                        a < b || (a == b && (st.pooled_n, std::cmp::Reverse(code)) > (p.0, std::cmp::Reverse(&p.2)))
+                    }
+                    Some(p) => (st.pooled_n, std::cmp::Reverse(code)) > (p.0, std::cmp::Reverse(&p.2)),
+                };
+                if better {
                     pick = Some((st.pooled_n, sup, code.clone()));
+                    pick_v = st.pooled_v;
                 }
             }
             if let Some((_, sup, code)) = pick {

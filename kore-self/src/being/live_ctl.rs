@@ -46,10 +46,11 @@ pub const KEY_RECHECK: &str = "live_recheck";
 pub const KEY_SUM_IF: &str = "live_sum_if";
 pub const KEY_AUTO_RESUME: &str = "live_auto_resume";
 pub const KEY_IDEA: &str = "live_idea_search";
+pub const KEY_IDEA_SETS: &str = "live_idea_sets";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 7] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA];
+pub const BOOL_KEYS: [&str; 8] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -95,6 +96,8 @@ pub struct LiveCfg {
     pub auto_resume: bool,
     /// `live_idea_search` (S1 own ideas, docs/live_design.md).
     pub idea: bool,
+    /// `live_idea_sets` (S1b value-set conditions, used only with `live_idea_search`).
+    pub idea_sets: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -124,6 +127,7 @@ impl Default for LiveCfg {
             sum_if: false,
             auto_resume: false,
             idea: false,
+            idea_sets: false,
         }
     }
 }
@@ -196,6 +200,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_SUM_IF => c.sum_if = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_AUTO_RESUME => c.auto_resume = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_IDEA => c.idea = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_IDEA_SETS => c.idea_sets = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -245,5 +250,8 @@ mod tests {
         assert!(!LiveCfg::default().idea);
         assert!(from_text(Some("live_idea_search = on\n")).unwrap().idea);
         assert!(from_text(Some("live_idea_search = maybe\n")).is_err());
+        assert!(!LiveCfg::default().idea_sets);
+        assert!(from_text(Some("live_idea_sets = on\n")).unwrap().idea_sets);
+        assert!(from_text(Some("live_idea_sets = all\n")).is_err());
     }
 }

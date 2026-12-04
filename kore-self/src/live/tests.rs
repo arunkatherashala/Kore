@@ -695,3 +695,44 @@ fn own_ideas_are_learned_through_the_gate_and_the_log_replays() {
     assert_eq!(r["mismatches"], 0, "{r}");
     no_json(&dir);
 }
+
+/// S1b: x > 20.00 mostly on two values of a many-valued column (loc 1 and 265), 2 breaks elsewhere.
+fn set_csv(rows: usize) -> String {
+    let mut s = String::from("loc,x\n");
+    for r in 0..rows {
+        let loc = match r % 100 {
+            0 => 1,
+            50 => 265,
+            k => k + 2,
+        };
+        let big = (loc == 1 || loc == 265) && (r / 100) % 5 == 0 || r == 7 || r == 1507;
+        s.push_str(&format!("{loc},{}\n", if big { "30.00" } else { "5.00" }));
+    }
+    s
+}
+
+#[test]
+fn own_idea_sets_find_the_value_set_of_a_many_valued_column() {
+    let t = super::table::parse_csv(set_csv(3000).as_bytes(), 10000).unwrap();
+    let st = State::default();
+    let on = super::check_table_sets(&st, &t, "s", "2026-12-04", 100, 0, false, false, false, true, true);
+    let s1 = super::check_table_ideas(&st, &t, "s", "2026-12-04", 100, 0, false, false, false, true);
+    let ev = |c: &str| on.evidence.iter().find(|e| e.0 == c).map(|e| (e.1, e.2));
+    assert_eq!(ev("thr|x|2000"), Some((3000, 14)));
+    assert_eq!(ev("idea|out:loc:1;265|thr~x~2000"), Some((2940, 2)), "{:?}", on.evidence.iter().filter(|e| e.0.starts_with("idea|")).collect::<Vec<_>>());
+    // the code round-trips; it is an exception of the threshold family and refines the plain rule
+    let f = super::forms::Form::from_code("idea|out:loc:1;265|thr~x~2000").unwrap();
+    assert_eq!(f.code(), "idea|out:loc:1;265|thr~x~2000");
+    assert_eq!(f.text(), "x <= 2000 (stored units) unless loc in {1, 265}");
+    assert_eq!(f.family(), "thr:x");
+    assert!(super::learn::refines("idea|out:loc:1;265|thr~x~2000", "thr|x|2000"));
+    for bad in ["idea|out:loc:265;1|thr~x~2000", "idea|out:loc:|thr~x~2000", "idea|out:loc:1;2;3;4|thr~x~2000", "idea|out:x:1|thr~x~2000"] {
+        assert!(super::forms::Form::from_code(bad).is_none(), "{bad}");
+    }
+    // no set from single break rows (each value needs 2 breaking rows) and no set with the key off
+    assert!(on.evidence.iter().all(|e| !e.0.contains("out:loc:9;")));
+    assert!(on.sets && !s1.sets);
+    assert!(s1.evidence.iter().all(|e| !e.0.contains("|out:")));
+    assert_eq!(s1.evidence, on.evidence.iter().filter(|e| !e.0.contains("|out:")).cloned().collect::<Vec<_>>());
+    assert_eq!((s1.findings_total, s1.questions.len()), (on.findings_total, on.questions.len()));
+}

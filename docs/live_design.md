@@ -566,3 +566,31 @@ exceptions of the same body the one with the fewest pooled breaks wins, then the
 * T5 replay 0 mismatches; with `live_idea_sets` off the run equals the S1 run (266 findings); unit test.
 * T6 tests pass; at most 20 own-idea rules accepted.
 * Limits: one column per condition (no "or" across columns), at most 3 values, the same taxi data.
+* First run (2026-12-04, binary kore-self-idea-w3c 219ed51c...): T1 **fail**: `thr:tolls_amount` 42 findings (S1 43).
+  The brain found `tolls_amount <= 20 unless DOLocationID in {1, 265}` (Newark airport and outside the city), but
+  only at file 9 of 12, so the plain rule flagged almost every row before. Cause: on file 3 (7 breaks: RatecodeID
+  3, 3, 3, 4, 4, 1, 1) the values with equal break counts were taken in value order, so `1` (the common standard
+  rate) came before `4` and the set {1, 3} was refused; {3, 4} was never proposed. T4 pass (241 <= 266), T5 pass
+  (replay 0; sets off = 266, equal to S1). Fix, written before the second run: between values with the same number
+  of breaking rows the one on fewer rows of the file is taken first (the rarer value explains more).
+* Second run (2026-12-04, binary kore-self-idea-w3d 4aa7df84..., same inputs; control with `live_idea_sets` off):
+  * T1 **fail**: `thr:tolls_amount` 40 findings (needed at most 32). The brain proposed `unless DOLocationID = 265` at
+    file 2, `unless RatecodeID in {3, 4}` at file 3 and `unless DOLocationID in {1, 265}` at file 8. The first one was
+    accepted after file 5 but misses Newark (10 rows flagged on file 6). `{3, 4}` broke on 5 of about 12,000 rows,
+    but it waited for a held file and was only accepted after file 11. In the end `tolls_amount <= 20 unless
+    DOLocationID in {1, 265}` (Newark airport, outside the city) was accepted. The gate was not changed. Inside 12
+    files the train 3 + held 1 wait is the limit.
+  * T2 **pass**: 16 own-idea rules accepted, frozen held-out fake 0. The tolls rule breaks on 7 of 35,700 rows (0.02%),
+    the highest share is 0.27% (`sum ... unless VendorID = 1`, the +2.50 rows, the same as S1).
+  * T3 **pass**: sum-if (the same 2 rules as S1), neg-with now `Airport_fee >= 0 unless fare_amount < 0` (the form
+    the owner wrote), thr-if: `extra <= 10 unless PULocationID in {138, 70}` (LaGuardia and the zone next to it)
+    + `when VendorID = 1: extra <= 20`, tolls as above; also `fare_amount <= 200 unless DOLocationID = 265` and
+    `total_amount <= 200 unless RatecodeID in {4, 5}`.
+  * T4 **pass**: findings 239 vs 266 (S1) and 328 (key off). `thr:fare_amount` 14 -> 8, `thr:total_amount` 21 -> 19,
+    the neg families 67 -> 51 (the refund exceptions were accepted earlier); `thr:extra` 30 (unchanged).
+  * T5 **pass**: replay 0 mismatches; with sets off the run is 266 findings, equal to S1; unit test.
+  * T6: 16 <= 20 accepted own-idea rules. The neg exceptions changed their condition 2 to 3 times during the run
+    (mta_tax, fare_amount, improvement_surcharge: on refund rows all are negative): 105 decisions vs 89 in S1.
+  * Tests: kore-self 731 passed, 0 failed (`--no-fail-fast`). One earlier full run had 1 failure in
+    `kill_during_a_run_stops_it...`, a timing test (kill switch against 5000 steps in 300 ms) under load. It passed 3 of 3
+    alone and in the full rerun. It is not live code.

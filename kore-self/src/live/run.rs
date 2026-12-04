@@ -8,7 +8,7 @@
 
 use super::learn::{self, State, OWNER_SOURCE, SOURCE};
 use super::table::{self, Table};
-use super::{check_table_ideas, check_table_with, finding_id, Check};
+use super::{check_table_sets, check_table_with, finding_id, Check};
 use crate::authorize::{self, Outcome, BEING_ACTOR};
 use crate::being::live_ctl::{self, LiveCfg};
 use crate::versioned::{now_iso, Batch, EventRow, NewEvent, NewRevision, RevisionRow};
@@ -269,7 +269,7 @@ pub fn file_text(sha: &str, kind: &str, name: &str, t: &Table, c: &Check, cap: u
     if c.idea {
         // S1 own ideas: the flag and the count stay on the header line (old logs are byte-identical without it)
         let at = s.find('\n').unwrap_or(s.len());
-        s.insert_str(at, &format!(" idea=on ideas_new={}", c.ideas_new));
+        s.insert_str(at, &format!(" idea=on ideas_new={}{}", c.ideas_new, if c.sets { " sets=on" } else { "" }));
     }
     for (i, n) in t.names.iter().enumerate() {
         s.push_str(&format!("C|{n}|{}\n", t.types[i].name()));
@@ -475,7 +475,7 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
             return Ok(FileOutcome::Done);
         }
     };
-    let c = check_table_ideas(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with, cfg.sum_if, cfg.idea);
+    let c = check_table_sets(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with, cfg.sum_if, cfg.idea, cfg.idea && cfg.idea_sets);
     let (evs, jr) = file_events(owner, &sha, kind, &sname, &t, &c, &st, cfg.max_findings_per_file, cfg.questions_per_day, &day);
     commit(owner, evs, vec![])?;
     journal(owner, JOURNAL, jr);

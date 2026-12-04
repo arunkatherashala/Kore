@@ -83,6 +83,8 @@ pub struct Check {
     pub idea: bool,
     /// Own-idea rules first written in this file (also counted in `new_forms`).
     pub ideas_new: u64,
+    /// S1b (`live_idea_sets`): value-set conditions searched too (header `sets=on`).
+    pub sets: bool,
 }
 
 impl Check {
@@ -150,6 +152,56 @@ pub const IDEA_EXPLAIN_PCT: u64 = 90;
 pub const IDEA_OUTSIDE_PM: u64 = 2;
 /// A sum body on the rows of a condition may drop at most this many columns.
 pub const IDEA_MAX_DROP: usize = 3;
+/// S1b value sets: at most this many values, each on at least IDEA_SET_MIN_ROWS breaking rows, explaining at least
+/// IDEA_SET_EXPLAIN_PCT of the breaks; the set's share of breaks is at least IDEA_SET_LIFT times its share of rows.
+pub const IDEA_SET_MAX: usize = 3;
+pub const IDEA_SET_MIN_ROWS: u64 = 2;
+pub const IDEA_SET_EXPLAIN_PCT: u64 = 70;
+pub const IDEA_SET_LIFT: u64 = 10;
+
+/// A value a set condition may name (the same characters as a categorical value).
+fn set_value_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 32 && v.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-')
+}
+
+/// S1b: the value-set exception for one breaking rule and one column: `c not in {v..}`, or None.
+fn set_idea(t: &Table, c: usize, is_cat: bool, body: &Form, n: u64, rows: &[usize]) -> Option<Form> {
+    let v = rows.len() as u64;
+    let mut by: BTreeMap<String, u64> = BTreeMap::new();
+    for &r in rows {
+        if let Some(val) = t.cat(c, r) {
+            *by.entry(val).or_insert(0) += 1;
+        }
+    }
+    let mut vals: Vec<(String, u64)> = by.into_iter().filter(|(val, k)| *k >= IDEA_SET_MIN_ROWS && set_value_ok(val)).collect();
+    // more breaking rows first; between equal counts the value on fewer rows of the file (it explains more)
+    let rows_of = |val: &str| (0..t.rows).filter(|&r| t.cat(c, r).as_deref() == Some(val)).count();
+    let mut vals: Vec<(String, u64, usize)> = vals.into_iter().map(|(val, k)| { let m = rows_of(&val); (val, k, m) }).collect();
+    vals.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+    let mut set: Vec<String> = Vec::new();
+    let mut inside = 0u64;
+    for (val, k, _) in vals.into_iter().take(IDEA_SET_MAX) {
+        set.push(val);
+        inside += k;
+        if inside * 100 >= v * IDEA_SET_EXPLAIN_PCT {
+            break;
+        }
+    }
+    if inside * 100 < v * IDEA_SET_EXPLAIN_PCT || (is_cat && set.len() == 1) {
+        return None;
+    }
+    set.sort();
+    let n_set = (0..t.rows).filter(|&r| t.cat(c, r).map_or(false, |x| set.binary_search(&x).is_ok())).count() as u64;
+    // the set must be rare among the rule's rows and much more common among its breaks
+    if n_set * 2 > n || inside * n < IDEA_SET_LIFT * n_set * v {
+        return None;
+    }
+    let outside_n = n.saturating_sub(n_set);
+    if outside_n == 0 || (v - inside) * 1000 > outside_n * IDEA_OUTSIDE_PM {
+        return None;
+    }
+    Some(Form::Idea(Guard::Out(t.names[c].clone(), set), Box::new(body.clone())))
+}
 
 /// The smallest threshold of the ladder that at most 1 per mille of `xs` exceeds.
 fn ladder_cover(xs: &[i64]) -> Option<i64> {
@@ -187,6 +239,11 @@ fn best_drop(t: &Table, y: usize, s: &[(String, usize)], rows: &[usize]) -> Opti
 /// then build new rules from the pieces: the rule unless the condition, and on the rows of the condition a body
 /// fitted there (a threshold from the ladder, or the sum without the columns that make it hold). Pure, sorted.
 pub fn own_ideas(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTreeMap<String, (u64, Vec<usize>)>) -> Vec<Form> {
+    own_ideas_with(t, cats, broken, false)
+}
+
+/// `sets`: S1b (`live_idea_sets`), also the value-set exceptions `c not in {v..}` (docs/live_design.md).
+pub fn own_ideas_with(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTreeMap<String, (u64, Vec<usize>)>, sets: bool) -> Vec<Form> {
     let mut out: BTreeSet<Form> = BTreeSet::new();
     let nums: Vec<usize> = (0..t.names.len()).filter(|&c| t.types[c] == table::Ty::Int || t.types[c] == table::Ty::Dec2).collect();
     for (code, (n, rows)) in broken {
@@ -266,6 +323,16 @@ pub fn own_ideas(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTr
             }
             out.insert(Form::Idea(Guard::NonNeg(t.names[e].clone()), Box::new(body.clone())));
         }
+        if sets {
+            for c in 0..t.names.len() {
+                if !(t.types[c] == table::Ty::Int || t.types[c] == table::Ty::Str) || used.contains(&t.names[c]) {
+                    continue;
+                }
+                if let Some(f) = set_idea(t, c, cats.get(c).map_or(false, |m| m.is_some()), &body, *n, rows) {
+                    out.insert(f);
+                }
+            }
+        }
     }
     out.into_iter().collect()
 }
@@ -286,6 +353,12 @@ pub fn check_table_with(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
 /// the plain rules and count them on this file too (they are decided on evidence like every other form).
 #[allow(clippy::too_many_arguments)]
 pub fn check_table_ideas(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool, sumif: bool, idea: bool) -> Check {
+    check_table_sets(st, t, sha, day, cap, qpd, negu, negw, sumif, idea, false)
+}
+
+/// `sets`: S1b value-set conditions (`live_idea_sets`, only with `idea`; header `sets=on`).
+#[allow(clippy::too_many_arguments)]
+pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool, sumif: bool, idea: bool, sets: bool) -> Check {
     let mut out = Check::default();
     let cats = categories(t);
     if negw {
@@ -411,8 +484,9 @@ pub fn check_table_ideas(st: &State, t: &Table, sha: &str, day: &str, cap: u64, 
     }
     if idea {
         out.idea = true;
+        out.sets = sets;
         let mut room = MAX_FORMS.saturating_sub(codes.len());
-        for f in own_ideas(t, &cats, &broken).into_iter() {
+        for f in own_ideas_with(t, &cats, &broken, sets).into_iter() {
             let c = f.code();
             if codes.contains(&c) || room == 0 || out.ideas_new as usize >= MAX_IDEAS_PER_FILE {
                 continue;

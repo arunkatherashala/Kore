@@ -65,6 +65,8 @@ pub enum Guard {
     NonNeg(String),
     /// e < 0
     Neg(String),
+    /// S1b: c not in {v..} (1..=3 sorted values) or c is NULL: "unless c in {v..}"
+    Out(String, Vec<String>),
 }
 
 impl Guard {
@@ -74,6 +76,7 @@ impl Guard {
             Guard::Ne(c, v) => format!("ne:{c}:{v}"),
             Guard::NonNeg(e) => format!("nn:{e}"),
             Guard::Neg(e) => format!("ng:{e}"),
+            Guard::Out(c, v) => format!("out:{c}:{}", v.join(";")),
         }
     }
     pub fn from_code(s: &str) -> Option<Guard> {
@@ -84,16 +87,24 @@ impl Guard {
             ("ne", 3) if ok(p[1]) && ok(p[2]) => Guard::Ne(p[1].into(), p[2].into()),
             ("nn", 2) if ok(p[1]) => Guard::NonNeg(p[1].into()),
             ("ng", 2) if ok(p[1]) => Guard::Neg(p[1].into()),
+            ("out", 3) if ok(p[1]) => {
+                let v: Vec<String> = p[2].split(';').map(str::to_string).collect();
+                let sorted = v.windows(2).all(|w| w[0] < w[1]);
+                if v.is_empty() || v.len() > 3 || !sorted || v.iter().any(|x| x.is_empty()) {
+                    return None;
+                }
+                Guard::Out(p[1].into(), v)
+            }
             _ => return None,
         })
     }
     /// An exception ("unless ..."): the rule keeps the family of its body and may refine the plain rule.
     pub fn is_exception(&self) -> bool {
-        matches!(self, Guard::Ne(..) | Guard::NonNeg(_))
+        matches!(self, Guard::Ne(..) | Guard::NonNeg(_) | Guard::Out(..))
     }
     pub fn column(&self) -> &str {
         match self {
-            Guard::Eq(c, _) | Guard::Ne(c, _) | Guard::NonNeg(c) | Guard::Neg(c) => c,
+            Guard::Eq(c, _) | Guard::Ne(c, _) | Guard::NonNeg(c) | Guard::Neg(c) | Guard::Out(c, _) => c,
         }
     }
     pub fn text(&self) -> String {
@@ -102,6 +113,7 @@ impl Guard {
             Guard::Ne(c, v) => format!("unless {c} = {v}"),
             Guard::NonNeg(e) => format!("unless {e} < 0"),
             Guard::Neg(e) => format!("when {e} < 0"),
+            Guard::Out(c, v) => format!("unless {c} in {{{}}}", v.join(", ")),
         }
     }
 }
@@ -267,6 +279,7 @@ pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
         let (gi, set) = match g {
             Guard::Eq(c, v) | Guard::Ne(c, v) => (ix(c, &cat)?, vec![v.clone()]),
             Guard::NonNeg(e) | Guard::Neg(e) => (ix(e, &num)?, vec![]),
+            Guard::Out(c, v) => (ix(c, &cat)?, v.clone()),
         };
         return Some(Bound { f: f.clone(), idx: vec![gi], set, lim: (0, 0), inner: Some(inner) });
     }
@@ -364,6 +377,7 @@ impl Bound {
                     Guard::Ne(..) => t.cat(self.idx[0], r).map_or(true, |c| c != self.set[0]),
                     Guard::NonNeg(_) => !n(0).map_or(false, |y| y < 0),
                     Guard::Neg(_) => n(0).map_or(false, |y| y < 0),
+                    Guard::Out(..) => t.cat(self.idx[0], r).map_or(true, |c| self.set.binary_search(&c).is_err()),
                 };
                 match (&self.inner, on) {
                     (Some(b), true) => b.eval(t, r),
