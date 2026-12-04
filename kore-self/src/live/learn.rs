@@ -148,6 +148,8 @@ impl Opts {
 pub fn refines(c: &str, inc: &str) -> bool {
     matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::NegUnless(d, _, _) | Form::NegWith(d, _)), Some(Form::Neg(e))) if d == e)
         || matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::SumIf(y, ..)), Some(Form::Sum(x, _))) if y == x)
+        // S1 own ideas: "the rule unless a condition" refines a plain rule of its family
+        || matches!((Form::from_code(c), Form::from_code(inc)), (Some(Form::Idea(g, b)), Some(p)) if g.is_exception() && b.family() == p.family() && !matches!(p, Form::Idea(..)))
 }
 
 /// One file checked with `sumif=on`: per (sum code, z, c) the per-value (rows, violations of the sum, violations of
@@ -881,6 +883,7 @@ impl State {
         }
         // family winner: pooled share <= SEL_PM first, then the most support, then grammar order (smaller k first)
         let mut best: BTreeMap<String, (bool, u64, (i64, String))> = BTreeMap::new();
+        let ideas: Vec<String> = cands.iter().filter(|c| c.starts_with("idea|")).cloned().collect();
         for code in cands {
             let Some(f) = Form::from_code(&code) else { continue };
             if let Ok(sup) = self.check_for(&code, o) {
@@ -888,7 +891,10 @@ impl State {
                 let strict = st.pooled_v * 1000 <= st.pooled_n * SEL_PM;
                 let ok = f.order_key();
                 let e = best.entry(f.family()).or_insert((strict, sup, ok.clone()));
-                if (strict, sup) > (e.0, e.1) || ((strict, sup) == (e.0, e.1) && ok < e.2) {
+                // S1 own ideas: between two own ideas with the same strictness and support, the one that checks more
+                // rows wins (a narrower condition leaves fewer rows unchecked)
+                let wider = matches!(f, Form::Idea(..)) && e.2 .1.starts_with("idea|") && st.pooled_n != self.stats(&e.2 .1).pooled_n;
+                if (strict, sup) > (e.0, e.1) || ((strict, sup) == (e.0, e.1) && if wider { st.pooled_n > self.stats(&e.2 .1).pooled_n } else { ok < e.2 }) {
                     *e = (strict, sup, ok);
                 }
             }
@@ -902,6 +908,35 @@ impl State {
                         *e = (e.0, sup, ok);
                     }
                 }
+            }
+        }
+        // S1 own reflection: an accepted plain rule whose own exception (the same rule unless a condition that the
+        // search found on its breaking rows) passes and is strict is replaced by it; the widest such exception wins
+        for (fam, a) in &self.accepted {
+            let Some(e) = best.get_mut(fam) else { continue };
+            // the plain rule under it (an accepted exception idea keeps competing with the other exceptions)
+            let base = match Form::from_code(&a.code) {
+                Some(Form::Idea(g, b)) if g.is_exception() => b.code(),
+                _ => a.code.clone(),
+            };
+            let mut pick: Option<(u64, u64, String)> = None;
+            for code in &ideas {
+                let Some(Form::Idea(g, b)) = Form::from_code(code) else { continue };
+                if !g.is_exception() || b.code() != base {
+                    continue;
+                }
+                let Ok(sup) = self.check(code) else { continue };
+                let st = self.stats(code);
+                if st.pooled_v * 1000 > st.pooled_n * SEL_PM {
+                    continue;
+                }
+                if pick.as_ref().map_or(true, |p| (st.pooled_n, std::cmp::Reverse(code)) > (p.0, std::cmp::Reverse(&p.2))) {
+                    pick = Some((st.pooled_n, sup, code.clone()));
+                }
+            }
+            if let Some((_, sup, code)) = pick {
+                let ok = Form::from_code(&code).map(|f| f.order_key()).unwrap_or((0, code.clone()));
+                *e = (true, sup, ok);
             }
         }
         let mut ranked: Vec<(u64, String, String)> = best.into_iter().map(|(fam, (_, sup, (_, code)))| (sup, fam, code)).collect();

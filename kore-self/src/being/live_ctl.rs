@@ -20,6 +20,7 @@
 //! live_recheck               = on       # Week 2 live-recheck: old files with today's rules (default off)
 //! live_sum_if                = on       # Week 2 rule form sum-if: a sum with a learned condition (default off)
 //! live_auto_resume           = on       # Week 3 run lock + resume after a crash or reboot (default off)
+//! live_idea_search           = on       # S1 own ideas: rules built from pieces after its own breaks (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -44,10 +45,11 @@ pub const KEY_NEG_WITH: &str = "live_neg_with";
 pub const KEY_RECHECK: &str = "live_recheck";
 pub const KEY_SUM_IF: &str = "live_sum_if";
 pub const KEY_AUTO_RESUME: &str = "live_auto_resume";
+pub const KEY_IDEA: &str = "live_idea_search";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 6] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME];
+pub const BOOL_KEYS: [&str; 7] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -91,6 +93,8 @@ pub struct LiveCfg {
     pub sum_if: bool,
     /// `live_auto_resume` (Week 3 run lock and resume, docs/live_design.md).
     pub auto_resume: bool,
+    /// `live_idea_search` (S1 own ideas, docs/live_design.md).
+    pub idea: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -119,6 +123,7 @@ impl Default for LiveCfg {
             recheck: false,
             sum_if: false,
             auto_resume: false,
+            idea: false,
         }
     }
 }
@@ -190,6 +195,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_RECHECK => c.recheck = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_SUM_IF => c.sum_if = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_AUTO_RESUME => c.auto_resume = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_IDEA => c.idea = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -236,5 +242,8 @@ mod tests {
         assert!(!LiveCfg::default().auto_resume);
         assert!(from_text(Some("live_auto_resume = on\n")).unwrap().auto_resume);
         assert!(from_text(Some("live_auto_resume = later\n")).is_err());
+        assert!(!LiveCfg::default().idea);
+        assert!(from_text(Some("live_idea_search = on\n")).unwrap().idea);
+        assert!(from_text(Some("live_idea_search = maybe\n")).is_err());
     }
 }

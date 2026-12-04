@@ -49,6 +49,66 @@ pub enum Form {
     /// Week 2 (`live_sum_if`): |y - sum| > 1 where the sum is S without the columns Z (1 or 2) on rows with c in V,
     /// S elsewhere (S, Z, V sorted; Z in S; NULL = 0). Family of `sum(y, ..)`.
     SumIf(String, Vec<String>, Vec<String>, String, Vec<String>),
+    /// S1 own ideas (`live_idea_search`): a body (`thr`, `neg` or `sum`) that must hold when the guard holds. The
+    /// brain builds these from pieces after looking at the rows where its plain rules break (`mod.rs`).
+    Idea(Guard, Box<Form>),
+}
+
+/// The condition of an own-idea rule.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Guard {
+    /// c = v (categorical)
+    Eq(String, String),
+    /// c != v or c is NULL: "unless c = v"
+    Ne(String, String),
+    /// e >= 0 or e is NULL: "unless e < 0"
+    NonNeg(String),
+    /// e < 0
+    Neg(String),
+}
+
+impl Guard {
+    pub fn code(&self) -> String {
+        match self {
+            Guard::Eq(c, v) => format!("eq:{c}:{v}"),
+            Guard::Ne(c, v) => format!("ne:{c}:{v}"),
+            Guard::NonNeg(e) => format!("nn:{e}"),
+            Guard::Neg(e) => format!("ng:{e}"),
+        }
+    }
+    pub fn from_code(s: &str) -> Option<Guard> {
+        let p: Vec<&str> = s.split(':').collect();
+        let ok = |x: &str| !x.is_empty();
+        Some(match (p.first().copied()?, p.len()) {
+            ("eq", 3) if ok(p[1]) && ok(p[2]) => Guard::Eq(p[1].into(), p[2].into()),
+            ("ne", 3) if ok(p[1]) && ok(p[2]) => Guard::Ne(p[1].into(), p[2].into()),
+            ("nn", 2) if ok(p[1]) => Guard::NonNeg(p[1].into()),
+            ("ng", 2) if ok(p[1]) => Guard::Neg(p[1].into()),
+            _ => return None,
+        })
+    }
+    /// An exception ("unless ..."): the rule keeps the family of its body and may refine the plain rule.
+    pub fn is_exception(&self) -> bool {
+        matches!(self, Guard::Ne(..) | Guard::NonNeg(_))
+    }
+    pub fn column(&self) -> &str {
+        match self {
+            Guard::Eq(c, _) | Guard::Ne(c, _) | Guard::NonNeg(c) | Guard::Neg(c) => c,
+        }
+    }
+    pub fn text(&self) -> String {
+        match self {
+            Guard::Eq(c, v) => format!("when {c} = {v}"),
+            Guard::Ne(c, v) => format!("unless {c} = {v}"),
+            Guard::NonNeg(e) => format!("unless {e} < 0"),
+            Guard::Neg(e) => format!("when {e} < 0"),
+        }
+    }
+}
+
+/// A body an own idea may use.
+fn idea_body(f: &Form) -> bool {
+    matches!(f, Form::Thr(..) | Form::Neg(_) | Form::Sum(..))
 }
 
 impl Form {
@@ -67,10 +127,17 @@ impl Form {
             Form::NegUnless(d, c, v) => format!("neg-unless|{d}|{c}|{}", v.join(";")),
             Form::NegWith(d, e) => format!("neg-with|{d}|{e}"),
             Form::SumIf(y, s, z, c, v) => format!("sum-if|{y}|{}|{}|{c}|{}", s.join(";"), z.join(";"), v.join(";")),
+            Form::Idea(g, b) => format!("idea|{}|{}", g.code(), b.code().replace('|', "~")),
         }
     }
 
     pub fn from_code(s: &str) -> Option<Form> {
+        if let Some(r) = s.strip_prefix("idea|") {
+            let (g, b) = r.split_once('|')?;
+            let body = Form::from_code(&b.replace('~', "|"))?;
+            let g = Guard::from_code(g)?;
+            return (idea_body(&body) && !body.columns().contains(&g.column()) && !b.contains('|')).then(|| Form::Idea(g, Box::new(body)));
+        }
         let p: Vec<&str> = s.split('|').collect();
         let i = |x: &str| x.parse::<i64>().ok();
         let list = |x: &str| if x.is_empty() { vec![] } else { x.split(';').map(str::to_string).collect::<Vec<_>>() };
@@ -109,6 +176,8 @@ impl Form {
             Form::Imp(c, v, d, _) => format!("imp:{c}={v}:{d}"),
             Form::NegUnless(d, _, _) | Form::NegWith(d, _) => format!("neg:{d}"),
             Form::SumIf(y, ..) => format!("sum:{y}"),
+            Form::Idea(g, b) if g.is_exception() => b.family(),
+            Form::Idea(g, b) => format!("idea:{}:{}", g.code(), b.family()),
         }
     }
 
@@ -129,6 +198,8 @@ impl Form {
             Form::NegUnless(..) | Form::NegWith(..) => -1,
             // the refinement wins a tie with any plain `sum(y, ..)`
             Form::SumIf(..) => -1000,
+            // an own idea sorts like its body (the plain rule wins an exact tie)
+            Form::Idea(_, b) => b.order_key().0,
             _ => 0,
         };
         (k, self.code())
@@ -144,6 +215,7 @@ impl Form {
             Form::NegUnless(d, c, _) => vec![d, c],
             Form::NegWith(d, e) => vec![d, e],
             Form::SumIf(y, s, _, c, _) => std::iter::once(y.as_str()).chain(s.iter().map(|x| x.as_str())).chain(std::iter::once(c.as_str())).collect(),
+            Form::Idea(g, b) => b.columns().into_iter().chain(std::iter::once(g.column())).collect(),
         }
     }
 
@@ -162,6 +234,7 @@ impl Form {
             Form::NegUnless(d, c, v) => format!("{d} >= 0 unless {c} in {{{}}}", v.join(", ")),
             Form::NegWith(d, e) => format!("{d} >= 0 unless {e} < 0"),
             Form::SumIf(y, s, z, c, v) => format!("|{y} - ({})| <= 0.01, without {} when {c} in {{{}}}", s.join(" + "), z.join(" and "), v.join(", ")),
+            Form::Idea(g, b) => format!("{} {}", b.text(), g.text()),
         }
     }
 }
@@ -178,6 +251,8 @@ pub struct Bound {
     idx: Vec<usize>,
     set: Vec<String>,
     lim: (i64, i64),
+    /// S1 own ideas: the bound body (idx[0] is the guard column).
+    inner: Option<Box<Bound>>,
 }
 
 pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
@@ -187,6 +262,14 @@ pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
     let dec = |ty: Ty| ty == Ty::Dec2;
     let cat = |ty: Ty| ty == Ty::Int || ty == Ty::Str;
     let any = |_: Ty| true;
+    if let Form::Idea(g, b) = f {
+        let inner = Box::new(bind(b, t)?);
+        let (gi, set) = match g {
+            Guard::Eq(c, v) | Guard::Ne(c, v) => (ix(c, &cat)?, vec![v.clone()]),
+            Guard::NonNeg(e) | Guard::Neg(e) => (ix(e, &num)?, vec![]),
+        };
+        return Some(Bound { f: f.clone(), idx: vec![gi], set, lim: (0, 0), inner: Some(inner) });
+    }
     let (idx, set, lim) = match f {
         Form::NotNull(c) => (vec![ix(c, &any)?], vec![], (0, 0)),
         Form::Neg(c) | Form::Thr(c, _) => (vec![ix(c, &num)?], vec![], (0, 0)),
@@ -217,8 +300,9 @@ pub fn bind(f: &Form, t: &Table) -> Option<Bound> {
             }
             (ids, v.clone(), (mask, 0))
         }
+        Form::Idea(..) => return None, // bound above
     };
-    Some(Bound { f: f.clone(), idx, set, lim })
+    Some(Bound { f: f.clone(), idx, set, lim, inner: None })
 }
 
 impl Bound {
@@ -274,6 +358,18 @@ impl Bound {
                 Some(x) => (true, x < 0 && !n(1).map_or(false, |y| y < 0)),
                 None => (false, false),
             },
+            Form::Idea(g, _) => {
+                let on = match g {
+                    Guard::Eq(..) => t.cat(self.idx[0], r).map_or(false, |c| c == self.set[0]),
+                    Guard::Ne(..) => t.cat(self.idx[0], r).map_or(true, |c| c != self.set[0]),
+                    Guard::NonNeg(_) => !n(0).map_or(false, |y| y < 0),
+                    Guard::Neg(_) => n(0).map_or(false, |y| y < 0),
+                };
+                match (&self.inner, on) {
+                    (Some(b), true) => b.eval(t, r),
+                    _ => (false, false),
+                }
+            }
             Form::SumIf(..) => match n(0) {
                 Some(y) => {
                     let k = self.idx.len() - 1;

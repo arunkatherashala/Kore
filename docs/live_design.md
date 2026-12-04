@@ -510,7 +510,7 @@ rows where its own plain rules break, searches for the condition that explains a
 writes new rules from the pieces: the plain rule "unless the condition" (same family, may refine it) and, on the
 rows of the condition, its own body (a threshold, or a sum without 1..3 columns found by search). New rules are
 normal forms: they are counted on the next files and accepted only on evidence (train and held files, precision
-0.9), like every other rule. No column name and no value is written in the code. Not "thinking": a bounded search.
+0.9), like every other rule. No column name and no value is written in the code. It is a bounded search over these pieces, nothing more.
 * P1 blind test (main): with `live_neg_with` and `live_sum_if` off and no thr-if form, on the day2-start copy and the
   day2 files, the brain accepts own-idea rules equivalent to at least 2 of 3: neg-with (Airport_fee unless fare < 0),
   sum-if (total without Airport_fee and congestion when VendorID = 1), thr-if (extra or tolls with a condition).
@@ -519,3 +519,25 @@ normal forms: they are counted on the next files and accepted only on evidence (
 * P4 the 81 rows only robust flags: fewer flagged with the key on.
 * P5 replay 0 mismatches. P6 key off: findings and decisions equal to before.
 * Limits: one condition per rule; condition values must be categorical; taxi table data only.
+* Result (2026-12-04, branch idea-w3, binary kore-self-idea-w3b 588e008f...; day2-start copy + the 12 day2 files,
+  robust on, `live_neg_with` and `live_sum_if` off, key on; control = the same with the key off):
+  * First run (before the fixes below): sum-if found, but `neg(Airport_fee)` got "unless VendorID = 2" (a tie
+    broken by code order) and 42 own rules were accepted, most of them copies of plain thresholds under a condition
+    that holds on almost every row (`store_and_fwd_flag = N`); the 81 rows were not helped. Fixes, written before the
+    second run: a condition that holds on more than half of the rule's rows is not an explanation; between two own
+    ideas the one that checks more rows wins a tie; an accepted rule is replaced by its own exception when that
+    exception passes and is strict ("own reflection").
+  * P1 **pass** (3 of 3 found by the search, no form written for them): sum-if
+    `sum(total_amount, all 8) unless VendorID = 1` + `when VendorID = 1: total = the 6 without Airport_fee and
+    congestion`; neg-with as `Airport_fee >= 0 unless mta_tax < 0` (the same form; the brain chose mta_tax, not
+    fare_amount: on refund rows both are negative) and `tolls_amount >= 0 unless fare_amount < 0`; thr-if
+    `extra <= 10 unless VendorID = 1` + `when VendorID = 1: extra <= 20`, and `tolls_amount <= 20 unless
+    RatecodeID = 3` (Newark).
+  * P2 **pass**: 15 own-idea rules accepted, frozen held-out (36,000 rows, read-only script) fake rules 0; highest
+    break share 0.27% (`sum ... unless VendorID = 1`, the +2.50 rows).
+  * P4 **pass**: findings 266 with the key on vs 328 off; `thr:extra` 86 -> 30, `thr:tolls_amount` 46 -> 43 (the
+    tolls exception was accepted late in the run).
+  * P5 **pass**: replay 0 mismatches. P6 **pass**: key off = 328 findings, equal to the real day2; unit test: the
+    check with the key off equals the check before.
+  * P3 **open**: a new rule for the owner to judge.
+  * Tests: kore-self 730 passed, 0 failed.

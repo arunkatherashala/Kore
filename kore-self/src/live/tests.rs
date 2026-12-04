@@ -622,3 +622,76 @@ fn auto_resume_refused_on_low_disk_and_kill_and_nothing_changes_with_the_key_off
     drop(held);
     assert!(!report::report(o, None).unwrap().contains("runs:"));
 }
+
+/// A table with three hidden patterns the own-idea search must find without being told: on cat = 1 rows the
+/// total leaves out c; d is negative only where e is negative; x is larger only on some cat = 1 rows.
+fn idea_csv(rows: usize, shift: usize) -> String {
+    let mut s = String::from("y,a,b,c,cat,d,e,x\n");
+    for i in 0..rows {
+        let r = i + shift;
+        let cat = if r % 10 < 3 { 1 } else { 2 };
+        let a = 100 + (r % 5) as i64 * 100;
+        let (b, c) = (200i64, 300i64);
+        let y = if cat == 1 { a + b } else { a + b + c };
+        let e = if r % 25 == 0 { -1 } else { 1 };
+        let d = if e < 0 { -5 } else { 5 };
+        let x = if cat == 1 && r % 20 == 1 { 40 } else { 5 };
+        let m = |v: i64| super::table::dec2_text(v);
+        s.push_str(&format!("{},{},{},{},{cat},{d},{e},{x}\n", m(y), m(a), m(b), m(c)));
+    }
+    s
+}
+
+#[test]
+fn own_ideas_find_the_hidden_conditions_from_the_breaking_rows_only() {
+    let t = super::table::parse_csv(idea_csv(200, 0).as_bytes(), 1000).unwrap();
+    let st = State::default();
+    let on = super::check_table_ideas(&st, &t, "s", "2026-12-04", 100, 0, false, false, false, true);
+    let off = super::check_table_with(&st, &t, "s", "2026-12-04", 100, 0, false, false, false);
+    let codes: Vec<&str> = on.evidence.iter().map(|e| e.0.as_str()).collect();
+    for want in ["idea|ne:cat:1|sum~y~a;b;c", "idea|eq:cat:1|sum~y~a;b", "idea|nn:e|neg~d", "idea|ne:cat:1|thr~x~10", "idea|eq:cat:1|thr~x~50"] {
+        assert!(codes.contains(&want), "{want} not found in {:?}", codes.iter().filter(|c| c.starts_with("idea|")).collect::<Vec<_>>());
+    }
+    // each own idea holds where it applies (0 breaks) and its plain rule does not
+    let ev = |c: &str| on.evidence.iter().find(|e| e.0 == c).map(|e| (e.1, e.2)).unwrap();
+    assert_eq!(ev("idea|ne:cat:1|sum~y~a;b;c"), (140, 0));
+    assert_eq!(ev("idea|eq:cat:1|sum~y~a;b"), (60, 0));
+    assert_eq!(ev("idea|nn:e|neg~d").1, 0);
+    assert_eq!(ev("sum|y|a;b;c").1, 60);
+    // the codes round-trip, the text says what the rule is, the family rules hold
+    let f = super::forms::Form::from_code("idea|nn:e|neg~d").unwrap();
+    assert_eq!(f.code(), "idea|nn:e|neg~d");
+    assert_eq!(f.text(), "d >= 0 unless e < 0");
+    assert_eq!(f.family(), "neg:d");
+    assert!(super::learn::refines("idea|nn:e|neg~d", "neg|d"));
+    let g = super::forms::Form::from_code("idea|eq:cat:1|thr~x~50").unwrap();
+    assert_eq!(g.family(), "idea:eq:cat:1:thr:x");
+    assert!(super::forms::Form::from_code("idea|nn:d|neg~d").is_none(), "the condition may not use the body column");
+    assert!(super::forms::Form::from_code("idea|nn:e|order~a~b").is_none(), "only thr, neg and sum bodies");
+    // key off: the same check as before, no own idea
+    assert!(off.evidence.iter().all(|e| !e.0.starts_with("idea|")));
+    assert_eq!(off.evidence, on.evidence.iter().filter(|e| !e.0.starts_with("idea|")).cloned().collect::<Vec<_>>());
+    assert_eq!((off.findings_total, off.questions.len()), (on.findings_total, on.questions.len()));
+    assert!(on.idea && on.ideas_new >= 5 && !off.idea);
+}
+
+#[test]
+fn own_ideas_are_learned_through_the_gate_and_the_log_replays() {
+    let o = "live-idea";
+    let (dir, folder) = setup(o, "live_idea_search = on\nlive_robust_evidence = on\n");
+    let f = fwd(folder.path());
+    for k in 0..6 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv(200, k * 13)).unwrap();
+    }
+    let v = run_live_with(o, &f, &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    assert_eq!(v["files"], 6, "{v}");
+    let acc: Vec<&str> = st.accepted.values().map(|a| a.code.as_str()).collect();
+    assert!(acc.contains(&"idea|ne:cat:1|sum~y~a;b;c") || acc.contains(&"idea|eq:cat:1|sum~y~a;b"), "{acc:?}");
+    // "d >= 0 unless e < 0" or the same condition as a value of e ("unless e = -1"): both found by the search
+    assert!(acc.iter().any(|c| *c == "idea|nn:e|neg~d" || *c == "idea|ne:e:-1|neg~d"), "{acc:?}");
+    assert!(acc.iter().any(|c| c.starts_with("idea|ne:cat:1|thr~x~")), "{acc:?}");
+    let r = report::replay(o, Some(&f)).unwrap();
+    assert_eq!(r["mismatches"], 0, "{r}");
+    no_json(&dir);
+}
