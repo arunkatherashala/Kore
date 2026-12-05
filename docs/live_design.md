@@ -611,3 +611,16 @@ older files are evidence it did not see. The gate is unchanged. The replay re-de
 * T5 replay 0 mismatches, back-checks re-derived from bytes; with the key off the run equals the S1b run (239).
 * T6 tests pass; at most 20 own-idea rules accepted.
 * Limits: only files still in the folder (the day1 files of the history are elsewhere and are not read); at most 6.
+* Result (2026-12-04, binary kore-self-idea-w3e 05738781..., the S1b inputs with `live_idea_sets` on; control:
+  the same with `live_idea_backcheck` off):
+  * T1 **pass**: `thr:tolls_amount` 27 findings (S1b 40, S1 43, key off 46). The first tolls exception accepted is now
+    `unless RatecodeID in {3, 4}` (no detour through `unless DOLocationID = 265`), later `unless DOLocationID in
+    {1, 265}`.
+  * T2 **pass**: 16 own-idea rules, frozen held-out fake 0, highest share 0.27% (`sum ... unless VendorID = 1`).
+  * T3 **pass**: sum-if, neg-with (`Airport_fee >= 0 unless fare_amount < 0`), thr-if (extra and tolls) as in S1b.
+  * T4 **pass**: findings 230 vs 239 (S1b). `sum:total_amount` went up 20 -> 24: the sum exception was accepted
+    earlier (more files checked with it), and the 4 more rows are the known +2.50 rows (owner: a reporting quirk).
+  * T5 **pass**: replay 0 mismatches; 45 back-check events, all re-derived from the bytes (0 log only); with the key
+    off the run is 239 findings, equal to S1b; unit test (off: the idea is not accepted after 5 files; on: it is).
+  * T6: 16 <= 20 own-idea rules; decisions 100 (S1b 105).
+  * Tests: kore-self 732 passed, 0 failed (`--no-fail-fast`).

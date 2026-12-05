@@ -736,3 +736,56 @@ fn own_idea_sets_find_the_value_set_of_a_many_valued_column() {
     assert_eq!(s1.evidence, on.evidence.iter().filter(|e| !e.0.contains("|out:")).cloned().collect::<Vec<_>>());
     assert_eq!((s1.findings_total, s1.questions.len()), (on.findings_total, on.questions.len()));
 }
+
+/// S1c: like idea_csv, but x breaks (x = 40 on some cat = 1 rows) only when `breaks`.
+fn idea_csv_b(rows: usize, shift: usize, breaks: bool) -> String {
+    let s = idea_csv(rows, shift);
+    if breaks {
+        return s;
+    }
+    let mut out = String::new();
+    for (i, l) in s.lines().enumerate() {
+        out.push_str(if i > 0 && l.ends_with(",40") { &l[..l.len() - 3] } else { l });
+        if i > 0 && l.ends_with(",40") {
+            out.push_str(",5");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn own_idea_backcheck_gives_a_new_idea_the_evidence_of_the_files_already_seen() {
+    let mut acc_of = Vec::new();
+    for on in [false, true] {
+        let o = if on { "live-bc-on" } else { "live-bc-off" };
+        let (dir, folder) = setup(o, &format!("live_idea_search = on\nlive_robust_evidence = on\nlive_idea_backcheck = {}\n", if on { "on" } else { "off" }));
+        let f = fwd(folder.path());
+        for k in 0..5 {
+            std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k >= 3)).unwrap();
+        }
+        let v = run_live_with(o, &f, &hooks()).unwrap();
+        assert_eq!(v["files"], 5, "{v}");
+        let st = run::fold(o).unwrap();
+        let acc: Vec<String> = st.accepted.values().map(|a| a.code.clone()).collect();
+        let r = report::replay(o, Some(&f)).unwrap();
+        assert_eq!(r["mismatches"], 0, "{r}");
+        if on {
+            // the thr idea is born on f3 and read again on f2, f1, f0 (the most recent first)
+            assert!(st.backchecks >= 3, "{}", st.backchecks);
+            assert_eq!(r["backchecks"], st.backchecks, "{r}");
+            assert_eq!(r["backchecks_log_only"], 0, "{r}");
+        } else {
+            assert_eq!(st.backchecks, 0);
+            assert_eq!(r["backchecks"], 0, "{r}");
+        }
+        acc_of.push(acc.iter().any(|c| c.starts_with("idea|ne:cat:1|thr~x~")));
+        no_json(&dir);
+    }
+    // without the back-check the idea born on f3 has 2 files of evidence (f3, f4): not accepted; with it, 5
+    assert_eq!(acc_of, vec![false, true]);
+    // the event text is a pure function of the bytes and the codes
+    let t = super::table::parse_csv(idea_csv_b(200, 0, false).as_bytes(), 1000).unwrap();
+    let a = super::backcheck_text("s0", "s3", &t, &["idea|ne:cat:1|thr~x~1000".to_string(), "thr|x|1000".to_string()]);
+    assert_eq!(a, "live backcheck sha=s0 of=s3 rows=200 ideas=1\nE|idea|ne:cat:1|thr~x~1000|140|0\n");
+}

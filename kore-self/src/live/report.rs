@@ -354,6 +354,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
     let (mut decisions, mut dec_bad, mut files_bytes, mut files_log, mut findings_checked, mut find_bad, mut questions_checked, mut file_bad) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut notes: Vec<String> = vec![];
     let (mut rechecks, mut rechecks_log_only) = (0u64, 0u64);
+    let (mut backchecks, mut backchecks_log_only) = (0u64, 0u64);
     for e in &events {
         if !State::is_live(e) {
             continue;
@@ -390,6 +391,36 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
                         notes.push(format!("decision step {step} {}: revision or its causes differ", d.family));
                     }
                 }
+            }
+        } else if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_backcheck") {
+            // S1c: a back-check event, re-derived from the file bytes (when still in the folder) and its codes; the
+            // codes must be the new ideas of the file it names (`of`)
+            let sha = field(head, "sha").unwrap_or("").to_string();
+            let of = field(head, "of").unwrap_or("").to_string();
+            backchecks += 1;
+            let codes: Vec<String> = e.text.lines().filter_map(|l| l.strip_prefix("E|")).filter_map(|r| r.rsplitn(3, '|').nth(2).map(str::to_string)).collect();
+            let born: BTreeSet<String> = logged.get(&of).into_iter().flatten().filter(|t| t.starts_with("live file")).flat_map(|t| t.lines().filter_map(|l| l.strip_prefix("E|")).filter_map(|r| r.rsplitn(3, '|').nth(2).map(str::to_string)).collect::<Vec<_>>()).collect();
+            if codes.iter().any(|c| !born.contains(c)) {
+                file_bad += 1;
+                notes.push(format!("back-check of file {}: a code is not an evidence line of file {}", &sha[..12.min(sha.len())], &of[..12.min(of.len())]));
+            }
+            match (avail.get(&sha), base.files.get(&sha)) {
+                (Some((p, kind)), Some(fr)) => {
+                    let parsed = std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| run::parse_again(p, kind, &b, fr.rows.max(1) as usize));
+                    match parsed {
+                        Ok(t) => {
+                            if super::backcheck_text(&sha, &of, &t, &codes) != e.text {
+                                file_bad += 1;
+                                notes.push(format!("back-check of file {}: the event text differs", &sha[..12.min(sha.len())]));
+                            }
+                        }
+                        Err(er) => {
+                            file_bad += 1;
+                            notes.push(format!("back-check of file {}: could not be parsed again: {er}", &sha[..12.min(sha.len())]));
+                        }
+                    }
+                }
+                _ => backchecks_log_only += 1,
             }
         } else if e.source == SOURCE && e.tags.split(',').any(|t| t == "live_recheck") {
             // a re-check event: re-derived from the state at its basis and the file bytes (when still in the folder)
@@ -485,6 +516,7 @@ pub fn replay(owner: &str, folder: Option<&str>) -> Result<Value, String> {
         "files_rechecked_from_bytes": files_bytes, "files_checked_against_log_only": files_log,
         "findings": findings_checked, "finding_mismatches": find_bad, "questions": questions_checked, "file_mismatches": file_bad,
         "mismatches": dec_bad + find_bad + file_bad, "notes": notes, "rechecks": rechecks, "rechecks_log_only": rechecks_log_only,
+        "backchecks": backchecks, "backchecks_log_only": backchecks_log_only,
     }))
 }
 

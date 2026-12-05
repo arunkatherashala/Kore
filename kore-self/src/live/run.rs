@@ -484,6 +484,11 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
     tot.findings += c.findings_total;
     tot.questions += c.questions.len() as u64;
     tot.energy += c.energy(t.rows as u64);
+    if cfg.idea && cfg.idea_backcheck && !c.idea_codes.is_empty() {
+        if let Some(stop) = backcheck(owner, cfg, &sha, &c.idea_codes, path, &day)? {
+            return Ok(stop);
+        }
+    }
     if authorize::kill_active(owner) {
         return Ok(FileOutcome::Stop("kill", format!("stopped by KILL after checking {name}, before its decision step")));
     }
@@ -623,6 +628,45 @@ pub fn owner_source() -> &'static str {
 }
 
 /// Parse a file of the folder again (the same caps as the live run).
+/// S1c (`live_idea_backcheck`): the new ideas of file `of` counted on the files already checked that are still in
+/// the folder of `path` with the same sha (most recent first, at most MAX_BACKCHECK_FILES); one event per file.
+fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], path: &Path, day: &str) -> Result<Option<FileOutcome>, String> {
+    let st = fold(owner)?;
+    let Some(folder) = path.parent() else { return Ok(None) };
+    let mut here: std::collections::BTreeMap<String, (PathBuf, &'static str, Vec<u8>)> = Default::default();
+    for (_, p, kind) in list_files(folder) {
+        let Ok(m) = std::fs::metadata(&p) else { continue };
+        if m.len() > cfg.max_file_mb * 1024 * 1024 {
+            continue;
+        }
+        if let Ok(b) = std::fs::read(&p) {
+            here.insert(crate::being::world_m3::source::sha256_file(&b), (p, kind, b));
+        }
+    }
+    let mut done = 0usize;
+    for sha in st.file_order.iter().rev() {
+        if done >= super::MAX_BACKCHECK_FILES {
+            break;
+        }
+        if sha == of || st.files.get(sha).map_or(true, |f| f.status != "checked") {
+            continue;
+        }
+        let (Some((p, kind, b)), Some(fr)) = (here.get(sha), st.files.get(sha)) else { continue };
+        if authorize::kill_active(owner) {
+            return Ok(Some(FileOutcome::Stop("kill", format!("stopped by KILL during the back-check of {}", &of[..16.min(of.len())]))));
+        }
+        let Ok(t) = parse_again(p, kind, b, fr.rows.max(1) as usize) else { continue };
+        // the bytes decoded must be the bytes hashed (parquet is read from the path)
+        if *kind != "csv" && std::fs::read(p).map_or(true, |b2| crate::being::world_m3::source::sha256_file(&b2) != *sha) {
+            continue;
+        }
+        let text = super::backcheck_text(sha, of, &t, codes);
+        commit(owner, vec![ev(SOURCE, "note", text, vec!["live".into(), "live_backcheck".into(), format!("day:{day}")])], vec![])?;
+        done += 1;
+    }
+    Ok(None)
+}
+
 pub(crate) fn parse_again(path: &Path, kind: &str, bytes: &[u8], max_rows: usize) -> Result<Table, String> {
     match kind {
         "csv" => table::parse_csv(bytes, max_rows),

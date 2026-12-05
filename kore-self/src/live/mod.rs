@@ -85,6 +85,8 @@ pub struct Check {
     pub ideas_new: u64,
     /// S1b (`live_idea_sets`): value-set conditions searched too (header `sets=on`).
     pub sets: bool,
+    /// The codes of the new own ideas of this file (S1c back-check), sorted.
+    pub idea_codes: Vec<String>,
 }
 
 impl Check {
@@ -337,6 +339,33 @@ pub fn own_ideas_with(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken:
     out.into_iter().collect()
 }
 
+/// S1c: at most this many files already checked are read again for the new ideas of one file.
+pub const MAX_BACKCHECK_FILES: usize = 6;
+
+/// The text of one `live_backcheck` event (pure: the run and the replay use it): the counts of `codes` (own ideas,
+/// at most MAX_FORMS) on the table of the old file `sha`, for the new ideas of the file `of`.
+pub fn backcheck_text(sha: &str, of: &str, t: &Table, codes: &[String]) -> String {
+    let mut lines = Vec::new();
+    for code in codes.iter().filter(|c| c.starts_with("idea|")).take(MAX_FORMS) {
+        let Some(f) = Form::from_code(code) else { continue };
+        let Some(b) = bind(&f, t) else { continue };
+        let (mut n, mut v) = (0u64, 0u64);
+        for r in 0..t.rows {
+            let (a, x) = b.eval(t, r);
+            n += a as u64;
+            v += x as u64;
+        }
+        lines.push(format!("E|{code}|{n}|{v}"));
+    }
+    lines.sort();
+    let mut s = format!("live backcheck sha={sha} of={of} rows={} ideas={}\n", t.rows, lines.len());
+    for l in lines {
+        s.push_str(&l);
+        s.push('\n');
+    }
+    s
+}
+
 /// Check one parsed table against the state folded before it (pure and deterministic).
 pub fn check_table(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64) -> Check {
     check_table_with(st, t, sha, day, cap, qpd, false, false, false)
@@ -498,6 +527,7 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
                 n += a as u64;
                 v += x as u64;
             }
+            out.idea_codes.push(c.clone());
             out.evidence.push((c, n, v));
             out.new_forms += 1;
             out.ideas_new += 1;

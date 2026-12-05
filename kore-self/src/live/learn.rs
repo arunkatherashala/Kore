@@ -322,6 +322,10 @@ pub struct State {
     pub rechecks: Vec<Recheck>,
     /// Files checked with `sumif=on` (Week 2), in log order.
     pub sumf: Vec<SumFile>,
+    /// S1c back-checks applied: (idea code, file sha), each counted once.
+    pub backchecked: BTreeSet<(String, String)>,
+    /// S1c `live_backcheck` events applied.
+    pub backchecks: u64,
 }
 
 /// One `live_recheck` event: the findings the rules of its time give on an old file that were not logged before
@@ -450,6 +454,26 @@ impl State {
             }
             if let Some(sf) = sf {
                 self.sumf.push(sf);
+            }
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_backcheck") {
+            // S1c: counts of new own ideas on a file already checked; evidence of that file, once per idea and file
+            let sha = field(head, "sha").unwrap_or("").to_string();
+            if self.files.get(&sha).map_or(true, |f| f.status != "checked") {
+                return;
+            }
+            self.backchecks += 1;
+            for l in e.text.lines() {
+                let Some(r) = l.strip_prefix("E|") else { continue };
+                let mut p = r.rsplitn(3, '|');
+                let (Some(v), Some(n), Some(code)) = (p.next(), p.next(), p.next()) else { continue };
+                let (Ok(n), Ok(v)) = (n.parse::<u64>(), v.parse::<u64>()) else { continue };
+                if !code.starts_with("idea|") || !self.backchecked.insert((code.to_string(), sha.clone())) {
+                    continue;
+                }
+                if !self.forms.contains_key(code) && self.forms.len() >= MAX_FORMS {
+                    continue;
+                }
+                self.forms.entry(code.to_string()).or_default().add(&e.event_id, n, v);
             }
         } else if e.source == SOURCE && has_tag(&e.tags, "live_recheck") {
             let num = |k: &str| field(head, k).and_then(|v| v.parse().ok()).unwrap_or(0u64);

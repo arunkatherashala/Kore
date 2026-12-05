@@ -47,10 +47,11 @@ pub const KEY_SUM_IF: &str = "live_sum_if";
 pub const KEY_AUTO_RESUME: &str = "live_auto_resume";
 pub const KEY_IDEA: &str = "live_idea_search";
 pub const KEY_IDEA_SETS: &str = "live_idea_sets";
+pub const KEY_IDEA_BACKCHECK: &str = "live_idea_backcheck";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 8] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS];
+pub const BOOL_KEYS: [&str; 9] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -98,6 +99,8 @@ pub struct LiveCfg {
     pub idea: bool,
     /// `live_idea_sets` (S1b value-set conditions, used only with `live_idea_search`).
     pub idea_sets: bool,
+    /// `live_idea_backcheck` (S1c back-check of new ideas, used only with `live_idea_search`).
+    pub idea_backcheck: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -128,6 +131,7 @@ impl Default for LiveCfg {
             auto_resume: false,
             idea: false,
             idea_sets: false,
+            idea_backcheck: false,
         }
     }
 }
@@ -201,6 +205,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_AUTO_RESUME => c.auto_resume = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_IDEA => c.idea = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_IDEA_SETS => c.idea_sets = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_IDEA_BACKCHECK => c.idea_backcheck = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -253,5 +258,8 @@ mod tests {
         assert!(!LiveCfg::default().idea_sets);
         assert!(from_text(Some("live_idea_sets = on\n")).unwrap().idea_sets);
         assert!(from_text(Some("live_idea_sets = all\n")).is_err());
+        assert!(!LiveCfg::default().idea_backcheck);
+        assert!(from_text(Some("live_idea_backcheck = on\n")).unwrap().idea_backcheck);
+        assert!(from_text(Some("live_idea_backcheck = 6\n")).is_err());
     }
 }
