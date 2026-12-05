@@ -651,3 +651,18 @@ when set; the daily maximum temperature is at least the minimum (TMAX >= TMIN).
 * D5 limits, stated now: TMAX >= TMIN can not be written in the grammar (no "a <= b" for two number columns; `order`
   is for timestamps only), so it is expected to be missed; the rules are one station's history (1869 on), so
   "normal" values of old decades may differ from new ones (D3 measures that).
+* Result (2026-12-05, binary kore-self-idea-w3e 05738781..., home and outputs in `kw/data-noaa`; 16 files fed,
+  1869-01-01..1995-04-26; held-out 11,534 rows, 1995-04-27..2026-12-01, sha256 list `kw/frozen/noaa-heldout.SHA256SUMS`):
+  * D1 **pass**: 16 of 16 files, 0 refused; replay 0 mismatches, 36 back-checks re-derived from the bytes.
+  * D2 **pass** (3 of 3): `PRCP >= 0`, `SNOW >= 0`, `SNWD >= 0` accepted. 31 rules accepted in all, among them
+    own ideas: `PRCP <= 100 mm unless WT16 = 1` (WT16 = rain) + `when WT16 = 1: PRCP <= 200 mm`,
+    `SNOW <= 20 mm unless TMAX < 0`, `SNWD <= 20 mm unless TMIN < 0`, `TMAX >= 0 unless TMIN < 0` (a weaker
+    consequence of TMAX >= TMIN, found without a form for it); the weather flags `WT03/04/16/18 = 1`.
+  * D3 **fail**: 1 fake rule of 31 (scripts/rules_eval.py). `SNWD in {0, 25, 51, 76, ..., 305}` breaks on 298 of
+    10,696 held-out rows (2.79%): until about 2003 snow depth was recorded in whole inches (multiples of 25.4 mm),
+    later values are 30, 50, 80, 150 mm. The rule was true of the history, not of the quantity. The other 30 rules
+    break on at most 0.28%.
+  * D4 **fail**: 41 of 60 changed values flagged (68%, needed 80%): PRCP 20/20, SNWD 20/20, WDF2 1/20. The fed
+    years have no wind direction at all (WDF2 is empty on all 46,136 rows), so no wind rule could be learned. Unchanged
+    rows flagged: 315 of 11,474 (2.75%, needed at most 1%), almost all by the SNWD value set.
+  * The held-out has now been looked at: any change made because of these results needs a new held-out to be judged.
