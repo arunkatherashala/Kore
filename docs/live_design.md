@@ -666,3 +666,24 @@ when set; the daily maximum temperature is at least the minimum (TMAX >= TMIN).
     years have no wind direction at all (WDF2 is empty on all 46,136 rows), so no wind rule could be learned. Unchanged
     rows flagged: 315 of 11,474 (2.75%, needed at most 1%), almost all by the SNWD value set.
   * The held-out has now been looked at: any change made because of these results needs a new held-out to be judged.
+
+## D2: drift, the brain retires a rule the new files keep breaking (owner ok 2026-12-05 "A"; pre-registered before code)
+
+Why: D1 found a rule that was true of the history and not of the quantity (`SNWD` in whole inches until about 2003).
+With `live_robust_evidence` an accepted rule is judged by all rows of its history, so the longer the history, the more
+new breaking files it takes to retire it. What: a key `live_drift` (default off). An accepted rule (or a candidate)
+whose last 3 counted files (at least MIN_ROWS rows each) all broke it on more than 1% of their rows (the per-file
+limit of the gate) is not kept: it is retired with the reason `drift`, and it is not accepted again until one of
+its last 3 files is good again. Nothing else changes. Judged on data not looked at before: NOAA GHCN-Daily station
+USW00094789 (New York JFK airport), same source and preparation as D1, a fresh home; the first 80% of the rows are
+fed in date order, the last 20% are frozen in `kw/frozen/noaa-jfk-heldout`.
+* R1 (main): on the JFK held-out, accepted rules at the end that break on more than 1% of their rows: 0 with the key on;
+  the count with the key off is reported (same run otherwise).
+* R2 no wrong retire: every rule retired for drift breaks on more than 1% of its applicable held-out rows (judged by
+  the read-only script), or is replaced in the same step by a rule of its family.
+* R3 replay 0 mismatches with the key on; with the key off the run equals the run before (taxi day2 S1c setup: 230
+  findings); unit test.
+* R4 the taxi day2 S1c setup with the key on: at most 230 findings, frozen taxi held-out fake 0.
+* R5 tests pass.
+* Limits: 3 files is a fixed window; a slow change (less than 1% per file) is not seen; a rule retired for drift has
+  to wait for a good file to come back.
