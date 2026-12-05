@@ -624,3 +624,30 @@ older files are evidence it did not see. The gate is unchanged. The replay re-de
     off the run is 239 findings, equal to S1b; unit test (off: the idea is not accepted after 5 files; on: it is).
   * T6: 16 <= 20 own-idea rules; decisions 100 (S1b 105).
   * Tests: kore-self 732 passed, 0 failed (`--no-fail-fast`).
+
+## D1: a second dataset, no code change (owner ok 2026-12-05 "yes mama continue"; pre-registered before the run)
+
+Why: every result so far is on the NYC taxi table. The question is whether the same binary and keys learn rules on
+data from another domain with no rule and no column name written for it. Data: NOAA GHCN-Daily, station
+USW00094728 (New York Central Park), the public file
+`https://www.ncei.noaa.gov/data/global-historical-climatology-network-daily/access/USW00094728.csv`, downloaded
+2026-12-05, sha256 `f8177a16adb625d044489aa6d5d4496925b600568c5fa9646116887da58f11b4`, 57,670 rows, 124 columns
+(only the header was read before this was written). Preparation, mechanical only (scripts/noaa_prepare.py): drop
+the 59 `*_ATTRIBUTES` columns and the 5 station columns (STATION, LATITUDE, LONGITUDE, ELEVATION, NAME: one station)
+because the checker takes at most 64 columns; keep the row order (by date); cut into files of 3000 rows; the last 20%
+of the rows (the most recent years) go to `kw/frozen/noaa-heldout` and are never fed to a run. Run: a fresh home (no
+taxi history), the S1c binary, keys `live_robust_evidence`, `live_idea_search`, `live_idea_sets`,
+`live_idea_backcheck` on, every other key at its default, one poll per file.
+Ground truth written now from the GHCN-Daily documentation (values that can never be true): precipitation, snowfall
+and snow depth are never negative; a wind direction is at most 360 degrees; the weather-type flags `WT**` are 1
+when set; the daily maximum temperature is at least the minimum (TMAX >= TMIN).
+* D1 the run reads every file, 0 refused, replay 0 mismatches.
+* D2 rules for at least 2 of the 3 "never negative" columns (PRCP, SNOW, SNWD) are accepted.
+* D3 fake rules: on the frozen held-out every accepted rule (all forms, not only own ideas) breaks on at most 1% of
+  its applicable rows; reported per rule.
+* D4 injected errors: a copy of the held-out with 60 rows changed (20 negative PRCP, 20 negative SNWD, 20 wind
+  directions of 999) is checked with the accepted rules by a read-only script; at least 80% of the changed values are
+  flagged by some accepted rule, and on the unchanged rows at most 1% are flagged.
+* D5 limits, stated now: TMAX >= TMIN can not be written in the grammar (no "a <= b" for two number columns; `order`
+  is for timestamps only), so it is expected to be missed; the rules are one station's history (1869 on), so
+  "normal" values of old decades may differ from new ones (D3 measures that).
