@@ -356,7 +356,7 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
 pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<usize, String> {
     let st = fold(owner)?;
     let step = st.steps + 1;
-    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if };
+    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift };
     let ds = st.decide_with(&o);
     let mut text = format!("live decide step={step} trigger={trigger} rules_cap={}{} decisions={} basis={}\n", cfg.max_rules, o.header(), ds.len(), st.n_live);
     let mut revs = vec![];

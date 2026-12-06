@@ -52,6 +52,9 @@ pub struct Stats {
     pub train_neg_rows: u64,
     pub held_pos_rows: u64,
     pub held_neg_rows: u64,
+    /// D2: per counted file (at least MIN_ROWS rows), in log order: true when the file broke the rule on at most
+    /// VIOL_PM per mille of its rows.
+    pub recent: Vec<bool>,
 }
 
 impl Stats {
@@ -63,6 +66,7 @@ impl Stats {
         }
         let k = self.train_pos + self.train_neg + self.held_pos + self.held_neg;
         let pos = v * 1000 <= n * VIOL_PM;
+        self.recent.push(pos);
         match (k % 3 == 2, pos) {
             (true, true) => {
                 self.held_pos += 1;
@@ -116,20 +120,26 @@ pub struct Opts {
     pub neg_with: bool,
     /// Week 2 `live_sum_if`: `sum-if(y, S, z, c, V)` forms are candidates.
     pub sum_if: bool,
+    /// D2 `live_drift`: a rule whose last DRIFT_FILES counted files all broke it is not kept or accepted.
+    pub drift: bool,
 }
+
+/// D2: the window of `live_drift`.
+pub const DRIFT_FILES: usize = 3;
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
             if self.neg_with { " neg_with=on" } else { "" },
-            if self.sum_if { " sum_if=on" } else { "" }
+            if self.sum_if { " sum_if=on" } else { "" },
+            if self.drift { " drift=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -140,6 +150,7 @@ impl Opts {
             neg_unless: field(head, "neg_unless") == Some("on"),
             neg_with: field(head, "neg_with") == Some("on"),
             sum_if: field(head, "sum_if") == Some("on"),
+            drift: field(head, "drift") == Some("on"),
         }
     }
 }
@@ -908,7 +919,12 @@ impl State {
         // family winner: pooled share <= SEL_PM first, then the most support, then grammar order (smaller k first)
         let mut best: BTreeMap<String, (bool, u64, (i64, String))> = BTreeMap::new();
         let ideas: Vec<String> = cands.iter().filter(|c| c.starts_with("idea|")).cloned().collect();
+        // D2 drift: the last DRIFT_FILES counted files all broke it
+        let drifted = |code: &str| o.drift && { let r = &self.stats(code).recent; r.len() >= DRIFT_FILES && r[r.len() - DRIFT_FILES..].iter().all(|p| !p) };
         for code in cands {
+            if drifted(&code) {
+                continue;
+            }
             let Some(f) = Form::from_code(&code) else { continue };
             if let Ok(sup) = self.check_for(&code, o) {
                 let st = self.stats(&code);
@@ -926,6 +942,9 @@ impl State {
         if o.robust {
             // an accepted rule that still passes stays unless the family winner is a stricter form of it
             for (fam, a) in &self.accepted {
+                if drifted(&a.code) {
+                    continue;
+                }
                 if let (Ok(sup), Some(e)) = (self.check_robust(&a.code), best.get_mut(fam)) {
                     if e.2 .1 != a.code && !stricter(&e.2 .1, &a.code) && !refines(&e.2 .1, &a.code) {
                         let ok = Form::from_code(&a.code).map(|f| f.order_key()).unwrap_or((0, a.code.clone()));
@@ -950,7 +969,7 @@ impl State {
             let mut pick_v = 0u64;
             for code in &ideas {
                 let Some(Form::Idea(g, b)) = Form::from_code(code) else { continue };
-                if !g.is_exception() || b.code() != base {
+                if !g.is_exception() || b.code() != base || drifted(code) {
                     continue;
                 }
                 let Ok(sup) = self.check(code) else { continue };
@@ -987,6 +1006,7 @@ impl State {
             match want.get(fam) {
                 None => {
                     let why = match self.check_for(&a.code, o) {
+                        _ if drifted(&a.code) => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary(&a.code)),
                         Err(e) => e,
                         Ok(_) => format!("cap live_max_rules {max_rules} reached (less support than the kept rules)"),
                     };
@@ -1081,6 +1101,44 @@ mod tests {
             s3.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i}\nE|{code}|5|0")), &ix);
         }
         assert!(s3.check(code).is_err());
+    }
+
+    /// D2 drift: a rule with a long good history is kept by `robust` against 3 breaking files; with `drift` it is
+    /// retired (reason drift) and not accepted again until one of its last 3 files is good.
+    #[test]
+    fn drift_retires_a_rule_its_last_three_files_broke_and_takes_it_back_after_a_good_file() {
+        let ix = HashMap::new();
+        let code = "thr|w|500";
+        let mut s = State::default();
+        for i in 0..60 {
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=3000
+E|{code}|3000|0")), &ix);
+        }
+        let d = s.decide(64);
+        s.apply(&ev("d1", SOURCE, "live,live_decide", &format!("live decide step=1
+{}", d[0].line())), &ix);
+        assert_eq!(s.accepted["thr:w"].code, code);
+        for i in 0..3 {
+            s.apply(&ev(&format!("b{i}"), SOURCE, "live,live_file", &format!("live file sha=b{i} status=checked rows=3000
+E|{code}|3000|90")), &ix);
+        }
+        let robust = Opts { robust: true, ..Opts::plain(64) };
+        assert!(s.decide_with(&robust).is_empty(), "robust alone keeps it (60 good files, 3 broken)");
+        let drift = Opts { drift: true, ..robust.clone() };
+        let d = s.decide_with(&drift);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].action, "retire");
+        assert!(d[0].why.starts_with("drift: the last 3 files"), "{}", d[0].why);
+        s.apply(&ev("d2", SOURCE, "live,live_decide", &format!("live decide step=2 rules_cap=64 robust=on drift=on
+{}", d[0].line())), &ix);
+        assert!(!s.accepted.contains_key("thr:w"));
+        assert!(s.decide_with(&drift).is_empty(), "not accepted again while the last 3 files broke it");
+        s.apply(&ev("g", SOURCE, "live,live_file", "live file sha=g status=checked rows=3000
+E|thr|w|500|3000|0"), &ix);
+        let d = s.decide_with(&drift);
+        assert_eq!((d.len(), d[0].action.as_str()), (1, "accept"), "a good file: the window is no longer all broken");
+        // the header round-trips
+        assert_eq!(Opts::from_header(&format!("live decide step=3 rules_cap=64{} decisions=0", drift.header()), 1), drift);
     }
 
     /// Week 2 poisoning fix (docs/live_design.md): one small file with outliers does not loosen an accepted rule

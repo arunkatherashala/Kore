@@ -687,3 +687,18 @@ fed in date order, the last 20% are frozen in `kw/frozen/noaa-jfk-heldout`.
 * R5 tests pass.
 * Limits: 3 files is a fixed window; a slow change (less than 1% per file) is not seen; a rule retired for drift has
   to wait for a good file to come back.
+* Result (2026-12-05, binary kore-self-drift-d2 1f136d9a...; JFK file sha256
+  `fd10d55de8a5017b8b26ba2b289d5d09e68f23f7f1fb7d4ace9d89dd33ce802a`, 28,619 rows; 8 files fed,
+  1948-07-17..2011-03-24; held-out 5,723 rows, 2011-03-25..2026-12-01; homes and outputs in `kw/data-noaa-jfk`):
+  * R1 **fail**: 1 rule of 68 breaks on more than 1% of the held-out with the key on, the same as with it off:
+    `SNWD in {0, 25, 51, ..., 356}` (3.92%). The key never fired. Snow days are few, so even after the change to
+    mm the value set broke on 0.13% to 0.74% of the rows of each fed file, always below the 1% per-file limit
+    (the stated limit "a slow change is not seen" is the case here). The two runs accepted the same 68 rules.
+  * R2 pass, but there was nothing to judge: no rule was retired for drift.
+  * R3 **pass**: replay 0 mismatches (27 back-checks from bytes); taxi day2 with the key off: 230 findings, equal to S1c;
+    unit test (60 good files then 3 broken: robust keeps the rule, drift retires it, a good file brings it back).
+  * R4 **pass**: taxi day2 with the key on: 230 findings, decisions identical to S1c (so held-out fake 0 as S1c).
+  * What this shows: a fixed per-file share cannot see a change in a rare column. A test that compares the recent
+    break rate with the rule's own past rate (here 0.74% against about 0.3%) could, but that is a new design to be
+    pre-registered and judged on new data.
+  * R5 **pass**: kore-self 733 passed, 0 failed (`--no-fail-fast`).
