@@ -815,3 +815,115 @@ fn wrong_answers_become_own_ideas_with_two_rows() {
     assert!(one.contains(" ideas=0\n"), "{one}");
     assert_eq!(super::wrong_key("thr|x|10", "s1", &[1, 21]), "thr|x|10 s1 1;21");
 }
+
+// ─── P2 + C2 (docs/live_design.md): a power cut between the saves of a live run, and fuel ───────────────────
+
+const P2_CTL: &str = "live_idea_search = on\nlive_robust_evidence = on\nlive_idea_sets = on\nlive_idea_backcheck = on\nlive_auto_resume = on\n";
+
+/// What must not depend on where the power went: rules, evidence counts, findings, back-checks, files.
+fn p2_digest(o: &str) -> String {
+    let st = run::fold(o).unwrap();
+    let mut s = String::new();
+    for (fam, a) in &st.accepted {
+        s.push_str(&format!("A {fam} {}\n", a.code));
+    }
+    for (code, x) in &st.forms {
+        s.push_str(&format!("F {code} {} {} {} {} {} {} {} {} {} {} {:?} {:?}\n", x.train_pos, x.train_neg, x.held_pos, x.held_neg, x.pooled_n, x.pooled_v,
+            x.train_pos_rows, x.train_neg_rows, x.held_pos_rows, x.held_neg_rows, x.recent, x.hist));
+    }
+    let mut f: Vec<String> = st.findings.values().map(|x| format!("R {} {} {}", x.sha, x.row, x.code)).collect();
+    f.sort();
+    for x in f {
+        s.push_str(&x);
+        s.push('\n');
+    }
+    for (a, b) in &st.backchecked {
+        s.push_str(&format!("B {a} {b}\n"));
+    }
+    s.push_str(&format!("O {:?}\n", st.file_order));
+    s
+}
+
+fn p2_setup(o: &str, extra: &str) -> (PathBuf, tempfile::TempDir, String) {
+    let (dir, folder) = setup(o, &format!("{P2_CTL}{extra}"));
+    for k in 0..6 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k >= 3)).unwrap();
+    }
+    let f = fwd(folder.path());
+    (dir, folder, f)
+}
+
+/// Runs with the power cut at save `cut` (None: no cut), then again until a run ends normally.
+fn p2_run(o: &str, f: &str, cut: Option<u64>) -> u64 {
+    run::SAVES.with(|s| s.set(0));
+    run::CUT_AT.with(|c| c.set(cut));
+    let first = run_live_with(o, f, &hooks());
+    let saves = run::SAVES.with(|s| s.get());
+    run::CUT_AT.with(|c| c.set(None));
+    let mut last = if cut.is_some() { run_live_with(o, f, &hooks()) } else { first };
+    for _ in 0..4 {
+        if last.is_ok() {
+            break;
+        }
+        last = run_live_with(o, f, &hooks());
+    }
+    assert!(last.is_ok(), "{o}: no normal run after the cut: {last:?}");
+    saves
+}
+
+/// The saves k where the digest or the replay differ from the reference run.
+fn p2_sweep(tag: &str, extra: &str) -> (u64, Vec<(u64, String)>) {
+    let ro = format!("live-p2{tag}-ref");
+    let (_d, _fo, f) = p2_setup(&ro, extra);
+    let saves = p2_run(&ro, &f, None);
+    let want = p2_digest(&ro);
+    assert!(want.contains("\nB "), "the reference run has back-checks: {want}");
+    let mut bad = vec![];
+    for k in 1..=saves {
+        let o = format!("live-p2{tag}-{k}");
+        let (_d, _fo, f) = p2_setup(&o, extra);
+        p2_run(&o, &f, Some(k));
+        let got = p2_digest(&o);
+        let mm = report::replay(&o, Some(&f)).unwrap()["mismatches"].clone();
+        if got != want || mm != 0 {
+            let first_diff = got.lines().zip(want.lines()).find(|(a, b)| a != b).map(|(a, b)| format!("got {a} | want {b}")).unwrap_or_else(|| format!("lines {} vs {}", got.lines().count(), want.lines().count()));
+            bad.push((k, format!("replay mismatches {mm}; {first_diff}")));
+        }
+    }
+    eprintln!("P2{tag}: saves={saves} failing={} {:?}", bad.len(), bad.iter().map(|b| b.0).collect::<Vec<_>>());
+    (saves, bad)
+}
+
+#[test]
+fn p2_a_power_cut_between_saves_ends_like_the_run_without_a_cut() {
+    let (saves, bad) = p2_sweep("on", "live_finish_pending = on\n");
+    assert!(saves >= 10, "{saves}");
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The gap P2 found, kept as a record: with `live_finish_pending` off (the default) some cuts end differently.
+#[test]
+fn p2_a_without_finish_pending_some_cuts_end_differently() {
+    let (_, bad) = p2_sweep("off", "");
+    assert!(!bad.is_empty());
+}
+
+#[test]
+fn c2_fuel_of_one_file_per_run_ends_like_one_long_run() {
+    let ro = "live-c2-ref";
+    let (_d, _fo, f) = p2_setup(ro, "");
+    p2_run(ro, &f, None);
+    let want = p2_digest(ro);
+    let o = "live-c2-fuel";
+    let (_d2, _fo2, f2) = p2_setup(o, "live_max_files_per_run = 1\n");
+    let mut runs = 0;
+    while run::fold(o).unwrap().files.len() < 6 {
+        let v = run_live_with(o, &f2, &hooks()).unwrap();
+        assert_eq!(v["files"], 1, "{v}");
+        runs += 1;
+        assert!(runs <= 6, "more runs than files");
+    }
+    assert_eq!(runs, 6);
+    assert_eq!(report::replay(o, Some(&f2)).unwrap()["mismatches"], 0);
+    assert_eq!(p2_digest(o), want);
+}

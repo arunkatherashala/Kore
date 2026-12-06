@@ -52,10 +52,11 @@ pub const KEY_DRIFT: &str = "live_drift";
 pub const KEY_DRIFT_RATE: &str = "live_drift_rate";
 pub const KEY_DRIFT_STRICT: &str = "live_drift_strict";
 pub const KEY_LEARN_WRONG: &str = "live_learn_from_wrong";
+pub const KEY_FINISH_PENDING: &str = "live_finish_pending";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 13] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG];
+pub const BOOL_KEYS: [&str; 14] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -113,6 +114,8 @@ pub struct LiveCfg {
     pub drift_strict: bool,
     /// `live_learn_from_wrong` (S3: own ideas from the owner's "wrong" answers).
     pub learn_wrong: bool,
+    /// `live_finish_pending` (P2: a file whose result is saved but whose back-check or decision is not, is finished first).
+    pub finish_pending: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -148,6 +151,7 @@ impl Default for LiveCfg {
             drift_rate: false,
             drift_strict: false,
             learn_wrong: false,
+            finish_pending: false,
         }
     }
 }
@@ -226,6 +230,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_DRIFT_RATE => c.drift_rate = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_DRIFT_STRICT => c.drift_strict = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_LEARN_WRONG => c.learn_wrong = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_FINISH_PENDING => c.finish_pending = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -293,5 +298,8 @@ mod tests {
         assert!(!LiveCfg::default().learn_wrong);
         assert!(from_text(Some("live_learn_from_wrong = on\n")).unwrap().learn_wrong);
         assert!(from_text(Some("live_learn_from_wrong = maybe\n")).is_err());
+        assert!(!LiveCfg::default().finish_pending);
+        assert!(from_text(Some("live_finish_pending = on\n")).unwrap().finish_pending);
+        assert!(from_text(Some("live_finish_pending = maybe\n")).is_err());
     }
 }

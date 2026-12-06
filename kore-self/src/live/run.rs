@@ -219,7 +219,28 @@ pub(crate) fn fold(owner: &str) -> Result<State, String> {
     Ok(State::fold(&ev, &rv))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// P2 test hook: the saves of this thread are counted; from save CUT_AT on, every save fails before anything
+    /// is written (the power went; nothing after it reaches the disk).
+    pub(crate) static SAVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static CUT_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn power_cut() -> bool {
+    let n = SAVES.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    });
+    CUT_AT.with(|c| c.get()).is_some_and(|k| n >= k)
+}
+
 pub(crate) fn commit(owner: &str, events: Vec<NewEvent>, revisions: Vec<NewRevision>) -> Result<Vec<String>, String> {
+    #[cfg(test)]
+    if power_cut() {
+        return Err("power cut (test)".into());
+    }
     let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     // another process (live-feedback) may append between our open and commit: the log refuses with a conflict;
     // reopen and retry (the events record the state they were computed from, `basis=`, so the order is safe)
@@ -245,6 +266,10 @@ pub fn ev(source: &str, kind: &str, text: String, tags: Vec<String>) -> NewEvent
 /// Append rows to a KORE table of the live directory.
 pub(crate) fn journal(owner: &str, file: &str, rows: Vec<Value>) {
     if rows.is_empty() {
+        return;
+    }
+    #[cfg(test)]
+    if CUT_AT.with(|c| c.get()).is_some_and(|k| SAVES.with(|s| s.get()) >= k) {
         return;
     }
     let d = live_dir(owner);
@@ -491,8 +516,10 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
     tot.questions += c.questions.len() as u64;
     tot.energy += c.energy(t.rows as u64);
     if cfg.idea && cfg.idea_backcheck && !c.idea_codes.is_empty() {
-        if let Some(stop) = backcheck(owner, cfg, &sha, &c.idea_codes, path, &day)? {
-            return Ok(stop);
+        if let Some(dir) = path.parent() {
+            if let Some(stop) = backcheck(owner, cfg, &sha, &c.idea_codes, dir, &day)? {
+                return Ok(stop);
+            }
         }
     }
     if authorize::kill_active(owner) {
@@ -500,6 +527,41 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
     }
     tot.decisions += decide_step(owner, cfg, &format!("file:{}", &sha[..16.min(sha.len())]))? as u64;
     Ok(FileOutcome::Done)
+}
+
+/// P2 (`live_finish_pending`): the last checked file, when its result is saved but no decision step names it (the
+/// run ended between those saves: power, crash, KILL), gets its back-check (S1c, the ideas it gave birth to) and its
+/// decision step now, before any new file. Both are idempotent: a back-check counts once per (idea, file).
+fn finish_pending(owner: &str, cfg: &LiveCfg, folder: &Path, tot: &mut Totals) -> Result<Option<FileOutcome>, String> {
+    let st = fold(owner)?;
+    let Some(sha) = st.file_order.last() else { return Ok(None) };
+    let Some(fr) = st.files.get(sha) else { return Ok(None) };
+    if fr.status != "checked" {
+        return Ok(None);
+    }
+    let s16 = &sha[..16.min(sha.len())];
+    let (evs, _) = load(owner)?;
+    let Some(pos) = evs.iter().position(|e| e.event_id == fr.event_id) else { return Ok(None) };
+    let (a, b) = (format!("trigger=file:{s16} "), format!("trigger=pending:{s16} "));
+    if evs[pos + 1..].iter().any(|e| e.source == SOURCE && tagged(e, "live_decide") && (e.text.contains(&a) || e.text.contains(&b))) {
+        return Ok(None);
+    }
+    let day = day_of(&now_iso());
+    if cfg.idea && cfg.idea_backcheck {
+        // the ideas born on that file: idea forms whose first example is its file event
+        let mut codes: Vec<String> = st.forms.iter().filter(|(c, s)| c.starts_with("idea|") && s.examples.first() == Some(&fr.event_id)).map(|(c, _)| c.clone()).collect();
+        codes.sort();
+        if !codes.is_empty() {
+            if let Some(stop) = backcheck(owner, cfg, sha, &codes, folder, &day)? {
+                return Ok(Some(stop));
+            }
+        }
+    }
+    if authorize::kill_active(owner) {
+        return Ok(Some(FileOutcome::Stop("kill", format!("stopped by KILL while finishing the pending file {s16}"))));
+    }
+    tot.decisions += decide_step(owner, cfg, &format!("pending:{s16}"))? as u64;
+    Ok(None)
 }
 
 /// Run the live checker of `owner` on `cli_folder` (the whole gate, then the polling loop).
@@ -552,6 +614,7 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
     let t0 = Instant::now();
     let mut tot = Totals::default();
     commit(owner, vec![ev(SOURCE, "note", format!("live run start folder_hash={} poll_secs={} nonce={}", super::short_hash(&[&folder.to_string_lossy()], 16), cfg0.poll_secs, authorize::nonce()), vec!["live".into(), "live_run".into()])], vec![])?;
+    let mut pending_seen = false;
     let (stop, what): (&'static str, String) = 'run: loop {
         let cfg = match settings(owner, cli_folder) {
             Ok((c, _)) => c,
@@ -568,6 +631,12 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
             None => break ("disk_unknown", "the free disk space could not be read (fail closed)".into()),
             Some(f) if f < cfg.min_free_disk_mb => break ("disk_low", format!("free disk {f} MB is below live_min_free_disk_mb {}", cfg.min_free_disk_mb)),
             _ => {}
+        }
+        if cfg.finish_pending && !pending_seen {
+            pending_seen = true;
+            if let Some(FileOutcome::Stop(r, w)) = finish_pending(owner, &cfg, &folder, &mut tot)? {
+                break (r, w);
+            }
         }
         let tp = Instant::now();
         let st = fold(owner)?;
@@ -636,9 +705,8 @@ pub fn owner_source() -> &'static str {
 /// Parse a file of the folder again (the same caps as the live run).
 /// S1c (`live_idea_backcheck`): the new ideas of file `of` counted on the files already checked that are still in
 /// the folder of `path` with the same sha (most recent first, at most MAX_BACKCHECK_FILES); one event per file.
-fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], path: &Path, day: &str) -> Result<Option<FileOutcome>, String> {
+fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], folder: &Path, day: &str) -> Result<Option<FileOutcome>, String> {
     let st = fold(owner)?;
-    let Some(folder) = path.parent() else { return Ok(None) };
     let mut here: std::collections::BTreeMap<String, (PathBuf, &'static str, Vec<u8>)> = Default::default();
     for (_, p, kind) in list_files(folder) {
         let Ok(m) = std::fs::metadata(&p) else { continue };

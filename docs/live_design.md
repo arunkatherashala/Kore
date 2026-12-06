@@ -821,3 +821,62 @@ Test (scratch copies only, no day home): the day2-start copy, the 12 day2 files 
   * W4 **pass**: replay 0 mismatches, both `live_wrongidea` events re-derived from bytes; with the key off the run
     (216 findings) has the same decisions as the binary before S3; unit test.
   * Tests: kore-self 736 passed, 0 failed (`--no-fail-fast`).
+
+## P1: power cut at every byte (owner ok 2026-12-06 "edi manaki help avuthadi anta use chayu"; pre-registered before code)
+Idea taken from the owner's Ghost VM capsule (checkpoint and resume after power loss). The memory of the brain is the
+versioned log, so P1 tests the log. Model of a power cut: every write before an fsync may be lost or cut at any byte;
+fsync and rename order hold (the protocol relies on that, and we say so).
+Reference: formats V1 (whole MANIFEST replaced), V3 (default, journal MANIFEST) and V4 (journal plus dictionary);
+the genesis plus 6 commits each (events, revisions, a 200-event commit). The file bytes after every commit are kept.
+Crash states for commit i, built from the bytes of versions i-1 and i:
+- every new file of the commit as a temp file never renamed, cut at 0, 1, half, all-but-one and all bytes,
+  the earlier new files of the commit already renamed;
+- all new files renamed and, in journal mode, the MANIFEST cut at every byte of its new record;
+  in whole-file mode, MANIFEST.tmp cut at every byte with the old MANIFEST in place.
+Pass, over 100% of the states (one failing state fails the step):
+- P1a: the log opens; its version is i-1 (or i only for the complete record); the row content equals the reference at that version.
+- P1b: after `recover`, `verify` passes.
+- P1c: the same commit done again (same input, same clock) leaves a directory byte-identical to the run without a cut.
+Not covered and said so: a disk that lies about fsync, reordered writes after fsync, checkpoints, forget and index runs
+(they have their own crash tests), the live run loop (P2), start at boot (P3).
+
+## P2 + C2: a power cut between the saves of a live run, and fuel (owner ok 2026-12-06 "yes start chayu"; pre-registered before code)
+One file is several saves: the file result, then the back-check (S1c), then the decision step. P1 shows that one save
+is all or nothing; P2 asks whether the run as a whole ends the same when the power goes between two saves.
+Setup: 6 files (the S1c back-check files), robust, idea, sets, backcheck and `live_auto_resume` on.
+Reference: one run without a cut. For every save k of the reference run (k = 1..K), a fresh home: save k fails before
+anything is written (the power went), the run ends without its stop event; then runs again until one ends normally.
+Digest compared: accepted rules, the evidence counts of every form, the findings (file, row, rule), the back-checked
+pairs, the files seen. (Step numbers and times may differ.)
+- P2a: the digest equals the reference for 100% of k.
+- P2b: the replay shows 0 mismatches for 100% of k.
+- C2 (fuel): with `live_max_files_per_run = 1` (the fuel of one run), runs again and again until all files are done
+  give the reference digest.
+Expected before the code: P2a fails for the cuts after a file result and before its back-check or its decision,
+because a restarted run skips a file it has seen. If so, the fix is a new key `live_finish_pending` (default off):
+at the start of a run, a file whose result is saved but whose back-check or decision is missing is finished first.
+P2a/P2b are then run with the key off (the gap, recorded) and on (must pass).
+
+### P1 result (2026-12-06, tests `versioned::tests_p1`)
+| Format | Crash states (every byte) | P1a opened, right version and content | P1b verify after recover | P1c byte-identical after redo |
+|---|---|---|---|---|
+| V1 (whole MANIFEST) | 11,446 | 11,446 | 11,446 | 11,446 |
+| V3 (default, journal) | 3,194 | 3,194 | 3,194 | 3,194 |
+| V4 (journal plus a dictionary object) | 3,381 | 3,381 | 3,381 | 3,381 |
+P1 passes: 18,021 states, 0 failing. No production code changed. A first run left the V4 dictionary out (its default
+threshold is 1000 events, the sweep has 200): found by the equal V3/V4 counts, fixed with a small policy, checked by
+an assert that a dictionary object was written. The every-byte sweep takes about 13 minutes and is `#[ignore]`
+(`cargo test --bin kore-self tests_p1 -- --ignored`); the normal suite runs the 5-cut form (all 3 formats).
+
+### P2 + C2 result (2026-12-06, tests `live::tests::p2_*`, `c2_*`)
+| Run | Saves of the reference run | Cuts ending differently | Replay mismatches |
+|---|---|---|---|
+| `live_finish_pending` off (default) | 17 | 3 (saves 9, 10, 11) | 0 |
+| `live_finish_pending` on | 17 | 0 | 0 |
+| C2: `live_max_files_per_run = 1`, 6 runs | | digest equal | 0 |
+P2a fails with the key off, as expected before the code: saves 9 to 11 are the back-checks of f3, the file where the
+idea is born; after a cut there, a new run skips f3, so the idea never gets the evidence of f0 to f2 and a different
+rule is accepted. With the key on, a run first finishes that file (its back-check, then a decision step with
+`trigger=pending:<sha>`): P2a and P2b pass for 17 of 17 cuts. C2 passes. Key off is unchanged (no new event, no new branch).
+Honest limits: the cut is a save that fails as a whole (P1 covers a save cut inside); one machine, one file set;
+journal tables of the live directory are not part of the digest.

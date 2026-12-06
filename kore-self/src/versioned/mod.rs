@@ -38,6 +38,8 @@ mod tests_restart;
 mod tests_v4;
 #[cfg(test)]
 mod tests_d1c;
+#[cfg(test)]
+mod tests_p1;
 
 use kore_store::{DictSet, SharedDict};
 use manifest::{Entry, SegRef, ZERO_HASH};
