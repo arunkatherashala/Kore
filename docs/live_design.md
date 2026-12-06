@@ -742,3 +742,20 @@ last 20% frozen in `kw/frozen/noaa-lga-heldout`; keys as D2 plus `live_drift_rat
   * Verdict: rate drift sees a change in a rare column (JFK), but on taxi it also fires on ordinary day-to-day
     variation of strict rules and loosens them; on LaGuardia the file size hides the change. Not ready to use; the
     key stays off.
+
+## D4: drift without loosening, smaller files (owner ok 2026-12-06 "both is best"; pre-registered before code)
+
+Why: in D3 a rule in drift was replaced by a looser rule of its family (`tolls <= 20` -> `tolls <= 50`), and the
+3000-row files (about 8 years of one station) hid the change at LaGuardia. What: a key `live_drift_strict` (default
+off, used with `live_drift` or `live_drift_rate`): a candidate is not kept or accepted while a stricter form of its
+family (`stricter`: a smaller threshold, or a value set that is a subset) is in drift. The family then has no rule,
+or an exception idea (which is not looser). Files: the D1 preparation with 1000 rows per file (an optional argument
+of scripts/noaa_prepare.py; 3000 stays the default). Judge: NOAA GHCN-Daily station USW00014734 (Newark airport),
+not looked at before, fresh home, first 80% fed in date order, last 20% frozen in `kw/frozen/noaa-ewr-heldout`;
+keys as D3 (`live_drift`, `live_drift_rate` on) plus `live_drift_strict`.
+* U1 (main): on the Newark held-out, accepted rules at the end that break on more than 1%: 0; the same run with
+  `live_drift_rate` and `live_drift_strict` off is reported.
+* U2 no loosening: on taxi day2 (S1c setup + `live_drift_rate` + `live_drift_strict`), no decision accepts a `thr` or
+  `dur` threshold larger than the one of the rule it replaces; own-idea held-out fake 0; findings reported.
+* U3 replay 0 mismatches; with the key off the runs equal D3; unit test; tests pass.
+* Limits: a family can stay without a rule while its stricter form is in drift; the window is still 3 files.
