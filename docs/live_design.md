@@ -778,3 +778,24 @@ keys as D3 (`live_drift`, `live_drift_rate` on) plus `live_drift_strict`.
     as well as on real changes; it removes more good rules than bad ones. The keys stay off. The SNWD value set is
     better handled by not trusting value sets of number columns, or by the owner's "wrong" answers (S3).
   * Tests: kore-self 734 passed, 1 failed in the full run: my new key test used `yes` as a bad value, but `yes` is a valid on value; changed to `maybe`, the test passes (rerun alone).
+
+## S3: own ideas from the owner's "wrong" answers (owner ok 2026-12-06 "both is best"; pre-registered before code)
+
+Why: an owner's "wrong" today only lowers the feedback precision of the rule (with 3 "wrong" and no "right" the rule
+is retired, and a looser one can take its place). What: a key `live_learn_from_wrong` (default off). Before a file is
+checked, for each rule with at least 2 findings in one file answered "wrong" (and not used before), the brain reads
+that file again (only if it is still in the folder with the same sha), takes the rows answered "wrong" as the rows to
+explain, and runs the S1 search (with `live_idea_sets` on also the value sets) with a minimum of 2 rows instead of 3.
+The new ideas are counted on that file (one `live_wrongidea` event) and back-checked on the other files still in the
+folder (S1c `live_backcheck` events). From there the gate decides as for every form (train 3, held 1, precision 0.9).
+Test (scratch copies only, no day home): the day2-start copy, the 12 day2 files fed one by one, S1 search
+(`live_idea_search`) **off**, `live_robust_evidence` on; after file 1 the 5 saved owner labels
+(`kw/live-labels/thr_if_labels_2026-11-16.txt`: 3 `thr:extra` rows, VendorID 1; 2 `thr:tolls_amount` rows, Newark; all
+"wrong") are given with `live-feedback`; control: the same with the key off.
+* W1 (main): with the key on, exceptions of `extra <= 10` and of `tolls_amount <= 20` built from the labelled rows are
+  accepted (any condition), and at the end both families are an exception of the original threshold, not a looser
+  threshold.
+* W2: `thr:extra` + `thr:tolls_amount` findings over the run fewer than the control.
+* W3 fake rules: on the frozen taxi held-out every rule accepted through the key breaks on at most 1%.
+* W4 replay 0 mismatches (the `live_wrongidea` events re-derived from bytes); key off equals before; unit test; tests.
+* Limits: the answered rows must be in one file still in the folder; one condition per idea, as S1.
