@@ -614,6 +614,19 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
     let t0 = Instant::now();
     let mut tot = Totals::default();
     commit(owner, vec![ev(SOURCE, "note", format!("live run start folder_hash={} poll_secs={} nonce={}", super::short_hash(&[&folder.to_string_lossy()], 16), cfg0.poll_secs, authorize::nonce()), vec!["live".into(), "live_run".into()])], vec![])?;
+    if cfg0.note_gap {
+        // C1f: the seconds since the newest event before this run's start event (a power cut, a move, a pause)
+        let (evs, _) = load(owner)?;
+        if evs.len() >= 2 {
+            let last = &evs[evs.len() - 2].recorded_at;
+            let now = &evs[evs.len() - 1].recorded_at;
+            let secs = match (table::parse_ts(last.get(..19).unwrap_or("")), table::parse_ts(now.get(..19).unwrap_or(""))) {
+                (Some(a), Some(b)) => (b - a).max(0),
+                _ => 0,
+            };
+            commit(owner, vec![ev(SOURCE, "note", format!("live gap secs={secs} last={last}"), vec!["live".into(), "live_gap".into()])], vec![])?;
+        }
+    }
     let mut pending_seen = false;
     let (stop, what): (&'static str, String) = 'run: loop {
         let cfg = match settings(owner, cli_folder) {

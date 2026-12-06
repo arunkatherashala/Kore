@@ -880,3 +880,40 @@ rule is accepted. With the key on, a run first finishes that file (its back-chec
 `trigger=pending:<sha>`): P2a and P2b pass for 17 of 17 cuts. C2 passes. Key off is unchanged (no new event, no new branch).
 Honest limits: the cut is a save that fails as a whole (P1 covers a save cut inside); one machine, one file set;
 journal tables of the live directory are not part of the digest.
+
+## C1: the brain capsule, one signed KORE file (owner ok 2026-12-06 "yes"; pre-registered before code)
+The owner directory (the versioned log, controller.txt, autonomy_policy.txt, the live KORE tables) packed into one
+`.kore` file: a header row, one row per file (relative path, SHA-256, bytes as hex) and an HMAC-SHA256 row over the
+header and the (path, length, SHA-256) list. The key is a file of the owner, at least 32 bytes, never written into the
+capsule or the log. Commands: `kore-self <owner> capsule-export <out.kore> <keyfile>`,
+`kore-self <owner> capsule-import <in.kore> <keyfile>`. Export refuses while a live run holds the run lock and never
+overwrites; import writes only into an owner directory that does not exist (or is empty), through a staging directory
+renamed at the end. Left out of the capsule: the run lock and temp files.
+- C1a: export after 3 files, import as a new owner: the log verifies, its content hash and the P2 digest equal the
+  original, the replay shows 0 mismatches; then both get the same 3 more files: equal digests.
+- C1b: one byte flipped at 300 places spread over the capsule: every import is refused with nothing written, or (a byte
+  the KORE reader does not use) gives a home byte-identical to the original. 0 imports with different content.
+- C1c: wrong key, key shorter than 32 bytes, missing signature row: refused, nothing written.
+- C1d: a target owner that already has files: refused, its files untouched.
+- C1e: a capsule signed with the right key but holding a path with `..` or an absolute path: refused.
+- C1f (time gap, key `live_note_gap`, default off): a run with the key on writes one event `live gap secs=N last=<time>`
+  (seconds since the newest event before its start); key off writes none; the replay shows 0 mismatches either way.
+HMAC is written here from SHA-256 (no new crate) and checked with the RFC 4231 test cases 1, 2 and 6.
+Not covered and said so: no encryption (the capsule is readable by whoever has the file); no key generation command
+(the owner makes the key file); hex doubles the size; the controller's live_folder is a path of the old machine.
+
+### C1 result (2026-12-06, tests `live::tests::c1_*`, `capsule::tests`)
+| Test | Result |
+|---|---|
+| C1a move after 3 files, then 3 more files on both | home byte-identical, content hash, P2 digest and replay 0: equal; after 3 more files the digests are equal (back-checks included) |
+| C1b one byte flipped at 300 places (capsule 34,318 bytes) | 103 refused with nothing written, 197 imported byte-identical, 0 with different content |
+| C1c wrong key, 31-byte key, no signature row; export over an existing file | all refused, nothing written |
+| C1d target owner with files | refused, its files unchanged |
+| C1e right key, path `../evil.txt`, `/etc/evil`, `C:/evil`, `log/../../evil` | all refused |
+| C1f `live_note_gap` | on: `live gap secs=N last=<time>` events; off: none; replay 0 both |
+| HMAC-SHA256 | RFC 4231 cases 1, 2, 6 match |
+C1 passes. Honest note on C1b: 197 of 300 flips changed bytes the KORE reader does not use (probably the column
+statistics, which copy long strings); the signature covers the content, not every byte of the file. To check the file
+itself, the export prints `capsule_sha256`; compare it after the copy. CLI check on a temp home: `capsule-export`,
+`capsule-import` as a new owner, `live-replay` 0 mismatches for both, `live-report` identical after the owner line,
+a wrong key refused with exit 3. Full suite 747 passed, 0 failed.

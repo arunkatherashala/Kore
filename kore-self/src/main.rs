@@ -55,6 +55,7 @@ mod world_t_tools;
 mod world_m3_tools;
 mod world_t_sched;
 mod live;
+mod capsule;
 mod senses;
 #[cfg(test)]
 mod world_t_demo;
@@ -5124,6 +5125,21 @@ fn main() {
         let values = cli_args.iter().skip(3).any(|a| a == "--values");
         match senses::talk::say_questions_with(&owner, &senses::talk::WindowsVoice, dry, values) {
             Ok(t) => print!("{t}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
+    // C1: kore-self <owner> capsule-export <out.kore> <keyfile> | capsule-import <in.kore> <keyfile>
+    if mode == "capsule-export" || mode == "capsule-import" {
+        let (Some(file), Some(keyf)) = (cli_args.get(3), cli_args.get(4)) else {
+            eprintln!("[kore-self] usage: kore-self <owner> {mode} <capsule.kore> <keyfile>");
+            std::process::exit(2);
+        };
+        let r = capsule::read_key(std::path::Path::new(keyf)).and_then(|k| {
+            if mode == "capsule-export" { capsule::export(&owner, std::path::Path::new(file), &k) } else { capsule::import(&owner, std::path::Path::new(file), &k) }
+        });
+        match r {
+            Ok(v) => println!("{v}"),
             Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
         }
         return;

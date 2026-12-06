@@ -927,3 +927,165 @@ fn c2_fuel_of_one_file_per_run_ends_like_one_long_run() {
     assert_eq!(report::replay(o, Some(&f2)).unwrap()["mismatches"], 0);
     assert_eq!(p2_digest(o), want);
 }
+
+// ─── C1 (docs/live_design.md): the brain capsule ─────────────────────────────────────────────────────────────
+
+fn c1_home(o: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = safety::owner_dir(o);
+    let mut v = vec![];
+    walk(&dir, &mut v);
+    v.into_iter()
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_string();
+            n != run::LOCK && !n.ends_with(".tmp")
+        })
+        .map(|p| (p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap()))
+        .collect()
+}
+
+fn c1_key(d: &Path, name: &str, n: usize, seed: u8) -> Vec<u8> {
+    let k: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect();
+    std::fs::write(d.join(name), &k).unwrap();
+    crate::capsule::read_key(&d.join(name)).unwrap_or(k)
+}
+
+fn c1_content(o: &str) -> String {
+    crate::log_tools::open(o).unwrap().open_latest().content_hash()
+}
+
+/// A brain after 3 files, exported to `cap.kore` in `kd`.
+fn c1_brain(o: &str, extra: &str) -> (tempfile::TempDir, String, tempfile::TempDir, Vec<u8>) {
+    let (_dir, folder) = setup(o, &format!("{P2_CTL}{extra}"));
+    for k in 0..3 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k >= 3)).unwrap();
+    }
+    let f = fwd(folder.path());
+    run_live_with(o, &f, &hooks()).unwrap();
+    let kd = tempfile::tempdir().unwrap();
+    let key = c1_key(kd.path(), "key.bin", 32, 7);
+    let v = crate::capsule::export(o, &kd.path().join("cap.kore"), &key).unwrap();
+    assert!(v["files"].as_u64().unwrap() >= 3, "{v}");
+    (folder, f, kd, key)
+}
+
+#[test]
+fn c1_a_the_capsule_moves_the_brain_and_it_goes_on_the_same() {
+    let (a, b) = ("live-c1a-src", "live-c1a-dst");
+    safety::test_support::init();
+    let _ = std::fs::remove_dir_all(safety::owner_dir(b));
+    let (folder, f, kd, key) = c1_brain(a, "");
+    let v = crate::capsule::import(b, &kd.path().join("cap.kore"), &key).unwrap();
+    assert_eq!(v["from_owner"], a);
+    assert_eq!(c1_home(a), c1_home(b), "byte-identical home");
+    assert_eq!(c1_content(a), c1_content(b));
+    assert_eq!(p2_digest(a), p2_digest(b));
+    assert_eq!(report::replay(b, Some(&f)).unwrap()["mismatches"], 0);
+    // both get the same 3 more files
+    for k in 3..6 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k >= 3)).unwrap();
+    }
+    run_live_with(a, &f, &hooks()).unwrap();
+    run_live_with(b, &f, &hooks()).unwrap();
+    let (da, db) = (p2_digest(a), p2_digest(b));
+    assert!(da.contains("\nB "), "back-checks after the move: {da}");
+    assert_eq!(da, db);
+    assert_eq!(report::replay(b, Some(&f)).unwrap()["mismatches"], 0);
+}
+
+#[test]
+fn c1_b_a_flipped_byte_is_refused_or_changes_nothing() {
+    let a = "live-c1b-src";
+    let (_folder, _f, kd, key) = c1_brain(a, "");
+    let cap = std::fs::read(kd.path().join("cap.kore")).unwrap();
+    let want = c1_home(a);
+    let (mut refused, mut same) = (0, 0);
+    for i in 0..300usize {
+        let pos = i * cap.len() / 300;
+        let mut c = cap.clone();
+        c[pos] ^= 0x01;
+        let p = kd.path().join(format!("t{i}.kore"));
+        std::fs::write(&p, &c).unwrap();
+        let o = format!("live-c1b-t{i}");
+        let _ = std::fs::remove_dir_all(safety::owner_dir(&o));
+        match crate::capsule::import(&o, &p, &key) {
+            Err(_) => {
+                assert!(!safety::owner_dir(&o).exists(), "flip at {pos}: refused but a home was written");
+                refused += 1;
+            }
+            Ok(_) => {
+                assert_eq!(c1_home(&o), want, "flip at {pos}: imported with different content");
+                same += 1;
+            }
+        }
+        let _ = std::fs::remove_dir_all(safety::owner_dir(&o));
+    }
+    eprintln!("C1b: bytes={} flips=300 refused={refused} identical={same} different=0", cap.len());
+    assert_eq!(refused + same, 300);
+}
+
+#[test]
+fn c1_c_d_e_wrong_key_short_key_no_signature_full_target_and_bad_paths_are_refused() {
+    let a = "live-c1c-src";
+    let (_folder, _f, kd, key) = c1_brain(a, "");
+    let cap = kd.path().join("cap.kore");
+    let gone = |o: &str| {
+        let _ = std::fs::remove_dir_all(safety::owner_dir(o));
+        o.to_string()
+    };
+    // C1c
+    let other = c1_key(kd.path(), "other.bin", 32, 9);
+    let o = gone("live-c1c-x");
+    assert!(crate::capsule::import(&o, &cap, &other).unwrap_err().contains("signature"));
+    assert!(!safety::owner_dir(&o).exists());
+    std::fs::write(kd.path().join("short.bin"), vec![1u8; 31]).unwrap();
+    assert!(crate::capsule::read_key(&kd.path().join("short.bin")).is_err());
+    assert!(crate::capsule::import(&o, &cap, &key[..31]).is_err());
+    assert!(crate::capsule::export(a, &kd.path().join("c2.kore"), &key[..31]).is_err());
+    let mut rows = crate::kore_rows::read(&cap).unwrap();
+    rows.pop();
+    let nosig = kd.path().join("nosig.kore");
+    crate::kore_rows::write(&nosig, &rows).unwrap();
+    assert!(crate::capsule::import(&o, &nosig, &key).unwrap_err().contains("signature"));
+    assert!(!safety::owner_dir(&o).exists());
+    // the export never overwrites
+    assert!(crate::capsule::export(a, &cap, &key).unwrap_err().contains("not overwritten"));
+    // C1d: a target with files
+    let before = c1_home(a);
+    assert!(crate::capsule::import(a, &cap, &key).unwrap_err().contains("already has files"));
+    assert_eq!(c1_home(a), before);
+    // C1e: signed with the right key, holding a bad path
+    for bad in ["../evil.txt", "/etc/evil", "C:/evil", "log/../../evil"] {
+        let mut rows = crate::kore_rows::read(&cap).unwrap();
+        rows[1]["path"] = Value::String(bad.into());
+        let list: Vec<(String, u64, String)> =
+            rows[1..rows.len() - 1].iter().map(|r| (r["path"].as_str().unwrap().to_string(), r["len"].as_u64().unwrap(), r["sha256"].as_str().unwrap().to_string())).collect();
+        let sig = crate::capsule::hex(&crate::capsule::hmac_sha256(&key, crate::capsule::canonical(a, &list).as_bytes()));
+        let n = rows.len();
+        rows[n - 1]["hmac_sha256"] = Value::String(sig);
+        let p = kd.path().join("bad.kore");
+        let _ = std::fs::remove_file(&p);
+        crate::kore_rows::write(&p, &rows).unwrap();
+        assert!(crate::capsule::import(&o, &p, &key).unwrap_err().contains("unsafe path"), "{bad}");
+        assert!(!safety::owner_dir(&o).exists());
+    }
+}
+
+#[test]
+fn c1_f_the_time_gap_is_noted_only_with_the_key() {
+    for on in [false, true] {
+        let o = if on { "live-c1f-on" } else { "live-c1f-off" };
+        let (_dir, folder) = setup(o, if on { "live_note_gap = on\n" } else { "" });
+        std::fs::write(folder.path().join("f0.csv"), csv(1, 60, &[])).unwrap();
+        let f = fwd(folder.path());
+        run_live_with(o, &f, &hooks()).unwrap();
+        run_live_with(o, &f, &hooks()).unwrap();
+        let gaps: Vec<String> = live_events(o).into_iter().filter(|e| e.tags.contains("live_gap")).map(|e| e.text).collect();
+        if on {
+            assert!(!gaps.is_empty() && gaps.len() <= 2, "{gaps:?}");
+            assert!(gaps.iter().all(|t| t.starts_with("live gap secs=") && t.contains(" last=")), "{gaps:?}");
+        } else {
+            assert!(gaps.is_empty());
+        }
+        assert_eq!(report::replay(o, Some(&f)).unwrap()["mismatches"], 0);
+    }
+}
