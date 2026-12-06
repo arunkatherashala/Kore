@@ -722,3 +722,23 @@ last 20% frozen in `kw/frozen/noaa-lga-heldout`; keys as D2 plus `live_drift_rat
 * T4 taxi day2 S1c setup with the key on: at most 230 findings, held-out fake 0; every rate-drift retire is listed.
 * T5 replay 0 mismatches; with the key off the runs equal the runs before; unit test; tests pass.
 * Limits: a change smaller than 1.5 times or with fewer than 10 breaks in 3 files is not seen; one window size.
+* Result (2026-12-06, binary kore-self-drift-d3 a210bd4a...; LaGuardia file sha256
+  `3ca254143a360cf407a9764d56627d00ff95a593af62fbbcf5079cf894c17a7f`, 31,825 rows; 9 files fed,
+  1939-10-07..2009-06-20; held-out 6,365 rows, 2009-06-21..2026-12-01; outputs in `kw/data-noaa-lga`):
+  * T1 **fail**: on the LaGuardia held-out 1 of 61 accepted rules breaks on more than 1%, with the key on and off:
+    `SNWD in {0, 25, 51, ...}` (3.58% on, 3.49% off). With the key on the early value set (with 330) was held back
+    and a later one was accepted at step 13; it was not in drift at the end. The fed years stop in mid-2009; with
+    3000-row files (about 8 years each) only the last file is mostly after the change, so the 3-file window still
+    mixes old and new years.
+  * T2 pass, nothing to judge on LaGuardia: no rule was retired for rate drift (1 retire in each run, the same one).
+  * T3 (diagnostic) JFK: the SNWD value set was retired and is not accepted at the end; JFK held-out fake 0 of 67.
+  * T4 **pass on the numbers, with a cost**: taxi day2 207 findings (S1c 230), own-idea held-out fake 0. The 207 is not
+    an improvement: rate drift retired or replaced plain rules whose day2 break rate was above their day1 past
+    (`neg(Airport_fee)` and `neg(tolls_amount)` retired, `tolls <= 20` -> `tolls <= 50`, `total <= 200` -> `total <=
+    500`, `extra <= 10` -> `extra <= 20`, `dur <= 4 h` -> `6 h` -> `4 h`). Most came back later, but the run
+    flagged fewer rows while looser rules were in place. `extra <= 10 unless PULocationID in {138, 70}` is no longer
+    accepted at the end (plain `extra <= 20`). 110 decisions vs 100.
+  * T5 **pass**: replay 0 mismatches in all runs; taxi day2 with the key off: 230 findings, decisions identical to S1c; unit test. Tests: kore-self 734 passed, 0 failed.
+  * Verdict: rate drift sees a change in a rare column (JFK), but on taxi it also fires on ordinary day-to-day
+    variation of strict rules and loosens them; on LaGuardia the file size hides the change. Not ready to use; the
+    key stays off.

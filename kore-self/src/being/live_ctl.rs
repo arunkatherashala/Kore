@@ -49,10 +49,11 @@ pub const KEY_IDEA: &str = "live_idea_search";
 pub const KEY_IDEA_SETS: &str = "live_idea_sets";
 pub const KEY_IDEA_BACKCHECK: &str = "live_idea_backcheck";
 pub const KEY_DRIFT: &str = "live_drift";
+pub const KEY_DRIFT_RATE: &str = "live_drift_rate";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 10] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT];
+pub const BOOL_KEYS: [&str; 11] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -104,6 +105,8 @@ pub struct LiveCfg {
     pub idea_backcheck: bool,
     /// `live_drift` (D2: retire a rule its last 3 files all broke).
     pub drift: bool,
+    /// `live_drift_rate` (D3: the recent break rate against the rule's own past).
+    pub drift_rate: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -136,6 +139,7 @@ impl Default for LiveCfg {
             idea_sets: false,
             idea_backcheck: false,
             drift: false,
+            drift_rate: false,
         }
     }
 }
@@ -211,6 +215,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_IDEA_SETS => c.idea_sets = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_IDEA_BACKCHECK => c.idea_backcheck = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_DRIFT => c.drift = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_DRIFT_RATE => c.drift_rate = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -269,5 +274,8 @@ mod tests {
         assert!(!LiveCfg::default().drift);
         assert!(from_text(Some("live_drift = on\n")).unwrap().drift);
         assert!(from_text(Some("live_drift = 3\n")).is_err());
+        assert!(!LiveCfg::default().drift_rate);
+        assert!(from_text(Some("live_drift_rate = on\n")).unwrap().drift_rate);
+        assert!(from_text(Some("live_drift_rate = 2\n")).is_err());
     }
 }

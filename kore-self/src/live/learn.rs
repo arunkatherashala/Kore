@@ -55,6 +55,8 @@ pub struct Stats {
     /// D2: per counted file (at least MIN_ROWS rows), in log order: true when the file broke the rule on at most
     /// VIOL_PM per mille of its rows.
     pub recent: Vec<bool>,
+    /// D3: (rows, breaks) per counted file, in log order.
+    pub hist: Vec<(u64, u64)>,
 }
 
 impl Stats {
@@ -67,6 +69,7 @@ impl Stats {
         let k = self.train_pos + self.train_neg + self.held_pos + self.held_neg;
         let pos = v * 1000 <= n * VIOL_PM;
         self.recent.push(pos);
+        self.hist.push((n, v));
         match (k % 3 == 2, pos) {
             (true, true) => {
                 self.held_pos += 1;
@@ -122,24 +125,58 @@ pub struct Opts {
     pub sum_if: bool,
     /// D2 `live_drift`: a rule whose last DRIFT_FILES counted files all broke it is not kept or accepted.
     pub drift: bool,
+    /// D3 `live_drift_rate`: a rule whose last DRIFT_FILES files break it clearly more often than its past is not
+    /// kept or accepted.
+    pub drift_rate: bool,
 }
 
 /// D2: the window of `live_drift`.
 pub const DRIFT_FILES: usize = 3;
+/// D3: at least this many breaks in the window.
+pub const DRIFT_MIN_BREAKS: u64 = 10;
+
+/// D3 rate drift: (window breaks v, expected e as a fraction) with v >= DRIFT_MIN_BREAKS, v >= 1.5 e and
+/// (v - e)^2 >= 9 e, the window being the last DRIFT_FILES counted files and the past every counted file before.
+pub fn rate_drift(st: &Stats) -> Option<(u64, f64)> {
+    if st.hist.len() <= DRIFT_FILES {
+        return None;
+    }
+    let k = st.hist.len() - DRIFT_FILES;
+    let (pn, pv) = st.hist[..k].iter().fold((0u128, 0u128), |a, x| (a.0 + x.0 as u128, a.1 + x.1 as u128));
+    let (wn, wv) = st.hist[k..].iter().fold((0u128, 0u128), |a, x| (a.0 + x.0 as u128, a.1 + x.1 as u128));
+    if pn == 0 || wv < DRIFT_MIN_BREAKS as u128 {
+        return None;
+    }
+    // e = pv * wn / pn; all in integers scaled by pn
+    let e = pv * wn;
+    let v = wv * pn;
+    let ratio = 2 * v >= 3 * e;
+    let d = v.abs_diff(e);
+    let sigma = d.checked_mul(d).map_or(true, |dd| dd >= 9 * e * pn);
+    (ratio && sigma).then(|| (wv as u64, e as f64 / pn as f64))
+}
+
+impl Opts {
+    fn drifted(&self, st: &Stats) -> bool {
+        (self.drift && st.recent.len() >= DRIFT_FILES && st.recent[st.recent.len() - DRIFT_FILES..].iter().all(|p| !p))
+            || (self.drift_rate && rate_drift(st).is_some())
+    }
+}
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}{}{}",
+            "{}{}{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
             if self.neg_with { " neg_with=on" } else { "" },
             if self.sum_if { " sum_if=on" } else { "" },
-            if self.drift { " drift=on" } else { "" }
+            if self.drift { " drift=on" } else { "" },
+            if self.drift_rate { " drift_rate=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -151,6 +188,7 @@ impl Opts {
             neg_with: field(head, "neg_with") == Some("on"),
             sum_if: field(head, "sum_if") == Some("on"),
             drift: field(head, "drift") == Some("on"),
+            drift_rate: field(head, "drift_rate") == Some("on"),
         }
     }
 }
@@ -920,7 +958,7 @@ impl State {
         let mut best: BTreeMap<String, (bool, u64, (i64, String))> = BTreeMap::new();
         let ideas: Vec<String> = cands.iter().filter(|c| c.starts_with("idea|")).cloned().collect();
         // D2 drift: the last DRIFT_FILES counted files all broke it
-        let drifted = |code: &str| o.drift && { let r = &self.stats(code).recent; r.len() >= DRIFT_FILES && r[r.len() - DRIFT_FILES..].iter().all(|p| !p) };
+        let drifted = |code: &str| (o.drift || o.drift_rate) && o.drifted(&self.stats(code));
         for code in cands {
             if drifted(&code) {
                 continue;
@@ -1006,7 +1044,10 @@ impl State {
             match want.get(fam) {
                 None => {
                     let why = match self.check_for(&a.code, o) {
-                        _ if drifted(&a.code) => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary(&a.code)),
+                        _ if drifted(&a.code) => match rate_drift(&self.stats(&a.code)).filter(|_| o.drift_rate) {
+                            Some((v, e)) => format!("drift: the last {DRIFT_FILES} files broke it {v} times, its past rate expects {e:.1}; {}", self.summary(&a.code)),
+                            None => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary(&a.code)),
+                        },
                         Err(e) => e,
                         Ok(_) => format!("cap live_max_rules {max_rules} reached (less support than the kept rules)"),
                     };
@@ -1139,6 +1180,50 @@ E|thr|w|500|3000|0"), &ix);
         assert_eq!((d.len(), d[0].action.as_str()), (1, "accept"), "a good file: the window is no longer all broken");
         // the header round-trips
         assert_eq!(Opts::from_header(&format!("live decide step=3 rules_cap=64{} decisions=0", drift.header()), 1), drift);
+    }
+
+    /// D3 rate drift: a rare-break rule (1 break per 3000-row file) that breaks 6 times per file in the last 3 files
+    /// is retired by `drift_rate` and not by the 1% `drift`; a window at the old rate is not drift.
+    #[test]
+    fn rate_drift_sees_a_rare_rule_break_more_often_than_its_past() {
+        let ix = HashMap::new();
+        let code = "thr|w|500";
+        let mut s = State::default();
+        for i in 0..40 {
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=3000
+E|{code}|3000|1")), &ix);
+        }
+        let d = s.decide(64);
+        s.apply(&ev("d1", SOURCE, "live,live_decide", &format!("live decide step=1
+{}", d[0].line())), &ix);
+        assert_eq!(s.accepted["thr:w"].code, code);
+        let same = s.clone();
+        assert!(rate_drift(&same.stats(code)).is_none(), "the window at the past rate");
+        for i in 0..3 {
+            s.apply(&ev(&format!("b{i}"), SOURCE, "live,live_file", &format!("live file sha=b{i} status=checked rows=3000
+E|{code}|3000|6")), &ix);
+        }
+        let (v, e) = rate_drift(&s.stats(code)).unwrap();
+        assert_eq!(v, 18);
+        assert!((e - 3.0).abs() < 1e-9, "{e}");
+        let robust = Opts { robust: true, ..Opts::plain(64) };
+        assert!(s.decide_with(&Opts { drift: true, ..robust.clone() }).is_empty(), "0.2% per file: the 1% drift does not see it");
+        let d = s.decide_with(&Opts { drift_rate: true, ..robust.clone() });
+        assert_eq!((d.len(), d[0].action.as_str()), (1, "retire"));
+        assert!(d[0].why.starts_with("drift: the last 3 files broke it 18 times, its past rate expects 3.0"), "{}", d[0].why);
+        let h = Opts { drift_rate: true, ..robust.clone() };
+        assert_eq!(Opts::from_header(&format!("live decide step=2 rules_cap=64{} decisions=0", h.header()), 1), h);
+        // fewer than 10 breaks in the window is never drift
+        let mut f = State::default();
+        for i in 0..40 {
+            f.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=3000
+E|{code}|3000|0")), &ix);
+        }
+        for i in 0..3 {
+            f.apply(&ev(&format!("b{i}"), SOURCE, "live,live_file", &format!("live file sha=b{i} status=checked rows=3000
+E|{code}|3000|3")), &ix);
+        }
+        assert!(rate_drift(&f.stats(code)).is_none());
     }
 
     /// Week 2 poisoning fix (docs/live_design.md): one small file with outliers does not loosen an accepted rule
