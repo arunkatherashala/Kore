@@ -702,3 +702,23 @@ fed in date order, the last 20% are frozen in `kw/frozen/noaa-jfk-heldout`.
     break rate with the rule's own past rate (here 0.74% against about 0.3%) could, but that is a new design to be
     pre-registered and judged on new data.
   * R5 **pass**: kore-self 733 passed, 0 failed (`--no-fail-fast`).
+
+## D3: rate drift, the recent break rate against the rule's own past (owner ok 2026-12-06 "yes chayu"; pre-registered before code)
+
+Why: D2 missed the SNWD change because a rare column never breaks on 1% of a file. What: a key `live_drift_rate`
+(default off). For a rule, the window is its last 3 counted files (at least MIN_ROWS rows each) and the past is every
+counted file before them. With v and n the breaks and rows of the window and e = past breaks x n / past rows (the
+breaks the past rate expects): drift when v >= 10, v >= 1.5 x e and (v - e)^2 >= 9 x e (about 3 standard deviations
+of a count). A rule in drift is not kept or accepted (reason `drift`), as in D2; it comes back when the window no
+longer is. The numbers 10, 1.5 and 3 were chosen after looking at the JFK fed files of D2 (SNWD: past 34 breaks in
+11,830 rows, window 44 in 7,896, e = 22.7); so JFK is not the judge. Judge: NOAA GHCN-Daily station USW00014732
+(New York LaGuardia), not looked at before, same source and preparation, fresh home, first 80% fed in date order,
+last 20% frozen in `kw/frozen/noaa-lga-heldout`; keys as D2 plus `live_drift_rate`.
+* T1 (main): on the LaGuardia held-out, accepted rules at the end that break on more than 1% of their rows: 0 with the
+  key on; the count with the key off is reported.
+* T2 no wrong retire: every rule retired for rate drift breaks on the held-out at a rate at least 1.5 times its rate
+  in the fed files, or breaks on more than 1% of its held-out rows.
+* T3 JFK (diagnostic only): the D2 run again with the key on; the SNWD value set is not accepted at the end.
+* T4 taxi day2 S1c setup with the key on: at most 230 findings, held-out fake 0; every rate-drift retire is listed.
+* T5 replay 0 mismatches; with the key off the runs equal the runs before; unit test; tests pass.
+* Limits: a change smaller than 1.5 times or with fewer than 10 breaks in 3 files is not seen; one window size.
