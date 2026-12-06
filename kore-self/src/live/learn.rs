@@ -128,6 +128,8 @@ pub struct Opts {
     /// D3 `live_drift_rate`: a rule whose last DRIFT_FILES files break it clearly more often than its past is not
     /// kept or accepted.
     pub drift_rate: bool,
+    /// D4 `live_drift_strict`: a candidate is not kept or accepted while a stricter form of its family is in drift.
+    pub drift_strict: bool,
 }
 
 /// D2: the window of `live_drift`.
@@ -165,18 +167,19 @@ impl Opts {
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false, drift_strict: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
             if self.neg_with { " neg_with=on" } else { "" },
             if self.sum_if { " sum_if=on" } else { "" },
             if self.drift { " drift=on" } else { "" },
-            if self.drift_rate { " drift_rate=on" } else { "" }
+            if self.drift_rate { " drift_rate=on" } else { "" },
+            if self.drift_strict { " drift_strict=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -189,6 +192,7 @@ impl Opts {
             sum_if: field(head, "sum_if") == Some("on"),
             drift: field(head, "drift") == Some("on"),
             drift_rate: field(head, "drift_rate") == Some("on"),
+            drift_strict: field(head, "drift_strict") == Some("on"),
         }
     }
 }
@@ -959,6 +963,16 @@ impl State {
         let ideas: Vec<String> = cands.iter().filter(|c| c.starts_with("idea|")).cloned().collect();
         // D2 drift: the last DRIFT_FILES counted files all broke it
         let drifted = |code: &str| (o.drift || o.drift_rate) && o.drifted(&self.stats(code));
+        // D4: the codes in drift (candidates and accepted rules); a looser form of one of them is not kept or accepted
+        let in_drift: Vec<String> = if o.drift_strict && (o.drift || o.drift_rate) {
+            let mut all: BTreeSet<String> = cands.iter().cloned().collect();
+            all.extend(self.accepted.values().map(|a| a.code.clone()));
+            all.into_iter().filter(|c| drifted(c)).collect()
+        } else {
+            vec![]
+        };
+        let looser = |code: &str| in_drift.iter().any(|x| stricter(x, code));
+        let drifted = |code: &str| drifted(code) || looser(code);
         for code in cands {
             if drifted(&code) {
                 continue;
@@ -1044,6 +1058,9 @@ impl State {
             match want.get(fam) {
                 None => {
                     let why = match self.check_for(&a.code, o) {
+                        _ if looser(&a.code) && !o.drifted(&self.stats(&a.code)) => {
+                            format!("drift: a stricter form of the family is in drift ({}); a looser rule waits", in_drift.iter().filter(|x| stricter(x, &a.code)).cloned().collect::<Vec<_>>().join(", "))
+                        }
                         _ if drifted(&a.code) => match rate_drift(&self.stats(&a.code)).filter(|_| o.drift_rate) {
                             Some((v, e)) => format!("drift: the last {DRIFT_FILES} files broke it {v} times, its past rate expects {e:.1}; {}", self.summary(&a.code)),
                             None => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary(&a.code)),
@@ -1224,6 +1241,39 @@ E|{code}|3000|0")), &ix);
 E|{code}|3000|3")), &ix);
         }
         assert!(rate_drift(&f.stats(code)).is_none());
+    }
+
+    /// D4: with `drift_rate` alone a rule in drift is replaced by a looser threshold of its family; with
+    /// `drift_strict` it is retired and the looser one waits.
+    #[test]
+    fn drift_strict_does_not_loosen_a_rule_in_drift() {
+        let ix = HashMap::new();
+        let (k5, k20) = ("thr|w|500", "thr|w|2000");
+        let mut s = State::default();
+        for i in 0..40 {
+            s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=3000
+E|{k5}|3000|1
+E|{k20}|3000|0")), &ix);
+        }
+        let d = s.decide(64);
+        s.apply(&ev("d1", SOURCE, "live,live_decide", &format!("live decide step=1
+{}", d[0].line())), &ix);
+        assert_eq!(s.accepted["thr:w"].code, k5);
+        for i in 0..3 {
+            s.apply(&ev(&format!("b{i}"), SOURCE, "live,live_file", &format!("live file sha=b{i} status=checked rows=3000
+E|{k5}|3000|6
+E|{k20}|3000|0")), &ix);
+        }
+        let rate = Opts { robust: true, drift_rate: true, ..Opts::plain(64) };
+        let d = s.decide_with(&rate);
+        assert_eq!((d.len(), d[0].action.as_str(), d[0].new.as_str()), (1, "replace", k20), "rate drift alone loosens");
+        let strict = Opts { drift_strict: true, ..rate };
+        let d = s.decide_with(&strict);
+        assert_eq!((d.len(), d[0].action.as_str()), (1, "retire"), "{d:?}");
+        s.apply(&ev("d2", SOURCE, "live,live_decide", &format!("live decide step=2 rules_cap=64{}
+{}", strict.header(), d[0].line())), &ix);
+        assert!(s.decide_with(&strict).is_empty(), "the looser 20 waits while 5 is in drift");
+        assert_eq!(Opts::from_header(&format!("live decide step=3 rules_cap=64{} decisions=0", strict.header()), 1), strict);
     }
 
     /// Week 2 poisoning fix (docs/live_design.md): one small file with outliers does not loosen an accepted rule

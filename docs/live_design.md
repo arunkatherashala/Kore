@@ -759,3 +759,22 @@ keys as D3 (`live_drift`, `live_drift_rate` on) plus `live_drift_strict`.
   `dur` threshold larger than the one of the rule it replaces; own-idea held-out fake 0; findings reported.
 * U3 replay 0 mismatches; with the key off the runs equal D3; unit test; tests pass.
 * Limits: a family can stay without a rule while its stricter form is in drift; the window is still 3 files.
+* Result (2026-12-06, binary kore-self-drift-d4 f049033d...; Newark file sha256
+  `222f7dfc104a8f68d5e41d6f7d3881989fb8af5c446451f15bf0fdaf3c92ee27`, 64,384 rows; 1000-row files, 52 fed,
+  1843-05-01..1991-09-01; held-out 12,876 rows, 1991-09-02..2026-12-02; outputs in `kw/data-noaa-ewr`, runs
+  `u4-on` and `u4-base`; the runs `u-*`, `u2-*`, `u3-*` did not start: a script bug wrote the controller twice and the
+  checker refused it, fail closed):
+  * U1 **pass, but it proves little**: key on 59 rules, held-out fake 0. The base run (`live_drift_rate` and
+    `live_drift_strict` off) is also fake 0 with 74 rules: the fed years end in 1991, before the snow-depth change,
+    so there was no change to catch. The 15 rules only the base run has (`TMAX <= 50 C`, `PRCP <= 100 mm`,
+    `WDF1 <= 500`, `AWND`, `WSF1`, ...) all hold on the held-out (fake 0): rate drift took them away for nothing.
+  * U2 **pass as written**: on taxi day2 no `replace` moves a `thr` or `dur` rule to a larger threshold (the
+    replaces are to exception ideas with the same threshold). But a looser rule still came in once by another path:
+    `extra <= 10` was retired for drift; after its window cleared it was no longer strict, and the normal gate
+    accepted `extra <= 20`, later replaced by `extra <= 10 unless PULocationID in {138, 70}`. Findings 180 (S1c 230):
+    12 families were retired at some point (S1c: 1), so for a while they had no rule. Own-idea held-out fake 0.
+  * U3: replay 0 mismatches (both Newark runs: 153 back-checks from bytes; taxi); unit test.
+  * Verdict for D2..D4: drift by a break rate fires on ordinary variation (taxi day to day, 150 years of one station)
+    as well as on real changes; it removes more good rules than bad ones. The keys stay off. The SNWD value set is
+    better handled by not trusting value sets of number columns, or by the owner's "wrong" answers (S3).
+  * Tests: kore-self 734 passed, 1 failed in the full run: my new key test used `yes` as a bad value, but `yes` is a valid on value; changed to `maybe`, the test passes (rerun alone).
