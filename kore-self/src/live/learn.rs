@@ -130,6 +130,8 @@ pub struct Opts {
     pub drift_rate: bool,
     /// D4 `live_drift_strict`: a candidate is not kept or accepted while a stricter form of its family is in drift.
     pub drift_strict: bool,
+    /// S3 `live_learn_from_wrong`: own reflection also takes an exception whose body is stricter than the accepted rule.
+    pub wrong: bool,
 }
 
 /// D2: the window of `live_drift`.
@@ -167,19 +169,20 @@ impl Opts {
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false, drift_strict: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false, drift_strict: false, wrong: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
             if self.neg_with { " neg_with=on" } else { "" },
             if self.sum_if { " sum_if=on" } else { "" },
             if self.drift { " drift=on" } else { "" },
             if self.drift_rate { " drift_rate=on" } else { "" },
-            if self.drift_strict { " drift_strict=on" } else { "" }
+            if self.drift_strict { " drift_strict=on" } else { "" },
+            if self.wrong { " wrong=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -193,6 +196,7 @@ impl Opts {
             drift: field(head, "drift") == Some("on"),
             drift_rate: field(head, "drift_rate") == Some("on"),
             drift_strict: field(head, "drift_strict") == Some("on"),
+            wrong: field(head, "wrong") == Some("on"),
         }
     }
 }
@@ -379,6 +383,8 @@ pub struct State {
     pub backchecked: BTreeSet<(String, String)>,
     /// S1c `live_backcheck` events applied.
     pub backchecks: u64,
+    /// S3 `live_wrongidea` events applied: their keys (rule code, file sha, rows).
+    pub wrong_done: BTreeSet<String>,
 }
 
 /// One `live_recheck` event: the findings the rules of its time give on an old file that were not logged before
@@ -507,6 +513,27 @@ impl State {
             }
             if let Some(sf) = sf {
                 self.sumf.push(sf);
+            }
+        } else if e.source == SOURCE && has_tag(&e.tags, "live_wrongidea") {
+            // S3: own ideas from the rows the owner answered "wrong"; their counts are evidence of that file
+            let sha = field(head, "sha").unwrap_or("").to_string();
+            if self.files.get(&sha).map_or(true, |f| f.status != "checked") {
+                return;
+            }
+            let rows: Vec<u64> = field(head, "rows").unwrap_or("").split(';').filter_map(|x| x.parse().ok()).collect();
+            self.wrong_done.insert(super::wrong_key(field(head, "rule").unwrap_or(""), &sha, &rows));
+            for l in e.text.lines() {
+                let Some(r) = l.strip_prefix("E|") else { continue };
+                let mut p = r.rsplitn(3, '|');
+                let (Some(v), Some(n), Some(code)) = (p.next(), p.next(), p.next()) else { continue };
+                let (Ok(n), Ok(v)) = (n.parse::<u64>(), v.parse::<u64>()) else { continue };
+                if !code.starts_with("idea|") || !self.backchecked.insert((code.to_string(), sha.clone())) {
+                    continue;
+                }
+                if !self.forms.contains_key(code) && self.forms.len() >= MAX_FORMS {
+                    continue;
+                }
+                self.forms.entry(code.to_string()).or_default().add(&e.event_id, n, v);
             }
         } else if e.source == SOURCE && has_tag(&e.tags, "live_backcheck") {
             // S1c: counts of new own ideas on a file already checked; evidence of that file, once per idea and file
@@ -1021,7 +1048,7 @@ impl State {
             let mut pick_v = 0u64;
             for code in &ideas {
                 let Some(Form::Idea(g, b)) = Form::from_code(code) else { continue };
-                if !g.is_exception() || b.code() != base || drifted(code) {
+                if !g.is_exception() || (b.code() != base && !(o.wrong && stricter(&b.code(), &base))) || drifted(code) {
                     continue;
                 }
                 let Ok(sup) = self.check(code) else { continue };

@@ -246,6 +246,11 @@ pub fn own_ideas(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTr
 
 /// `sets`: S1b (`live_idea_sets`), also the value-set exceptions `c not in {v..}` (docs/live_design.md).
 pub fn own_ideas_with(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTreeMap<String, (u64, Vec<usize>)>, sets: bool) -> Vec<Form> {
+    own_ideas_min(t, cats, broken, sets, IDEA_MIN_BREAKS)
+}
+
+/// `min_breaks`: the fewest rows to explain (S1: IDEA_MIN_BREAKS; S3, rows the owner answered "wrong": 2).
+pub fn own_ideas_min(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTreeMap<String, (u64, Vec<usize>)>, sets: bool, min_breaks: u64) -> Vec<Form> {
     let mut out: BTreeSet<Form> = BTreeSet::new();
     let nums: Vec<usize> = (0..t.names.len()).filter(|&c| t.types[c] == table::Ty::Int || t.types[c] == table::Ty::Dec2).collect();
     for (code, (n, rows)) in broken {
@@ -255,7 +260,7 @@ pub fn own_ideas_with(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken:
         }
         let v = rows.len() as u64;
         // a threshold is looked at only while it breaks on at most 5% of its rows (the ladder repeats the same rows)
-        if v < IDEA_MIN_BREAKS || v * 2 > *n || (matches!(body, Form::Thr(..)) && v * 20 > *n) {
+        if v < min_breaks || v * 2 > *n || (matches!(body, Form::Thr(..)) && v * 20 > *n) {
             continue;
         }
         let used: Vec<String> = body.columns().iter().map(|c| c.to_string()).collect();
@@ -337,6 +342,63 @@ pub fn own_ideas_with(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken:
         }
     }
     out.into_iter().collect()
+}
+
+/// S3: the fewest rows of one rule in one file answered "wrong" that the brain tries to explain.
+pub const WRONG_MIN_ROWS: usize = 2;
+
+/// S3 (`live_learn_from_wrong`): the rows of file `sha` the owner answered "wrong" per rule code (findings of that
+/// file whose answer is "wrong"), sorted; only rules with at least WRONG_MIN_ROWS rows.
+pub fn wrong_rows(st: &State, sha: &str) -> BTreeMap<String, Vec<u64>> {
+    let mut m: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for f in st.findings.values().filter(|f| f.sha == sha) {
+        if st.answers.get(&f.id).map_or(false, |a| a.verdict == "wrong") {
+            m.entry(f.code.clone()).or_default().push(f.row);
+        }
+    }
+    for v in m.values_mut() {
+        v.sort();
+        v.dedup();
+    }
+    m.retain(|_, v| v.len() >= WRONG_MIN_ROWS);
+    m
+}
+
+/// The key a `live_wrongidea` event is done for: rule code, file sha and the rows.
+pub fn wrong_key(code: &str, sha: &str, rows: &[u64]) -> String {
+    format!("{code} {sha} {}", rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(";"))
+}
+
+/// The text of one `live_wrongidea` event (pure: the run and the replay use it): the S1 search on the rows the
+/// owner answered "wrong" (minimum WRONG_MIN_ROWS), and the counts of the new ideas on this file.
+pub fn wrongidea_text(sha: &str, code: &str, rows: &[u64], t: &Table, sets: bool) -> String {
+    let mut lines = Vec::new();
+    if let Some(f) = Form::from_code(code) {
+        if let Some(b) = bind(&f, t) {
+            let n = (0..t.rows).filter(|&r| b.eval(t, r).0).count() as u64;
+            let rr: Vec<usize> = rows.iter().map(|&r| r as usize).filter(|&r| r < t.rows).collect();
+            let mut broken = BTreeMap::new();
+            broken.insert(code.to_string(), (n, rr));
+            for idea in own_ideas_min(t, &categories(t), &broken, sets, WRONG_MIN_ROWS as u64).into_iter().take(MAX_IDEAS_PER_FILE) {
+                let Some(bi) = bind(&idea, t) else { continue };
+                let (mut n, mut v) = (0u64, 0u64);
+                for r in 0..t.rows {
+                    let (a, x) = bi.eval(t, r);
+                    n += a as u64;
+                    v += x as u64;
+                }
+                lines.push(format!("E|{}|{n}|{v}", idea.code()));
+            }
+        }
+    }
+    lines.sort();
+    let rs = rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(";");
+    let mut s = format!("live wrongidea sha={sha} rule={code} rows={rs} sets={} ideas={}\n", if sets { "on" } else { "off" }, lines.len());
+    for l in lines {
+        s.push_str(&l);
+        s.push('\n');
+    }
+    s
 }
 
 /// S1c: at most this many files already checked are read again for the new ideas of one file.

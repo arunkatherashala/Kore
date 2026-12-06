@@ -789,3 +789,29 @@ fn own_idea_backcheck_gives_a_new_idea_the_evidence_of_the_files_already_seen() 
     let a = super::backcheck_text("s0", "s3", &t, &["idea|ne:cat:1|thr~x~1000".to_string(), "thr|x|1000".to_string()]);
     assert_eq!(a, "live backcheck sha=s0 of=s3 rows=200 ideas=1\nE|idea|ne:cat:1|thr~x~1000|140|0\n");
 }
+
+/// S3: the rows the owner answered "wrong" are explained by the S1 search (minimum 2 rows); the text is pure.
+#[test]
+fn wrong_answers_become_own_ideas_with_two_rows() {
+    use super::learn::{Answer, Finding};
+    let t = super::table::parse_csv(idea_csv(200, 0).as_bytes(), 1000).unwrap();
+    let mut st = State::default();
+    for (i, row) in [1u64, 21, 41].iter().enumerate() {
+        let id = format!("F{i}");
+        st.findings.insert(id.clone(), Finding { id: id.clone(), event_id: format!("e{i}"), sha: "s1".into(), row: *row, family: "thr:x".into(), code: "thr|x|10".into(), rev: "r".into(), day: String::new() });
+        // the third is answered right: only 2 rows are "wrong"
+        let verdict = if i < 2 { "wrong" } else { "right" };
+        st.answers.insert(id, Answer { event_id: format!("a{i}"), verdict: verdict.into(), note: String::new(), at: String::new() });
+    }
+    let w = super::wrong_rows(&st, "s1");
+    assert_eq!(w.get("thr|x|10"), Some(&vec![1, 21]));
+    assert!(super::wrong_rows(&st, "other").is_empty());
+    let text = super::wrongidea_text("s1", "thr|x|10", &[1, 21], &t, false);
+    assert!(text.starts_with("live wrongidea sha=s1 rule=thr|x|10 rows=1;21 sets=off ideas="), "{text}");
+    assert!(text.contains("\nE|idea|ne:cat:1|thr~x~10|140|0\n"), "{text}");
+    assert_eq!(text, super::wrongidea_text("s1", "thr|x|10", &[1, 21], &t, false));
+    // one row is not enough
+    let one = super::wrongidea_text("s1", "thr|x|10", &[1], &t, false);
+    assert!(one.contains(" ideas=0\n"), "{one}");
+    assert_eq!(super::wrong_key("thr|x|10", "s1", &[1, 21]), "thr|x|10 s1 1;21");
+}

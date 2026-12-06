@@ -356,7 +356,7 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
 pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<usize, String> {
     let st = fold(owner)?;
     let step = st.steps + 1;
-    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift, drift_rate: cfg.drift_rate, drift_strict: cfg.drift_strict };
+    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift, drift_rate: cfg.drift_rate, drift_strict: cfg.drift_strict, wrong: cfg.learn_wrong };
     let ds = st.decide_with(&o);
     let mut text = format!("live decide step={step} trigger={trigger} rules_cap={}{} decisions={} basis={}\n", cfg.max_rules, o.header(), ds.len(), st.n_live);
     let mut revs = vec![];
@@ -432,7 +432,13 @@ fn refuse_file(owner: &str, sha: &str, kind: &str, name: &str, why: &str, day: &
 fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str, tot: &mut Totals, hooks: &Hooks) -> Result<FileOutcome, String> {
     let cap_bytes = cfg.max_file_mb * 1024 * 1024;
     let Ok(m) = std::fs::metadata(path) else { return Ok(FileOutcome::Done) };
-    let st = fold(owner)?;
+    let mut st = fold(owner)?;
+    if cfg.learn_wrong {
+        if let Some(stop) = learn_from_wrong(owner, cfg, &st, path)? {
+            return Ok(stop);
+        }
+        st = fold(owner)?;
+    }
     let day = day_of(&now_iso());
     let sname = clean_name(owner, name);
     if m.len() > cap_bytes {
@@ -663,6 +669,55 @@ fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], path: &Path
         let text = super::backcheck_text(sha, of, &t, codes);
         commit(owner, vec![ev(SOURCE, "note", text, vec!["live".into(), "live_backcheck".into(), format!("day:{day}")])], vec![])?;
         done += 1;
+    }
+    Ok(None)
+}
+
+/// S3 (`live_learn_from_wrong`): for the rules with rows answered "wrong" in a file still in the folder (and not
+/// used before), one `live_wrongidea` event with the new ideas and their counts there, then their back-checks.
+fn learn_from_wrong(owner: &str, cfg: &LiveCfg, st: &State, path: &Path) -> Result<Option<FileOutcome>, String> {
+    let Some(folder) = path.parent() else { return Ok(None) };
+    let day = day_of(&now_iso());
+    let shas: std::collections::BTreeSet<String> = st.findings.values().filter(|f| st.answers.get(&f.id).map_or(false, |a| a.verdict == "wrong")).map(|f| f.sha.clone()).collect();
+    if shas.is_empty() {
+        return Ok(None);
+    }
+    let mut here: std::collections::BTreeMap<String, (PathBuf, &'static str, Vec<u8>)> = Default::default();
+    for (_, p, kind) in list_files(folder) {
+        let Ok(m) = std::fs::metadata(&p) else { continue };
+        if m.len() > cfg.max_file_mb * 1024 * 1024 {
+            continue;
+        }
+        if let Ok(b) = std::fs::read(&p) {
+            let sha = crate::being::world_m3::source::sha256_file(&b);
+            if shas.contains(&sha) {
+                here.insert(sha, (p, kind, b));
+            }
+        }
+    }
+    for sha in &shas {
+        let (Some((p, kind, b)), Some(fr)) = (here.get(sha), st.files.get(sha)) else { continue };
+        let todo: Vec<(String, Vec<u64>)> = super::wrong_rows(st, sha).into_iter().filter(|(c, rows)| !st.wrong_done.contains(&super::wrong_key(c, sha, rows))).collect();
+        if todo.is_empty() {
+            continue;
+        }
+        if authorize::kill_active(owner) {
+            return Ok(Some(FileOutcome::Stop("kill", "stopped by KILL before the wrong-answer search".into())));
+        }
+        let Ok(t) = parse_again(p, kind, b, fr.rows.max(1) as usize) else { continue };
+        if *kind != "csv" && std::fs::read(p).map_or(true, |b2| crate::being::world_m3::source::sha256_file(&b2) != *sha) {
+            continue;
+        }
+        for (code, rows) in todo {
+            let text = super::wrongidea_text(sha, &code, &rows, &t, cfg.idea_sets);
+            let codes: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("E|")).filter_map(|r| r.rsplitn(3, '|').nth(2).map(str::to_string)).collect();
+            commit(owner, vec![ev(SOURCE, "note", text, vec!["live".into(), "live_wrongidea".into(), format!("day:{day}")])], vec![])?;
+            if !codes.is_empty() {
+                if let Some(stop) = backcheck(owner, cfg, sha, &codes, p, &day)? {
+                    return Ok(Some(stop));
+                }
+            }
+        }
     }
     Ok(None)
 }

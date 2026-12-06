@@ -799,3 +799,25 @@ Test (scratch copies only, no day home): the day2-start copy, the 12 day2 files 
 * W3 fake rules: on the frozen taxi held-out every rule accepted through the key breaks on at most 1%.
 * W4 replay 0 mismatches (the `live_wrongidea` events re-derived from bytes); key off equals before; unit test; tests.
 * Limits: the answered rows must be in one file still in the folder; one condition per idea, as S1.
+* First run (2026-12-06, binary kore-self-s3 7b4f1671...): W1 **fail**, W2 **fail** (key on and off both 216
+  findings; `thr:extra` 18 + `thr:tolls_amount` 2 in both). The search worked: from the 3 labelled rows it built
+  `extra <= 10 unless VendorID = 1` (0 breaks on all 12 files) and from the 2 tolls rows `tolls <= 20 unless
+  RatecodeID = 3` and `unless DOLocationID = 265`. But the 3 "wrong" answers had already retired `extra <= 10`,
+  and the gate took `extra <= 20` (more support) before the idea had its 4 files; own reflection only looks at
+  exceptions of the accepted rule's own body, so the idea (body `extra <= 10`) never got in. Fix, written before
+  the second run: with the key on, own reflection also takes a passing strict exception whose body is a stricter form
+  of the accepted rule (`extra <= 10 unless VendorID = 1` replaces `extra <= 20`). The decide header gets `wrong=on`.
+* Second run (2026-12-06, binary kore-self-s3b 2e777f30..., same inputs; control with the key off):
+  * W1 **pass**: at the end `thr:extra` is `extra <= 10 unless VendorID = 1` (the owner's note on the 3 rows: "VendorID
+    1 extra quirk") and `thr:tolls_amount` is `tolls <= 20 unless RatecodeID = 3` (note: "Newark tolls normal"), both
+    exceptions of the original threshold, built only from the 5 labelled rows (S1 search off). The control ends with
+    `extra <= 20` and `tolls <= 50` (the "wrong" answers retired the rules and looser ones came in).
+  * W2 **fail**: `thr:extra` + `thr:tolls_amount` findings 19 + 13 = 32 with the key on, 18 + 2 = 20 in the control.
+    The control flags fewer because its rules got looser (`tolls <= 50` flags almost nothing); with the key on the
+    strict rules stay, and of the 13 tolls findings 10 are trips out of the city (DOLocationID 265), 1 to Newark
+    airport with RatecodeID 5 and 2 to Staten Island (214); S1b showed the out-of-city trips are mostly fine too. The pre-registered measure was the wrong one for this; it stays a fail.
+  * W3 **pass**: 4 rules accepted through the key, frozen taxi held-out fake 0 (highest 0.06%, the tolls rule). One of
+    them is odd but harmless: `when passenger_count = 2: tolls <= 50` (0 breaks).
+  * W4 **pass**: replay 0 mismatches, both `live_wrongidea` events re-derived from bytes; with the key off the run
+    (216 findings) has the same decisions as the binary before S3; unit test.
+  * Tests: kore-self 736 passed, 0 failed (`--no-fail-fast`).
