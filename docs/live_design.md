@@ -989,3 +989,39 @@ A first template check used `live_poll_secs = 2` (below the minimum 5): the brai
 showed it; with 5 the run ends normally. `kore-self --kore-dump <file.kore> [max_rows]` prints any plain KORE table as
 tab-separated text (header `name:type`, null cells empty). It does not read the versioned log segments (their own
 encoding; read them through the log, e.g. `self_sql`). Full suite before the dump: 750 passed, 0 failed.
+
+## B0: KORE against Parquet, SQLite, CSV, JSON (owner 2026-12-07 "start chayu"; pre-registered before the run)
+Data: `tpch_1m.parquet` (TPC-H lineitem, 1M rows, public benchmark data generated earlier; read-only copy). One
+machine; the Day4 live run is running at the same time (noise; Day4 waits 2 hours between files). Formats, each
+written from the same in-memory table: KORE (`KoreWriter::write_file`, defaults), Parquet uncompressed, Snappy and
+Zstd (parquet 59, one row group), CSV, JSON lines, SQLite 3.50.4 (Python stdlib, one table, no index, imported from
+the CSV). Measured, median of 5 runs: file size, write time, read time back into memory; 3 SQL queries (count + sum;
+group by 2 columns with sum and count; a filter with count) on the KORE engine (table in memory; also file read plus
+query) and on SQLite (file on disk), with the answers compared (sums to 1e-6 relative).
+Rules written before the run: a format "wins" a measure when its median is the best of all formats; a query whose
+answers differ is reported as a correctness failure, not timed; every number is reported, a loss as much as a win.
+No claim from B0 beyond this machine, this table and these 3 queries.
+
+### B0 result (2026-12-07, `examples/bench_b0.rs`, `scripts/bench_b0_sqlite.py`; medians of 5)
+Change from the pre-registration, made before the timed run: the table has 7 columns (no `l_returnflag`,
+`l_linestatus`), so q2 groups by `l_tax`. q3 selects 0 rows on this table in both engines (kept as written).
+| Format | Size (bytes) | Write ms | Read ms |
+|---|---|---|---|
+| KORE | 11,855,391 | **153** | **94** |
+| Parquet Zstd | **10,355,369** | 619 | 221 |
+| Parquet Snappy | 21,874,598 | 547 | 181 |
+| Parquet none | 45,009,348 | 475 | 153 |
+| CSV | 51,204,718 | 1,144 / 4,823 (2 runs) | - |
+| JSON lines | 145,247,015 | 6,544 | - |
+| SQLite (Python import) | 62,291,968 | 4,446 | - |
+| Query | KORE in memory ms | KORE file read + query ms | SQLite on disk ms | Answers |
+|---|---|---|---|---|
+| q1 count + sum | **31** | 126 | 163 | equal |
+| q2 group by l_tax | **57** | 174 | 991 | equal (sums to 1e-9) |
+| q3 filter, 0 rows | **143** | 364 | 151 | equal |
+Wins by the rule: KORE write, read, q1, q2, q3 (in memory, q3 by 8 ms); Parquet Zstd size (KORE 14% larger). With
+the file read counted, SQLite wins q3 (151 against 364). Honest limits: one run of the whole bench per side, the Day4
+run at the same time (CSV writes went from 1,144 to 4,823 ms between two runs); the Parquet times use our own reader,
+which converts to KORE columns (pyarrow could be faster); Parquet Zstd at its default level; the SQLite write is a
+Python import (not comparable to a native writer); SQLite has no index and runs from disk, the KORE engine holds the
+table in memory; one table, 3 queries. B0 shows KORE is competitive here, not that it is best in general.
