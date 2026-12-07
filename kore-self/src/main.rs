@@ -60,6 +60,8 @@ mod world_t_sched;
 mod live;
 mod capsule;
 mod signed;
+#[cfg(test)]
+mod format_pin_tests;
 mod senses;
 #[cfg(test)]
 mod world_t_demo;

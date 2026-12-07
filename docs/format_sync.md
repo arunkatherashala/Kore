@@ -108,3 +108,22 @@ Tests over the fixtures (they pass on dev before the replacement: kore-store 67 
 * `kore-self/src/versioned/tests_format_sync.rs`: the logs open (full and fast open through the index run) with
   the pinned hashes, checkpoint and brain rows; a new commit on the old format-4 log verifies; re-writing the
   whole fixture set gives the bytes dev wrote, file for file.
+
+## 7. Project rule: one home for the format (owner and review, 2026-12-07)
+
+* **The format lives on `fileformat`** (crate `kore-store`). The brain (`idea-w3`, `format-sync-w3`) takes it and
+  never edits it: a format change is made on `fileformat` first, then copied mechanically
+  (`git checkout origin/fileformat -- kore-store`), as in commit 1f2b074a.
+* **Pin.** The brain records which fileformat commit it uses: `kore-self/src/format_pin_tests.rs` holds the commit
+  (5bcb2d41) and the SHA-256 of `kore-store/src/**` plus `kore-store/Cargo.toml` (line endings normalised; 18 files).
+  The test fails with "the brain's copy was edited (a fork)" when they differ. It runs offline. kore-store's tests
+  and fixtures are not in the hash: the brain keeps extra compatibility fixtures there (`tests/fixtures_dev`).
+* **Layers.** kore-store holds the file format and format-level helpers, including its own `versioned` module (an
+  append-only `KVLG` log of whole `.kore` files for time travel) that the reader recognises. The brain's log logic
+  (segments, `MANIFEST`, hash chain, checkpoints, forget, index runs) lives in `kore-self/src/versioned/` and uses
+  kore-store only to encode and decode segments. Nothing brain-specific goes into kore-store. The two `versioned`
+  names are a real source of confusion: they are different layers.
+* **Old files.** A format change on `fileformat` keeps every old file readable; a new layout gets a new container
+  version, and an old reader refuses it with a clear version error, never a misread. The compatibility fixtures that
+  prove this for brain files are on the brain branches; copying them to `fileformat` is a push to `fileformat`
+  (CI impact) and needs the owner's ok.
