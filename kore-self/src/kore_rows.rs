@@ -104,6 +104,40 @@ pub fn append(path: &Path, row: Value) -> Result<(), String> {
     write(path, &rows)
 }
 
+/// K1: any KORE file as text (tab-separated, a header line of `name:type`), so a human can read it without other
+/// tools. Tabs, newlines and backslashes in values are written as `\t`, `\n`, `\\`; a null cell is empty.
+pub fn dump(path: &Path, max_rows: Option<usize>) -> Result<String, String> {
+    let b = KoreReader::read_file(path).map_err(|e| format!("{}: not readable as a plain KORE table: {e} (a log segment with a dictionary is read through the log, e.g. self_sql)", path.display()))?;
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r");
+    let mut out = b.columns.iter().map(|c| format!("{}:{}", esc(&c.name), c.data.dtype())).collect::<Vec<_>>().join("\t");
+    out.push('\n');
+    let n = max_rows.map_or(b.num_rows, |m| m.min(b.num_rows));
+    for i in 0..n {
+        let cells: Vec<String> = b
+            .columns
+            .iter()
+            .map(|c| match &c.data {
+                ColumnData::Int64(v) => v[i].map(|x| x.to_string()).unwrap_or_default(),
+                ColumnData::Float64(v) => v[i].map(|x| x.to_string()).unwrap_or_default(),
+                ColumnData::Bool(v) => v[i].map(|x| x.to_string()).unwrap_or_default(),
+                d => match d.get_str(i) {
+                    Some(s) => esc(s),
+                    None => match d.get_value(i) {
+                        kore_core::Value::Null => String::new(),
+                        v => esc(&format!("{v:?}")),
+                    },
+                },
+            })
+            .collect();
+        out.push_str(&cells.join("\t"));
+        out.push('\n');
+    }
+    if n < b.num_rows {
+        out.push_str(&format!("# {} of {} rows shown\n", n, b.num_rows));
+    }
+    Ok(out)
+}
+
 /// K1a: one log row from `key=value` pairs (all values text, plus `ts`) appended to a KORE table.
 pub fn note(path: &Path, pairs: &[String]) -> Result<Value, String> {
     if path.extension().and_then(|e| e.to_str()) != Some("kore") {
@@ -135,6 +169,23 @@ pub fn note(path: &Path, pairs: &[String]) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dump_shows_a_kore_table_as_text() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.kore");
+        append(&p, json!({ "a": 1, "b": "x\ty", "c": true })).unwrap();
+        append(&p, json!({ "a": 2, "c": false })).unwrap();
+        let t = dump(&p, None).unwrap();
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines.len(), 3, "{t}");
+        assert!(lines[0].starts_with("a:") && lines[0].contains("\tb:") && lines[0].contains("\tc:"), "{t}");
+        assert_eq!(lines[1], "1\tx\\ty\ttrue");
+        assert!(lines[2].starts_with("2\t") && lines[2].ends_with("\tfalse"), "{t}");
+        assert!(dump(&p, Some(1)).unwrap().contains("# 1 of 2 rows shown"));
+        std::fs::write(d.path().join("bad.kore"), "no").unwrap();
+        assert!(dump(&d.path().join("bad.kore"), None).is_err());
+    }
 
     #[test]
     fn note_appends_text_rows_and_refuses_bad_input() {

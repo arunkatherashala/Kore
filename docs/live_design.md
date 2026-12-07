@@ -981,3 +981,11 @@ K1a pass:
   row of `live/health.kore` and the stop event).
 - A test: after live runs, every file of the owner directory is `.kore`, except the hand-edited files and
   `log/MANIFEST` (named, until K1c).
+
+### K1a result and `--kore-dump` (2026-12-07)
+K1a passes: `--kore-note` tests, the owner-directory test (only KORE, the hand-edited files and `log/MANIFEST`), and
+the day template on a temp home (log rows start, added f1, added f2, done, exit 0 in `runlog.kore`; no other file).
+A first template check used `live_poll_secs = 2` (below the minimum 5): the brain refused it (exit 3), and the dump
+showed it; with 5 the run ends normally. `kore-self --kore-dump <file.kore> [max_rows]` prints any plain KORE table as
+tab-separated text (header `name:type`, null cells empty). It does not read the versioned log segments (their own
+encoding; read them through the log, e.g. `self_sql`). Full suite before the dump: 750 passed, 0 failed.
