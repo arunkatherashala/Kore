@@ -1533,6 +1533,7 @@ dependencies = [
  "kore-parquet",
  "kore-sql",
  "kore-store",
+ "parquet",
  "rayon",
  "serde",
  "serde_json",
