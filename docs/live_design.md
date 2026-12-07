@@ -1025,3 +1025,26 @@ run at the same time (CSV writes went from 1,144 to 4,823 ms between two runs); 
 which converts to KORE columns (pyarrow could be faster); Parquet Zstd at its default level; the SQLite write is a
 Python import (not comparable to a native writer); SQLite has no index and runs from disk, the KORE engine holds the
 table in memory; one table, 3 queries. B0 shows KORE is competitive here, not that it is best in general.
+
+### B0b: the fileformat writers on the same table (2026-12-07, owner: "filefromat branch lo kore size kuda chinadi")
+B0 used the brain's copy of kore-store (the old default writer). The format's home `fileformat` (5bcb2d41) has the
+opt-in version-4 compact container and the version-6 rule mode. Run from a separate worktree `kw/ff-b0` (own target
+dir; the bench example `kore-store/examples/b0_sizes.rs` stays local, nothing pushed to fileformat), reading the B0
+`t.kore` (old format, read back by the new reader), median of 5, every cell checked equal to the input (lossless).
+Parquet Zstd levels 19 and 22 added to the brain bench for fairness (a second full run).
+| Format | Size (bytes) | Write ms | Read ms |
+|---|---|---|---|
+| **KORE v6 rule mode (zstd 19)** | **5,637,649** | 28,700 | 443 |
+| **KORE v6 rule mode** | 5,720,004 | 2,245 | 411 |
+| KORE v4 compact, zstd 19 | 7,189,886 | 17,965 | 139 |
+| KORE v4 compact | 8,534,389 | 664 | 103 |
+| Parquet Zstd 22 | 8,652,153 | 34,566 | 282 |
+| KORE v4 quick | 8,873,155 | 330 | 151 |
+| Parquet Zstd 19 | 8,864,131 | 25,043 | 343 |
+| Parquet Zstd default | 10,355,369 | 867 | 319 |
+| KORE default (brain copy, B0) | 11,855,391 | 180 | 105 |
+On this table the fileformat writers are smaller than every Parquet level: rule mode 34% below Parquet Zstd 22 and
+45% below Parquet Zstd default; v4 compact at its default level is just below Parquet Zstd 22 (1.4%) while writing
+52x faster. Costs: rule mode reads 4x slower than v4 compact and writes 3x slower; zstd 19 writes take 18-29 s.
+Same limits as B0 (one machine, Day4 running, our own Parquet reader, one table). Next: the format sync
+(fileformat kore-store into the brain, old files must still read) so the brain itself can write these.

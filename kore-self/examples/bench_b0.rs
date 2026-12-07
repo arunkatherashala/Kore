@@ -148,7 +148,7 @@ fn main() {
     let (r, back) = time(runs, || kore_store::KoreReader::read_file(&kore).unwrap());
     assert_eq!(back.num_rows, block.num_rows);
     println!("format\tkore\tbytes={}\twrite_ms={w:.1}\tread_ms={r:.1}", size(&kore));
-    for (name, comp) in [("parquet_none", Compression::UNCOMPRESSED), ("parquet_snappy", Compression::SNAPPY), ("parquet_zstd", Compression::ZSTD(ZstdLevel::default()))] {
+    for (name, comp) in [("parquet_none", Compression::UNCOMPRESSED), ("parquet_snappy", Compression::SNAPPY), ("parquet_zstd", Compression::ZSTD(ZstdLevel::default())), ("parquet_zstd19", Compression::ZSTD(ZstdLevel::try_new(19).unwrap())), ("parquet_zstd22", Compression::ZSTD(ZstdLevel::try_new(22).unwrap()))] {
         let p = work.join(format!("{name}.parquet"));
         let (w, _) = time(runs, || write_parquet(&block, &p, comp));
         let (r, back) = time(runs, || kore_parquet::ParquetReader::new(&p).read().unwrap());
