@@ -1103,3 +1103,23 @@ On real data the size result holds: rule mode is 31% (taxi) and 48% (NOAA) below
 payloads below 256 KiB is the default) and reads 3x slower; `quick()` writes fast but is then larger than Parquet
 Zstd on taxi. On NOAA v4 compact writes as fast as Parquet Zstd and reads 8x faster. Rule mode costs seconds to write.
 Two small real tables are not "real data in general"; the times need a quiet repeat.
+
+### B0 / B0b / B0c caveats (2026-12-07, second review)
+- What may be said: on these 3 tables (TPC-H lineitem 1M, taxi 18k, NOAA 46k) the fileformat KORE writers were the
+  smallest. Not "KORE is best": 3 tables, one machine.
+- The Parquet side was not tuned: default writer properties (dictionary on), one row group, no per-column encodings
+  (DELTA_BINARY_PACKED, BYTE_STREAM_SPLIT) or dictionary page limits. A tuned Parquet writer may close part of the gap.
+- For the brain (3,000-row files, written often): rule mode costs seconds per file, so it fits archives, not the live
+  log; v4 `quick()` fits the live log on speed but was larger than Parquet Zstd on taxi.
+- F1 adds to its pass list: the every-byte power-cut sweep P1 (`tests_p1 -- --ignored`, 3 formats) on the synced code.
+
+### F1 pass criteria, fixed before any F1 result is read (2026-12-07, third review)
+- Suite: kore-store and kore-self 100% pass. The one known timing flake (`auto_resume_one_run...`) counts as a pass
+  only if it then passes 3 of 3 times alone; any other failure fails F1.
+- P1 sweep on the synced code: 0 failing states and the same counts as before (V1 11,446; V3 3,194; V4 3,381).
+  fileformat says the default and v3 writers give the same bytes as bbbefd2c, so the counts should not move; a
+  changed count fails F1 until it is explained by a byte change in a segment.
+- F1d on a copy of the day3 home only (the day3 original and the day4 home are not opened): with the new binary the
+  log verifies, the content hash equals the old binary's, live-replay shows 0 mismatches with both binaries;
+  tamper: one byte flipped in a copied segment, the new binary's verify reports it (and the old one's too).
+- Day4 health (`live-report`, read-only, through the Day4 binary) is checked before and after the P1 sweep.
