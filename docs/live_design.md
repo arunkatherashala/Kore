@@ -967,6 +967,42 @@ Pass:
   No such answers: R4 is "not tested", not a fail.
 - R5: no deny for a signature reason during the run (the signed files are not changed).
 
+Provenance note on the Day4 answers (written 2026-12-07, during the run). Two answers were recorded with
+`live-feedback`: Q32f11c4a55f1 (row 1403 of taxi_08, not flagged) = right, and Q575710b76cf4 (row 1240 of taxi_08,
+finding Fc3613be7d0e5, rule `tolls_amount >= 0`) = wrong. The verdicts and notes first came from another assistant.
+The owner has not checked these rows and has not confirmed the verdicts. The log stores them as owner answers.
+Claude only checked the row values in the brain's log (`live-why`, `self_sql`, read-only):
+- row 1403: payment_type=1, no negative amounts, 15.60 + 0.00 + 0.50 + 2.40 + 0.00 + 1.00 + 2.50 + 0.00 = total 22.00.
+- row 1240: payment_type=4 (dispute); every non-zero amount is negative (fare -54.10, extra -5.00, mta_tax -0.50,
+  tolls -6.94, improvement_surcharge -1.00, congestion -2.50, Airport_fee -1.75, tip 0.00); the sum is total -71.79.
+These checks confirm the data facts the notes describe. They are not owner decisions. Effect on the results: one
+"wrong" on one rule is below the 2-row limit, so R4 stays "not tested" either way. The rule `neg:tolls_amount` has
+feedback 0 right / 1 wrong from this unconfirmed answer. Report any later result that uses this feedback with this note.
+
+Owner decision (2026-12-07, asked one question at a time, owner's words): "Row 1403 = right, ide naa nirnayam. Row 1240 =
+right (wrong kaadu). Paata "wrong" answer ni naa kotha answer tho maarchandi. Owner confirmed 2026-12-07."
+- Q32f11c4a55f1 (row 1403) = right is now the owner's own answer. It was already in the log, so it was not
+  recorded again.
+- Q575710b76cf4 (row 1240): the owner's answer is **right** (the flag is correct). The log still holds the earlier
+  "wrong", because the brain refuses a second answer to the same question ("already answered"). No correction is
+  possible until a later, pre-registered addition. Until then every Day4 number that uses the feedback on
+  `neg:tolls_amount` is wrong by this one answer, and the report says so.
+- In the same form the owner answered Q25479ce654d3 (taxi_09 row 1999), Q0f4ff2327891 (taxi_09 row 21) and
+  Qfcb938907679 (taxi_10 row 1263) = right. They were recorded with `live-feedback`, with an empty note.
+- Next form: Q43c991a0b1c7 (taxi_10 row 1270, `total_amount <= 20000 unless DOLocationID in {265}`) = wrong.
+  Recorded, empty note. Owner confirmed it when asked again (owner's words): "Row 1270 = wrong. Row fine, flag tappu.
+  Ide naa sontha nirnayam, alaane unchu. Newark rate (RatecodeID=3) trip lo total 200 dollars kante ekkuva undadam
+  normal, DOLocationID=1 ki exception kavali. Owner confirmed 2026-12-07." The log keeps the empty note, because a
+  second answer is refused.
+- taxi_11 (added 14:17): Qe232a438bd45 (row 204, rule total = sum of the parts unless VendorID = 1; parts 49.20,
+  total 51.70) = right. Owner form answer. Recorded, empty note.
+- Provenance, rows 204 and 1270: the reviewing session says it gave its own opinion on these rows in its own
+  session (204: right, 1270: wrong). This session's forms showed only the rule, the row values and the sum, with no
+  verdict. The owner chose the same verdicts in this session's forms, and confirmed 1270 again in their own words.
+  Both are counted as owner answers, with this note next to them.
+- Owner ok, same form: after Day4, add an owner-correction event that stands over an earlier answer (append-only,
+  off by default, pre-registered, with tests). Then record row 1240 = right as a correction.
+
 ## K1: maximum KORE (owner 2026-12-07 "maximum manam .kore a use chayali ok"; pre-registered before code)
 Inventory of what the default build writes that is not a typed KORE table: `log/MANIFEST` (JSON lines; the hash
 chain), `memories.kore` / `becoming.kore` / the autonomy state (a KORE file holding one JSON text payload), the day
