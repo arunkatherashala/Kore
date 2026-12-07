@@ -1000,6 +1000,14 @@ right (wrong kaadu). Paata "wrong" answer ni naa kotha answer tho maarchandi. Ow
   session (204: right, 1270: wrong). This session's forms showed only the rule, the row values and the sum, with no
   verdict. The owner chose the same verdicts in this session's forms, and confirmed 1270 again in their own words.
   Both are counted as owner answers, with this note next to them.
+- taxi_12 (added 16:24): row 2355 had 4 rules fire (VendorID=1, RatecodeID=99, 0 seconds, 0 miles, 0 passengers,
+  location 264, payment_type=1, improvement_surcharge 0.00, mta_tax 0.00). Owner form answers: rule 1 (Qa6f0225eceba,
+  RatecodeID=99 -> improvement_surcharge) = right, rule 2 (Fb6a4c60a5128, RatecodeID=99 -> mta_tax) = right.
+  Rule 4 (F064f30c3daec, payment_type=1 -> improvement_surcharge) = right was recorded with a form text. That text
+  may have come from the reviewing session. Rule 3 (Fde9d87ff1ecb, VendorID=1 -> improvement_surcharge): the first
+  form answer was the reviewing session's opinion, so it was not recorded. The reviewing session then proposed
+  "right, right" and a line for the owner to type. The owner then typed it: "Rule 3 right, Rule 4 right". Rule 3 was
+  recorded with that note, and rule 4 stands as confirmed. Both count as owner answers given after a suggestion.
 - Owner ok, same form: after Day4, add an owner-correction event that stands over an earlier answer (append-only,
   off by default, pre-registered, with tests). Then record row 1240 = right as a correction.
 
