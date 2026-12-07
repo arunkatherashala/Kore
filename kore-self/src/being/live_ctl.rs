@@ -54,10 +54,11 @@ pub const KEY_DRIFT_STRICT: &str = "live_drift_strict";
 pub const KEY_LEARN_WRONG: &str = "live_learn_from_wrong";
 pub const KEY_FINISH_PENDING: &str = "live_finish_pending";
 pub const KEY_NOTE_GAP: &str = "live_note_gap";
+pub const KEY_ALLOW_CORRECTION: &str = "live_allow_correction";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 15] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP];
+pub const BOOL_KEYS: [&str; 16] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -119,6 +120,8 @@ pub struct LiveCfg {
     pub finish_pending: bool,
     /// `live_note_gap` (C1f: a run notes the seconds since the newest event before it).
     pub note_gap: bool,
+    /// `live_allow_correction` (FC: the owner may correct an earlier answer with `live-correct`).
+    pub allow_correction: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -156,6 +159,7 @@ impl Default for LiveCfg {
             learn_wrong: false,
             finish_pending: false,
             note_gap: false,
+            allow_correction: false,
         }
     }
 }
@@ -236,6 +240,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_LEARN_WRONG => c.learn_wrong = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_FINISH_PENDING => c.finish_pending = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_NOTE_GAP => c.note_gap = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_ALLOW_CORRECTION => c.allow_correction = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -307,6 +312,9 @@ mod tests {
         assert!(from_text(Some("live_finish_pending = on\n")).unwrap().finish_pending);
         assert!(from_text(Some("live_finish_pending = maybe\n")).is_err());
         assert!(!LiveCfg::default().note_gap);
+        assert!(!LiveCfg::default().allow_correction);
+        assert!(from_text(Some("live_allow_correction = on
+")).unwrap().allow_correction);
         assert!(from_text(Some("live_note_gap = on\n")).unwrap().note_gap);
         assert!(from_text(Some("live_note_gap = maybe\n")).is_err());
     }

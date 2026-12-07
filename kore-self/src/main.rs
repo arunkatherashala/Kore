@@ -5123,6 +5123,18 @@ fn main() {
         }
         return;
     }
+    if mode == "live-correct" {
+        let (Some(id), Some(verdict)) = (cli_args.get(3), cli_args.get(4)) else {
+            eprintln!("[kore-self] usage: kore-self <owner> live-correct <finding_or_question_id> right|wrong [note]");
+            std::process::exit(2);
+        };
+        let note = cli_args.get(5..).map(|v| v.join(" ")).unwrap_or_default();
+        match live::report::correct(&owner, id, verdict, &note) {
+            Ok(t) => println!("{t}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
     if mode == "live-why" {
         let Some(id) = cli_args.get(3) else {
             eprintln!("[kore-self] usage: kore-self <owner> live-why <finding_id>");

@@ -1011,6 +1011,35 @@ right (wrong kaadu). Paata "wrong" answer ni naa kotha answer tho maarchandi. Ow
 - Owner ok, same form: after Day4, add an owner-correction event that stands over an earlier answer (append-only,
   off by default, pre-registered, with tests). Then record row 1240 = right as a correction.
 
+## FC: owner correction of an answer (owner ok 2026-12-07; pre-registered before code)
+Why: the log refuses a second answer to a question or finding ("already answered"), so a wrong owner answer stays
+forever (Day4 row 1240). FC adds one new owner event. Nothing is deleted.
+- `kore-self <owner> live-correct <finding_or_question_id> right|wrong [note]` writes `live correction target=<id>
+  verdict=<v> replaces=<event id of the answer now standing> author=owner` (tags `live`, `live_correction`). It
+  needs `live_watch` and the new key `live_allow_correction` (default off, fail closed). It is refused when the id
+  has no answer, when the verdict is the same as the standing answer, and while KILL exists.
+- Fold: the correction removes the credit that the replaced answer gave (each rule's right/wrong count, and the
+  random-row miss count) and gives the opposite credit to the same rules. Every id that the replaced answer
+  answered (the finding and its question, or every rule of an `--all-rules` answer) now shows the new verdict and
+  note. A correction can itself be corrected: `replaces` names the event standing at that time. A correction whose
+  `replaces` is not the standing answer is ignored.
+- Decisions made before the correction stay in the log as they were. The next step re-decides with the corrected
+  counts.
+Pass (all in tests on temp roots; golden tests unchanged):
+- FC1: with the key off the command is refused and nothing is written. With the key on: a finding answered wrong
+  then corrected to right moves the rule's feedback from 0/1 to 1/0, and the report shows "answered right".
+- FC2: a random unflagged-row answer corrected from right to wrong raises the miss count by 1. Corrected back, it
+  is 0 again.
+- FC3: refused for an unanswered id, for the same verdict, and while KILL exists. A correction event whose
+  `replaces` is not the standing answer changes nothing.
+- FC4: after a correction and one more step, `live-replay` shows 0 mismatches.
+- FC5: a log without a correction event folds exactly as before (all existing live tests pass).
+Known limit: an older binary does not know the event. It folds that log with the old counts, so its replay can
+show mismatches for steps after the correction. Use the new binary on a log that has a correction.
+FC result (2026-12-07): test `fc_owner_correction_replaces_the_standing_answer_and_the_log_replays` covers
+FC1 to FC4 and passes. FC5: all 40 live tests pass, and the full kore-self suite passes 752 of 752 (8 ignored). Not
+yet used on the Day4 brain: that waits for the end of the run.
+
 ## K1: maximum KORE (owner 2026-12-07 "maximum manam .kore a use chayali ok"; pre-registered before code)
 Inventory of what the default build writes that is not a typed KORE table: `log/MANIFEST` (JSON lines; the hash
 chain), `memories.kore` / `becoming.kore` / the autonomy state (a KORE file holding one JSON text payload), the day

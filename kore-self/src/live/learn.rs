@@ -368,6 +368,10 @@ pub struct State {
     /// Random-row answers: (answered, said "should have been flagged").
     pub random_answered: u64,
     pub random_missed: u64,
+    /// FC: the credit each standing answer event gave: event id -> ((rule key, right) list, random-row answer).
+    pub credits: BTreeMap<String, (Vec<(String, bool)>, bool)>,
+    /// FC: owner corrections applied.
+    pub corrections: u64,
     pub event_ids: HashMap<String, usize>,
     /// Live events applied so far (the "basis" a file check or a decision was computed from).
     pub n_live: u64,
@@ -604,6 +608,40 @@ impl State {
                 self.history.push((step, d, rev));
             }
             self.fb_pending = 0;
+        } else if e.source == OWNER_SOURCE && has_tag(&e.tags, "live_correction") {
+            // FC: the owner replaces the standing answer of `target`; the old credit is taken back, the opposite given
+            let target = field(head, "target").unwrap_or("");
+            let verdict = field(head, "verdict").unwrap_or("");
+            let replaces = field(head, "replaces").unwrap_or("");
+            let Some(old) = self.answers.get(target).cloned() else { return };
+            if old.event_id != replaces || old.verdict == verdict || !(verdict == "right" || verdict == "wrong") {
+                return;
+            }
+            let Some((credit, was_random)) = self.credits.remove(replaces) else { return };
+            let flipped: Vec<(String, bool)> = credit.iter().map(|(k, r)| (k.clone(), !r)).collect();
+            for (k, r) in &credit {
+                let f = self.fb.entry(k.clone()).or_default();
+                if *r { f.right = f.right.saturating_sub(1) } else { f.wrong = f.wrong.saturating_sub(1) }
+            }
+            for (k, r) in &flipped {
+                let f = self.fb.entry(k.clone()).or_default();
+                if *r { f.right += 1 } else { f.wrong += 1 }
+                f.events.push(e.event_id.clone());
+            }
+            if was_random {
+                // right = fine, wrong = should have been flagged
+                if verdict == "wrong" { self.random_missed += 1 } else { self.random_missed = self.random_missed.saturating_sub(1) }
+            }
+            self.credits.insert(e.event_id.clone(), (flipped, was_random));
+            let note = e.text.lines().find_map(|l| l.strip_prefix("note: ")).unwrap_or("").to_string();
+            let a = Answer { event_id: e.event_id.clone(), verdict: verdict.to_string(), note, at: e.occurred_at.clone() };
+            for v in self.answers.values_mut() {
+                if v.event_id == replaces {
+                    *v = a.clone();
+                }
+            }
+            self.corrections += 1;
+            self.fb_pending += 1;
         } else if e.source == OWNER_SOURCE && has_tag(&e.tags, "live_feedback") {
             let target = field(head, "target").unwrap_or("").to_string();
             let verdict = field(head, "verdict").unwrap_or("").to_string();
@@ -614,6 +652,7 @@ impl State {
             let right = verdict == "right";
             let mut credit: Vec<(String, bool)> = vec![];
             let mut also: Vec<String> = vec![];
+            let mut was_random = false;
             // Week 2: `scope=all` (the owner's --all-rules) gives the one answer to every rule listed on the question
             let all_rules = field(head, "scope") == Some("all");
             if let Some(f) = self.findings.get(&target) {
@@ -646,6 +685,7 @@ impl State {
                         credit.push((fb_key(c), !right));
                     }
                     if q.random {
+                        was_random = true;
                         self.random_answered += 1;
                         if !right {
                             self.random_missed += 1;
@@ -655,11 +695,12 @@ impl State {
             } else {
                 return;
             }
-            for (k, r) in credit {
-                let f = self.fb.entry(k).or_default();
-                if r { f.right += 1 } else { f.wrong += 1 }
+            for (k, r) in &credit {
+                let f = self.fb.entry(k.clone()).or_default();
+                if *r { f.right += 1 } else { f.wrong += 1 }
                 f.events.push(e.event_id.clone());
             }
+            self.credits.insert(e.event_id.clone(), (credit, was_random));
             let a = Answer { event_id: e.event_id.clone(), verdict, note, at: e.occurred_at.clone() };
             for fid in also {
                 self.answers.insert(fid, a.clone());
