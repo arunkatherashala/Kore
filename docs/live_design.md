@@ -1074,3 +1074,32 @@ Pass:
 - Commit 2499d7e0 says "Parquet Zstd best on size": true for the brain's old default writer (B0); B0b adds the
   fileformat writers. Both statements hold for what each measured.
 - Both benches ran once (median of 5 inside) with the Day4 run active; they are repeated after Day4.
+
+### B0c: real data (2026-12-07; the review asked for it)
+NYC taxi: the 6 CSV slices of `kw/live-day3/staging` (18,000 rows, 19 columns). NOAA Central Park: the 16 files of
+`kw/data-noaa/files` (46,136 rows, 60 columns; the frozen 20% is not in them). Loaded by `bench_b0` from a CSV folder
+(types inferred: Int64, Float64, else text), then the same writers; fileformat writers from `kw/ff-b0`; median of 5,
+every KORE variant lossless. One run each, Day4 active (sizes are exact; times are noisy).
+| Bytes | taxi | NOAA |
+|---|---|---|
+| KORE v6 rule mode | **198,239** | **147,666** |
+| KORE v4 compact | 275,888 | 181,581 |
+| Parquet Zstd 22 | 287,778 | 282,608 |
+| Parquet Zstd default | 321,215 | 305,913 |
+| KORE v4 quick | 334,390 | 187,782 |
+| Parquet Snappy | 419,241 | 482,419 |
+| KORE default (brain copy) | 442,930 | 421,987 |
+| CSV | 1,676,206 | 3,774,392 |
+| JSON lines | 7,496,311 | 33,112,736 |
+| ms (write / read) | taxi | NOAA |
+|---|---|---|
+| KORE v4 compact | 1,095 / 44 | 113 / 15 |
+| KORE v4 quick | 62 / 37 | 21 / 18 |
+| KORE v6 rule mode | 4,682 / 71 | 8,354 / 53 |
+| Parquet Zstd default | 35 / 13 | 119 / 120 |
+| KORE default | 16 / 5 | 55 / 115 |
+On real data the size result holds: rule mode is 31% (taxi) and 48% (NOAA) below Parquet Zstd 22, v4 compact 4% and
+36% below it. Speed is mixed: on the small taxi table v4 compact writes 31x slower than Parquet Zstd (its zstd-19 on
+payloads below 256 KiB is the default) and reads 3x slower; `quick()` writes fast but is then larger than Parquet
+Zstd on taxi. On NOAA v4 compact writes as fast as Parquet Zstd and reads 8x faster. Rule mode costs seconds to write.
+Two small real tables are not "real data in general"; the times need a quiet repeat.

@@ -134,12 +134,62 @@ pub const QUERIES: [&str; 3] = [
     "SELECT COUNT(*) AS n FROM lineitem WHERE l_discount > 0.05 AND l_quantity < 24",
 ];
 
+/// B0c: a folder of CSV files with one header (concatenated in name order). Types: Int64 when every non-empty value
+/// is an integer, Float64 when every one is a number, Str otherwise; an empty value is null.
+fn read_csv_dir(dir: &Path) -> DataBlock {
+    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "csv")).collect();
+    names.sort();
+    let mut header: Option<Vec<String>> = None;
+    let mut cols: Vec<Vec<String>> = vec![];
+    for p in &names {
+        let text = std::fs::read_to_string(p).unwrap();
+        let mut lines = text.lines();
+        let h: Vec<String> = lines.next().unwrap().split(',').map(|x| x.trim().to_string()).collect();
+        match &header {
+            None => {
+                cols = vec![vec![]; h.len()];
+                header = Some(h);
+            }
+            Some(old) => assert_eq!(old, &h, "{}: another header", p.display()),
+        }
+        for l in lines.filter(|l| !l.is_empty()) {
+            let v: Vec<&str> = l.split(',').collect();
+            assert_eq!(v.len(), cols.len(), "{}: a row with {} fields (quoted commas are not handled)", p.display(), v.len());
+            for (c, x) in cols.iter_mut().zip(v) {
+                c.push(x.trim().to_string());
+            }
+        }
+    }
+    let header = header.expect("no csv file");
+    let columns = header
+        .into_iter()
+        .zip(cols)
+        .map(|(name, v)| {
+            let data = if v.iter().all(|x| x.is_empty() || x.parse::<i64>().is_ok()) {
+                ColumnData::Int64(v.iter().map(|x| x.parse().ok()).collect())
+            } else if v.iter().all(|x| x.is_empty() || x.parse::<f64>().is_ok()) {
+                ColumnData::Float64(v.iter().map(|x| x.parse().ok()).collect())
+            } else {
+                ColumnData::Str(v.into_iter().map(|x| if x.is_empty() { None } else { Some(x) }).collect())
+            };
+            kore_core::Column { name: name.replace(' ', "_"), data }
+        })
+        .collect::<Vec<_>>();
+    let n = match &columns[0].data {
+        ColumnData::Int64(v) => v.len(),
+        ColumnData::Float64(v) => v.len(),
+        ColumnData::Str(v) => v.len(),
+        _ => 0,
+    };
+    DataBlock { columns, num_rows: n }
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (inp, work) = (Path::new(&a[1]), Path::new(&a[2]));
     let runs: usize = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
     std::fs::create_dir_all(work).unwrap();
-    let (ms, block) = time(runs, || kore_parquet::ParquetReader::new(inp).read().unwrap());
+    let (ms, block) = if inp.is_dir() { time(1, || read_csv_dir(inp)) } else { time(runs, || kore_parquet::ParquetReader::new(inp).read().unwrap()) };
     println!("input\trows={}\tcols={}\tbytes={}\tread_ms={ms:.1}", block.num_rows, block.columns.len(), size(inp));
     println!("schema\t{}", block.columns.iter().map(|c| format!("{}:{}", c.name, c.data.dtype())).collect::<Vec<_>>().join(","));
     // write, size, read back
@@ -161,6 +211,9 @@ fn main() {
     let js = work.join("t.jsonl");
     let (w, _) = time(1, || write_jsonl(&block, &js));
     println!("format\tjsonl\tbytes={}\twrite_ms={w:.1}\tread_ms=-", size(&js));
+    if inp.is_dir() {
+        return;
+    }
     // SQL on the KORE engine: in memory, and file read plus query
     let mut ctx = kore_sql::KqlContext::new();
     ctx.register("lineitem", block.clone());
