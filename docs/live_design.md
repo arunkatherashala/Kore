@@ -1123,3 +1123,20 @@ Two small real tables are not "real data in general"; the times need a quiet rep
   log verifies, the content hash equals the old binary's, live-replay shows 0 mismatches with both binaries;
   tamper: one byte flipped in a copied segment, the new binary's verify reports it (and the old one's too).
 - Day4 health (`live-report`, read-only, through the Day4 binary) is checked before and after the P1 sweep.
+
+### F1 result (2026-12-07)
+| Check | Result | Criteria |
+|---|---|---|
+| F1a fixtures before the replacement | kore-store `dev_fixtures` 4/4, kore-self `tests_format_sync` 2/2 | pass |
+| F1b kore-store after | 117 passed, 0 failed; kore-store Cargo.toml unchanged | pass |
+| F1c kore-self full suite | 753 passed, 0 failed (no flake this time) | pass |
+| P1 every-byte sweep on the synced code | V1 11,446 / V3 3,194 / V4 3,381 = 18,021 states, 0 failing, counts identical | pass |
+| F1d day3 copy, old binary (d4r, 1cfd9f1b) | verify OK, 114 versions, head hash f7ce432a..., replay 0 | pass |
+| F1d day3 copy, new binary (f1, synced) | verify OK, 114 versions, head hash f7ce432a... (same), replay 0 | pass |
+| Reverse: 3 events written by the new binary | old binary verifies, same head hash 4c479be0..., replay 0 with both | pass |
+| Tamper (9 cases, both binaries the same) | byte flip in the first, a middle and the last segment, truncated segment: checksum mismatch; deleted segment: segment missing; extra segment: not listed in MANIFEST; two segments swapped: checksum mismatch; MANIFEST row count changed at version 0 and at version 50: hash chain broken at that version | pass |
+| Day4 health before / after the sweep | 1 / 2 files checked, run.err empty | pass |
+F1 passes on every pre-registered criterion. Notes: the sweep took 35 min (13 min alone) under load; Day4's
+taxi_09 was added at 09:57 instead of about 09:49 (the feeder sleeps in 10 s steps; the load stretched them), noted
+as timing noise of the Day4 run. All checks ran on copies under `kw/f1d-check`; the day3 original and the day4 home
+were only read through `live-report`. The live brain still runs the old binary; switching it is after Day4.
