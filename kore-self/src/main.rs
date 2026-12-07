@@ -4997,6 +4997,18 @@ fn main() {
     // kore-self <owner> repl       → interactive SQL REPL
     // kore-self <owner> status     → print lifecycle status and exit
     // kore-self <owner> sched [seed] [budget] → unattended World T scheduler (controller: sched_run = on)
+    // K1a: kore-self --kore-note <file.kore> key=value ... (a log row for scripts, a KORE table instead of a text log)
+    if cli_args.get(1).map(|a| a == "--kore-note").unwrap_or(false) {
+        let Some(file) = cli_args.get(2) else {
+            eprintln!("[kore-self] usage: kore-self --kore-note <file.kore> key=value ...");
+            std::process::exit(2);
+        };
+        match kore_rows::note(std::path::Path::new(file), &cli_args[3..]) {
+            Ok(_) => {}
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
     if cli_args.get(1).map(|a| a == "--tool-table").unwrap_or(false) {
         print!("{}", tool_table_markdown());
         return;

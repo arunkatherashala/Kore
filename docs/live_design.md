@@ -951,3 +951,33 @@ was added to the policy. The measurement examples include the real `thinker_cmd.
 (`auto_resume_one_run_per_owner...`, in a run that took 4.7 hours under load; it counts resumes per day; it passed
 3 of 3 times alone). The owner's day3 brain (`kw/live-demo-home/day3/demo`) was signed with the owner's ok; the
 check takes effect only with a C3 binary and `KORE_SELF_SIGN_KEY` set.
+
+## Day4: the new keys in a real run (owner ok 2026-12-06 "ok start"; pre-registered before the run)
+Brain: a copy of the day3 brain (`kw/live-demo-home/day3` stays as it is: 7 of 12 files, stopped). Data: the 5 day3
+files it has not seen (taxi_08 to taxi_12, `kw/live-day3/staging`), one every 2 hours; the 7 files it has seen are
+in the folder too (known by SHA-256, not checked again; the back-check can read them). Binary: release build of
+1cfd9f1b. Controller: day3's lines plus `live_auto_resume`, `live_finish_pending`, `live_note_gap`,
+`live_learn_from_wrong`, `live_idea_search`, `live_idea_sets`, `live_idea_backcheck` on; `live_max_polls = 720`.
+The hand-edited files are signed and the run has `KORE_SELF_SIGN_KEY` set. Stop: `day4/demo/KILL`.
+Pass:
+- R1: the replay at the end shows 0 mismatches.
+- R2: the rules accepted at the end raise 0 flags on the frozen taxi held-out (read-only evaluation).
+- R3: every run start after the first has a `live gap` event; every run ends with a stop event or is resumed.
+- R4: when the owner answers "wrong" on at least 2 rows of one rule in one file, a `live_wrongidea` event follows.
+  No such answers: R4 is "not tested", not a fail.
+- R5: no deny for a signature reason during the run (the signed files are not changed).
+
+## K1: maximum KORE (owner 2026-12-07 "maximum manam .kore a use chayali ok"; pre-registered before code)
+Inventory of what the default build writes that is not a typed KORE table: `log/MANIFEST` (JSON lines; the hash
+chain), `memories.kore` / `becoming.kore` / the autonomy state (a KORE file holding one JSON text payload), the day
+scripts' `run.out` / `run.log` / `feeder.log` (text). Hand-edited settings stay `.txt` (typed by hand). Behind the
+off-by-default `legacy-narration` feature: `self_broadcast` writes `MIND_<time>.kore` that is JSON text inside, and the
+mortality export writes `.json` files. Order: K1a script logs, K1b JSON payloads to typed columns, K1c MANIFEST
+(own pre-registration, P1 sweep again), K1d the legacy feature.
+K1a pass:
+- `kore-self --kore-note <file.kore> key=value ...` appends one row (all values text, plus `ts`) to a KORE table;
+  refuses a name not ending in `.kore`, a bad key, a repeated key, no pairs, and a file that is not a KORE table.
+- A day script template that writes its log rows with it and keeps no `run.out` (the run summary is already the final
+  row of `live/health.kore` and the stop event).
+- A test: after live runs, every file of the owner directory is `.kore`, except the hand-edited files and
+  `log/MANIFEST` (named, until K1c).

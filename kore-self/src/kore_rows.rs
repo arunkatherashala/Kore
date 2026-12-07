@@ -104,10 +104,61 @@ pub fn append(path: &Path, row: Value) -> Result<(), String> {
     write(path, &rows)
 }
 
+/// K1a: one log row from `key=value` pairs (all values text, plus `ts`) appended to a KORE table.
+pub fn note(path: &Path, pairs: &[String]) -> Result<Value, String> {
+    if path.extension().and_then(|e| e.to_str()) != Some("kore") {
+        return Err("the note file must end in .kore".into());
+    }
+    if pairs.is_empty() {
+        return Err("no key=value pairs".into());
+    }
+    let mut row = Map::new();
+    row.insert("ts".into(), Value::String(crate::versioned::now_iso()));
+    for p in pairs {
+        let Some((k, v)) = p.split_once('=') else { return Err(format!("'{p}' is not key=value")) };
+        if k.is_empty() || k.len() > 40 || k == "ts" || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("bad key '{k}' (1-40 of [A-Za-z0-9_], not ts)"));
+        }
+        if v.len() > 4000 {
+            return Err(format!("the value of {k} is longer than 4000 bytes"));
+        }
+        if row.insert(k.to_string(), Value::String(v.to_string())).is_some() {
+            return Err(format!("key '{k}' is given twice"));
+        }
+    }
+    let row = Value::Object(row);
+    append(path, row.clone())?;
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn note_appends_text_rows_and_refuses_bad_input() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("runlog.kore");
+        note(&p, &["event=start".into(), "file=taxi_08.parquet".into()]).unwrap();
+        note(&p, &["event=exit".into(), "code=0".into()]).unwrap();
+        let rows = read(&p).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["event"], "start");
+        assert_eq!(rows[1]["code"], "0");
+        assert!(rows[1]["ts"].as_str().unwrap().len() >= 19);
+        assert!(note(&d.path().join("x.txt"), &["a=b".into()]).is_err());
+        assert!(note(&p, &[]).is_err());
+        assert!(note(&p, &["nokey".into()]).is_err());
+        assert!(note(&p, &["bad key=1".into()]).is_err());
+        assert!(note(&p, &["ts=1".into()]).is_err());
+        assert!(note(&p, &["a=1".into(), "a=2".into()]).is_err());
+        let txt = d.path().join("plain.kore");
+        std::fs::write(&txt, "not kore").unwrap();
+        assert!(note(&txt, &["a=b".into()]).is_err());
+        assert_eq!(read(&p).unwrap().len(), 2);
+        assert!(std::fs::read_dir(d.path()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".json")));
+    }
 
     #[test]
     fn rows_round_trip_as_a_kore_file_and_no_json_file_is_written() {

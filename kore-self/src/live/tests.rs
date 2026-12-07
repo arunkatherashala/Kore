@@ -1177,3 +1177,22 @@ fn c3_signed_hand_files_catch_a_change_made_outside_the_tools() {
     assert!(c3_allow(o2).0);
     c3_key(None);
 }
+
+// ─── K1a: every file of the owner directory is KORE, except the hand-edited ones and log/MANIFEST (until K1c) ─
+
+#[test]
+fn k1a_after_live_runs_the_owner_directory_holds_only_kore_files() {
+    let o = "live-k1a";
+    let (dir, _fo, f) = p2_setup(o, "live_finish_pending = on\nlive_note_gap = on\n");
+    run_live_with(o, &f, &hooks()).unwrap();
+    run_live_with(o, &f, &hooks()).unwrap();
+    let mut all = vec![];
+    walk(&dir, &mut all);
+    assert!(all.len() > 10);
+    let bad: Vec<String> = all
+        .iter()
+        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
+        .filter(|r| !r.ends_with(".kore") && r != "log/MANIFEST" && !safety::HAND_EDITED_FILES.contains(&r.as_str()))
+        .collect();
+    assert!(bad.is_empty(), "not KORE: {bad:?}");
+}
