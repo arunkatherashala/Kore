@@ -63,8 +63,13 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// HMAC-SHA256 of `data` as hex (C3 signed files).
+pub(crate) fn canonical_bytes_hmac(key: &[u8], data: &[u8]) -> String {
+    hex(&hmac_sha256(key, data))
 }
 
 pub fn read_key(path: &Path) -> Result<Vec<u8>, String> {

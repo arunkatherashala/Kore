@@ -56,6 +56,7 @@ mod world_m3_tools;
 mod world_t_sched;
 mod live;
 mod capsule;
+mod signed;
 mod senses;
 #[cfg(test)]
 mod world_t_demo;
@@ -5130,6 +5131,18 @@ fn main() {
         return;
     }
     // C1: kore-self <owner> capsule-export <out.kore> <keyfile> | capsule-import <in.kore> <keyfile>
+    // C3: kore-self <owner> sign-hand-files <keyfile> (the human, after editing the policy/controller/thinker files)
+    if mode == "sign-hand-files" {
+        let Some(keyf) = cli_args.get(3) else {
+            eprintln!("[kore-self] usage: kore-self <owner> sign-hand-files <keyfile>");
+            std::process::exit(2);
+        };
+        match capsule::read_key(std::path::Path::new(keyf)).and_then(|k| signed::sign(&owner, &k)) {
+            Ok(v) => println!("{v}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
     if mode == "capsule-export" || mode == "capsule-import" {
         let (Some(file), Some(keyf)) = (cli_args.get(3), cli_args.get(4)) else {
             eprintln!("[kore-self] usage: kore-self <owner> {mode} <capsule.kore> <keyfile>");

@@ -33,7 +33,8 @@ pub(crate) fn controller_text(owner: &str) -> Option<String> {
     if meta.len() > 16 * 1024 || authorize::perm_problem(&p).is_some() {
         return None;
     }
-    std::fs::read(&p).ok().and_then(|b| String::from_utf8(b).ok())
+    // C3: a controller that does not match its signature reads as missing (fail closed)
+    std::fs::read(&p).ok().filter(|b| crate::signed::check(owner, controller::FILE, b).is_ok()).and_then(|b| String::from_utf8(b).ok())
 }
 
 fn audit(owner: &str, cap: &str, limit: u64, requested: u64, what: &str) {

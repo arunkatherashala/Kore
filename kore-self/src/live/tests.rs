@@ -1089,3 +1089,91 @@ fn c1_f_the_time_gap_is_noted_only_with_the_key() {
         assert_eq!(report::replay(o, Some(&f)).unwrap()["mismatches"], 0);
     }
 }
+
+// ─── C3 (docs/live_design.md): signed hand-edited files ──────────────────────────────────────────────────────
+
+fn c3_key(p: Option<&Path>) {
+    crate::signed::TEST_KEY.with(|k| *k.borrow_mut() = p.map(|x| x.to_path_buf()));
+}
+
+fn c3_allow(o: &str) -> (bool, String) {
+    let d = authorize::authorize(o, authorize::BEING_ACTOR, "live_watch", &serde_json::json!({}));
+    (d.outcome == authorize::Outcome::Allow, d.reason)
+}
+
+#[test]
+fn c3_signed_hand_files_catch_a_change_made_outside_the_tools() {
+    let o = "live-c3";
+    let (dir, folder) = setup(o, "");
+    std::fs::write(folder.path().join("f0.csv"), csv(1, 60, &[])).unwrap();
+    let f = fwd(folder.path());
+    let kd = tempfile::tempdir().unwrap();
+    let key = c1_key(kd.path(), "sign.bin", 32, 3);
+    let kp = kd.path().join("sign.bin");
+    // C3a: switch off, the old behaviour
+    c3_key(None);
+    assert!(c3_allow(o).0);
+    run_live_with(o, &f, &hooks()).unwrap();
+    // C3d: switch on, nothing signed yet: deny all, the run does not start
+    c3_key(Some(&kp));
+    let (ok, why) = c3_allow(o);
+    assert!(!ok && why.contains("signature"), "{why}");
+    assert!(run_live_with(o, &f, &hooks()).unwrap_err().contains("signature"));
+    // C3b: signed: as before
+    std::fs::write(dir.join("thinker.txt"), "command = C:/nothing/here.exe\n").unwrap();
+    let v = crate::signed::sign(o, &key).unwrap();
+    assert_eq!(v["signed"], serde_json::json!(["autonomy_policy.txt", "controller.txt", "thinker.txt"]), "{v}");
+    assert!(c3_allow(o).0);
+    run_live_with(o, &f, &hooks()).unwrap();
+    // C3c: one change outside the tools, per file
+    let pol = std::fs::read(dir.join("autonomy_policy.txt")).unwrap();
+    std::fs::write(dir.join("autonomy_policy.txt"), [pol.clone(), b"talk_voice\n".to_vec()].concat()).unwrap();
+    let (ok, why) = c3_allow(o);
+    assert!(!ok && why.contains("changed after it was signed"), "{why}");
+    std::fs::write(dir.join("autonomy_policy.txt"), &pol).unwrap();
+    assert!(c3_allow(o).0);
+    let ctl = std::fs::read(dir.join("controller.txt")).unwrap();
+    std::fs::write(dir.join("controller.txt"), [ctl.clone(), b"# x\n".to_vec()].concat()).unwrap();
+    assert!(run_live_with(o, &f, &hooks()).unwrap_err().contains("signature"));
+    assert!(crate::being_v2_tools::load_controller_text(o).is_none());
+    std::fs::write(dir.join("controller.txt"), &ctl).unwrap();
+    run_live_with(o, &f, &hooks()).unwrap();
+    let e = crate::chat::thinker_cmd::load_config(o).unwrap_err();
+    assert!(!e.contains("signature"), "signed thinker: only its own problem (no such command): {e}");
+    std::fs::write(dir.join("thinker.txt"), "command = C:/other/evil.exe\n").unwrap();
+    assert!(crate::chat::thinker_cmd::load_config(o).unwrap_err().contains("changed after it was signed"));
+    // C3e: present but not signed; a signed file deleted
+    std::fs::write(dir.join("advisor.txt"), "command = C:/nothing/here.exe\n").unwrap();
+    assert!(crate::chat::thinker_cmd::load_config_file(o, "advisor.txt").unwrap_err().contains("not in the signed list"));
+    std::fs::remove_file(dir.join("thinker.txt")).unwrap();
+    assert!(crate::chat::thinker_cmd::load_config(o).unwrap().is_none());
+    // C3d: wrong key, short key, key inside the data root
+    let other = kd.path().join("other.bin");
+    c1_key(kd.path(), "other.bin", 32, 99);
+    c3_key(Some(&other));
+    let (ok, why) = c3_allow(o);
+    assert!(!ok && why.contains("does not match the key"), "{why}");
+    std::fs::write(kd.path().join("short.bin"), vec![5u8; 31]).unwrap();
+    c3_key(Some(&kd.path().join("short.bin")));
+    assert!(!c3_allow(o).0);
+    let inside = safety::data_root().join("c3-key-inside.bin");
+    std::fs::write(&inside, &key).unwrap();
+    c3_key(Some(&inside));
+    let (ok, why) = c3_allow(o);
+    assert!(!ok && why.contains("inside the data root"), "{why}");
+    // C3f: reserved for tools; another owner name needs its own signature
+    assert!(safety::safe_path(o, crate::signed::SIGNED_FILE).unwrap_err().contains("reserved"));
+    c3_key(Some(&kp));
+    let o2 = "live-c3-copy";
+    let d2 = safety::owner_dir(o2);
+    let _ = std::fs::remove_dir_all(&d2);
+    std::fs::create_dir_all(&d2).unwrap();
+    for n in ["autonomy_policy.txt", "controller.txt", crate::signed::SIGNED_FILE] {
+        std::fs::copy(dir.join(n), d2.join(n)).unwrap();
+    }
+    let (ok, why) = c3_allow(o2);
+    assert!(!ok && why.contains("does not match the key"), "{why}");
+    crate::signed::sign(o2, &key).unwrap();
+    assert!(c3_allow(o2).0);
+    c3_key(None);
+}

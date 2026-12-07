@@ -143,7 +143,7 @@ pub const HAND_EDITED_FILES: [&str; 5] = ["autonomy_policy.txt", "thinker.txt", 
 /// dots or spaces, an NTFS stream suffix) or an editor backup of the policy files.
 pub fn is_hand_edited_name(lower: &str) -> bool {
     let base = lower.split(':').next().unwrap_or("").trim_end_matches(|c| c == '.' || c == ' ');
-    base == "kill" || base.starts_with("autonomy_policy") || base.starts_with("thinker") || base.starts_with("advisor") || base.starts_with("controller")
+    base == "kill" || base.starts_with("autonomy_policy") || base.starts_with("thinker") || base.starts_with("advisor") || base.starts_with("controller") || base.starts_with("signed_files")
 }
 
 /// Like `safe_path` but returns a user-presentable error value for tool results.

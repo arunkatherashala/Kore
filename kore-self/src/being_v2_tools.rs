@@ -210,7 +210,8 @@ pub(crate) fn load_controller_text(owner: &str) -> Option<String> {
     if meta.len() > 16 * 1024 || authorize::perm_problem(&p).is_some() {
         return None;
     }
-    std::fs::read(&p).ok().and_then(|b| String::from_utf8(b).ok())
+    // C3: a controller that does not match its signature reads as missing (fail closed)
+    std::fs::read(&p).ok().filter(|b| crate::signed::check(owner, controller::FILE, b).is_ok()).and_then(|b| String::from_utf8(b).ok())
 }
 
 /// B10: the behaviour report of the World v2 being, built only from the log (read-only).

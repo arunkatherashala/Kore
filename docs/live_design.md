@@ -917,3 +917,37 @@ statistics, which copy long strings); the signature covers the content, not ever
 itself, the export prints `capsule_sha256`; compare it after the copy. CLI check on a temp home: `capsule-export`,
 `capsule-import` as a new owner, `live-replay` 0 mismatches for both, `live-report` identical after the owner line,
 a wrong key refused with exit 3. Full suite 747 passed, 0 failed.
+
+## C3: signed hand-edited files (owner ok 2026-12-06 "yes"; pre-registered before code)
+Idea from the Ghost VM capsule: a signed capability mask. Here the mask is `autonomy_policy.txt` (which tools, which
+tier) with `controller.txt`, `thinker.txt` and `advisor.txt` (what runs, which program). Tools already cannot read or
+write them (safe_path); C3 also catches a change made outside the tools: another program, an LLM with a shell, a sync.
+- `kore-self <owner> sign-hand-files <keyfile>` (by the human) writes `signed_files.kore`: per present file its
+  SHA-256, and an HMAC-SHA256 over the owner name and that list. The new file is reserved for tools too.
+- Switch: the environment variable `KORE_SELF_SIGN_KEY` (path of the key file, outside the data root). Not set: nothing
+  changes. Set: every load of those 4 files checks the signature first; any problem fails closed (policy: deny
+  everything; controller: the runs do not start; thinker/advisor: no program is run). The KILL file is never signed:
+  stopping must always work.
+Pass:
+- C3a: variable not set: all earlier tests unchanged (the full suite).
+- C3b: set, signed: a listed L2 tool is allowed and a live run works as before.
+- C3c: set, one byte changed in the policy (a tool added), in controller.txt, in thinker.txt: refused (deny all, run
+  not started, program not run), the reason names the signature.
+- C3d: set, no `signed_files.kore`, a wrong key, a key shorter than 32 bytes, a key inside the data root: deny all.
+- C3e: a file present but not in the signed list: refused. A signed file deleted: the old rule (missing: deny).
+- C3f: `signed_files.kore` is reserved (safe_path refuses it); a capsule moved under another owner name needs a new
+  signature (the owner name is signed).
+Not covered and said so: whoever can change the environment of the brain's process (the launcher) can switch C3 off;
+the key file must be kept by the owner outside the data root.
+
+### C3 result (2026-12-06, test `live::tests::c3_*`)
+C3a to C3f pass in one test: off unchanged; on and not signed: deny all and the run does not start; signed: as
+before; a tool added to the policy, a comment added to the controller, another thinker command: refused, the reason
+names the signature; a file not in the list refused, a deleted one reads as missing; a wrong key, a 31-byte key, a key
+inside the data root: deny all; `signed_files.kore` reserved; the same files under another owner name: refused until
+signed again. CLI check on a temp home: refused before signing, a run after `sign-hand-files`, deny all after a line
+was added to the policy. The measurement examples include the real `thinker_cmd.rs`: they get a shim that refuses when
+`KORE_SELF_SIGN_KEY` is set (fail closed). Full suite: 746 passed, 1 failed
+(`auto_resume_one_run_per_owner...`, in a run that took 4.7 hours under load; it counts resumes per day; it passed
+3 of 3 times alone). The owner's day3 brain (`kw/live-demo-home/day3/demo`) was signed with the owner's ok; the
+check takes effect only with a C3 binary and `KORE_SELF_SIGN_KEY` set.

@@ -162,7 +162,12 @@ pub fn load_policy(owner: &str) -> PolicyState {
     if let Some(e) = perm_problem(&p) {
         return PolicyState::Invalid(e);
     }
-    match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|_| "not valid UTF-8".to_string())) {
+    let read = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| {
+        // C3: with KORE_SELF_SIGN_KEY set, the policy must match its signature (fail closed)
+        crate::signed::check(owner, POLICY_FILE, &b)?;
+        String::from_utf8(b).map_err(|_| "not valid UTF-8".to_string())
+    });
+    match read {
         Ok(t) => match parse_policy(&t) {
             Ok(m) => PolicyState::Ok(m),
             Err(e) => PolicyState::Invalid(e),

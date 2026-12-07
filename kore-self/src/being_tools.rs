@@ -46,7 +46,10 @@ pub fn load_controller(owner: &str) -> Controller {
     if let Some(e) = authorize::perm_problem(&p) {
         return Controller::fail_closed(e);
     }
-    match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|_| "not valid UTF-8".to_string())) {
+    match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| {
+        crate::signed::check(owner, controller::FILE, &b)?;
+        String::from_utf8(b).map_err(|_| "not valid UTF-8".to_string())
+    }) {
         Ok(t) => Controller::parse_or_closed(&t),
         Err(e) => Controller::fail_closed(format!("cannot read {}: {e}", controller::FILE)),
     }

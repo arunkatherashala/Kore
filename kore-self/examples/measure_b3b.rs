@@ -13,6 +13,8 @@ mod safety;
 mod redact;
 #[path = "measure_being_parts/authorize_shim.rs"]
 mod authorize;
+#[path = "measure_being_parts/signed_shim.rs"]
+mod signed;
 #[path = "measure_being_parts/chat_shim/mod.rs"]
 mod chat;
 

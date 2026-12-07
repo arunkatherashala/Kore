@@ -147,6 +147,11 @@ pub fn controller_text(owner: &str) -> Option<String> {
 
 /// The checks of the gate that read no folder content (re-run before every poll). Err: (audit cap, reason).
 fn settings(owner: &str, cli_folder: &str) -> Result<(LiveCfg, PathBuf), (String, String)> {
+    if crate::signed::active() {
+        // C3: say why, instead of "missing"
+        let b = std::fs::read(crate::safety::owner_dir(owner).join("controller.txt")).unwrap_or_default();
+        crate::signed::check(owner, "controller.txt", &b).map_err(|e| ("controller_closed".to_string(), format!("controller refused the live checker (fail closed): {e}")))?;
+    }
     let text = controller_text(owner);
     let c = live_ctl::from_text(text.as_deref()).map_err(|e| ("controller_closed".to_string(), format!("controller refused the live checker (fail closed): {e}")))?;
     if !c.watch {

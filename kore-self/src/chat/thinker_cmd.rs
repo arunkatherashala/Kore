@@ -124,6 +124,7 @@ pub fn load_config_file(owner: &str, file: &str) -> Result<Option<ThinkerConfig>
         return Err(e);
     }
     let bytes = std::fs::read(&p).map_err(|e| format!("cannot read {file}: {e}"))?;
+    crate::signed::check(owner, file, &bytes)?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{file} is not valid UTF-8"))?;
     let cfg = parse_config(&text).map_err(|e| format!("{file}: {e}"))?;
     let md = std::fs::metadata(&cfg.command).map_err(|e| format!("{file}: command '{}' not found: {e}", cfg.command.display()))?;
