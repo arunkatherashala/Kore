@@ -1360,3 +1360,26 @@ Observations (not pass/fail):
   answer said the flag on that row was right; the new rows say the rule breaks too often. Both stay in the log.
 Correction to the pre-registration text: the list of used offsets left out + 60,000. Earlier runs used it (24
 files). No file anywhere uses + 90,000 except the 12 Day5 slices, so the data choice holds.
+
+## LQ: opt-in v4 quick writer for the brain log (owner 2026-12-08 "Brain log ni v4 quick format ki marchadam start cheyyu"; pre-registered before code)
+Today the brain log writes format 3 (DEFAULT_FORMAT). Format 4 (`docs/log_format4.md`) stores kore-store v4 compact
+segments: about 10% fewer bytes per event than format 3 at 100k events, but commits 2 to 7 times slower. kore-store
+`CompactOptions::quick()` (fileformat) is a faster v4 search with zstd level 3; it writes the same v4 container.
+Change (additive, branch `log-quick-w3` = format-sync-w3 + idea-w3 + kore-store from fileformat 5c17c157):
+- controller key `log_v4_quick` (default off, fail closed like `fast_open`). On, a format-4 log writes its new
+  segments with `CompactOptions::quick()` (plus the same shared dictionary). Any other format: the key does nothing.
+  The reader does not change: a quick segment is a normal v4 segment.
+- a hand command `kore-self <owner> log-upgrade-v4`: the existing `upgrade_to_v4` (one schema_meta commit; old
+  segments stay as they are; older binaries refuse the log after it). Never run by the live checker.
+Pass (all must hold):
+- LQa: a format-4 log written with the key on and one written with it off give the same SQL results, the same
+  time-travel answers at every version and the same `get_event` answers (hashes), and both open again after a restart.
+- LQb: `verify` passes on the quick log and fails after any one-byte change of a quick segment (every segment of a
+  test log, one flip each).
+- LQc: with the key off every written byte is as before: the existing golden and format tests pass unchanged; the
+  full kore-self suite and the kore-store suite pass.
+- LQd: a copy of the Day5 home, upgraded with `log-upgrade-v4` and with the key on: `live-replay` shows 0 mismatches
+  before and after a short live run on 12 more new slices (offset + 150,000, unused by any earlier run; the same
+  checks F1, F2, F5 as Day5).
+Numbers only (no pass/fail): bytes per event of the new segments (format 3, format 4, format 4 quick) on the same
+events, commit ms, open ms, measured in one session.
