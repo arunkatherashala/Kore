@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// The fileformat commit the brain's kore-store comes from, and the hash of its `src/` and `Cargo.toml`.
-pub const PIN_COMMIT: &str = "5bcb2d41";
-pub const PIN_TREE_SHA256: &str = "2087f1c903e760ec6570baaf200344c14611abe711cd4ee9281a5e1564aa8d69";
+pub const PIN_COMMIT: &str = "5c17c157";
+pub const PIN_TREE_SHA256: &str = "c809b59ff913c5a1c1faa8548625d714f9208acd61e8ad0e45bc6904b7f63311";
 
 fn tree_hash(root: &Path) -> (usize, String) {
     fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {

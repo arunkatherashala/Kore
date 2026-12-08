@@ -179,26 +179,26 @@ pub fn write_explained(block: &DataBlock, opts: &RuleOptions) -> Result<(Vec<u8>
     let lv = Levels { large: o.zstd_level, small: o.small_zstd_level };
     let n = block.num_rows;
     let ncols = block.columns.len();
-    // exactly the payloads `v4::write` produces with these options
-    let base: Vec<(u8, u8, bool, Vec<u8>)> = block.columns.par_iter()
-        .map(|c| crate::v4::encode_for_write(c, o))
-        .collect::<Result<_, _>>()?;
     // a column with an explicit codec keeps it; columns of a block with too many rows are not searched
     let eligible: Vec<bool> = block.columns.iter().map(|c| o.codecs.codec_for(&c.name) == ColumnCodec::AUTO && n <= MAX_ROWS && !matches!(c.data, ColumnData::StrDict { .. } | ColumnData::Bool(_))).collect();
     let digests: Vec<u64> = block.columns.par_iter().map(|c| digest(&c.data)).collect();
-
-    // within-column rules
-    let mut choice: Vec<Choice> = (0..ncols).map(|_| Choice::V4).collect();
-    let mut size: Vec<usize> = base.iter().map(|b| b.3.len()).collect();
-    let mut desc: Vec<Option<String>> = vec![None; ncols];
-    if opts.within {
-        let found: Vec<Option<Vec<u8>>> = (0..ncols).into_par_iter().map(|i| {
+    // W1: the cross-column search reads only the columns, not the v4 base or the within-column rules, so it
+    // runs at the same time as them (rayon::join). Every result is the same as in sequence: same bytes.
+    let want_cross = opts.cross && ncols >= 2 && n > 0;
+    let xcols: Vec<&ColumnData> = block.columns.iter().map(|c| &c.data).collect();
+    let (head, mut cross_found) = rayon::join(|| -> Result<_, KoreError> {
+        // exactly the payloads `v4::write` produces with these options
+        let base: Vec<(u8, u8, bool, Vec<u8>)> = block.columns.par_iter()
+            .map(|c| crate::v4::encode_for_write(c, o))
+            .collect::<Result<_, _>>()?;
+        // within-column rules
+        let found: Vec<Option<Vec<u8>>> = if !opts.within { vec![None; ncols] } else { (0..ncols).into_par_iter().map(|i| {
             if !eligible[i] { return None; }
             let c = &block.columns[i];
             let mut best: Option<Vec<u8>> = None;
             for (family, body) in within::encode(&c.data, lv) {
                 let p = rule_payload(family, digests[i], &[], &body);
-                if p.len() >= best.as_ref().map_or(size[i], |b| b.len()) { continue; }
+                if p.len() >= best.as_ref().map_or(base[i].3.len(), |b| b.len()) { continue; }
                 // the writer checks its own output: a rule is used only if it decodes to the exact column
                 match decode_rule(&p, codec::dtype_of(&c.data), n, &[], ncols) {
                     Ok(d) if same(&d, &c.data) => best = Some(p),
@@ -206,7 +206,15 @@ pub fn write_explained(block: &DataBlock, opts: &RuleOptions) -> Result<(Vec<u8>
                 }
             }
             best
-        }).collect();
+        }).collect() };
+        Ok((base, found))
+    }, || if want_cross { Some(cross::search(&xcols, lv)) } else { None });
+    let (base, found) = head?;
+
+    let mut choice: Vec<Choice> = (0..ncols).map(|_| Choice::V4).collect();
+    let mut size: Vec<usize> = base.iter().map(|b| b.3.len()).collect();
+    let mut desc: Vec<Option<String>> = vec![None; ncols];
+    if opts.within {
         for (i, f) in found.into_iter().enumerate() {
             if let Some(p) = f { size[i] = p.len(); desc[i] = Some(describe_payload(&p, n, &[])); choice[i] = Choice::Rule { payload: p }; }
         }
@@ -214,9 +222,9 @@ pub fn write_explained(block: &DataBlock, opts: &RuleOptions) -> Result<(Vec<u8>
 
     // cross-column rules: greedy by saving; a column is derived at most once and the derivation graph
     // stays acyclic (a derived column may be the source of another one)
-    if opts.cross && ncols >= 2 && n > 0 {
+    if want_cross {
         let cols: Vec<&ColumnData> = block.columns.iter().map(|c| &c.data).collect();
-        let mut cands: Vec<(usize, cross::Cand, Vec<u8>)> = cross::search(&cols, lv).into_iter()
+        let mut cands: Vec<(usize, cross::Cand, Vec<u8>)> = cross_found.take().unwrap_or_default().into_iter()
             .filter(|c| eligible[c.target])
             .map(|c| { let p = rule_payload(c.family, digests[c.target], &c.deps, &c.body); (p.len(), c, p) })
             .filter(|(len, c, _)| *len < size[c.target])

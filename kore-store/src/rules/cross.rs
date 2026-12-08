@@ -457,14 +457,15 @@ pub fn describe(family: u8, rd: &mut Rd, n: usize, names: &[&str]) -> String {
 const TOP_RELATIONS: usize = 8;
 
 /// The `TOP_RELATIONS` candidates with the highest sample hit rate (ties: search order), encoded.
-fn top<'a>(mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + 'a>)>) -> Vec<Cand> {
+/// W1: the chosen candidates are encoded in parallel; the result keeps the search order (same bytes).
+fn top<'a>(mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + Send + 'a>)>) -> Vec<Cand> {
+    use rayon::prelude::*;
     let mut idx: Vec<usize> = (0..lazy.len()).collect();
     idx.sort_by(|&x, &y| lazy[y].0.partial_cmp(&lazy[x].0).unwrap().then(x.cmp(&y)));
     idx.truncate(TOP_RELATIONS);
     idx.sort_unstable();
-    let mut out = vec![];
-    for (k, (_, f)) in lazy.drain(..).enumerate() { if idx.contains(&k) { out.push(f()); } }
-    out
+    let chosen: Vec<Box<dyn FnOnce() -> Cand + Send + 'a>> = lazy.drain(..).enumerate().filter(|(k, _)| idx.contains(k)).map(|(_, (_, f))| f).collect();
+    chosen.into_par_iter().map(|f| f()).collect()
 }
 
 fn hit_rate(rows: &[usize], t: impl Fn(usize) -> Option<bool>) -> f64 {
@@ -506,7 +507,7 @@ pub fn search(cols: &[&ColumnData], lv: Levels) -> Vec<Cand> {
                 for &i in &rows { if let Some(y) = tv[i] { stream::put_zz(&mut r, y.wrapping_sub(prev)); prev = y; } }
                 stream::score(&r)
             };
-            let mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + '_>)> = vec![];
+            let mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + Send + '_>)> = vec![];
             for (x, &a) in ints.iter().enumerate() {
                 let av = iv(a);
                 // offset relation t = a + r (an order rule such as ship_date = sold_date + lag): kept as a
@@ -559,7 +560,7 @@ pub fn search(cols: &[&ColumnData], lv: Levels) -> Vec<Cand> {
             let fv: Vec<Vec<Option<f64>>> = nums.iter().map(|&j| as_f64(cols[j]).unwrap()).collect();
             let mut rounds = vec![0xFFu8];
             if let Some(s) = find_scale(tv, &rows) { rounds.push(s); }
-            let mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + '_>)> = vec![];
+            let mut lazy: Vec<(f64, Box<dyn FnOnce() -> Cand + Send + '_>)> = vec![];
             for x in 0..nums.len() {
                 for y in 0..nums.len() {
                     for op in 0u8..4 {
