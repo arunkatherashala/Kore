@@ -1414,3 +1414,20 @@ Numbers only (one session, same 216 new events, 239 new rows in 73 new segments 
   -25 to 472 ms (negative = noise bigger than the signal). No conclusion on speed from this machine; a timing inside
   the process is needed.
 - Not shown: speed gain of the quick writer in a live run; behaviour past one dictionary; a longer run.
+
+### LQt: in-process open and commit timing (numbers only; pre-registered before measuring)
+LQ could not say anything about speed because the stdio wall-clock timing was too noisy. LQt measures inside one
+process (new example `kore-self/examples/lq_timing.rs`, release build), numbers only, no pass/fail.
+- Homes: copies of `live-demo-home/c-f3` (format 3, quick off), `c-f4` (format 4, quick off) and `lq` (format 4,
+  quick on), each copied into a fresh scratch folder; the originals are never opened by the example. The log is
+  `<copy>/demo/log`.
+- Reported per copy before timing: number of segment files and log folder bytes.
+- Warm-up: one open per home, not counted.
+- Open: 20 opens per home, interleaved round-robin (c-f3, c-f4, lq, c-f3, ...), each open timed alone with
+  `Instant` around `VersionedLog::open` with the home's `OpenOptions { fast_open, v4_quick }`; the log is dropped
+  before the next open. Reported: median, p90, min in ms.
+- Commit: on one open log per home, 50 single-event commits per home, interleaved round-robin in the same order,
+  each timed alone (append of one event + commit). Reported: median, p90, min in ms, and log folder bytes written
+  per commit (folder size after minus before, mean over the 50 and median).
+- If p90 > 3x median for a row, the row is called noisy in the result.
+- Not changed after seeing results.
