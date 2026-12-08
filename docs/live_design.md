@@ -1242,3 +1242,29 @@ Pass:
 Numbers only (no pass/fail): time from "added" to the file's check event (median, max), total wall time, log growth.
 Not tested by this run: anything that needs real time (2-hour spacing, a day boundary for the question budget, a gap of
 days), and owner answers (the owner is on a break; questions stay open).
+
+### Day5 result (run 2026-12-07 23:15:08 to 23:40:51 local, binary kore-self-g1, home kw/live-demo-home/day5)
+Run: 240 polls, stop `max_polls`, exit 0, run.err empty. 12 files, 36,000 rows, 221 findings, 11 decisions,
+10 questions (open; the owner is on a break), 0 refused. Wall 1,542 s (the feeder ended at 23:27:48; the rest is
+polls until the budget). Count watch: 43 checks, never fired, the last one "added=12 checked=12".
+- F1 **pass**: `live-replay` (on a copy of the home) 0 mismatches (110 decisions, 1,093 findings, 48 files of which
+  12 re-checked from bytes, 75 back-checks).
+- F2 **pass**: the 12 new files were checked once each, 3,000 rows each (36,000). Findings per file 31, 20, 20, 13,
+  34, 14, 24, 17, 9, 11, 21, 7.
+- F3 **pass**: `live gap secs=8783 last=2026-12-08T01:48:45Z`, the FC correction of row 1240, as read before the run.
+- F4 **pass**: 75 rules accepted at the end. `scripts/rules_eval.py` on the frozen taxi held-out (SHA256SUMS checked,
+  read-only) evaluates 52: fake 0, highest `idea|ne:VendorID:1|sum~total_amount~...` 73 of 27,331 rows (0.27%). Flags
+  in total 109 (Day4: 170). Not evaluated by the script (23): dur, imp, month, neg-with, order, speed.
+- F5 **pass**: 0 denies for a signature reason. The only deny is the end-of-run budget audit.
+Numbers only: from "added" to the file's check event 1 to 8 s (median 4 s; whole-second timestamps, poll 5 s). Log
+422 KB -> 571 KB (428,672 -> 584,683 bytes). Day4 checked 5 files in 12 h 53 min; Day5 checked 12 in 12 min.
+Observations (not pass/fail):
+- L1 seen again from the other side: the plain `thr|total_amount|20000` that L1 put in place is gone. At step 54 the
+  new data replaced it with an exception idea. This is the data, not a fix; L1 is still open.
+- `thr:total_amount` changed 4 times in 5 files between two exception ideas (`out:DOLocationID:264;265` and
+  `out:RatecodeID:4;5`). It did not settle; at the end it is the RatecodeID one.
+- The two RatecodeID=99 rules the owner answered "right" on Day4 (row 2355, rules 1 and 2) were accepted at the run
+  start and retired after the first new file: held rows 146+/97- (precision below 0.9), feedback 1+/0-. The owner's
+  answer said the flag on that row was right; the new rows say the rule breaks too often. Both stay in the log.
+Correction to the pre-registration text: the list of used offsets left out + 60,000. Earlier runs used it (24
+files). No file anywhere uses + 90,000 except the 12 Day5 slices, so the data choice holds.
