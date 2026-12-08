@@ -1414,3 +1414,13 @@ Numbers only (one session, same 216 new events, 239 new rows in 73 new segments 
   -25 to 472 ms (negative = noise bigger than the signal). No conclusion on speed from this machine; a timing inside
   the process is needed.
 - Not shown: speed gain of the quick writer in a live run; behaviour past one dictionary; a longer run.
+
+## L1: an owner answer counts for every form of the family that the row breaks (pre-registered before code)
+Defect from Day4 R4 (finding L1). The owner answered "wrong" on row 1270 (rule `total_amount <= 20000 unless DOLocationID in {265}`). Feedback is kept per rule code, so only that idea got the wrong (0+/1-). The plain form `thr|total_amount|20000` also breaks on row 1270 but had no feedback (0+/0-), so it won the family ("more support or a stricter form"). The owner's answer said the flag was wrong, and the result flags the same row again.
+Change: new key `live_family_feedback` (default off, fails closed). When on, an owner answer on a finding of rule X (row r) also counts for each other form c of the same family that breaks on r, in the accept/replace choice: "wrong" gives c a wrong and "right" gives c a right. A form that does not break on r gets nothing. The row is read from the finding event's `row:` line (the log alone, so replay stays pure). X keeps its own count as today.
+Pass:
+- L1a: a test with the Day4 shape: plain threshold accepted, its exception idea accepted after it, the owner answers "wrong" on a row that both break. With the key on, the next decision does not choose any form that breaks on that row, unless that form's feedback precision (with the counted answer) is >= 0.9.
+- L1b: in the same test, an exception form that does not break on the row (its set also holds the row's value) gets no count and can still win.
+- L1c: with the key off, every decision is the same as before (all existing tests pass, golden tests unchanged).
+- L1d: the replay of the test log shows 0 mismatches; the full kore-self suite passes.
+Not tested by L1: the Day4 log itself (its logged decisions were made with the key off; turning it on for an old log would change past decisions, so the key applies from the first run that has it on).
