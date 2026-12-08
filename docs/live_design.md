@@ -1121,3 +1121,23 @@ On this table the fileformat writers are smaller than every Parquet level: rule 
 52x faster. Costs: rule mode reads 4x slower than v4 compact and writes 3x slower; zstd 19 writes take 18-29 s.
 Same limits as B0 (one machine, Day4 running, our own Parquet reader, one table). Next: the format sync
 (fileformat kore-store into the brain, old files must still read) so the brain itself can write these.
+
+## W1: parallel v6 rule writer, same bytes (pre-registered 2026-12-07 19:40, before any W1 timing or check below)
+Change (fileformat copy `kw/ff-b0`, local branch `w1-parallel` from fileformat 5bcb2d41):
+- `kore-store/src/rules/cross.rs` `top()`: the chosen relation candidates (at most 8) are encoded in parallel. The
+  result keeps the search order.
+- `kore-store/src/rules/mod.rs` `write_explained`: the cross-column search runs at the same time as the v4 base and
+  the within-column rules (`rayon::join`). It reads only the columns.
+Profile behind it (W1 profile, taxi 18k x 19, shared machine): v6 rules about 1.7 s wall at 8 threads, cross search
+about 1.2 s of it. These are estimates of the win, not results.
+Pass (all must hold; checked after Day4 on a quiet machine):
+- W1a: for taxi (`bench-b0/w_taxi_csv/t.kore`), NOAA and TPC-H lineitem 1M, all 6 `b0_sizes` formats are
+  byte-identical (sha256) to the fileformat 5bcb2d41 output, with `RAYON_NUM_THREADS=1` and with 8 threads.
+- W1b: 100 writes of v6 rules and v6 rules z19 per thread count (1 and 8) on taxi all have the same sha256 as
+  W1a.
+- W1c: a synthetic table built so that two cross candidates give equal-size payloads gives the same winner and
+  the same bytes, with 1 and 8 threads and in 100 writes each.
+- W1d: the kore-store test suite passes 100%.
+Measured only after W1a to W1d pass (no pass/fail on speed; numbers only): v6 rules write ms, median of 5, 1 and 8
+threads, old and new, with Parquet zstd measured in the same session on the same tables.
+Push to `fileformat` only with the owner's ok.
