@@ -1090,6 +1090,25 @@ fn c1_f_the_time_gap_is_noted_only_with_the_key() {
     }
 }
 
+/// G1 (docs/live_design.md): the gap is measured from the newest event before the run, not from the run's own audit.
+#[test]
+fn g1_the_gap_starts_at_the_newest_event_before_the_run() {
+    let o = "live-g1";
+    let (_dir, folder) = setup(o, "live_note_gap = on
+");
+    std::fs::write(folder.path().join("f0.csv"), csv(1, 60, &[])).unwrap();
+    let f = fwd(folder.path());
+    run_live_with(o, &f, &hooks()).unwrap();
+    let before = events(o).0.last().unwrap().recorded_at.clone();
+    // timestamps have whole seconds: wait so that the second run's own events get a later time than `before`
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    run_live_with(o, &f, &hooks()).unwrap();
+    let evs = events(o).0;
+    let gap = evs.iter().rev().find(|e| e.tags.contains("live_gap")).expect("a gap note").text.clone();
+    assert!(gap.ends_with(&format!(" last={before}")), "{gap} (newest event before the run: {before})");
+    assert_eq!(report::replay(o, Some(&f)).unwrap()["mismatches"], 0);
+}
+
 // ─── C3 (docs/live_design.md): signed hand-edited files ──────────────────────────────────────────────────────
 
 fn c3_key(p: Option<&Path>) {
@@ -1195,4 +1214,74 @@ fn k1a_after_live_runs_the_owner_directory_holds_only_kore_files() {
         .filter(|r| !r.ends_with(".kore") && r != "log/MANIFEST" && !safety::HAND_EDITED_FILES.contains(&r.as_str()))
         .collect();
     assert!(bad.is_empty(), "not KORE: {bad:?}");
+}
+
+/// FC (docs/live_design.md): the owner corrects an earlier answer with a new event; the credit moves, the log replays.
+#[test]
+fn fc_owner_correction_replaces_the_standing_answer_and_the_log_replays() {
+    let o = "live-fc";
+    let (dir, folder) = setup(o, "live_questions_per_day = 10\n");
+    let f = folder.path();
+    for i in 1..=4 {
+        std::fs::write(f.join(format!("d{i}.csv")), csv(i, 400, &[])).unwrap();
+    }
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    std::fs::write(f.join("d5.csv"), csv(5, 400, &[7, 99])).unwrap();
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let st = run::fold(o).unwrap();
+    let mut fs: Vec<_> = st.findings.values().filter(|x| x.family == "sum:total").cloned().collect();
+    fs.sort_by_key(|x| x.row);
+    assert_eq!(fs.len(), 2);
+    let code = fs[0].code.clone();
+    assert!(report::feedback(o, &fs[0].id, "wrong", "fine").unwrap().contains("recorded"));
+    // FC1: key off -> refused, nothing written
+    let n0 = live_events(o).len();
+    let e = report::correct(o, &fs[0].id, "right", "").unwrap_err();
+    assert!(e.contains("live_allow_correction"), "{e}");
+    assert_eq!(live_events(o).len(), n0);
+    let ctl = std::fs::read_to_string(dir.join("controller.txt")).unwrap();
+    std::fs::write(dir.join("controller.txt"), format!("{ctl}live_allow_correction = on\n")).unwrap();
+    // FC3: unanswered, same verdict, KILL
+    assert!(report::correct(o, &fs[1].id, "right", "").unwrap_err().contains("no answer"));
+    assert!(report::correct(o, &fs[0].id, "wrong", "").unwrap_err().contains("already answered wrong"));
+    assert!(report::correct(o, &fs[0].id, "maybe", "").is_err());
+    std::fs::write(dir.join("KILL"), "").unwrap();
+    assert!(report::correct(o, &fs[0].id, "right", "").unwrap_err().contains("KILL"));
+    std::fs::remove_file(dir.join("KILL")).unwrap();
+    assert_eq!(live_events(o).len(), n0);
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.fb_of(&code), (0, 1));
+    let old_event = st.answers[&fs[0].id].event_id.clone();
+    // FC1: wrong -> right moves the rule's feedback 0/1 -> 1/0; every id of that answer shows the new verdict
+    assert!(report::correct(o, &fs[0].id, "right", "flag is correct").unwrap().contains("wrong -> right"));
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.fb_of(&code), (1, 0));
+    assert_eq!(st.corrections, 1);
+    let a = &st.answers[&fs[0].id];
+    assert_eq!((a.verdict.as_str(), a.note.as_str()), ("right", "flag is correct"));
+    for q in st.questions.values().filter(|q| q.kind == "finding" && q.target == fs[0].id) {
+        if let Some(x) = st.answers.get(&q.id) {
+            assert_eq!(x.verdict, "right");
+        }
+    }
+    // FC3: a correction whose `replaces` is not the standing answer changes nothing
+    let stale = format!("live correction target={} verdict=wrong replaces={old_event} author=owner nonce=x\nnote: stale", fs[0].id);
+    run::commit(o, vec![run::ev(OWNER_SOURCE, "outcome", stale, vec!["live".into(), "live_correction".into()])], vec![]).unwrap();
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.fb_of(&code), (1, 0));
+    assert_eq!(st.corrections, 1);
+    // FC2: a random unflagged-row answer: right -> wrong raises the miss count, back to right lowers it again
+    let rq = st.questions.values().find(|q| q.random && !st.answers.contains_key(&q.id)).expect("a random question").id.clone();
+    report::feedback(o, &rq, "right", "").unwrap();
+    let m0 = run::fold(o).unwrap().random_missed;
+    report::correct(o, &rq, "wrong", "should be flagged").unwrap();
+    assert_eq!(run::fold(o).unwrap().random_missed, m0 + 1);
+    report::correct(o, &rq, "right", "").unwrap();
+    let st = run::fold(o).unwrap();
+    assert_eq!(st.random_missed, m0);
+    assert_eq!(st.corrections, 3);
+    // FC4: one more step, then the replay re-derives every decision: 0 mismatches
+    run_live_with(o, &fwd(f), &hooks()).unwrap();
+    let v = report::replay(o, None).unwrap();
+    assert_eq!(v["mismatches"], 0, "{v}");
 }

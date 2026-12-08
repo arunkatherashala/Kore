@@ -967,6 +967,123 @@ Pass:
   No such answers: R4 is "not tested", not a fail.
 - R5: no deny for a signature reason during the run (the signed files are not changed).
 
+Provenance note on the Day4 answers (written 2026-12-07, during the run). Two answers were recorded with
+`live-feedback`: Q32f11c4a55f1 (row 1403 of taxi_08, not flagged) = right, and Q575710b76cf4 (row 1240 of taxi_08,
+finding Fc3613be7d0e5, rule `tolls_amount >= 0`) = wrong. The verdicts and notes first came from another assistant.
+The owner has not checked these rows and has not confirmed the verdicts. The log stores them as owner answers.
+Claude only checked the row values in the brain's log (`live-why`, `self_sql`, read-only):
+- row 1403: payment_type=1, no negative amounts, 15.60 + 0.00 + 0.50 + 2.40 + 0.00 + 1.00 + 2.50 + 0.00 = total 22.00.
+- row 1240: payment_type=4 (dispute); every non-zero amount is negative (fare -54.10, extra -5.00, mta_tax -0.50,
+  tolls -6.94, improvement_surcharge -1.00, congestion -2.50, Airport_fee -1.75, tip 0.00); the sum is total -71.79.
+These checks confirm the data facts the notes describe. They are not owner decisions. Effect on the results: one
+"wrong" on one rule is below the 2-row limit, so R4 stays "not tested" either way. The rule `neg:tolls_amount` has
+feedback 0 right / 1 wrong from this unconfirmed answer. Report any later result that uses this feedback with this note.
+
+Owner decision (2026-12-07, asked one question at a time, owner's words): "Row 1403 = right, ide naa nirnayam. Row 1240 =
+right (wrong kaadu). Paata "wrong" answer ni naa kotha answer tho maarchandi. Owner confirmed 2026-12-07."
+- Q32f11c4a55f1 (row 1403) = right is now the owner's own answer. It was already in the log, so it was not
+  recorded again.
+- Q575710b76cf4 (row 1240): the owner's answer is **right** (the flag is correct). The log still holds the earlier
+  "wrong", because the brain refuses a second answer to the same question ("already answered"). No correction is
+  possible until a later, pre-registered addition. Until then every Day4 number that uses the feedback on
+  `neg:tolls_amount` is wrong by this one answer, and the report says so.
+- In the same form the owner answered Q25479ce654d3 (taxi_09 row 1999), Q0f4ff2327891 (taxi_09 row 21) and
+  Qfcb938907679 (taxi_10 row 1263) = right. They were recorded with `live-feedback`, with an empty note.
+- Next form: Q43c991a0b1c7 (taxi_10 row 1270, `total_amount <= 20000 unless DOLocationID in {265}`) = wrong.
+  Recorded, empty note. Owner confirmed it when asked again (owner's words): "Row 1270 = wrong. Row fine, flag tappu.
+  Ide naa sontha nirnayam, alaane unchu. Newark rate (RatecodeID=3) trip lo total 200 dollars kante ekkuva undadam
+  normal, DOLocationID=1 ki exception kavali. Owner confirmed 2026-12-07." The log keeps the empty note, because a
+  second answer is refused.
+- taxi_11 (added 14:17): Qe232a438bd45 (row 204, rule total = sum of the parts unless VendorID = 1; parts 49.20,
+  total 51.70) = right. Owner form answer. Recorded, empty note.
+- Provenance, rows 204 and 1270: the reviewing session says it gave its own opinion on these rows in its own
+  session (204: right, 1270: wrong). This session's forms showed only the rule, the row values and the sum, with no
+  verdict. The owner chose the same verdicts in this session's forms, and confirmed 1270 again in their own words.
+  Both are counted as owner answers, with this note next to them.
+- taxi_12 (added 16:24): row 2355 had 4 rules fire (VendorID=1, RatecodeID=99, 0 seconds, 0 miles, 0 passengers,
+  location 264, payment_type=1, improvement_surcharge 0.00, mta_tax 0.00). Owner form answers: rule 1 (Qa6f0225eceba,
+  RatecodeID=99 -> improvement_surcharge) = right, rule 2 (Fb6a4c60a5128, RatecodeID=99 -> mta_tax) = right.
+  Rule 4 (F064f30c3daec, payment_type=1 -> improvement_surcharge) = right was recorded with a form text. That text
+  may have come from the reviewing session. Rule 3 (Fde9d87ff1ecb, VendorID=1 -> improvement_surcharge): the first
+  form answer was the reviewing session's opinion, so it was not recorded. The reviewing session then proposed
+  "right, right" and a line for the owner to type. The owner then typed it: "Rule 3 right, Rule 4 right". Rule 3 was
+  recorded with that note, and rule 4 stands as confirmed. Both count as owner answers given after a suggestion.
+- Owner ok, same form: after Day4, add an owner-correction event that stands over an earlier answer (append-only,
+  off by default, pre-registered, with tests). Then record row 1240 = right as a correction.
+
+### Day4 result (run 2026-12-07 07:49 to 20:42 local, binary kore-self-d4r, home kw/live-demo-home/day4)
+Run: 720 polls, stop `max_polls` (natural, no KILL), exit 0, run.err empty. 5 new files (taxi_08 to taxi_12) checked at
+polls 1, 124, 243, 364 and 481, 15,000 rows, 112 findings, 16 decisions, 8 questions, 0 refused. Free disk 36 GB.
+- R1 **pass**: `live-replay` 0 mismatches (99 decisions, 872 findings, 36 files of which 12 re-checked from bytes,
+  30 back-checks).
+- R2: 75 rules accepted at the end. `scripts/rules_eval.py` on the frozen taxi held-out (36,000 rows, SHA256SUMS
+  checked, read-only, never fed) evaluates 52 of them: **fake 0** (no rule breaks on more than 1%; highest is
+  `idea|ne:VendorID:1|sum~total_amount~...`, 73 of 27,331 rows, 0.27%). The other 23 rules use forms the script does
+  not evaluate (dur, imp, month, neg-with, order, speed): **not tested**. As written, R2 says "raise 0 flags". The 52
+  evaluated rules raise 170 flags in total (fare 22, tolls idea 22, total 31, sum idea 73, tip 13, distance 7, tip
+  negative 1, mta 1). So R2 **fails as written**. It passes under the fake-rule standard used for day3 (T2). Both
+  are reported here, and the wording is not changed after the result.
+- R3: the run start has a `live resume` event (5 earlier runs without a stop event) and a `live gap` event, and the
+  run ends with `live run stop reason=max_polls`. So R3 **passes as written**. **Defect G1**: the gap value is wrong:
+  `live gap secs=0 last=2026-12-07T12:49:43Z`. The newest event before the run was 2026-11-21T15:55:12 (about 16
+  days). The code takes the event just before the start event, and that is this run's own authorize audit and
+  resume event (`run.rs:622-632`).
+- R4 **not tested**: two "wrong" answers (row 1240 on `neg|tolls_amount`, row 1270 on the total idea), each one row
+  of a different rule. The 2-row limit was not reached, and there were 0 `live_wrongidea` events. **Finding L1**: after
+  the owner's "wrong" on row 1270 (rule `total_amount <= 20000 unless DOLocationID in {265}`, owner: "Newark rate trip
+  lo total 200 dollars kante ekkuva undadam normal, DOLocationID=1 ki exception kavali"), step 44 replaced the idea with
+  the plain `thr|total_amount|20000` ("more support or a stricter form", idea feedback 0+/1-, plain form 0+/0-). The
+  owner's answer said the flag was wrong, and the result is a stricter rule: it now also flags DOLocationID 265.
+  This is the opposite of what the answer meant.
+- R5 **pass**: 0 denies for a signature reason. The only deny is the end-of-run budget audit
+  (`controller_live_max_polls`, "limit 0, requested 5").
+Answer provenance: see the notes above. Row 1240 still holds the earlier "wrong" (FC correction comes next), so the
+`neg:tolls_amount` feedback counts are off by this one answer.
+
+## G1: gap note from the newest event before the run (pre-registered 2026-12-07, before the fix)
+Defect from Day4 R3. `live gap` took the event just before the run's start event. That event is the run's own
+authorize audit or resume event, so Day4 showed `secs=0` after a 16-day pause. Fix: with `live_note_gap` on, the run
+reads the newest event before it writes anything, and the gap runs from that event to the start event. The text
+format does not change.
+Pass: G1a, new test `g1_the_gap_starts_at_the_newest_event_before_the_run`: the second run's gap names the newest
+event of the first run as `last`. G1b: the C1f test and the full suite pass. G1c: replay 0.
+### G1 result (2026-12-07): G1a pass (the new test fails on the old code with `secs=0` and passes on the fix), G1b pass (C1f passes; full kore-self suite 753 passed, 0 failed, 8 ignored), G1c pass (the test's replay shows 0 mismatches).
+
+## FC: owner correction of an answer (owner ok 2026-12-07; pre-registered before code)
+Why: the log refuses a second answer to a question or finding ("already answered"), so a wrong owner answer stays
+forever (Day4 row 1240). FC adds one new owner event. Nothing is deleted.
+- `kore-self <owner> live-correct <finding_or_question_id> right|wrong [note]` writes `live correction target=<id>
+  verdict=<v> replaces=<event id of the answer now standing> author=owner` (tags `live`, `live_correction`). It
+  needs `live_watch` and the new key `live_allow_correction` (default off, fail closed). It is refused when the id
+  has no answer, when the verdict is the same as the standing answer, and while KILL exists.
+- Fold: the correction removes the credit that the replaced answer gave (each rule's right/wrong count, and the
+  random-row miss count) and gives the opposite credit to the same rules. Every id that the replaced answer
+  answered (the finding and its question, or every rule of an `--all-rules` answer) now shows the new verdict and
+  note. A correction can itself be corrected: `replaces` names the event standing at that time. A correction whose
+  `replaces` is not the standing answer is ignored.
+- Decisions made before the correction stay in the log as they were. The next step re-decides with the corrected
+  counts.
+Pass (all in tests on temp roots; golden tests unchanged):
+- FC1: with the key off the command is refused and nothing is written. With the key on: a finding answered wrong
+  then corrected to right moves the rule's feedback from 0/1 to 1/0, and the report shows "answered right".
+- FC2: a random unflagged-row answer corrected from right to wrong raises the miss count by 1. Corrected back, it
+  is 0 again.
+- FC3: refused for an unanswered id, for the same verdict, and while KILL exists. A correction event whose
+  `replaces` is not the standing answer changes nothing.
+- FC4: after a correction and one more step, `live-replay` shows 0 mismatches.
+- FC5: a log without a correction event folds exactly as before (all existing live tests pass).
+Known limit: an older binary does not know the event. It folds that log with the old counts, so its replay can
+show mismatches for steps after the correction. Use the new binary on a log that has a correction.
+FC result (2026-12-07): test `fc_owner_correction_replaces_the_standing_answer_and_the_log_replays` covers
+FC1 to FC4 and passes. FC5: all 40 live tests pass, and the full kore-self suite passes 752 of 752 (8 ignored). Not
+yet used on the Day4 brain: that waits for the end of the run.
+FC on Day4 (2026-12-07 20:48 local, after the run; backup of the finished home in `kw/day4-end-backup`): binary
+`kw/live-bin/kore-self-fc.exe` (release of 2e75f8c4, sha256 29e3acb916aae68a...). `live_allow_correction = on` was
+added to the Day4 controller and the hand files re-signed. Then `live-correct Q575710b76cf4 right` was run with the
+owner's words as the note. Result: the finding shows "owner feedback: right", and the rule `neg:tolls_amount` feedback
+went from 0 right / 1 wrong to 1 right / 0 wrong. `live-replay` gives 0 mismatches with the new binary and also with
+kore-self-d4r: no decision comes after the correction yet.
+
 ## K1: maximum KORE (owner 2026-12-07 "maximum manam .kore a use chayali ok"; pre-registered before code)
 Inventory of what the default build writes that is not a typed KORE table: `log/MANIFEST` (JSON lines; the hash
 chain), `memories.kore` / `becoming.kore` / the autonomy state (a KORE file holding one JSON text payload), the day
@@ -1140,3 +1257,106 @@ F1 passes on every pre-registered criterion. Notes: the sweep took 35 min (13 mi
 taxi_09 was added at 09:57 instead of about 09:49 (the feeder sleeps in 10 s steps; the load stretched them), noted
 as timing noise of the Day4 run. All checks ran on copies under `kw/f1d-check`; the day3 original and the day4 home
 were only read through `live-report`. The live brain still runs the old binary; switching it is after Day4.
+
+## W1: parallel v6 rule writer, same bytes (pre-registered 2026-12-07 19:40, before any W1 timing or check below)
+Change (fileformat copy `kw/ff-b0`, local branch `w1-parallel` from fileformat 5bcb2d41):
+- `kore-store/src/rules/cross.rs` `top()`: the chosen relation candidates (at most 8) are encoded in parallel. The
+  result keeps the search order.
+- `kore-store/src/rules/mod.rs` `write_explained`: the cross-column search runs at the same time as the v4 base and
+  the within-column rules (`rayon::join`). It reads only the columns.
+Profile behind it (W1 profile, taxi 18k x 19, shared machine): v6 rules about 1.7 s wall at 8 threads, cross search
+about 1.2 s of it. These are estimates of the win, not results.
+Pass (all must hold; checked after Day4 on a quiet machine):
+- W1a: for taxi (`bench-b0/w_taxi_csv/t.kore`), NOAA and TPC-H lineitem 1M, all 6 `b0_sizes` formats are
+  byte-identical (sha256) to the fileformat 5bcb2d41 output, with `RAYON_NUM_THREADS=1` and with 8 threads.
+- W1b: 100 writes of v6 rules and v6 rules z19 per thread count (1 and 8) on taxi all have the same sha256 as
+  W1a.
+- W1c: a synthetic table built so that two cross candidates give equal-size payloads gives the same winner and
+  the same bytes, with 1 and 8 threads and in 100 writes each.
+- W1d: the kore-store test suite passes 100%.
+Measured only after W1a to W1d pass (no pass/fail on speed; numbers only): v6 rules write ms, median of 5, 1 and 8
+threads, old and new, with Parquet zstd measured in the same session on the same tables.
+Push to `fileformat` only with the owner's ok.
+
+### W1 result (2026-12-07, after Day4; local fileformat copy, not pushed to `fileformat`)
+| Check | Result |
+|---|---|
+| W1a | pass: 3 tables x 6 formats, old and new, 1 and 8 threads: all sha256 the same (v6_rules f56897861ffb8334..., v6_rules_z19 83f86f2cb371db9f... on taxi) |
+| W1b | pass: 400 writes (v6 rules and z19, 1 and 8 threads, 100 each): 1 distinct output per group, sha256 = W1a |
+| W1c | pass: tie table (c = 3*a+7, b a copy of a): two candidates at 37 bytes (`3*a+7`, `3*b+7`); winner `3*a+7` and the same hash in 100 writes at 1 and at 8 threads |
+| W1d | pass: kore-store suite 118/118 |
+
+Speed (numbers only, no pass/fail; `b0_sizes` medians of 5, same session, machine not fully quiet), write ms:
+| Table | Threads | v6 rules old | v6 rules new | v4 compact old | v4 compact new |
+|---|---|---|---|---|---|
+| taxi 18k x 19 | 8 | 2,620 | 1,573 | 330 | 344 |
+| taxi | 1 | 7,933 | 7,175 | 1,599 | 1,634 |
+| NOAA | 8 | 5,989 | 5,584 | 143 | 175 |
+| NOAA | 1 | 31,259 | 31,044 | 547 | 575 |
+| TPC-H lineitem 1M | 8 | 2,181 | 2,076 | 871 | 958 |
+| TPC-H | 1 | 6,871 | 4,836 | 2,685 | 1,941 |
+Noise: W1 does not touch v4 compact, yet old and new v4 differ by up to 28% (TPC-H 1 thread). So only the taxi 8-thread
+v6 gain (1.67x) is clearly above noise. NOAA and TPC-H at 8 threads (5-7%) are inside the noise. With 1 thread W1
+does the same work, so the TPC-H 1-thread gap is noise too.
+
+Parquet in the same session (`bench_b0`, 8 threads, medians of 5; sizes in bytes, write ms):
+| Table | v6 rules (W1a) | Parquet zstd (level 3) | Parquet zstd 19 | Parquet zstd 22 |
+|---|---|---|---|---|
+| taxi | 198,239 / 1,573 ms | 321,215 / 49 ms | 287,778 / 443 ms | 287,778 / 401 ms |
+| NOAA | 147,666 / 5,584 ms | 305,913 / 51 ms | 282,608 / 446 ms | 282,608 / 331 ms |
+| TPC-H | 5,720,004 / 2,076 ms | 10,355,369 / 846 ms | 8,864,131 / 25,186 ms | 8,652,153 / 37,348 ms |
+Plain reading: v6 rules files are smaller than every Parquet level on all three tables (taxi 31% smaller than zstd 22,
+NOAA 48%, TPC-H 34%). Parquet zstd 3 writes much faster (taxi 32x, NOAA 109x, TPC-H 2.5x). On TPC-H, v6 is both smaller
+and faster than Parquet zstd 19/22. The v6 write time is still the slow part; the cross-column search is the next target.
+
+## Day5: fast run (owner ok 2026-12-07 "yes": files 1 min apart, poll 5 s; pre-registered before the run)
+Goal: the Day4 keys plus G1 and FC on new data, in about 20 minutes instead of 12 hours. Brain: a copy of the finished
+Day4 home (`kw/live-demo-home/day4` stays as it is; `kw/day4-end-backup` is a second copy). Data: 12 new slices of
+3,000 rows of the same January taxi file at offsets k x 240,000 + 90,000, k = 0..11 (36,000 rows). No earlier run,
+test or held-out used these rows (used offsets: + 0, + 30,000, + 120,000 frozen held-out, + 180,000). Made by the
+`demo.rs` helper (source SHA-256 checked). Feeder: one file every 60 s. Binary: release build of the G1 commit, copied
+to a new name in `kw/live-bin`. Controller: Day4's lines with `live_folder` = the Day5 folder, `live_poll_secs = 5`,
+`live_max_polls = 240`. Binary `kw/live-bin/kore-self-g1.exe` = release of 21d9c097, sha256 ba60bb9bc740438f... The hand-edited files are signed again; the run has `KORE_SELF_SIGN_KEY` set. Stop:
+`day5/demo/KILL`.
+Count watch (owner: "manam count check chesi kuda chayali if something wrong we can stop"): every 30 s a script
+compares the files added by the feeder with the files the brain checked. It creates KILL if a file is checked twice,
+if a non-empty run.err appears, or if a file added more than 5 minutes ago is still not checked.
+Pass:
+- F1: the replay at the end shows 0 mismatches.
+- F2: exactly the 12 new files are checked, each once, 36,000 rows. The count watch never fires.
+- F3 (G1 in a real run): the run's `live gap` event names as `last` the newest event of the Day4 home before the
+  run, and `secs` > 0. Read before the start on a scratch copy of the Day4 home (`self_sql`): 2026-12-08T01:48:45Z,
+  the FC correction of row 1240.
+- F4: on the frozen taxi held-out (read-only script, never fed) no accepted rule breaks on more than 1% of its
+  applicable rows (the T2 fake-rule standard). The flag count and the forms the script does not evaluate are listed;
+  they are not pass/fail.
+- F5: exit 0, empty run.err, stop `max_polls`, 0 denies for a signature reason.
+Numbers only (no pass/fail): time from "added" to the file's check event (median, max), total wall time, log growth.
+Not tested by this run: anything that needs real time (2-hour spacing, a day boundary for the question budget, a gap of
+days), and owner answers (the owner is on a break; questions stay open).
+
+### Day5 result (run 2026-12-07 23:15:08 to 23:40:51 local, binary kore-self-g1, home kw/live-demo-home/day5)
+Run: 240 polls, stop `max_polls`, exit 0, run.err empty. 12 files, 36,000 rows, 221 findings, 11 decisions,
+10 questions (open; the owner is on a break), 0 refused. Wall 1,542 s (the feeder ended at 23:27:48; the rest is
+polls until the budget). Count watch: 43 checks, never fired, the last one "added=12 checked=12".
+- F1 **pass**: `live-replay` (on a copy of the home) 0 mismatches (110 decisions, 1,093 findings, 48 files of which
+  12 re-checked from bytes, 75 back-checks).
+- F2 **pass**: the 12 new files were checked once each, 3,000 rows each (36,000). Findings per file 31, 20, 20, 13,
+  34, 14, 24, 17, 9, 11, 21, 7.
+- F3 **pass**: `live gap secs=8783 last=2026-12-08T01:48:45Z`, the FC correction of row 1240, as read before the run.
+- F4 **pass**: 75 rules accepted at the end. `scripts/rules_eval.py` on the frozen taxi held-out (SHA256SUMS checked,
+  read-only) evaluates 52: fake 0, highest `idea|ne:VendorID:1|sum~total_amount~...` 73 of 27,331 rows (0.27%). Flags
+  in total 109 (Day4: 170). Not evaluated by the script (23): dur, imp, month, neg-with, order, speed.
+- F5 **pass**: 0 denies for a signature reason. The only deny is the end-of-run budget audit.
+Numbers only: from "added" to the file's check event 1 to 8 s (median 4 s; whole-second timestamps, poll 5 s). Log
+422 KB -> 571 KB (428,672 -> 584,683 bytes). Day4 checked 5 files in 12 h 53 min; Day5 checked 12 in 12 min.
+Observations (not pass/fail):
+- L1 seen again from the other side: the plain `thr|total_amount|20000` that L1 put in place is gone. At step 54 the
+  new data replaced it with an exception idea. This is the data, not a fix; L1 is still open.
+- `thr:total_amount` changed 4 times in 5 files between two exception ideas (`out:DOLocationID:264;265` and
+  `out:RatecodeID:4;5`). It did not settle; at the end it is the RatecodeID one.
+- The two RatecodeID=99 rules the owner answered "right" on Day4 (row 2355, rules 1 and 2) were accepted at the run
+  start and retired after the first new file: held rows 146+/97- (precision below 0.9), feedback 1+/0-. The owner's
+  answer said the flag on that row was right; the new rows say the rule breaks too often. Both stay in the log.
+Correction to the pre-registration text: the list of used offsets left out + 60,000. Earlier runs used it (24
+files). No file anywhere uses + 90,000 except the 12 Day5 slices, so the data choice holds.

@@ -78,6 +78,50 @@ pub fn feedback_scoped(owner: &str, id: &str, verdict: &str, all_rules: bool, no
     Ok(format!("recorded: {id} {verdict} (author owner); rules are re-decided at the next step of the live run"))
 }
 
+/// FC `live-correct <id> right|wrong [note]`: the owner replaces the standing answer of a finding or question with a
+/// new owner event (nothing is deleted). Needs `live_watch` and `live_allow_correction` (default off, fail closed).
+pub fn correct(owner: &str, id: &str, verdict: &str, note: &str) -> Result<String, String> {
+    let c = live_ctl::from_text(run::controller_text(owner).as_deref());
+    match c {
+        Err(e) => {
+            audit(owner, "correct_closed", &e);
+            return Err(format!("correction refused (fail closed): {e}"));
+        }
+        Ok(c) if !c.watch || !c.allow_correction => {
+            let k = if !c.watch { live_ctl::KEY_WATCH } else { live_ctl::KEY_ALLOW_CORRECTION };
+            let why = format!("{k} is not on in controller.txt (default off)");
+            audit(owner, "correct_off", &why);
+            return Err(format!("correction refused: {why}"));
+        }
+        _ => {}
+    }
+    if authorize::kill_active(owner) {
+        let why = "the KILL file exists: no correction is written";
+        audit(owner, "correct_kill", why);
+        return Err(why.into());
+    }
+    if verdict != "right" && verdict != "wrong" {
+        return Err("the answer must be right or wrong".into());
+    }
+    let st = run::fold(owner)?;
+    let id = id.trim();
+    let Some(old) = st.answers.get(id) else {
+        return Err(format!("{} has no answer to correct (use live-feedback)", crate::safety::trunc(id, 40)));
+    };
+    if old.verdict == verdict {
+        return Err(format!("{id} is already answered {verdict}: nothing to correct"));
+    }
+    if !st.credits.contains_key(&old.event_id) {
+        return Err(format!("the answer of {id} gave no credit that can be corrected"));
+    }
+    let note = crate::safety::trunc(&run::redact(owner, note), 300).to_string();
+    let text = format!("live correction target={id} verdict={verdict} replaces={} author=owner nonce={}
+note: {note}", old.event_id, authorize::nonce());
+    run::commit(owner, vec![ev(OWNER_SOURCE, "outcome", text, vec!["live".into(), "live_correction".into(), "author:owner".into(), format!("verdict:{verdict}"), format!("day:{}", &now_iso()[..10])])], vec![])?;
+    journal(owner, JOURNAL, vec![json!({ "ts": now_iso(), "day": &now_iso()[..10], "kind": "correction", "target": id, "action": verdict, "text": note })]);
+    Ok(format!("corrected: {id} {} -> {verdict} (author owner; the earlier answer stays in the log); rules are re-decided at the next step of the live run", old.verdict))
+}
+
 fn n(v: &Value, k: &str) -> u64 {
     v[k].as_u64().unwrap_or(0)
 }

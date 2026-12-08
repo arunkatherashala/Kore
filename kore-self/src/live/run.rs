@@ -600,6 +600,8 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
     } else {
         None
     };
+    // G1: the newest event before this run writes anything (its authorize audit, a resume, its start event)
+    let gap_last: Option<String> = if cfg0.note_gap { load(owner).ok().and_then(|(e, _)| e.last().map(|x| x.recorded_at.clone())) } else { None };
     let d = {
         let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         authorize::authorize_locked(owner, BEING_ACTOR, AUTH_TOOL, &json!({ "folder": crate::safety::trunc(&folder.to_string_lossy(), 200) }))
@@ -620,11 +622,10 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
     let mut tot = Totals::default();
     commit(owner, vec![ev(SOURCE, "note", format!("live run start folder_hash={} poll_secs={} nonce={}", super::short_hash(&[&folder.to_string_lossy()], 16), cfg0.poll_secs, authorize::nonce()), vec!["live".into(), "live_run".into()])], vec![])?;
     if cfg0.note_gap {
-        // C1f: the seconds since the newest event before this run's start event (a power cut, a move, a pause)
+        // C1f: the seconds since the newest event before this run (a power cut, a move, a pause). G1: "before this
+        // run" is before its own authorize audit and resume events, read above; the start event is `now`.
         let (evs, _) = load(owner)?;
-        if evs.len() >= 2 {
-            let last = &evs[evs.len() - 2].recorded_at;
-            let now = &evs[evs.len() - 1].recorded_at;
+        if let (Some(last), Some(now)) = (gap_last.as_ref(), evs.last().map(|e| &e.recorded_at)) {
             let secs = match (table::parse_ts(last.get(..19).unwrap_or("")), table::parse_ts(now.get(..19).unwrap_or(""))) {
                 (Some(a), Some(b)) => (b - a).max(0),
                 _ => 0,
