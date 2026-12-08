@@ -76,7 +76,12 @@ pub(crate) fn open(owner: &str) -> Result<VersionedLog, Value> {
     let root = log_root(owner)?;
     // Track D1c: `fast_open = on` in controller.txt (default off) opens a format-5 log through its
     // index runs; off, or any other log format, is exactly the open as before.
-    let opts = vl::OpenOptions { fast_open: fast_open_on(owner) };
+    // LQ: `log_v4_quick = on` (default off) makes a format-4 log write new segments with the v4 quick options.
+    let text = crate::being_v2_tools::load_controller_text(owner);
+    let opts = vl::OpenOptions {
+        fast_open: crate::being::fast_open_ctl::on_from_text(text.as_deref()),
+        v4_quick: crate::being::log_quick_ctl::on_from_text(text.as_deref()),
+    };
     VersionedLog::open_or_create_opts(&root, owner, vl::now_iso, vl::DEFAULT_FORMAT, opts).map_err(log_err)
 }
 

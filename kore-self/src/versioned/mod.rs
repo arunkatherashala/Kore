@@ -138,10 +138,11 @@ impl LogFormat {
 }
 
 /// `dict` is used only by format-4 `events` segments.
-fn encode_seg(enc: Option<u8>, t: Table, rows: &[Vec<Cell>], dict: Option<&SharedDict>) -> Vec<u8> {
+/// `quick` (LQ) only changes how a format-4 segment is searched and compressed, not its container.
+fn encode_seg(enc: Option<u8>, t: Table, rows: &[Vec<Cell>], dict: Option<&SharedDict>, quick: bool) -> Vec<u8> {
     match enc {
         Some(2) => codec::encode_segment(t, rows),
-        Some(v4log::ENC_V4) => v4log::encode(t, rows, dict),
+        Some(v4log::ENC_V4) => v4log::encode_with(t, rows, dict, quick),
         _ => kore_store::KoreWriter::to_bytes(&rows_to_block(t, rows)),
     }
 }
@@ -471,6 +472,8 @@ pub struct VersionedLog {
     clock: Box<dyn Fn() -> String + Send>,
     /// How this handle was opened (Track D1c).
     open_info: OpenReport,
+    /// LQ: format-4 segments written by this handle use `CompactOptions::quick()` (default off).
+    v4_quick: bool,
 }
 
 /// Track D1c counters: files and bytes read by log code in this process (the measurement uses them).
@@ -927,6 +930,7 @@ impl VersionedLog {
                 dict_policy: DictPolicy::default(),
                 clock: Box::new(clock),
                 open_info: OpenReport::default(),
+                v4_quick: opts.v4_quick,
             };
             log.recover()?;
             let now = (log.clock)();
@@ -1001,6 +1005,7 @@ impl VersionedLog {
         Ok(VersionedLog {
             dir, entries, manifest_raw: raw, journal, level, torn, head: Mutex::new(st.head), index: st.index, ev_segs: st.ev_segs, format: st.format,
             dicts: st.dicts, cur_dict, events_at_dict, dict_policy: DictPolicy::default(), clock: Box::new(now_iso), open_info: info,
+            v4_quick: opts.v4_quick,
         })
     }
 
@@ -1558,7 +1563,7 @@ impl VersionedLog {
         }
         let mut segs = Vec::new();
         for (t, rows) in &new {
-            let bytes = encode_seg(fmt.enc(), *t, rows, dict.as_ref());
+            let bytes = encode_seg(fmt.enc(), *t, rows, dict.as_ref(), self.v4_quick);
             let rel = format!("{}/{:010}.kore", t.name(), v);
             let tdir = self.dir.join(t.name());
             fs::create_dir_all(&tdir)?;
@@ -1643,7 +1648,7 @@ impl VersionedLog {
         let v = self.entries.len() as u64;
         let now = (self.clock)();
         let ev: Vec<Vec<Cell>> = batch.events.iter().map(|e| validate_event(e, &now).map(|r| r.to_cells())).collect::<Result<_, _>>()?;
-        let bytes = encode_seg(self.format.enc(), Table::Events, &ev, None);
+        let bytes = encode_seg(self.format.enc(), Table::Events, &ev, None, self.v4_quick);
         let tdir = self.dir.join("events");
         write_synced(&tdir.join(format!("{v:010}.kore")), &bytes)?;
         write_synced(&tdir.join(format!("{:010}.kore.tmp", v + 1)), b"partial")?;

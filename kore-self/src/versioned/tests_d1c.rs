@@ -7,7 +7,7 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const OWNER: &str = "tester";
-const FAST: OpenOptions = OpenOptions { fast_open: true };
+const FAST: OpenOptions = OpenOptions { fast_open: true, v4_quick: false };
 
 fn tick_clock() -> impl Fn() -> String + Send + 'static {
     let n = Arc::new(AtomicU64::new(0));

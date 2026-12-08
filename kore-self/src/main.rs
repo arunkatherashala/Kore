@@ -5173,6 +5173,18 @@ fn main() {
     }
     // C1: kore-self <owner> capsule-export <out.kore> <keyfile> | capsule-import <in.kore> <keyfile>
     // C3: kore-self <owner> sign-hand-files <keyfile> (the human, after editing the policy/controller/thinker files)
+    if mode == "log-upgrade-v4" {
+        // LQ: the owner's hand command; the existing upgrade_to_v4 (one schema_meta commit, old segments stay;
+        // older binaries refuse the log after it). The live checker never runs it.
+        let _g = log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let res = log_tools::open(&owner).map_err(|v| v.to_string()).and_then(|mut log| log.upgrade_to_v4().map_err(|e| e.to_string()));
+        match res {
+            Ok(true) => println!("{{\"owner\":\"{owner}\",\"upgraded_to\":4}}"),
+            Ok(false) => println!("{{\"owner\":\"{owner}\",\"upgraded_to\":null,\"note\":\"already format 4\"}}"),
+            Err(e) => { eprintln!("[kore-self] {e}"); std::process::exit(3); }
+        }
+        return;
+    }
     if mode == "sign-hand-files" {
         let Some(keyf) = cli_args.get(3) else {
             eprintln!("[kore-self] usage: kore-self <owner> sign-hand-files <keyfile>");

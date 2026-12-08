@@ -33,7 +33,12 @@ fn text_of(b: u32, i: u32) -> String {
 
 /// The same operations on any format: 6 batches of 20 events with revisions, a prediction + outcome.
 fn build(root: &Path, f: LogFormat) -> VersionedLog {
-    let mut l = VersionedLog::open_or_create_with_format(root, "tester", tick_clock(), f).unwrap();
+    build_opts(root, f, OpenOptions::default())
+}
+
+/// `build` with open options (LQ: `v4_quick`).
+fn build_opts(root: &Path, f: LogFormat, opts: OpenOptions) -> VersionedLog {
+    let mut l = VersionedLog::open_or_create_opts(root, "tester", tick_clock(), f, opts).unwrap();
     l.set_dict_policy(small_policy());
     let mut ids = vec![];
     for b in 0..6u32 {
@@ -615,4 +620,74 @@ fn v4_streamed_open_events_only_read_and_peek() {
     assert!(r.for_each_event(|_| true).is_err());
     fs::write(&sp, &so).unwrap();
     r.verify().unwrap();
+}
+
+// ─── LQ: the v4 quick writer (controller key `log_v4_quick`) ───────────────────
+
+const QUICK: OpenOptions = OpenOptions { fast_open: false, v4_quick: true };
+
+#[test]
+fn lq_a_quick_log_answers_like_the_plain_format_4_log_at_every_version_and_after_a_restart() {
+    let (d4, dq) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (l4, lq) = (build(d4.path(), LogFormat::V4), build_opts(dq.path(), LogFormat::V4, QUICK));
+    lq.verify().unwrap();
+    assert_eq!(l4.latest_version(), lq.latest_version());
+    for v in 0..=lq.latest_version() {
+        let (a, b) = (l4.open_at(AsOf::Version(v)).unwrap(), lq.open_at(AsOf::Version(v)).unwrap());
+        for t in [Table::Events, Table::Revisions, Table::RevisionCauses, Table::Predictions, Table::Outcomes] {
+            assert_eq!(a.raw(t), b.raw(t), "plain vs quick, version {v}, {}", t.name());
+        }
+        if v >= 1 {
+            assert_eq!(sql_hash(&a), sql_hash(&b), "SQL results at version {v}");
+        }
+    }
+    // the same container (every segment is v4), and the quick writer was really used (some bytes differ)
+    let mut differ = 0;
+    for (e4, eq) in l4.entries.iter().zip(lq.entries.iter()) {
+        for (g4, gq) in e4.segments.iter().zip(eq.segments.iter()) {
+            assert_eq!(gq.enc, Some(4));
+            let (b4, bq) = (fs::read(l4.dir().join(&g4.file)).unwrap(), fs::read(lq.dir().join(&gq.file)).unwrap());
+            assert!(kore_store::v4::is_v4(&bq));
+            if b4 != bq {
+                differ += 1;
+            }
+        }
+    }
+    assert!(differ > 0, "the quick options change at least one segment");
+    // restart: the plain reader opens the quick log; a quick handle keeps writing; answers stay equal
+    let r = VersionedLog::open(dq.path(), "tester").unwrap();
+    assert_eq!(r.open_latest().content_hash(), l4.open_latest().content_hash());
+    for e in l4.open_latest().rows::<EventRow>() {
+        assert_eq!(r.get_event(&e.event_id).unwrap().unwrap(), e);
+    }
+    drop(r);
+    // both reopened the same way (a fresh clock each), so only the writer options differ
+    drop(l4);
+    let mut l4 = VersionedLog::open_or_create_opts(d4.path(), "tester", tick_clock(), LogFormat::V4, OpenOptions::default()).unwrap();
+    let mut rq = VersionedLog::open_or_create_opts(dq.path(), "tester", tick_clock(), LogFormat::V4, QUICK).unwrap();
+    let more: Vec<NewEvent> = (0..20u32).map(|i| ev("journal", &format!("2025-07-01T09:{i:02}:00Z"), &text_of(9, i), &[])).collect();
+    l4.append_events(&more).unwrap();
+    rq.append_events(&more).unwrap();
+    rq.verify().unwrap();
+    assert_eq!(rq.open_latest().content_hash(), l4.open_latest().content_hash());
+    assert_eq!(sql_hash(&rq.open_latest()), sql_hash(&l4.open_latest()));
+}
+
+#[test]
+fn lq_b_one_byte_change_in_any_quick_segment_is_detected() {
+    let d = tempfile::tempdir().unwrap();
+    let l = build_opts(d.path(), LogFormat::V4, QUICK);
+    let segs: Vec<String> = l.entries.iter().flat_map(|e| e.segments.iter()).map(|g| g.file.clone()).collect();
+    assert!(segs.len() >= 10, "{} segments", segs.len());
+    for f in &segs {
+        let p = l.dir().join(f);
+        let orig = fs::read(&p).unwrap();
+        let mut b = orig.clone();
+        let i = b.len() / 2;
+        b[i] ^= 0x10;
+        fs::write(&p, &b).unwrap();
+        assert!(matches!(l.verify(), Err(VerifyError::ChecksumMismatch { .. })), "{f} byte {i}");
+        fs::write(&p, &orig).unwrap();
+    }
+    l.verify().unwrap();
 }

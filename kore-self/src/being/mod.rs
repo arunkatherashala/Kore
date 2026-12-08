@@ -17,6 +17,7 @@ pub mod binser;
 pub mod ckpt;
 /// Track D1c: the `fast_open` controller key (default off).
 pub mod fast_open_ctl;
+pub mod log_quick_ctl;
 /// Digital Life item 4: unattended-run scheduler keys (off by default; `sched_run`).
 pub mod sched_ctl;
 pub mod live_ctl;

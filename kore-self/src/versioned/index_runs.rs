@@ -845,6 +845,8 @@ pub struct OpenReport {
 pub struct OpenOptions {
     /// Use the listed index runs of a format-5 log (falls back to the full open on any problem).
     pub fast_open: bool,
+    /// LQ: a format-4 log writes new segments with kore-store `CompactOptions::quick()` (default off).
+    pub v4_quick: bool,
 }
 
 fn splitmix(x: &mut u64) -> u64 {

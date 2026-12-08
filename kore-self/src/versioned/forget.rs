@@ -324,7 +324,7 @@ impl VersionedLog {
                         None => codec::hex64_to_bytes(id).and_then(|b| self.dicts.get(&b)).cloned(),
                     },
                 };
-                let bytes = encode_seg(g.enc, table, rows, dict.as_ref());
+                let bytes = encode_seg(g.enc, table, rows, dict.as_ref(), false);
                 let seg = &mut entries[*ei].segments[*si];
                 seg.sha256 = sha256_hex(&[&bytes]);
                 seg.rows = rows.len() as u64;

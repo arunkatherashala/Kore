@@ -212,6 +212,8 @@ impl Controller {
                 // Scheduler keys (unattended World T chunks, default off) are read by `sched_ctl::from_text`; here they are only validated
                 // Track D1c key (fast open of a format-5 log, default off) is read by `fast_open_ctl::on_from_text`; here it is only validated
                 _ if super::fast_open_ctl::is_key(k) => super::fast_open_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
+                // LQ key (v4 quick writer of a format-4 log, default off) is read by `log_quick_ctl::on_from_text`; here it is only validated
+                _ if super::log_quick_ctl::is_key(k) => super::log_quick_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 _ if super::sched_ctl::is_key(k) => super::sched_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 // Live folder checker keys (default off) are read by `live_ctl::from_text`; here they are only validated
                 _ if super::live_ctl::is_key(k) => super::live_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,

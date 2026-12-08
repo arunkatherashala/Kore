@@ -198,7 +198,7 @@ fn dev_written_logs_and_brain_files_read_the_same_with_the_synced_format() {
         panic!("kore-self.expect: {} lines pinned, {} now", want.lines().count(), got.lines().count());
     }
     // the fast open (index runs) gives the full open's answers and uses the dev-written run
-    let fast = VersionedLog::open_with(&root.join("vlog_v5"), OWNER, OpenOptions { fast_open: true }).unwrap();
+    let fast = VersionedLog::open_with(&root.join("vlog_v5"), OWNER, OpenOptions { fast_open: true, v4_quick: false }).unwrap();
     let full = VersionedLog::open(&root.join("vlog_v5"), OWNER).unwrap();
     assert_eq!(fast.latest_version(), full.latest_version());
     assert_eq!(fast.try_open_latest().unwrap().content_hash(), full.try_open_latest().unwrap().content_hash());

@@ -1519,7 +1519,7 @@ fn cmd_openfast(o: Opts) {
     let sys0 = win::system_times();
     let m0 = win::self_peak_ws() as f64 / 1e6;
     let t = Instant::now();
-    let log = VersionedLog::open_with(&root, OWNER, versioned::OpenOptions { fast_open: o.fast == 1 }).unwrap();
+    let log = VersionedLog::open_with(&root, OWNER, versioned::OpenOptions { fast_open: o.fast == 1, v4_quick: false }).unwrap();
     let open_ms = ms(t);
     let m1 = win::self_peak_ws() as f64 / 1e6;
     let r = log.open_report().clone();
@@ -1540,7 +1540,7 @@ fn cmd_d1c_smoke(o: Opts) {
     std::fs::create_dir_all(&o.root).unwrap();
     let root = std::fs::canonicalize(&o.root).unwrap();
     disk_guard(&o, &root);
-    let fast = versioned::OpenOptions { fast_open: true };
+    let fast = versioned::OpenOptions { fast_open: true, v4_quick: false };
     // no log yet: create a format-3 log of `--steps` steps in-process first (calls of `--chunk`)
     let mut created = 0u64;
     if !root.join(OWNER).join("log").join("MANIFEST").exists() {

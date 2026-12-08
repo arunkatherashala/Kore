@@ -102,8 +102,13 @@ pub fn dict_ref(d: &SharedDict) -> DictRef {
 
 /// Encode a format-4 segment. Only `events.text` may use the dictionary.
 pub fn encode(t: Table, rows: &[Vec<Cell>], dict: Option<&SharedDict>) -> Vec<u8> {
+    encode_with(t, rows, dict, false)
+}
+
+/// LQ: `quick` uses `CompactOptions::quick()` (a faster search, zstd level 3); the container is the same.
+pub fn encode_with(t: Table, rows: &[Vec<Cell>], dict: Option<&SharedDict>, quick: bool) -> Vec<u8> {
     let block = rows_to_block(t, rows);
-    let mut o = CompactOptions::new();
+    let mut o = if quick { CompactOptions::quick() } else { CompactOptions::new() };
     if let (Table::Events, Some(d)) = (t, dict) {
         o = o.with_dict("text", d.clone());
     }
@@ -288,8 +293,8 @@ impl VersionedLog {
                         return Ok((Some(cur), false));
                     }
                 };
-                let a = encode(Table::Events, new_events, Some(&cur)).len();
-                let b = encode(Table::Events, new_events, Some(&cand)).len();
+                let a = encode_with(Table::Events, new_events, Some(&cur), self.v4_quick).len();
+                let b = encode_with(Table::Events, new_events, Some(&cand), self.v4_quick).len();
                 if (b as u64) * 100 <= (a as u64) * (100 - p.min_gain_pct.min(100) as u64) {
                     Ok((Some(cand), true))
                 } else {

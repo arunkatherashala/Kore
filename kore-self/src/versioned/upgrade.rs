@@ -71,6 +71,7 @@ pub fn migrate_to_v2(src_root: &Path, dst_root: &Path, owner: &str) -> Result<Mi
         dict_policy: DictPolicy::default(),
         clock: Box::new(now_iso),
         open_info: OpenReport::default(),
+        v4_quick: false,
     };
     let mut nseg = 0usize;
     for e in &src.entries {
