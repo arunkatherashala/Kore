@@ -132,6 +132,9 @@ pub struct Opts {
     pub drift_strict: bool,
     /// S3 `live_learn_from_wrong`: own reflection also takes an exception whose body is stricter than the accepted rule.
     pub wrong: bool,
+    /// L1 `live_family_feedback`: an owner answer on a finding also counts for every other form of its family that
+    /// breaks on the finding's row (read from the finding event's `row:` line).
+    pub family_fb: bool,
 }
 
 /// D2: the window of `live_drift`.
@@ -169,12 +172,12 @@ impl Opts {
 
 impl Opts {
     pub fn plain(max_rules: u64) -> Opts {
-        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false, drift_strict: false, wrong: false }
+        Opts { max_rules, robust: false, neg_unless: false, neg_with: false, sum_if: false, drift: false, drift_rate: false, drift_strict: false, wrong: false, family_fb: false }
     }
     /// Header fields after `rules_cap=` (empty when every Week 2 option is off: old logs stay byte-identical).
     pub fn header(&self) -> String {
         format!(
-            "{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}",
             if self.robust { " robust=on" } else { "" },
             if self.neg_unless { " neg_unless=on" } else { "" },
             if self.neg_with { " neg_with=on" } else { "" },
@@ -182,7 +185,8 @@ impl Opts {
             if self.drift { " drift=on" } else { "" },
             if self.drift_rate { " drift_rate=on" } else { "" },
             if self.drift_strict { " drift_strict=on" } else { "" },
-            if self.wrong { " wrong=on" } else { "" }
+            if self.wrong { " wrong=on" } else { "" },
+            if self.family_fb { " family_fb=on" } else { "" }
         )
     }
     pub fn from_header(head: &str, default_cap: u64) -> Opts {
@@ -197,6 +201,7 @@ impl Opts {
             drift_rate: field(head, "drift_rate") == Some("on"),
             drift_strict: field(head, "drift_strict") == Some("on"),
             wrong: field(head, "wrong") == Some("on"),
+            family_fb: field(head, "family_fb") == Some("on"),
         }
     }
 }
@@ -389,6 +394,44 @@ pub struct State {
     pub backchecks: u64,
     /// S3 `live_wrongidea` events applied: their keys (rule code, file sha, rows).
     pub wrong_done: BTreeSet<String>,
+    /// L1: the `row:` text of each finding event (finding id -> row text), read by an answer on that finding.
+    pub finding_rows: BTreeMap<String, String>,
+    /// L1: the owner answers on findings with their row as a one-row table, in log order. Always folded (pure);
+    /// used only by a decision with `family_fb` on.
+    pub fam_answers: Vec<FamAnswer>,
+}
+
+/// L1: one owner answer on a finding of family `family`, with the finding's row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FamAnswer {
+    /// The answer event that stands now (a correction replaces it).
+    pub event_id: String,
+    pub family: String,
+    /// The feedback keys the answer event credited directly (they keep their own count only).
+    pub direct: Vec<String>,
+    pub right: bool,
+    /// The finding's row; None when the `row:` text cannot be read back as a table (then nothing is counted).
+    pub row: Option<super::table::Table>,
+}
+
+/// L1: the `row:` text of a finding (`name=value; ...`, NULL for an empty cell) as a one-row table.
+pub fn row_table(text: &str) -> Option<super::table::Table> {
+    let mut cells: Vec<(String, String)> = vec![];
+    for part in text.split("; ") {
+        match part.split_once('=') {
+            Some((k, v)) if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ' || c == '-' || c == '.') => cells.push((k.to_string(), v.to_string())),
+            // a value that held "; " itself
+            _ => cells.last_mut()?.1.push_str(&format!("; {part}")),
+        }
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let head: Vec<String> = cells.iter().map(|c| q(&c.0)).collect();
+    let vals: Vec<String> = cells.iter().map(|c| if c.1 == "NULL" { String::new() } else { q(&c.1) }).collect();
+    let t = super::table::parse_csv(format!("{}\n{}\n", head.join(","), vals.join(",")).as_bytes(), 1).ok()?;
+    (t.rows == 1).then_some(t)
 }
 
 /// One `live_recheck` event: the findings the rules of its time give on an old file that were not logged before
@@ -577,6 +620,9 @@ impl State {
         } else if e.source == SOURCE && has_tag(&e.tags, "live_finding") {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
             let f = Finding { id: g("id"), event_id: e.event_id.clone(), sha: g("sha"), row: g("row").parse().unwrap_or(0), family: g("family"), code: g("code"), rev: g("rev"), day };
+            if let Some(rt) = e.text.lines().find_map(|l| l.strip_prefix("row: ")) {
+                self.finding_rows.insert(f.id.clone(), rt.to_string());
+            }
             self.findings.insert(f.id.clone(), f);
         } else if e.source == SOURCE && has_tag(&e.tags, "live_question") {
             let g = |k: &str| field(head, k).unwrap_or("").to_string();
@@ -633,6 +679,10 @@ impl State {
                 if verdict == "wrong" { self.random_missed += 1 } else { self.random_missed = self.random_missed.saturating_sub(1) }
             }
             self.credits.insert(e.event_id.clone(), (flipped, was_random));
+            for a in self.fam_answers.iter_mut().filter(|a| a.event_id == replaces) {
+                a.event_id = e.event_id.clone();
+                a.right = verdict == "right";
+            }
             let note = e.text.lines().find_map(|l| l.strip_prefix("note: ")).unwrap_or("").to_string();
             let a = Answer { event_id: e.event_id.clone(), verdict: verdict.to_string(), note, at: e.occurred_at.clone() };
             for v in self.answers.values_mut() {
@@ -655,8 +705,11 @@ impl State {
             let mut was_random = false;
             // Week 2: `scope=all` (the owner's --all-rules) gives the one answer to every rule listed on the question
             let all_rules = field(head, "scope") == Some("all");
+            // L1: the findings this answer is on (their family and row)
+            let mut on_findings: Vec<String> = vec![];
             if let Some(f) = self.findings.get(&target) {
                 credit.push((fb_key(&f.code), right));
+                on_findings.push(f.id.clone());
             } else if let Some(q) = self.questions.get(&target) {
                 if self.expired.contains(&q.id) {
                     return;
@@ -666,6 +719,7 @@ impl State {
                         if self.findings.contains_key(fid) && !self.answers.contains_key(fid) {
                             credit.push((fb_key(code), right));
                             also.push(fid.clone());
+                            on_findings.push(fid.clone());
                         }
                     }
                     if credit.is_empty() {
@@ -678,6 +732,7 @@ impl State {
                         }
                         credit.push((fb_key(&f.code), right));
                         also.push(f.id.clone());
+                        on_findings.push(f.id.clone());
                     }
                 } else {
                     // a row that was not flagged: right = it is fine, wrong = it should have been flagged
@@ -700,6 +755,12 @@ impl State {
                 if *r { f.right += 1 } else { f.wrong += 1 }
                 f.events.push(e.event_id.clone());
             }
+            let direct: Vec<String> = credit.iter().map(|c| c.0.clone()).collect();
+            for fid in &on_findings {
+                let Some(f) = self.findings.get(fid) else { continue };
+                let row = self.finding_rows.get(fid).and_then(|t| row_table(t));
+                self.fam_answers.push(FamAnswer { event_id: e.event_id.clone(), family: f.family.clone(), direct: direct.clone(), right, row });
+            }
             self.credits.insert(e.event_id.clone(), (credit, was_random));
             let a = Answer { event_id: e.event_id.clone(), verdict, note, at: e.occurred_at.clone() };
             for fid in also {
@@ -716,6 +777,37 @@ impl State {
 
     pub fn fb_of(&self, code: &str) -> (u64, u64) {
         self.fb.get(&fb_key(code)).map(|f| (f.right, f.wrong)).unwrap_or((0, 0))
+    }
+
+    /// L1: the answers on findings of other forms of the family of `code` whose row `code` also breaks:
+    /// (right, wrong). A form that does not break on the row (or cannot be read on it) gets nothing.
+    pub fn fam_fb(&self, code: &str) -> (u64, u64) {
+        if self.fam_answers.is_empty() {
+            return (0, 0);
+        }
+        let Some(f) = Form::from_code(code) else { return (0, 0) };
+        let (fam, key) = (f.family(), f.fb_key());
+        let (mut r, mut w) = (0, 0);
+        for a in &self.fam_answers {
+            if a.family != fam || a.direct.contains(&key) {
+                continue;
+            }
+            let Some(t) = a.row.as_ref() else { continue };
+            if super::forms::bind(&f, t).map_or(false, |b| b.eval(t, 0).1) {
+                if a.right { r += 1 } else { w += 1 }
+            }
+        }
+        (r, w)
+    }
+
+    /// The feedback of `code`, with the L1 family answers when `family` is on.
+    pub fn fb_of_with(&self, code: &str, family: bool) -> (u64, u64) {
+        let (r, w) = self.fb_of(code);
+        if !family {
+            return (r, w);
+        }
+        let (a, b) = self.fam_fb(code);
+        (r + a, w + b)
     }
 
     /// The normal value set of a dom column from the pooled counts (None: no counts or too many values).
@@ -954,8 +1046,13 @@ impl State {
 
     /// Ok(total positive support) when the code passes, else the reason.
     pub fn check(&self, code: &str) -> Result<u64, String> {
+        self.check_fb(code, false)
+    }
+
+    /// `check` with the L1 family answers counted when `family` is on.
+    pub fn check_fb(&self, code: &str, family: bool) -> Result<u64, String> {
         let s = self.stats(code);
-        let (r, w) = self.fb_of(code);
+        let (r, w) = self.fb_of_with(code, family);
         let fb_ok = r + w == 0 || prec_ok(r, w);
         let prof = s.train_pos >= K_TRAIN && s.held_pos >= K_VAL && prec_ok(s.train_pos, s.train_neg) && prec_ok(s.held_pos, s.held_neg);
         let fbpath = r >= K_FEEDBACK && prec_ok(r, w);
@@ -972,8 +1069,13 @@ impl State {
     /// The robust check of an accepted rule (Week 2): the same support and feedback conditions, but the precision
     /// of each split is measured on the applicable rows of its examples, so one small file cannot outweigh many.
     pub fn check_robust(&self, code: &str) -> Result<u64, String> {
+        self.check_robust_fb(code, false)
+    }
+
+    /// `check_robust` with the L1 family answers counted when `family` is on.
+    pub fn check_robust_fb(&self, code: &str, family: bool) -> Result<u64, String> {
         let s = self.stats(code);
-        let (r, w) = self.fb_of(code);
+        let (r, w) = self.fb_of_with(code, family);
         let fb_ok = r + w == 0 || prec_ok(r, w);
         let prof = s.train_pos >= K_TRAIN && s.held_pos >= K_VAL && prec_ok(s.train_pos_rows, s.train_neg_rows) && prec_ok(s.held_pos_rows, s.held_neg_rows);
         let fbpath = r >= K_FEEDBACK && prec_ok(r, w);
@@ -991,8 +1093,13 @@ impl State {
     }
 
     pub fn summary(&self, code: &str) -> String {
+        self.summary_fb(code, false)
+    }
+
+    /// `summary` with the L1 family answers counted when `family` is on.
+    pub fn summary_fb(&self, code: &str, family: bool) -> String {
         let s = self.stats(code);
-        let (r, w) = self.fb_of(code);
+        let (r, w) = self.fb_of_with(code, family);
         format!("train {}+/{}- held {}+/{}- feedback {r}+/{w}- pooled {}/{} rows", s.train_pos, s.train_neg, s.held_pos, s.held_neg, s.pooled_v, s.pooled_n)
     }
 
@@ -1003,7 +1110,7 @@ impl State {
 
     /// The robust or the plain check (robust only for a rule that is accepted now).
     fn check_for(&self, code: &str, o: &Opts) -> Result<u64, String> {
-        if o.robust && self.accepted.values().any(|a| a.code == code) { self.check_robust(code) } else { self.check(code) }
+        if o.robust && self.accepted.values().any(|a| a.code == code) { self.check_robust_fb(code, o.family_fb) } else { self.check_fb(code, o.family_fb) }
     }
 
     pub fn decide_with(&self, o: &Opts) -> Vec<Decision> {
@@ -1065,7 +1172,7 @@ impl State {
                 if drifted(&a.code) {
                     continue;
                 }
-                if let (Ok(sup), Some(e)) = (self.check_robust(&a.code), best.get_mut(fam)) {
+                if let (Ok(sup), Some(e)) = (self.check_robust_fb(&a.code, o.family_fb), best.get_mut(fam)) {
                     if e.2 .1 != a.code && !stricter(&e.2 .1, &a.code) && !refines(&e.2 .1, &a.code) {
                         let ok = Form::from_code(&a.code).map(|f| f.order_key()).unwrap_or((0, a.code.clone()));
                         *e = (e.0, sup, ok);
@@ -1092,7 +1199,7 @@ impl State {
                 if !g.is_exception() || (b.code() != base && !(o.wrong && stricter(&b.code(), &base))) || drifted(code) {
                     continue;
                 }
-                let Ok(sup) = self.check(code) else { continue };
+                let Ok(sup) = self.check_fb(code, o.family_fb) else { continue };
                 let st = self.stats(code);
                 if st.pooled_v * 1000 > st.pooled_n * SEL_PM {
                     continue;
@@ -1130,8 +1237,8 @@ impl State {
                             format!("drift: a stricter form of the family is in drift ({}); a looser rule waits", in_drift.iter().filter(|x| stricter(x, &a.code)).cloned().collect::<Vec<_>>().join(", "))
                         }
                         _ if drifted(&a.code) => match rate_drift(&self.stats(&a.code)).filter(|_| o.drift_rate) {
-                            Some((v, e)) => format!("drift: the last {DRIFT_FILES} files broke it {v} times, its past rate expects {e:.1}; {}", self.summary(&a.code)),
-                            None => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary(&a.code)),
+                            Some((v, e)) => format!("drift: the last {DRIFT_FILES} files broke it {v} times, its past rate expects {e:.1}; {}", self.summary_fb(&a.code, o.family_fb)),
+                            None => format!("drift: the last {DRIFT_FILES} files broke it on more than {} per mille of their rows; {}", VIOL_PM, self.summary_fb(&a.code, o.family_fb)),
                         },
                         Err(e) => e,
                         Ok(_) => format!("cap live_max_rules {max_rules} reached (less support than the kept rules)"),
@@ -1139,14 +1246,14 @@ impl State {
                     out.push(Decision { family: fam.clone(), action: "retire".into(), old: a.code.clone(), new: String::new(), why });
                 }
                 Some(c) if *c != a.code => {
-                    out.push(Decision { family: fam.clone(), action: "replace".into(), old: a.code.clone(), new: c.clone(), why: format!("more support or a stricter form: {}", self.summary(c)) });
+                    out.push(Decision { family: fam.clone(), action: "replace".into(), old: a.code.clone(), new: c.clone(), why: format!("more support or a stricter form: {}", self.summary_fb(c, o.family_fb)) });
                 }
                 _ => {}
             }
         }
         for (fam, c) in &want {
             if !self.accepted.contains_key(fam) {
-                out.push(Decision { family: fam.clone(), action: "accept".into(), old: String::new(), new: c.clone(), why: self.summary(c) });
+                out.push(Decision { family: fam.clone(), action: "accept".into(), old: String::new(), new: c.clone(), why: self.summary_fb(c, o.family_fb) });
             }
         }
         out.sort();
@@ -1500,5 +1607,91 @@ E|{k20}|3000|0")), &ix);
         assert!(Form::from_code("neg-with|fee|fee").is_none());
         let b = super::super::forms::bind(&f, &t).unwrap();
         assert_eq!((0..4).map(|r| b.eval(&t, r)).collect::<Vec<_>>(), vec![(true, false), (true, true), (true, false), (true, true)]);
+    }
+
+    /// L1 (docs/live_design.md, pre-registered): the Day4 shape. The plain threshold is accepted, its exception idea
+    /// replaces it, and the owner answers "wrong" on a row both break. Key off: the plain form wins back (the defect,
+    /// unchanged). Key on: the answer also counts for the plain form, so no form that breaks on that row is chosen
+    /// unless its feedback precision is >= 0.9 (L1a); an exception whose set holds the row's value gets no count and
+    /// can still win (L1b).
+    #[test]
+    fn l1_an_owner_answer_counts_for_every_form_of_the_family_that_the_row_breaks() {
+        let ix = HashMap::new();
+        let (p, z) = ("thr|total|2000", "thr|total|5000");
+        let x = "idea|out:loc:265|thr~total~2000";
+        let y = "idea|out:loc:132;265|thr~total~2000";
+        let row = "loc=132; total=30.00";
+        let on = Opts { family_fb: true, ..Opts::plain(64) };
+        let off = Opts::plain(64);
+        // (state, the answer event id) after: 4 files, step 1, 4 files with the exception(s), step 2, finding, "wrong"
+        let build = |with_y: bool| {
+            let mut s = State::default();
+            let mut n = 0;
+            let step = |s: &mut State, o: &Opts, n: &mut usize| {
+                let ds = s.decide_with(o);
+                let text = format!("live decide step={} rules_cap=64{} decisions={}\n{}", s.steps + 1, o.header(), ds.len(), ds.iter().map(|d| d.line()).collect::<Vec<_>>().join("\n"));
+                s.apply(&ev(&format!("d{n}"), SOURCE, "live,live_decide", &text), &ix);
+                *n += 1;
+                ds
+            };
+            for i in 0..4 {
+                s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &format!("live file sha=s{i} status=checked rows=1000\nE|{p}|1000|5\nE|{z}|1000|2")), &ix);
+            }
+            let d1 = step(&mut s, &on, &mut n);
+            assert_eq!(d1.iter().map(|d| (d.action.as_str(), d.new.as_str())).collect::<Vec<_>>(), vec![("accept", p)], "the plain threshold first");
+            for i in 4..8 {
+                let mut t = format!("live file sha=s{i} status=checked rows=1000\nE|{p}|1000|5\nE|{z}|1000|2\nE|{x}|990|0");
+                if with_y {
+                    t.push_str(&format!("\nE|{y}|980|0"));
+                }
+                s.apply(&ev(&format!("e{i}"), SOURCE, "live,live_file", &t), &ix);
+            }
+            let d2 = step(&mut s, &on, &mut n);
+            assert_eq!(d2.iter().map(|d| (d.action.as_str(), d.old.as_str(), d.new.as_str())).collect::<Vec<_>>(), vec![("replace", p, x)], "its exception idea after it");
+            s.apply(&ev("f1", SOURCE, "live,live_finding", &format!("live finding id=F1 sha=s7 row=5 family=thr:total code={x} rev=r\nrow: {row}")), &ix);
+            s.apply(&ev("a1", OWNER_SOURCE, "live,live_feedback", "live feedback target=F1 verdict=wrong author=owner"), &ix);
+            s
+        };
+        let t = row_table(row).unwrap();
+        let breaks = |c: &str| super::super::forms::bind(&Form::from_code(c).unwrap(), &t).map_or(false, |b| b.eval(&t, 0).1);
+        assert!(breaks(p) && breaks(x) && !breaks(y) && !breaks(z));
+        // L1a: the chosen form of the family never breaks on the answered row unless its precision is >= 0.9
+        let l1a = |s: &State, d: &[Decision]| {
+            for c in d.iter().filter(|d| d.family == "thr:total" && d.action != "retire").map(|d| d.new.as_str()) {
+                let (r, w) = s.fb_of_with(c, true);
+                assert!(!breaks(c) || (r + w > 0 && prec_ok(r, w)), "{c} breaks on the answered row with feedback {r}+/{w}-");
+            }
+        };
+        // scenario A (Day4): no other exception
+        let s = build(false);
+        assert_eq!(s.fam_answers.len(), 1);
+        assert_eq!(s.fb_of(p), (0, 0), "per code, as before");
+        assert_eq!((s.fb_of(x), s.fb_of_with(x, true)), ((0, 1), (0, 1)), "X keeps its own count only");
+        assert_eq!((s.fb_of_with(p, true), s.fb_of_with(z, true), s.fb_of_with(y, true)), ((0, 1), (0, 0), (0, 0)));
+        let fam = |d: &[Decision]| d.iter().find(|d| d.family == "thr:total").map(|d| (d.action.clone(), d.new.clone()));
+        let d_off = s.decide_with(&off);
+        assert_eq!(fam(&d_off), Some(("replace".to_string(), p.to_string())), "key off: the defect is unchanged (L1c)");
+        assert_eq!(d_off, s.decide(64));
+        let d_on = s.decide_with(&on);
+        assert_eq!(fam(&d_on), Some(("replace".to_string(), z.to_string())), "key on: the looser threshold that holds on the row");
+        l1a(&s, &d_on);
+        assert!(d_on.iter().any(|d| d.why.contains("feedback 0+/0-")));
+        // scenario B: the exception whose set holds the row's value gets no count and wins (L1b)
+        let s = build(true);
+        assert_eq!(s.fb_of_with(y, true), (0, 0));
+        let d_on = s.decide_with(&on);
+        assert_eq!(fam(&d_on), Some(("replace".to_string(), y.to_string())));
+        l1a(&s, &d_on);
+        // a correction to "right" turns the counted answer around for the other forms too
+        let mut s = build(false);
+        s.apply(&ev("c1", OWNER_SOURCE, "live,live_correction", "live correction target=F1 verdict=right replaces=a1 author=owner"), &ix);
+        assert_eq!((s.fb_of(x), s.fb_of_with(p, true), s.fb_of(p)), ((1, 0), (1, 0), (0, 0)));
+        // the key is in the decide header and read back by the replay
+        assert_eq!(on.header(), " family_fb=on");
+        assert_eq!(Opts::from_header("live decide step=3 rules_cap=9 family_fb=on decisions=0", 1), Opts { family_fb: true, ..Opts::plain(9) });
+        assert_eq!(Opts::from_header("live decide step=3 rules_cap=9 decisions=0", 1), Opts::plain(9));
+        // the row text reads back with its types; a broken text gives no table (nothing is counted)
+        assert_eq!(row_table("a=1; s=x; y z; t=NULL").map(|t| (t.names.clone(), t.cat(1, 0), t.is_null(2, 0))), Some((vec!["a".into(), "s".into(), "t".into()], Some("x; y z".into()), true)));
+        assert!(row_table("").is_none() && row_table("no equals sign").is_none());
     }
 }

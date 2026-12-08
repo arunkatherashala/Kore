@@ -21,6 +21,7 @@
 //! live_sum_if                = on       # Week 2 rule form sum-if: a sum with a learned condition (default off)
 //! live_auto_resume           = on       # Week 3 run lock + resume after a crash or reboot (default off)
 //! live_idea_search           = on       # S1 own ideas: rules built from pieces after its own breaks (default off)
+//! live_family_feedback       = on       # L1: an answer on a finding counts for every family form its row breaks (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -55,10 +56,11 @@ pub const KEY_LEARN_WRONG: &str = "live_learn_from_wrong";
 pub const KEY_FINISH_PENDING: &str = "live_finish_pending";
 pub const KEY_NOTE_GAP: &str = "live_note_gap";
 pub const KEY_ALLOW_CORRECTION: &str = "live_allow_correction";
+pub const KEY_FAMILY_FEEDBACK: &str = "live_family_feedback";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 16] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION];
+pub const BOOL_KEYS: [&str; 17] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION, KEY_FAMILY_FEEDBACK];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -122,6 +124,9 @@ pub struct LiveCfg {
     pub note_gap: bool,
     /// `live_allow_correction` (FC: the owner may correct an earlier answer with `live-correct`).
     pub allow_correction: bool,
+    /// `live_family_feedback` (L1: an owner answer on a finding also counts for the other forms of its family that
+    /// break on the same row, in the accept/replace choice).
+    pub family_fb: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -160,6 +165,7 @@ impl Default for LiveCfg {
             finish_pending: false,
             note_gap: false,
             allow_correction: false,
+            family_fb: false,
         }
     }
 }
@@ -241,6 +247,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_FINISH_PENDING => c.finish_pending = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_NOTE_GAP => c.note_gap = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_ALLOW_CORRECTION => c.allow_correction = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_FAMILY_FEEDBACK => c.family_fb = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -317,5 +324,21 @@ mod tests {
 ")).unwrap().allow_correction);
         assert!(from_text(Some("live_note_gap = on\n")).unwrap().note_gap);
         assert!(from_text(Some("live_note_gap = maybe\n")).is_err());
+    }
+
+    /// L1 `live_family_feedback`: default off; on/off only; an invalid value makes the controller invalid (fail closed).
+    #[test]
+    fn l1_family_feedback_key_rules_fail_closed() {
+        assert!(!LiveCfg::default().family_fb);
+        assert!(!from_text(Some("max_steps_per_run = 10\n")).unwrap().family_fb, "no key = off");
+        assert!(from_text(Some("live_family_feedback = on\n")).unwrap().family_fb);
+        assert!(!from_text(Some("live_family_feedback = off\n")).unwrap().family_fb);
+        for bad in ["live_family_feedback = maybe", "live_family_feedback = 2", "live_family_feedback = on\nlive_family_feedback = on"] {
+            assert!(from_text(Some(bad)).is_err(), "{bad}");
+            assert!(Controller::parse(bad).is_err(), "{bad}");
+            assert!(Controller::parse_or_closed(bad).is_closed());
+        }
+        assert!(from_text(None).is_err(), "missing file = no run");
+        assert!(is_key(KEY_FAMILY_FEEDBACK) && validate_key(KEY_FAMILY_FEEDBACK, "on").is_ok() && validate_key(KEY_FAMILY_FEEDBACK, "x").is_err());
     }
 }

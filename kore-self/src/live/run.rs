@@ -386,7 +386,7 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
 pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<usize, String> {
     let st = fold(owner)?;
     let step = st.steps + 1;
-    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift, drift_rate: cfg.drift_rate, drift_strict: cfg.drift_strict, wrong: cfg.learn_wrong };
+    let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift, drift_rate: cfg.drift_rate, drift_strict: cfg.drift_strict, wrong: cfg.learn_wrong, family_fb: cfg.family_fb };
     let ds = st.decide_with(&o);
     let mut text = format!("live decide step={step} trigger={trigger} rules_cap={}{} decisions={} basis={}\n", cfg.max_rules, o.header(), ds.len(), st.n_live);
     let mut revs = vec![];
@@ -397,7 +397,7 @@ pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<u
         text.push('\n');
         let causes = st.causes(d);
         let s = st.stats(d.code());
-        let (r, w) = st.fb_of(d.code());
+        let (r, w) = st.fb_of_with(d.code(), o.family_fb);
         let conf = if s.train_pos + s.train_neg > 0 { s.train_pos as f64 / (s.train_pos + s.train_neg) as f64 } else if r + w > 0 { r as f64 / (r + w) as f64 } else { 0.0 };
         revs.push(NewRevision {
             entity_type: "rule".into(), key: d.key(), stance: d.stance(step), confidence: conf.clamp(0.0, 1.0),

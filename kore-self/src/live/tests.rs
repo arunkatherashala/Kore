@@ -1285,3 +1285,74 @@ fn fc_owner_correction_replaces_the_standing_answer_and_the_log_replays() {
     let v = report::replay(o, None).unwrap();
     assert_eq!(v["mismatches"], 0, "{v}");
 }
+
+// ─── L1 (docs/live_design.md): an owner answer counts for every form of the family that the row breaks ────────
+
+/// L1: 3000 rows, loc = r % 100 + 2 (loc 265 at r % 100 = 50), x = 5.00; `k` >= 4 breaks x = 30.00 on the
+/// first three loc 265 rows (the exception "unless loc in {265}" is born); `odd` also breaks row 7 (loc 9).
+fn l1_csv(k: usize, odd: bool) -> String {
+    let mut s = String::from("id,loc,x\n");
+    let mut seen = 0;
+    for r in 0..3000usize {
+        let loc = if r % 100 == 50 { 265 } else { r % 100 + 2 };
+        let mut big = odd && r == 7;
+        if k >= 4 && loc == 265 && seen < 3 {
+            seen += 1;
+            big = true;
+        }
+        s.push_str(&format!("{},{loc},{}\n", k * 10_000 + r, if big { "30.00" } else { "5.00" }));
+    }
+    s
+}
+
+/// L1a and L1d through the gate (Day4 shape): the plain threshold is accepted, its exception idea replaces it, the
+/// owner (a synthetic test answer) says "wrong" on row 7, which both break. Key off: the plain form wins back
+/// (unchanged). Key on: no form that breaks on row 7 is chosen unless its precision is >= 0.9. Both logs replay.
+#[test]
+fn l1_through_the_gate_the_answered_row_is_not_flagged_again_with_the_key_and_the_log_replays() {
+    let mut fam_of = vec![];
+    for on in [false, true] {
+        let o = if on { "live-l1-on" } else { "live-l1-off" };
+        let (dir, folder) = setup(o, &format!("live_idea_search = on\nlive_idea_sets = on\nlive_family_feedback = {}\n", if on { "on" } else { "off" }));
+        let f = fwd(folder.path());
+        let acc = |o: &str| run::fold(o).unwrap().accepted.get("thr:x").map(|a| a.code.clone()).unwrap_or_default();
+        for k in 0..4 {
+            std::fs::write(folder.path().join(format!("f{k}.csv")), l1_csv(k, false)).unwrap();
+        }
+        run_live_with(o, &f, &hooks()).unwrap();
+        assert_eq!(acc(o), "thr|x|500", "the plain threshold first");
+        for k in 4..8 {
+            std::fs::write(folder.path().join(format!("f{k}.csv")), l1_csv(k, false)).unwrap();
+        }
+        run_live_with(o, &f, &hooks()).unwrap();
+        let x = acc(o);
+        assert!(x.starts_with("idea|out:loc:") && x.contains("265") && x.ends_with("|thr~x~500"), "its exception idea after it: {x}");
+        std::fs::write(folder.path().join("f8.csv"), l1_csv(8, true)).unwrap();
+        run_live_with(o, &f, &hooks()).unwrap();
+        let st = run::fold(o).unwrap();
+        let fid = st.findings.values().find(|v| v.family == "thr:x" && v.row == 7 && v.code == x).map(|v| v.id.clone()).expect("a finding of the exception on row 7");
+        assert!(report::feedback(o, &fid, "wrong", "the row is fine").unwrap().contains("recorded"));
+        std::fs::write(folder.path().join("f9.csv"), l1_csv(9, false)).unwrap();
+        run_live_with(o, &f, &hooks()).unwrap();
+        let st = run::fold(o).unwrap();
+        let now = acc(o);
+        let t = super::learn::row_table(st.finding_rows.get(&fid).unwrap()).unwrap();
+        let breaks = |c: &str| super::forms::Form::from_code(c).and_then(|g| super::forms::bind(&g, &t)).map_or(false, |b| b.eval(&t, 0).1);
+        assert!(breaks("thr|x|500") && breaks(&x));
+        if on {
+            let (r, w) = st.fb_of_with(&now, true);
+            assert!(now.is_empty() || !breaks(&now) || (r + w > 0 && r * 10 >= 9 * (r + w)), "L1a: {now} breaks on the answered row with {r}+/{w}-");
+            assert_eq!(st.fb_of_with("thr|x|500", true), (0, 1));
+            assert_eq!(st.fb_of("thr|x|500"), (0, 0));
+            assert!(st.history.iter().any(|(_, d, _)| d.action == "replace" && d.old == x), "{:?}", st.history.iter().map(|h| &h.1).collect::<Vec<_>>());
+        } else {
+            assert_eq!(now, "thr|x|500", "key off: the decision is the same as before (the plain form wins back)");
+        }
+        let r = report::replay(o, Some(&f)).unwrap();
+        assert_eq!(r["mismatches"], 0, "L1d: {r}");
+        eprintln!("L1 gate test, key {}: family thr:x now {now}", if on { "on" } else { "off" });
+        fam_of.push(now);
+        no_json(&dir);
+    }
+    assert_ne!(fam_of[0], fam_of[1]);
+}
