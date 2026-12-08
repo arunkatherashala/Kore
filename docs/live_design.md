@@ -1383,3 +1383,34 @@ Pass (all must hold):
   checks F1, F2, F5 as Day5).
 Numbers only (no pass/fail): bytes per event of the new segments (format 3, format 4, format 4 quick) on the same
 events, commit ms, open ms, measured in one session.
+
+### LQ result (2026-12-08, code 3eea6613, binary kore-self-lq sha256 4439988a): all pre-registered criteria pass
+- LQa **pass**, LQb **pass** (`versioned::tests_v4::lq_a_*`, `lq_b_*`).
+- LQc **pass**: full kore-self suite 0 failed (lib 647 passed / 6 ignored, e2e 96 passed / 3 ignored, the other
+  binaries all pass); kore-store 117 passed; golden and format tests unchanged.
+- LQd **pass**. Three copies of the Day5 home ran side by side on the same 12 new slices (offset + 150,000), same
+  pacing, binary kore-self-lq, 13:14:36 to 13:50:54: `lq` (upgraded with `log-upgrade-v4`, key on: the LQd home),
+  and two comparison homes for the numbers only, `c-f3` (not upgraded, format 3) and `c-f4` (upgraded, key off).
+  - F1: `live-replay` on a copy, before the run 0 mismatches (110 decisions, 1,093 findings) in all three homes;
+    after the run 0 mismatches (114 decisions, 1,242 findings, 60 files of which 12 re-checked from bytes) in all three.
+  - F2: 12 files checked, each once, 36,000 rows; the count watch never fired (0 FIRE in three watches).
+  - F5: exit 0, empty run.err, stop `max_polls` (240), refused 0.
+  - The three runs gave the same summary (4 decisions, 149 findings, 0 questions) and the same replay counts.
+Numbers only (one session, same 216 new events, 239 new rows in 73 new segments per home):
+
+| | format 3 | format 4 | format 4 quick |
+|---|---|---|---|
+| new segment bytes per event (events table) | 478.5 | 298.8 | 382.2 |
+| new segment bytes, all tables | 106,085 | 67,244 | 85,305 |
+| shared dictionary (written once, first commit) | none | 118,440 | 118,432 |
+| log folder growth in the run (segments + dictionary + MANIFEST) | 130,617 | 210,400 | 228,453 |
+
+- On segments alone format 4 is 38% smaller than format 3 and the quick writer is 20% smaller than format 3, but
+  28% bigger than plain format 4 (zstd 3 instead of 9/19). The dictionary is a one-time cost; with these per-event
+  sizes it is paid back after about 660 events (format 4) or about 1,230 events (quick). In this short run (216
+  events) both format-4 logs grew more than format 3.
+- Commit ms and open ms: measured by process wall time over stdio (init + one `self_sql`, and the same plus 20
+  `self_event_add`, 3 repeats per home, on copies). Open varied 1.5 to 7.8 s and the per-add values ranged from
+  -25 to 472 ms (negative = noise bigger than the signal). No conclusion on speed from this machine; a timing inside
+  the process is needed.
+- Not shown: speed gain of the quick writer in a live run; behaviour past one dictionary; a longer run.
