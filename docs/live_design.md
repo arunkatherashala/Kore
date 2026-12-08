@@ -1047,7 +1047,7 @@ reads the newest event before it writes anything, and the gap runs from that eve
 format does not change.
 Pass: G1a, new test `g1_the_gap_starts_at_the_newest_event_before_the_run`: the second run's gap names the newest
 event of the first run as `last`. G1b: the C1f test and the full suite pass. G1c: replay 0.
-### G1 result (2026-12-07): G1a pass (the new test fails on the old code with `secs=0` and passes on the fix), G1b pass(C1f passes; full kore-self suite 753 passed, 0 failed, 8 ignored), G1c pass (the test's replay shows 0 mismatches).
+### G1 result (2026-12-07): G1a pass (the new test fails on the old code with `secs=0` and passes on the fix), G1b pass (C1f passes; full kore-self suite 753 passed, 0 failed, 8 ignored), G1c pass (the test's replay shows 0 mismatches).
 
 ## FC: owner correction of an answer (owner ok 2026-12-07; pre-registered before code)
 Why: the log refuses a second answer to a question or finding ("already answered"), so a wrong owner answer stays
@@ -1216,3 +1216,29 @@ Parquet in the same session (`bench_b0`, 8 threads, medians of 5; sizes in bytes
 Plain reading: v6 rules files are smaller than every Parquet level on all three tables (taxi 31% smaller than zstd 22,
 NOAA 48%, TPC-H 34%). Parquet zstd 3 writes much faster (taxi 32x, NOAA 109x, TPC-H 2.5x). On TPC-H, v6 is both smaller
 and faster than Parquet zstd 19/22. The v6 write time is still the slow part; the cross-column search is the next target.
+
+## Day5: fast run (owner ok 2026-12-07 "yes": files 1 min apart, poll 5 s; pre-registered before the run)
+Goal: the Day4 keys plus G1 and FC on new data, in about 20 minutes instead of 12 hours. Brain: a copy of the finished
+Day4 home (`kw/live-demo-home/day4` stays as it is; `kw/day4-end-backup` is a second copy). Data: 12 new slices of
+3,000 rows of the same January taxi file at offsets k x 240,000 + 90,000, k = 0..11 (36,000 rows). No earlier run,
+test or held-out used these rows (used offsets: + 0, + 30,000, + 120,000 frozen held-out, + 180,000). Made by the
+`demo.rs` helper (source SHA-256 checked). Feeder: one file every 60 s. Binary: release build of the G1 commit, copied
+to a new name in `kw/live-bin`. Controller: Day4's lines with `live_folder` = the Day5 folder, `live_poll_secs = 5`,
+`live_max_polls = 240`. Binary `kw/live-bin/kore-self-g1.exe` = release of 21d9c097, sha256 ba60bb9bc740438f... The hand-edited files are signed again; the run has `KORE_SELF_SIGN_KEY` set. Stop:
+`day5/demo/KILL`.
+Count watch (owner: "manam count check chesi kuda chayali if something wrong we can stop"): every 30 s a script
+compares the files added by the feeder with the files the brain checked. It creates KILL if a file is checked twice,
+if a non-empty run.err appears, or if a file added more than 5 minutes ago is still not checked.
+Pass:
+- F1: the replay at the end shows 0 mismatches.
+- F2: exactly the 12 new files are checked, each once, 36,000 rows. The count watch never fires.
+- F3 (G1 in a real run): the run's `live gap` event names as `last` the newest event of the Day4 home before the
+  run, and `secs` > 0. Read before the start on a scratch copy of the Day4 home (`self_sql`): 2026-12-08T01:48:45Z,
+  the FC correction of row 1240.
+- F4: on the frozen taxi held-out (read-only script, never fed) no accepted rule breaks on more than 1% of its
+  applicable rows (the T2 fake-rule standard). The flag count and the forms the script does not evaluate are listed;
+  they are not pass/fail.
+- F5: exit 0, empty run.err, stop `max_polls`, 0 denies for a signature reason.
+Numbers only (no pass/fail): time from "added" to the file's check event (median, max), total wall time, log growth.
+Not tested by this run: anything that needs real time (2-hour spacing, a day boundary for the question budget, a gap of
+days), and owner answers (the owner is on a break; questions stay open).
