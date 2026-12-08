@@ -1068,6 +1068,12 @@ show mismatches for steps after the correction. Use the new binary on a log that
 FC result (2026-12-07): test `fc_owner_correction_replaces_the_standing_answer_and_the_log_replays` covers
 FC1 to FC4 and passes. FC5: all 40 live tests pass, and the full kore-self suite passes 752 of 752 (8 ignored). Not
 yet used on the Day4 brain: that waits for the end of the run.
+FC on Day4 (2026-12-07 20:48 local, after the run; backup of the finished home in `kw/day4-end-backup`): binary
+`kw/live-bin/kore-self-fc.exe` (release of 2e75f8c4, sha256 29e3acb916aae68a...). `live_allow_correction = on` was
+added to the Day4 controller and the hand files re-signed. Then `live-correct Q575710b76cf4 right` was run with the
+owner's words as the note. Result: the finding shows "owner feedback: right", and the rule `neg:tolls_amount` feedback
+went from 0 right / 1 wrong to 1 right / 0 wrong. `live-replay` gives 0 mismatches with the new binary and also with
+kore-self-d4r: no decision comes after the correction yet.
 
 ## K1: maximum KORE (owner 2026-12-07 "maximum manam .kore a use chayali ok"; pre-registered before code)
 Inventory of what the default build writes that is not a typed KORE table: `log/MANIFEST` (JSON lines; the hash
