@@ -1090,6 +1090,25 @@ fn c1_f_the_time_gap_is_noted_only_with_the_key() {
     }
 }
 
+/// G1 (docs/live_design.md): the gap is measured from the newest event before the run, not from the run's own audit.
+#[test]
+fn g1_the_gap_starts_at_the_newest_event_before_the_run() {
+    let o = "live-g1";
+    let (_dir, folder) = setup(o, "live_note_gap = on
+");
+    std::fs::write(folder.path().join("f0.csv"), csv(1, 60, &[])).unwrap();
+    let f = fwd(folder.path());
+    run_live_with(o, &f, &hooks()).unwrap();
+    let before = events(o).0.last().unwrap().recorded_at.clone();
+    // timestamps have whole seconds: wait so that the second run's own events get a later time than `before`
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    run_live_with(o, &f, &hooks()).unwrap();
+    let evs = events(o).0;
+    let gap = evs.iter().rev().find(|e| e.tags.contains("live_gap")).expect("a gap note").text.clone();
+    assert!(gap.ends_with(&format!(" last={before}")), "{gap} (newest event before the run: {before})");
+    assert_eq!(report::replay(o, Some(&f)).unwrap()["mismatches"], 0);
+}
+
 // ─── C3 (docs/live_design.md): signed hand-edited files ──────────────────────────────────────────────────────
 
 fn c3_key(p: Option<&Path>) {

@@ -1040,6 +1040,15 @@ polls 1, 124, 243, 364 and 481, 15,000 rows, 112 findings, 16 decisions, 8 quest
 Answer provenance: see the notes above. Row 1240 still holds the earlier "wrong" (FC correction comes next), so the
 `neg:tolls_amount` feedback counts are off by this one answer.
 
+## G1: gap note from the newest event before the run (pre-registered 2026-12-07, before the fix)
+Defect from Day4 R3. `live gap` took the event just before the run's start event. That event is the run's own
+authorize audit or resume event, so Day4 showed `secs=0` after a 16-day pause. Fix: with `live_note_gap` on, the run
+reads the newest event before it writes anything, and the gap runs from that event to the start event. The text
+format does not change.
+Pass: G1a, new test `g1_the_gap_starts_at_the_newest_event_before_the_run`: the second run's gap names the newest
+event of the first run as `last`. G1b: the C1f test and the full suite pass. G1c: replay 0.
+### G1 result (2026-12-07): G1a pass (the new test fails on the old code with `secs=0` and passes on the fix), G1b pass(C1f passes; full kore-self suite 753 passed, 0 failed, 8 ignored), G1c pass (the test's replay shows 0 mismatches).
+
 ## FC: owner correction of an answer (owner ok 2026-12-07; pre-registered before code)
 Why: the log refuses a second answer to a question or finding ("already answered"), so a wrong owner answer stays
 forever (Day4 row 1240). FC adds one new owner event. Nothing is deleted.
@@ -1176,3 +1185,34 @@ Pass (all must hold; checked after Day4 on a quiet machine):
 Measured only after W1a to W1d pass (no pass/fail on speed; numbers only): v6 rules write ms, median of 5, 1 and 8
 threads, old and new, with Parquet zstd measured in the same session on the same tables.
 Push to `fileformat` only with the owner's ok.
+
+### W1 result (2026-12-07, after Day4; local fileformat copy, not pushed to `fileformat`)
+| Check | Result |
+|---|---|
+| W1a | pass: 3 tables x 6 formats, old and new, 1 and 8 threads: all sha256 the same (v6_rules f56897861ffb8334..., v6_rules_z19 83f86f2cb371db9f... on taxi) |
+| W1b | pass: 400 writes (v6 rules and z19, 1 and 8 threads, 100 each): 1 distinct output per group, sha256 = W1a |
+| W1c | pass: tie table (c = 3*a+7, b a copy of a): two candidates at 37 bytes (`3*a+7`, `3*b+7`); winner `3*a+7` and the same hash in 100 writes at 1 and at 8 threads |
+| W1d | pass: kore-store suite 118/118 |
+
+Speed (numbers only, no pass/fail; `b0_sizes` medians of 5, same session, machine not fully quiet), write ms:
+| Table | Threads | v6 rules old | v6 rules new | v4 compact old | v4 compact new |
+|---|---|---|---|---|---|
+| taxi 18k x 19 | 8 | 2,620 | 1,573 | 330 | 344 |
+| taxi | 1 | 7,933 | 7,175 | 1,599 | 1,634 |
+| NOAA | 8 | 5,989 | 5,584 | 143 | 175 |
+| NOAA | 1 | 31,259 | 31,044 | 547 | 575 |
+| TPC-H lineitem 1M | 8 | 2,181 | 2,076 | 871 | 958 |
+| TPC-H | 1 | 6,871 | 4,836 | 2,685 | 1,941 |
+Noise: W1 does not touch v4 compact, yet old and new v4 differ by up to 28% (TPC-H 1 thread). So only the taxi 8-thread
+v6 gain (1.67x) is clearly above noise. NOAA and TPC-H at 8 threads (5-7%) are inside the noise. With 1 thread W1
+does the same work, so the TPC-H 1-thread gap is noise too.
+
+Parquet in the same session (`bench_b0`, 8 threads, medians of 5; sizes in bytes, write ms):
+| Table | v6 rules (W1a) | Parquet zstd (level 3) | Parquet zstd 19 | Parquet zstd 22 |
+|---|---|---|---|---|
+| taxi | 198,239 / 1,573 ms | 321,215 / 49 ms | 287,778 / 443 ms | 287,778 / 401 ms |
+| NOAA | 147,666 / 5,584 ms | 305,913 / 51 ms | 282,608 / 446 ms | 282,608 / 331 ms |
+| TPC-H | 5,720,004 / 2,076 ms | 10,355,369 / 846 ms | 8,864,131 / 25,186 ms | 8,652,153 / 37,348 ms |
+Plain reading: v6 rules files are smaller than every Parquet level on all three tables (taxi 31% smaller than zstd 22,
+NOAA 48%, TPC-H 34%). Parquet zstd 3 writes much faster (taxi 32x, NOAA 109x, TPC-H 2.5x). On TPC-H, v6 is both smaller
+and faster than Parquet zstd 19/22. The v6 write time is still the slow part; the cross-column search is the next target.
