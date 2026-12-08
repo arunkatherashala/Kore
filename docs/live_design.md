@@ -1431,3 +1431,26 @@ process (new example `kore-self/examples/lq_timing.rs`, release build), numbers 
   per commit (folder size after minus before, mean over the 50 and median).
 - If p90 > 3x median for a row, the row is called noisy in the result.
 - Not changed after seeing results.
+
+### LQt result (2026-12-08, code 5fd86a63 + `examples/lq_timing.rs`, release, one run 15:52:29 to 15:52:35): numbers only
+Copies of the three LQd homes (originals unchanged: log bytes 715,300 / 795,537 / 813,590 before and after), one
+process, `fast_open` off (no home sets it), as pre-registered.
+
+| | format 3 (`c-f3`) | format 4 (`c-f4`) | format 4 quick (`lq`) |
+|---|---|---|---|
+| log at start: segments / log bytes | 373 / 715,300 | 374 / 795,537 | 374 / 813,590 |
+| open median / p90 / min ms (20 opens) | 15.85 / 16.92 / 13.62 | 15.54 / 16.99 / 13.82 | 15.71 / 17.28 / 13.71 |
+| commit median / p90 / min ms (50 commits) | 5.68 / 7.80 / 4.17 | 6.34 / 8.45 / 4.35 | 6.06 / 8.38 / 4.37 |
+| bytes written per commit, mean / median (range) | 687.6 / 688 (686-688) | 732.3 / 733 (730-733) | 735.6 / 736 (734-736) |
+
+- Warm-up opens (not counted): 21.60, 17.92, 15.86 ms.
+- No row is noisy by the pre-registered rule (p90 <= 1.4x median everywhere).
+- Open time is the same in all three formats within about 0.3 ms (2%), well inside the spread of each row. The
+  stdio numbers of LQ (1.5-7.8 s) were process start and tool overhead, not the log open (about 16 ms).
+- Commit: format 3 is about 0.4-0.7 ms faster at the median; the quick writer is about 0.3 ms faster than plain
+  format 4. The differences are smaller than each row's p90-median spread, so no ordering is claimed.
+- Bytes per commit include the segment file and the MANIFEST line (one events segment per commit). For one event
+  format 4 writes about 45 bytes more than format 3, and quick about 3 bytes more than plain format 4; the
+  per-event saving of LQ (format 4 38% smaller) shows up only in larger segments.
+- Limits: one machine, one run, about 1,641 events per log, single-event commits only, OS file cache warm
+  (copies read just before), the dictionary was already present (no dictionary write measured).
