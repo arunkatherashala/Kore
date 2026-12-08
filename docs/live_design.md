@@ -1011,6 +1011,35 @@ right (wrong kaadu). Paata "wrong" answer ni naa kotha answer tho maarchandi. Ow
 - Owner ok, same form: after Day4, add an owner-correction event that stands over an earlier answer (append-only,
   off by default, pre-registered, with tests). Then record row 1240 = right as a correction.
 
+### Day4 result (run 2026-12-07 07:49 to 20:42 local, binary kore-self-d4r, home kw/live-demo-home/day4)
+Run: 720 polls, stop `max_polls` (natural, no KILL), exit 0, run.err empty. 5 new files (taxi_08 to taxi_12) checked at
+polls 1, 124, 243, 364 and 481, 15,000 rows, 112 findings, 16 decisions, 8 questions, 0 refused. Free disk 36 GB.
+- R1 **pass**: `live-replay` 0 mismatches (99 decisions, 872 findings, 36 files of which 12 re-checked from bytes,
+  30 back-checks).
+- R2: 75 rules accepted at the end. `scripts/rules_eval.py` on the frozen taxi held-out (36,000 rows, SHA256SUMS
+  checked, read-only, never fed) evaluates 52 of them: **fake 0** (no rule breaks on more than 1%; highest is
+  `idea|ne:VendorID:1|sum~total_amount~...`, 73 of 27,331 rows, 0.27%). The other 23 rules use forms the script does
+  not evaluate (dur, imp, month, neg-with, order, speed): **not tested**. As written, R2 says "raise 0 flags". The 52
+  evaluated rules raise 170 flags in total (fare 22, tolls idea 22, total 31, sum idea 73, tip 13, distance 7, tip
+  negative 1, mta 1). So R2 **fails as written**. It passes under the fake-rule standard used for day3 (T2). Both
+  are reported here, and the wording is not changed after the result.
+- R3: the run start has a `live resume` event (5 earlier runs without a stop event) and a `live gap` event, and the
+  run ends with `live run stop reason=max_polls`. So R3 **passes as written**. **Defect G1**: the gap value is wrong:
+  `live gap secs=0 last=2026-12-07T12:49:43Z`. The newest event before the run was 2026-11-21T15:55:12 (about 16
+  days). The code takes the event just before the start event, and that is this run's own authorize audit and
+  resume event (`run.rs:622-632`).
+- R4 **not tested**: two "wrong" answers (row 1240 on `neg|tolls_amount`, row 1270 on the total idea), each one row
+  of a different rule. The 2-row limit was not reached, and there were 0 `live_wrongidea` events. **Finding L1**: after
+  the owner's "wrong" on row 1270 (rule `total_amount <= 20000 unless DOLocationID in {265}`, owner: "Newark rate trip
+  lo total 200 dollars kante ekkuva undadam normal, DOLocationID=1 ki exception kavali"), step 44 replaced the idea with
+  the plain `thr|total_amount|20000` ("more support or a stricter form", idea feedback 0+/1-, plain form 0+/0-). The
+  owner's answer said the flag was wrong, and the result is a stricter rule: it now also flags DOLocationID 265.
+  This is the opposite of what the answer meant.
+- R5 **pass**: 0 denies for a signature reason. The only deny is the end-of-run budget audit
+  (`controller_live_max_polls`, "limit 0, requested 5").
+Answer provenance: see the notes above. Row 1240 still holds the earlier "wrong" (FC correction comes next), so the
+`neg:tolls_amount` feedback counts are off by this one answer.
+
 ## FC: owner correction of an answer (owner ok 2026-12-07; pre-registered before code)
 Why: the log refuses a second answer to a question or finding ("already answered"), so a wrong owner answer stays
 forever (Day4 row 1240). FC adds one new owner event. Nothing is deleted.
