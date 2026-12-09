@@ -22,6 +22,7 @@
 //! live_auto_resume           = on       # Week 3 run lock + resume after a crash or reboot (default off)
 //! live_idea_search           = on       # S1 own ideas: rules built from pieces after its own breaks (default off)
 //! live_family_feedback       = on       # L1: an answer on a finding counts for every family form its row breaks (default off)
+//! live_parallel_check        = on       # S3: fold cache and parallel rule evaluation, the same results (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -57,10 +58,11 @@ pub const KEY_FINISH_PENDING: &str = "live_finish_pending";
 pub const KEY_NOTE_GAP: &str = "live_note_gap";
 pub const KEY_ALLOW_CORRECTION: &str = "live_allow_correction";
 pub const KEY_FAMILY_FEEDBACK: &str = "live_family_feedback";
+pub const KEY_PARALLEL_CHECK: &str = "live_parallel_check";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 17] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION, KEY_FAMILY_FEEDBACK];
+pub const BOOL_KEYS: [&str; 18] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION, KEY_FAMILY_FEEDBACK, KEY_PARALLEL_CHECK];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -127,6 +129,9 @@ pub struct LiveCfg {
     /// `live_family_feedback` (L1: an owner answer on a finding also counts for the other forms of its family that
     /// break on the same row, in the accept/replace choice).
     pub family_fb: bool,
+    /// `live_parallel_check` (S3: a fold cache keyed by the log MANIFEST bytes and a parallel rule evaluation and
+    /// own-idea search, merged in the fixed sequential order: the same results, faster).
+    pub parallel_check: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -166,6 +171,7 @@ impl Default for LiveCfg {
             note_gap: false,
             allow_correction: false,
             family_fb: false,
+            parallel_check: false,
         }
     }
 }
@@ -248,6 +254,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_NOTE_GAP => c.note_gap = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_ALLOW_CORRECTION => c.allow_correction = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_FAMILY_FEEDBACK => c.family_fb = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_PARALLEL_CHECK => c.parallel_check = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -340,5 +347,20 @@ mod tests {
         }
         assert!(from_text(None).is_err(), "missing file = no run");
         assert!(is_key(KEY_FAMILY_FEEDBACK) && validate_key(KEY_FAMILY_FEEDBACK, "on").is_ok() && validate_key(KEY_FAMILY_FEEDBACK, "x").is_err());
+    }
+
+    /// S3 `live_parallel_check`: default off; on/off only; an invalid value makes the controller invalid (fail closed).
+    #[test]
+    fn s3_parallel_check_key_rules_fail_closed() {
+        assert!(!LiveCfg::default().parallel_check);
+        assert!(!from_text(Some("max_steps_per_run = 10\n")).unwrap().parallel_check, "no key = off");
+        assert!(from_text(Some("live_parallel_check = on\n")).unwrap().parallel_check);
+        assert!(!from_text(Some("live_parallel_check = off\n")).unwrap().parallel_check);
+        for bad in ["live_parallel_check = maybe", "live_parallel_check = 8", "live_parallel_check = on\nlive_parallel_check = on"] {
+            assert!(from_text(Some(bad)).is_err(), "{bad}");
+            assert!(Controller::parse(bad).is_err(), "{bad}");
+            assert!(Controller::parse_or_closed(bad).is_closed());
+        }
+        assert!(is_key(KEY_PARALLEL_CHECK) && validate_key(KEY_PARALLEL_CHECK, "on").is_ok() && validate_key(KEY_PARALLEL_CHECK, "x").is_err());
     }
 }

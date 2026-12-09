@@ -17,6 +17,8 @@ pub mod table;
 mod tests;
 #[cfg(test)]
 mod demo;
+#[cfg(test)]
+mod s3_bench;
 
 use forms::{bind, categories, propose, Bound, Form, Guard};
 use learn::{State, MAX_FORMS, NEAR_FACTOR, VIOL_PM};
@@ -450,6 +452,42 @@ pub fn check_table_ideas(st: &State, t: &Table, sha: &str, day: &str, cap: u64, 
 /// `sets`: S1b value-set conditions (`live_idea_sets`, only with `idea`; header `sets=on`).
 #[allow(clippy::too_many_arguments)]
 pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool, sumif: bool, idea: bool, sets: bool) -> Check {
+    check_table_par(st, t, sha, day, cap, qpd, negu, negw, sumif, idea, sets, false)
+}
+
+/// The counts of one bound form over the rows of a table (S3 parallel path): applicable rows, violating rows, the
+/// first 64 violating rows (forms not accepted), the breaking rows kept for own ideas, the violating rows (accepted).
+struct FormRun {
+    n: u64,
+    v: u64,
+    first: Vec<u64>,
+    brk: Vec<usize>,
+    viol: Vec<usize>,
+}
+
+/// S3 (`live_parallel_check`): every breaking rule searched for own ideas on its own, in parallel; the union of the
+/// per-rule results is the result of `own_ideas_with` (its loop body reads only one rule and inserts into a set).
+pub fn own_ideas_par(t: &Table, cats: &[Option<BTreeMap<String, u64>>], broken: &BTreeMap<String, (u64, Vec<usize>)>, sets: bool) -> Vec<Form> {
+    use rayon::prelude::*;
+    let parts: Vec<&String> = broken.keys().collect();
+    let found: Vec<Vec<Form>> = parts
+        .par_iter()
+        .map(|code| {
+            let mut one = BTreeMap::new();
+            one.insert((*code).clone(), broken[*code].clone());
+            own_ideas_with(t, cats, &one, sets)
+        })
+        .collect();
+    let all: BTreeSet<Form> = found.into_iter().flatten().collect();
+    all.into_iter().collect()
+}
+
+/// `par`: S3 (`live_parallel_check`): the rule evaluation over the rows, the own-idea search and the counts of the
+/// candidate ideas run in parallel (rayon); every result is merged in the fixed order of the sequential code, so the
+/// returned value is the same as with `par` off.
+#[allow(clippy::too_many_arguments)]
+pub fn check_table_par(st: &State, t: &Table, sha: &str, day: &str, cap: u64, qpd: u64, negu: bool, negw: bool, sumif: bool, idea: bool, sets: bool, par: bool) -> Check {
+    let t0 = std::time::Instant::now();
     let mut out = Check::default();
     let cats = categories(t);
     if negw {
@@ -532,6 +570,8 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
         }
     }
     out.forms_evaluated = bound.len() as u64;
+    run::phase("check.prep", t0);
+    let t0 = std::time::Instant::now();
     let rows = t.rows;
     let mut flagged = vec![false; rows];
     let mut pairs: Vec<(u64, String, String, String)> = vec![];
@@ -539,7 +579,56 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
     let mut cand: BTreeMap<String, (u64, u64, Vec<u64>)> = BTreeMap::new();
     // S1 own ideas: the breaking rows of the plain rules that ideas may be built from
     let mut broken: BTreeMap<String, (u64, Vec<usize>)> = BTreeMap::new();
-    for (code, f, b) in &bound {
+    if par {
+        use rayon::prelude::*;
+        let runs: Vec<FormRun> = bound
+            .par_iter()
+            .map(|(code, f, b)| {
+                let acc = accepted.contains_key(code);
+                let look = idea && matches!(f, Form::Thr(..) | Form::Neg(_) | Form::Sum(..));
+                let mut fr = FormRun { n: 0, v: 0, first: vec![], brk: vec![], viol: vec![] };
+                for r in 0..rows {
+                    let (a, x) = b.eval(t, r);
+                    if a {
+                        fr.n += 1;
+                    }
+                    if x {
+                        if look && fr.brk.len() <= IDEA_MAX_BREAKS {
+                            fr.brk.push(r);
+                        }
+                        fr.v += 1;
+                        if acc {
+                            fr.viol.push(r);
+                        } else if fr.first.len() < 64 {
+                            fr.first.push(r as u64);
+                        }
+                    }
+                }
+                fr
+            })
+            .collect();
+        // merged in form order, as the sequential loop below
+        for ((code, f, _), fr) in bound.iter().zip(runs) {
+            let acc = accepted.get(code);
+            let look = idea && matches!(f, Form::Thr(..) | Form::Neg(_) | Form::Sum(..));
+            if let Some((fam, rev)) = acc {
+                for r in fr.viol {
+                    flagged[r] = true;
+                    pairs.push((r as u64, fam.clone(), code.clone(), rev.clone()));
+                }
+            }
+            if !matches!(f, Form::Dom(..) | Form::NegUnless(..) | Form::NegWith(..) | Form::SumIf(..)) {
+                out.evidence.push((code.clone(), fr.n, fr.v));
+            }
+            if acc.is_none() {
+                cand.insert(code.clone(), (fr.n, fr.v, fr.first));
+            }
+            if look && !fr.brk.is_empty() && fr.brk.len() <= IDEA_MAX_BREAKS {
+                broken.insert(code.clone(), (fr.n, fr.brk));
+            }
+        }
+    }
+    for (code, f, b) in bound.iter().filter(|_| !par) {
         let (mut n, mut v) = (0u64, 0u64);
         let acc = accepted.get(code);
         let mut first: Vec<u64> = vec![];
@@ -573,22 +662,55 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
             broken.insert(code.clone(), (n, brk));
         }
     }
+    run::phase("check.eval", t0);
+    let t0 = std::time::Instant::now();
     if idea {
         out.idea = true;
         out.sets = sets;
         let mut room = MAX_FORMS.saturating_sub(codes.len());
-        for f in own_ideas_with(t, &cats, &broken, sets).into_iter() {
+        let ti = std::time::Instant::now();
+        let found = if par { own_ideas_par(t, &cats, &broken, sets) } else { own_ideas_with(t, &cats, &broken, sets) };
+        run::phase("check.idea_search", ti);
+        // S3: the counts of every candidate not yet a form, in parallel (the loop below takes them in order)
+        let pre: Vec<Option<(u64, u64)>> = if par {
+            use rayon::prelude::*;
+            found
+                .par_iter()
+                .map(|f| {
+                    if codes.contains(&f.code()) {
+                        return None;
+                    }
+                    let b = bind(f, t)?;
+                    let (mut n, mut v) = (0u64, 0u64);
+                    for r in 0..rows {
+                        let (a, x) = b.eval(t, r);
+                        n += a as u64;
+                        v += x as u64;
+                    }
+                    Some((n, v))
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        for (i, f) in found.into_iter().enumerate() {
             let c = f.code();
             if codes.contains(&c) || room == 0 || out.ideas_new as usize >= MAX_IDEAS_PER_FILE {
                 continue;
             }
-            let Some(b) = bind(&f, t) else { continue };
-            let (mut n, mut v) = (0u64, 0u64);
-            for r in 0..rows {
-                let (a, x) = b.eval(t, r);
-                n += a as u64;
-                v += x as u64;
-            }
+            let (n, v) = if par {
+                let Some(nv) = pre[i] else { continue };
+                nv
+            } else {
+                let Some(b) = bind(&f, t) else { continue };
+                let (mut n, mut v) = (0u64, 0u64);
+                for r in 0..rows {
+                    let (a, x) = b.eval(t, r);
+                    n += a as u64;
+                    v += x as u64;
+                }
+                (n, v)
+            };
             out.idea_codes.push(c.clone());
             out.evidence.push((c, n, v));
             out.new_forms += 1;
@@ -596,6 +718,8 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
             room -= 1;
         }
     }
+    run::phase("check.ideas", t0);
+    let t0 = std::time::Instant::now();
     out.evidence.sort();
     if sumif {
         out.sumif = true;
@@ -664,5 +788,6 @@ pub fn check_table_sets(st: &State, t: &Table, sha: &str, day: &str, cap: u64, q
             out.questions.push(QPlan { id: question_id(sha, row, kind, day), kind: kind.into(), random: false, target, row, firing, rules, seed: String::new(), draw: format!("most uncertain: {} answers, rank {}, {}", it.0, it.1, it.2) });
         }
     }
+    run::phase("check.rest", t0);
     out
 }

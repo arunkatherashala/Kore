@@ -1484,3 +1484,63 @@ Pass criteria:
   kore-self suite passes; every example and test target compiles.
 Numbers only (not a pass criterion): ms per file check, key off vs key on, per phase, same machine, same session,
 off and on runs alternated, 3 repetitions each.
+
+### S3 result (2026-12-09, tests `live::tests::s3_*`, `being::live_ctl::tests::s3_*`, bench `live::s3_bench`)
+Change as pre-registered: key `live_parallel_check` (default off, on/off only, fail closed); with it on (1) a fold
+cache keyed by the exact MANIFEST bytes (`run::fold_cached`, used by the poll, every file, the back-check and the
+decision step), (2) `check_table_par`: the rule evaluation per form, the own-idea search per breaking rule
+(`own_ideas_par`) and the counts of the candidate ideas run on rayon and are merged in the sequential order. Key off
+calls the unchanged sequential code (`check_table_sets` = `check_table_par(.., false)`) and the plain fold. The replay
+always uses the sequential code, so a key-on log is checked by the old path.
+
+- S3a **pass**. Suite test `s3_parallel_check_gives_the_same_log_and_the_log_replays` (15 files, own ideas, value
+  sets, 10 back-checks, a synthetic "wrong" test answer on two findings, 1 `live_wrongidea`, 10 questions, 16
+  decision steps, 402 findings): the same summary, P2 digest, replay output and log digest (5,387 lines) key off and
+  key on. `s3_parallel_check_table_is_the_same_value`: `check_table_par(.., true)` == sequential on 6 tables x 3
+  modes, `own_ideas_par` == `own_ideas_with`. Bench on the 12 staging slices, off/on alternated, 3 repetitions
+  each of "fresh" and "home": log digest equal 6/6, replay output equal 6/6.
+  Two harness points found on the way (not changes of the criteria, the compared content is the same): (a) the
+  authorize audit carries the folder path and a JSON `"nonce":"..."`, so both sides use the same owner name and
+  folder path and the JSON nonce is blanked like `nonce=`; revision and event ids inside texts (e.g. a finding's
+  `rev=`) are replaced by their position like the ids themselves; (b) without a pause, 5 of 8 earlier fresh
+  repetitions differed by one or two missing `live gap` events. Cause: two runs ending in the same second write the
+  same `live gap secs=0 last=..` text in the same second; event ids are content hashes, so the log keeps it once.
+  It depends on the speed, not the key: key off against key off (`S3_PAR=offoff`) differed the same way in 1 of 3
+  repetitions, and one key-off side lost the event instead of the key-on side. The final test and bench put the runs
+  1.1 s apart (outside the timed part).
+- S3b **pass**: `report::replay` 0 mismatches on every key-on home (suite test; bench 92 decisions / 179 findings
+  fresh, 115 decisions / 1,304 findings home, all repetitions); `kore-self <owner> live-replay <folder>` (CLI) on
+  copies of the key-on bench homes: 0 mismatches (fresh: 92 decisions, 12 files re-checked from bytes; home: 115
+  decisions, 1,304 findings).
+- S3c: key off runs the code it ran before (the phase timer records only in test builds); golden tests not touched.
+  Full suite (`cargo test -p kore-self --offline --release`, every example and test target compiled): 0 failed
+  (bin 653 passed / 7 ignored, e2e 96 passed / 3 ignored, cli_bind 4, e2e_advisor 5, e2e_being 4, e2e_chat 3,
+  e2e_ingest 1, e2e_versioned 1). **pass**.
+
+Numbers only (ms, release, this machine, same session, off and on alternated, median over files of the mean of 3
+repetitions; the machine was shared with other builds, the means carry spikes up to 19 s, so medians):
+
+| phase | fresh off | fresh on | home off | home on |
+|---|---|---|---|---|
+| process_file of the new file | 1,092 | 771 | 1,570 | 1,272 |
+| - check_table | 344 | 206 | 449 | 266 |
+| -- rule evaluation | 71 | 42 | 120 | 93 |
+| -- own-idea search | 209 | 84 | 258 | 99 |
+| -- prep (not parallel) | 57 | 59 | 59 | 72 |
+| - commit (file events) | 52 | 59 | 140 | 169 |
+| - back-check | 305 | 361 | - | - |
+| - decision step (its fold always follows a commit: no cache hit) | 181 | 152 | 454 | 634 |
+| folds per run (all calls) | 497 | 54 | 1,724 | 478 |
+| files already seen, per run | 448 | 58 | 1,396 | 205 |
+| one run (one poll, all files of the folder) | 1,806 | 1,561 | 7,714 | 4,876 |
+
+- Gain: the own-idea search 2.5x, the check 1.7x, the repeated folds 4-9x; per run (one poll) 14% (fresh) and 37%
+  (home, 6 to 18 files in the folder). The decision step, the commits and the back-check commits are not faster
+  (log writes; `versioned/` was left alone).
+- Not stable under load: in a session with a heavier load from other builds (4 alternated repetitions, fresh) the
+  key-on side was slower per new file (median 2,512 against 1,157 ms), and phases that are not parallel at all
+  (prep 59 to 281 ms, parse 12 to 47 ms) were 3-5x slower too, so the rayon threads competed with the other load;
+  only the fold cache gained there (files already seen 716 to 127 ms per run). A first, lighter session gave
+  983 to 558 ms per new file (fresh) and 1,437 to 1,248 (home).
+- Not measured: a real live run with the key on (the 1-8 s "added to checked" time also holds the poll pause of 5 s,
+  which S3 does not change); memory of the cached state (one copy per owner and thread).

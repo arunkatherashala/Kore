@@ -8,7 +8,7 @@
 
 use super::learn::{self, State, OWNER_SOURCE, SOURCE};
 use super::table::{self, Table};
-use super::{check_table_sets, check_table_with, finding_id, Check};
+use super::{check_table_par, check_table_with, finding_id, Check};
 use crate::authorize::{self, Outcome, BEING_ACTOR};
 use crate::being::live_ctl::{self, LiveCfg};
 use crate::versioned::{now_iso, Batch, EventRow, NewEvent, NewRevision, RevisionRow};
@@ -224,12 +224,67 @@ pub(crate) fn fold(owner: &str) -> Result<State, String> {
     Ok(State::fold(&ev, &rv))
 }
 
+thread_local! {
+    /// S3 (`live_parallel_check`): per owner directory, the MANIFEST bytes read before the log was opened and the
+    /// state folded from that open.
+    static FOLD_CACHE: std::cell::RefCell<std::collections::BTreeMap<PathBuf, (Vec<u8>, State)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// S3 (`live_parallel_check`): the fold, skipped when the log's MANIFEST has the same bytes as at the last fold of
+/// this thread for this owner (every commit changes the MANIFEST; the state is a pure function of the log). The
+/// MANIFEST is read before the log is opened, so a commit in between makes the next read differ: the cache can be
+/// stale only towards folding again. MANIFEST not readable: the plain fold, nothing kept.
+pub(crate) fn fold_cached(owner: &str) -> Result<State, String> {
+    let Ok(dir) = crate::safety::safe_path(owner, "log") else { return fold(owner) };
+    let m = {
+        let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        std::fs::read(dir.join("MANIFEST"))
+    };
+    let Ok(m) = m else { return fold(owner) };
+    if let Some(st) = FOLD_CACHE.with(|c| c.borrow().get(&dir).filter(|(k, _)| *k == m).map(|(_, st)| st.clone())) {
+        return Ok(st);
+    }
+    let st = fold(owner)?;
+    FOLD_CACHE.with(|c| c.borrow_mut().insert(dir, (m, st.clone())));
+    Ok(st)
+}
+
+/// The fold of the live run: cached with `live_parallel_check` on, the plain fold with it off.
+pub(crate) fn fold_for(owner: &str, cfg: &LiveCfg) -> Result<State, String> {
+    if cfg.parallel_check {
+        fold_cached(owner)
+    } else {
+        fold(owner)
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// P2 test hook: the saves of this thread are counted; from save CUT_AT on, every save fails before anything
     /// is written (the power went; nothing after it reaches the disk).
     pub(crate) static SAVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static CUT_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// S3 test hook: wall time per phase of a file check, in microseconds, and how often the phase ran.
+    pub(crate) static PHASE_US: std::cell::RefCell<std::collections::BTreeMap<&'static str, (u64, u64)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// S3: add the time since `t` to phase `name` (tests only; nothing is recorded or written otherwise).
+#[inline]
+pub(crate) fn phase(name: &'static str, t: Instant) {
+    #[cfg(test)]
+    PHASE_US.with(|m| {
+        let e = t.elapsed().as_micros() as u64;
+        let mut m = m.borrow_mut();
+        let x = m.entry(name).or_insert((0, 0));
+        x.0 += e;
+        x.1 += 1;
+    });
+    #[cfg(not(test))]
+    let _ = (name, t);
 }
 
 #[cfg(test)]
@@ -384,7 +439,10 @@ fn file_events(owner: &str, sha: &str, kind: &str, name: &str, t: &Table, c: &Ch
 
 /// One decision step: decide from the folded state and write the decide event and the `rule` revisions.
 pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<usize, String> {
-    let st = fold(owner)?;
+    let t0 = Instant::now();
+    let st = fold_for(owner, cfg)?;
+    phase("decide.fold", t0);
+    let t0 = Instant::now();
     let step = st.steps + 1;
     let o = learn::Opts { max_rules: cfg.max_rules, robust: cfg.robust, neg_unless: cfg.neg_unless, neg_with: cfg.neg_with, sum_if: cfg.sum_if, drift: cfg.drift, drift_rate: cfg.drift_rate, drift_strict: cfg.drift_strict, wrong: cfg.learn_wrong, family_fb: cfg.family_fb };
     let ds = st.decide_with(&o);
@@ -406,8 +464,13 @@ pub(crate) fn decide_step(owner: &str, cfg: &LiveCfg, trigger: &str) -> Result<u
         jr.push(json!({ "ts": ts, "day": day_of(&ts), "kind": "rule", "family": d.family, "action": d.action, "form": d.code(), "train_pos": s.train_pos, "train_neg": s.train_neg,
             "held_pos": s.held_pos, "held_neg": s.held_neg, "fb_right": r, "fb_wrong": w, "rows": causes.len() as u64, "text": d.why }));
     }
+    phase("decide.compute", t0);
+    let t0 = Instant::now();
     commit(owner, vec![ev(SOURCE, "decision", text, vec!["live".into(), "live_decide".into(), format!("step:{step}"), format!("day:{}", day_of(&ts))])], revs)?;
+    phase("decide.commit", t0);
+    let t0 = Instant::now();
     journal(owner, JOURNAL, jr);
+    phase("decide.journal", t0);
     Ok(ds.len())
 }
 
@@ -462,12 +525,18 @@ fn refuse_file(owner: &str, sha: &str, kind: &str, name: &str, why: &str, day: &
 fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str, tot: &mut Totals, hooks: &Hooks) -> Result<FileOutcome, String> {
     let cap_bytes = cfg.max_file_mb * 1024 * 1024;
     let Ok(m) = std::fs::metadata(path) else { return Ok(FileOutcome::Done) };
-    let mut st = fold(owner)?;
+    let t0 = Instant::now();
+    let mut st = fold_for(owner, cfg)?;
+    phase("fold", t0);
     if cfg.learn_wrong {
+        let t0 = Instant::now();
         if let Some(stop) = learn_from_wrong(owner, cfg, &st, path)? {
             return Ok(stop);
         }
-        st = fold(owner)?;
+        phase("learn_wrong", t0);
+        let t0 = Instant::now();
+        st = fold_for(owner, cfg)?;
+        phase("fold", t0);
     }
     let day = day_of(&now_iso());
     let sname = clean_name(owner, name);
@@ -480,6 +549,7 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
         }
         return Ok(FileOutcome::Done);
     }
+    let t0 = Instant::now();
     let Ok(bytes) = std::fs::read(path) else { return Ok(FileOutcome::Done) };
     if bytes.len() as u64 > cap_bytes {
         return Ok(FileOutcome::Done);
@@ -488,6 +558,8 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
     if st.files.contains_key(&sha) {
         return Ok(FileOutcome::Done);
     }
+    phase("read_sha", t0);
+    let t0 = Instant::now();
     let parsed = match kind {
         "csv" => table::parse_csv(&bytes, cfg.max_rows_per_file as usize),
         _ => {
@@ -499,6 +571,7 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
             }
         }
     };
+    phase("parse", t0);
     (hooks.after_parse)(name);
     if authorize::kill_active(owner) {
         return Ok(FileOutcome::Stop("kill", format!("stopped by KILL after reading {name}; nothing about it was written")));
@@ -511,10 +584,18 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
             return Ok(FileOutcome::Done);
         }
     };
-    let c = check_table_sets(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with, cfg.sum_if, cfg.idea, cfg.idea && cfg.idea_sets);
+    let t0 = Instant::now();
+    let c = check_table_par(&st, &t, &sha, &day, cfg.max_findings_per_file, cfg.questions_per_day, cfg.neg_unless, cfg.neg_with, cfg.sum_if, cfg.idea, cfg.idea && cfg.idea_sets, cfg.parallel_check);
+    phase("check", t0);
+    let t0 = Instant::now();
     let (evs, jr) = file_events(owner, &sha, kind, &sname, &t, &c, &st, cfg.max_findings_per_file, cfg.questions_per_day, &day);
+    phase("events", t0);
+    let t0 = Instant::now();
     commit(owner, evs, vec![])?;
+    phase("commit", t0);
+    let t0 = Instant::now();
     journal(owner, JOURNAL, jr);
+    phase("journal", t0);
     tot.files += 1;
     tot.rows += t.rows as u64;
     tot.findings += c.findings_total;
@@ -522,15 +603,19 @@ fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str,
     tot.energy += c.energy(t.rows as u64);
     if cfg.idea && cfg.idea_backcheck && !c.idea_codes.is_empty() {
         if let Some(dir) = path.parent() {
+            let t0 = Instant::now();
             if let Some(stop) = backcheck(owner, cfg, &sha, &c.idea_codes, dir, &day)? {
                 return Ok(stop);
             }
+            phase("backcheck", t0);
         }
     }
     if authorize::kill_active(owner) {
         return Ok(FileOutcome::Stop("kill", format!("stopped by KILL after checking {name}, before its decision step")));
     }
+    let t0 = Instant::now();
     tot.decisions += decide_step(owner, cfg, &format!("file:{}", &sha[..16.min(sha.len())]))? as u64;
+    phase("decide", t0);
     Ok(FileOutcome::Done)
 }
 
@@ -658,8 +743,9 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
             }
         }
         let tp = Instant::now();
-        let st = fold(owner)?;
+        let st = fold_for(owner, &cfg)?;
         expire(owner, &st)?;
+        phase("poll_pre", tp);
         if st.fb_pending > 0 {
             if authorize::kill_active(owner) {
                 break ("kill", "stopped by KILL before a decision step".into());
@@ -680,7 +766,10 @@ pub fn run_live_with(owner: &str, cli_folder: &str, hooks: &Hooks) -> Result<Val
             if tot.energy >= cfg.max_energy {
                 break 'run ("max_energy", format!("budget reached: {} energy (live_max_energy_per_run {})", tot.energy, cfg.max_energy));
             }
-            match process_file(owner, &cfg, &name, &path, kind, &mut tot, hooks)? {
+            let (t0, n0) = (Instant::now(), tot.files);
+            let out = process_file(owner, &cfg, &name, &path, kind, &mut tot, hooks)?;
+            phase(if tot.files > n0 { "file_total" } else { "file_seen" }, t0);
+            match out {
                 FileOutcome::Done => {}
                 FileOutcome::Stop(r, w) => break 'run (r, w),
             }
@@ -725,7 +814,10 @@ pub fn owner_source() -> &'static str {
 /// S1c (`live_idea_backcheck`): the new ideas of file `of` counted on the files already checked that are still in
 /// the folder of `path` with the same sha (most recent first, at most MAX_BACKCHECK_FILES); one event per file.
 fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], folder: &Path, day: &str) -> Result<Option<FileOutcome>, String> {
-    let st = fold(owner)?;
+    let t0 = Instant::now();
+    let st = fold_for(owner, cfg)?;
+    phase("bc.fold", t0);
+    let t0 = Instant::now();
     let mut here: std::collections::BTreeMap<String, (PathBuf, &'static str, Vec<u8>)> = Default::default();
     for (_, p, kind) in list_files(folder) {
         let Ok(m) = std::fs::metadata(&p) else { continue };
@@ -736,6 +828,7 @@ fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], folder: &Pa
             here.insert(crate::being::world_m3::source::sha256_file(&b), (p, kind, b));
         }
     }
+    phase("bc.read_sha", t0);
     let mut done = 0usize;
     for sha in st.file_order.iter().rev() {
         if done >= super::MAX_BACKCHECK_FILES {
@@ -748,13 +841,19 @@ fn backcheck(owner: &str, cfg: &LiveCfg, of: &str, codes: &[String], folder: &Pa
         if authorize::kill_active(owner) {
             return Ok(Some(FileOutcome::Stop("kill", format!("stopped by KILL during the back-check of {}", &of[..16.min(of.len())]))));
         }
+        let t0 = Instant::now();
         let Ok(t) = parse_again(p, kind, b, fr.rows.max(1) as usize) else { continue };
         // the bytes decoded must be the bytes hashed (parquet is read from the path)
         if *kind != "csv" && std::fs::read(p).map_or(true, |b2| crate::being::world_m3::source::sha256_file(&b2) != *sha) {
             continue;
         }
+        phase("bc.parse", t0);
+        let t0 = Instant::now();
         let text = super::backcheck_text(sha, of, &t, codes);
+        phase("bc.eval", t0);
+        let t0 = Instant::now();
         commit(owner, vec![ev(SOURCE, "note", text, vec!["live".into(), "live_backcheck".into(), format!("day:{day}")])], vec![])?;
+        phase("bc.commit", t0);
         done += 1;
     }
     Ok(None)

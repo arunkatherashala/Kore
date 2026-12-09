@@ -1356,3 +1356,129 @@ fn l1_through_the_gate_the_answered_row_is_not_flagged_again_with_the_key_and_th
     }
     assert_ne!(fam_of[0], fam_of[1]);
 }
+
+// ─── S3 (docs/live_design.md): `live_parallel_check`, a faster file check with the same results ──────────────────
+
+/// One run of an S3 sequence, in a later second than the run before: two runs ending in the same second write the
+/// same `live gap` text in the same second, which the log keeps once (event ids are content hashes), so the log
+/// would depend on the speed of the run, not on the key.
+fn s3_run(o: &str, f: &str) -> Value {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    run_live_with(o, f, &hooks()).unwrap()
+}
+
+/// One S3 sequence: 10 files, one with broken sums, a synthetic "wrong" test answer on two of its findings, 4 more files,
+/// then one more run with nothing new (the cached fold on files already seen). Returns the log digest, the replay
+/// output, the P2 digest and a summary.
+fn s3_sequence(o: &str, folder: &tempfile::TempDir, on: bool) -> (String, String, String, String) {
+    let (dir, other) = setup(o, "");
+    drop(other);
+    // both sides use the same owner name and the same folder path (both are in the authorize audit and the log)
+    for e in std::fs::read_dir(folder.path()).unwrap().flatten() {
+        std::fs::remove_file(e.path()).unwrap();
+    }
+    let f = fwd(folder.path());
+    let ctl = format!("live_watch = on\nlive_folder = {f}\nlive_max_polls = 1\nlive_poll_secs = 5\n{P2_CTL}live_finish_pending = on\nlive_learn_from_wrong = on\nlive_note_gap = on\nlive_parallel_check = {}\n", if on { "on" } else { "off" });
+    std::fs::write(dir.join("controller.txt"), ctl).unwrap();
+    for k in 0..6 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k >= 3)).unwrap();
+    }
+    for i in 1..=4 {
+        std::fs::write(folder.path().join(format!("d{i}.csv")), csv(i, 400, &[])).unwrap();
+    }
+    s3_run(o, &f);
+    std::fs::write(folder.path().join("d5.csv"), csv(5, 400, &[7, 99, 150])).unwrap();
+    s3_run(o, &f);
+    let st = run::fold(o).unwrap();
+    let mut by: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    for x in st.findings.values() {
+        by.entry((x.sha.clone(), x.code.clone())).or_default().push(x.id.clone());
+    }
+    let ids = by.into_values().find(|v| v.len() >= 2).expect("a rule with two findings in one file");
+    for id in ids.iter().take(2) {
+        assert!(report::feedback(o, id, "wrong", "test answer").unwrap().contains("recorded"));
+    }
+    for k in 6..9 {
+        std::fs::write(folder.path().join(format!("f{k}.csv")), idea_csv_b(200, k * 13, k != 7)).unwrap();
+    }
+    std::fs::write(folder.path().join("d6.csv"), csv(6, 400, &[5])).unwrap();
+    s3_run(o, &f);
+    let v = s3_run(o, &f);
+    assert_eq!(v["files"], 0, "{v}");
+    let r = report::replay(o, Some(&f)).unwrap();
+    let st = run::fold(o).unwrap();
+    let tags = |t: &str| live_events(o).iter().filter(|e| e.tags.split(',').any(|x| x == t)).count();
+    let sum = format!("files={} findings={} questions={} steps={} accepted={} backchecks={} wrongideas={} decides={}", st.files.len(), st.findings.len(), st.questions.len(), st.steps, st.accepted.len(), tags("live_backcheck"), tags("live_wrongidea"), tags("live_decide"));
+    no_json(&dir);
+    (super::s3_bench::log_digest(o).1, r.to_string(), p2_digest(o), sum)
+}
+
+/// S3a and S3b: with `live_parallel_check` on, the log content (times and run-only values left out), the replay
+/// output, the findings, decisions and questions are the same as with the key off; the key-on log replays with 0
+/// mismatches (the replay checks it with the sequential code).
+#[test]
+fn s3_parallel_check_gives_the_same_log_and_the_log_replays() {
+    let folder = tempfile::tempdir().unwrap();
+    let off = s3_sequence("live-s3", &folder, false);
+    let on = s3_sequence("live-s3", &folder, true);
+    eprintln!("S3a: off {} | on {}", off.3, on.3);
+    for x in ["findings=0 ", "questions=0 ", "backchecks=0 ", "wrongideas=0 "] {
+        assert!(!off.3.contains(x), "the sequence must exercise this: {x} in {}", off.3);
+    }
+    assert_eq!(off.3, on.3);
+    assert_eq!(off.2, on.2, "S3a: findings, rules, evidence");
+    assert_eq!(off.1, on.1, "S3a: replay output");
+    let first = off.0.lines().zip(on.0.lines()).find(|(a, b)| a != b).map(|(a, b)| format!("off {a} | on {b}")).unwrap_or_else(|| format!("lines {} vs {}", off.0.lines().count(), on.0.lines().count()));
+    let h = |s: &str| crate::versioned::sha256_hex(&[s.as_bytes()]);
+    eprintln!("S3a: log digest off {} on {} ({} lines)", &h(&off.0)[..16], &h(&on.0)[..16], off.0.lines().count());
+    assert!(off.0 == on.0, "S3a: log digest differs: {first}");
+    let r: Value = serde_json::from_str(&on.1).unwrap();
+    assert_eq!(r["mismatches"], 0, "S3b: {r}");
+    assert!(r["decisions"].as_u64().unwrap() > 0 && r["findings"].as_u64().unwrap() > 0, "{r}");
+}
+
+/// S3: the parallel check is the same value as the sequential one on the tables and states of a sequence.
+#[test]
+fn s3_parallel_check_table_is_the_same_value() {
+    safety::test_support::init();
+    let mut st = State::default();
+    for k in 0..6usize {
+        let t = super::table::parse_csv(idea_csv_b(200, k * 13, k >= 2).as_bytes(), 1000).unwrap();
+        for (idea, sets) in [(false, false), (true, false), (true, true)] {
+            let a = super::check_table_par(&st, &t, "s", "2026-12-09", 100, 10, true, true, true, idea, sets, false);
+            let b = super::check_table_par(&st, &t, "s", "2026-12-09", 100, 10, true, true, true, idea, sets, true);
+            assert_eq!(a, b, "file {k} idea {idea} sets {sets}");
+            assert_eq!(a, super::check_table_sets(&st, &t, "s", "2026-12-09", 100, 10, true, true, true, idea, sets));
+        }
+        // fold the file in so the next check sees accepted rules and evidence
+        let c = super::check_table_sets(&st, &t, "s", "2026-12-09", 100, 10, false, false, false, true, true);
+        let ev = EventRow { event_id: format!("e{k}"), occurred_at: String::new(), recorded_at: String::new(), source: SOURCE.into(), kind: "note".into(), text: run::file_text(&format!("sha{k}"), "csv", "f.csv", &t, &c, 100, 10, Some(st.n_live)), tags: "live,live_file,day:2026-12-09".into(), redacted: false };
+        st.apply(&ev, &Default::default());
+        for d in st.decide(200) {
+            let _ = d;
+        }
+    }
+    let t = super::table::parse_csv(idea_csv_b(200, 7, true).as_bytes(), 1000).unwrap();
+    let mut broken = std::collections::BTreeMap::new();
+    let cats = super::forms::categories(&t);
+    for f in super::forms::propose(&t, &cats) {
+        let Some(b) = super::forms::bind(&f, &t) else { continue };
+        let (mut n, mut rows) = (0u64, vec![]);
+        for r in 0..t.rows {
+            let (a, x) = b.eval(&t, r);
+            n += a as u64;
+            if x {
+                rows.push(r);
+            }
+        }
+        if !rows.is_empty() {
+            broken.insert(f.code(), (n, rows));
+        }
+    }
+    assert!(!broken.is_empty());
+    for sets in [false, true] {
+        let a = super::own_ideas_with(&t, &cats, &broken, sets);
+        assert!(!a.is_empty());
+        assert_eq!(a, super::own_ideas_par(&t, &cats, &broken, sets));
+    }
+}
