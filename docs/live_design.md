@@ -1477,3 +1477,74 @@ Correctness pass criteria (S1c), per home, after all appends:
   without and with the feature gives the same sha256 over every file of the log.
 - S1c6: the full `kore-self` suite passes in the release build; every target compiles; golden tests unchanged.
 Not changed after seeing results.
+
+### S1 result (2026-12-09, code = this commit, `examples/s1_commit_phases.rs`, release; run 08:40:22 to 08:41:08 local)
+Correctness: all pre-registered checks pass.
+- S1c1 PASS in all three homes: every commit `created` with one id per event; reopened `event_count` = start + 3,441
+  sent (5,082 / 5,082 / 5,092).
+- S1c2 PASS: 0 of 3,441 rows differ per home (row sha256 writer vs reopened, and source/occurred_at/kind/text vs sent).
+- S1c3 PASS: `verify` passes on each reopened log.
+- S1c4 PASS: one flipped byte in the middle of the last 100-event segment (e.g. byte 1932 of
+  `events/0000000413.kore`, 3,864 bytes, in `c-f3`) gives "checksum mismatch in segment" in all three; the unflipped
+  copy still verifies.
+- S1c5 PASS: the deterministic run gives the same sha256 over all files (`9dd62fa9...`) for the old code (before the
+  timers), the new code with the feature off, and the new code with the feature on.
+- S1c6 PASS: `cargo test -p kore-self --offline --release` (feature off): 8 test targets, 764 passed, 0 failed, 9 ignored; every target compiled; no golden file changed.
+- Originals untouched: log bytes and tree sha256 equal before and after (715,300 / 795,537 / 822,557). Note: `lq`
+  now has 822,557 bytes and 1,651 events, not the 813,590 / 1,641 of LQt; it changed between LQt and S1, not by S1.
+
+Commit time and size per batch (feature on; 30 timed commits per cell; ms per event = commit ms / batch):
+
+| home | batch | commit median / p90 ms | per event median ms | bytes per event |
+|---|---|---|---|---|
+| format 3 (`c-f3`) | 1 | 10.85 / 14.40 | 10.85 | 698.7 |
+| | 10 | 10.14 / 12.85 | 1.01 | 105.6 |
+| | 100 | 11.47 / 15.43 | 0.115 | 42.2 |
+| format 4 (`c-f4`) | 1 | 11.44 / 15.51 | 11.44 | 741.1 |
+| | 10 | 13.01 / 15.58 | 1.30 | 112.1 |
+| | 100 | 32.47 / 52.01 | 0.325 | 42.0 |
+| format 4 quick (`lq`) | 1 | 12.04 / 13.72 | 12.04 | 743.6 |
+| | 10 | 11.78 / 14.20 | 1.18 | 113.6 |
+| | 100 | 11.99 / 14.12 | 0.120 | 41.9 |
+
+A second run with the timers compiled out (feature off) gave commit medians 9.6 / 8.9 / 9.7 (f3), 10.5 / 11.4 / 27.8
+(f4), 9.7 / 9.6 / 11.3 (quick) ms for batch 1 / 10 / 100, the same bytes, and S1c1-S1c4 PASS again.
+
+Phases, batch 1, median ms per commit (p90 in the example output):
+
+| phase | f3 | f4 | f4 quick |
+|---|---|---|---|
+| recover (21 `remove_file` on names that do not exist; f4 also lists dicts) | 1.44 | 1.83 | 2.04 |
+| conflict (MANIFEST length + tail read) | 0.40 | 0.44 | 0.39 |
+| stage | 0.02 | 0.02 | 0.02 |
+| dict | 0.00 | 0.00 | 0.00 |
+| encode + sha256 | 0.07 | 0.31 | 0.14 |
+| segment write (create + write) | 1.86 | 1.88 | 1.97 |
+| segment fsync | 1.39 | 1.40 | 1.29 |
+| segment rename | 2.06 | 1.84 | 2.09 |
+| directory fsync | 0.08 | 0.07 | 0.07 |
+| MANIFEST write (hash chain, JSON, open append, write) | 0.58 | 0.56 | 0.65 |
+| MANIFEST fsync | 0.90 | 0.89 | 1.00 |
+| other (wall minus phases: clock, index/head update after the commit point) | 1.43 | 1.52 | 1.47 |
+
+At batch 100 the file phases stay the same (segment write 1.8-2.5, fsync 0.9, rename 1.7-2.1, recover 1.7-2.2 ms);
+what grows is stage (0.3 ms) and encode: 0.30 ms (f3), 0.70 ms (quick) and 19.1 ms (plain f4, p90 24.5).
+
+Reading:
+- Where the ~11 ms go (batch 1): about 80% (8.7 of 10.9 ms in f3) is file-system calls, not computing. The two fsyncs together are only
+  about 2.3 ms. The larger part is file metadata work: rename about 2 ms, create+write about 1.9 ms, and `recover`
+  about 1.4-2 ms for removing 21 names that are not there. Encode, stage and the hash chain are under 0.4 ms. Why
+  create, rename and failed removes cost about 0.1-2 ms each on this machine is not measured here (a file filter
+  such as a virus scanner is a guess, not shown).
+- Batching: with 100 events per commit the time per event falls from about 11 ms to about 0.12 ms in format 3 and
+  format 4 quick (about 90x), and to 0.33 ms in plain format 4 (its encode is about 19 ms per 100 events). A commit of
+  10 or 100 costs about the same as a commit of 1 in f3 and quick. Bytes per event fall from about 700-745 to about
+  42 (100 per commit), because the per-commit MANIFEST line and segment header are shared.
+- Noise: no row is noisy by the pre-registered rule (p90 <= 1.6x median for commit times; no phase p90 > 3x median, phases under 0.05 ms not judged).
+- This machine was slower today than in LQt: single-event commits took about 9.6-12 ms here against about 6 ms in
+  LQt, in both the timed and the untimed build. So compare phases with each other, not with LQt.
+
+Limits: one machine, one run per build, one process, warm OS cache, 30 commits per cell, about 1,650 events per log
+at start, no dictionary write in the timed commits (dict phase about 0), events only (no revisions), no crash
+testing of batched commits beyond the existing suite, and batching here is measurement only: the live loop still
+commits one event at a time; changing that is a separate decision.

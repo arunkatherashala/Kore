@@ -12,6 +12,9 @@
 //! rows into a single atomic version.
 #![allow(dead_code)]
 
+// S1: commit phase timers; `ph!` is the bare expression unless feature `commit-phase-timing` is on.
+#[macro_use]
+pub mod phase_timing;
 pub mod checkpoint;
 pub mod codec;
 pub mod forget;
@@ -1412,7 +1415,7 @@ impl VersionedLog {
             now = last_at;
         }
         let mut undo: Vec<Undo> = Vec::new();
-        let staged = self.stage_batch(&batch, &now, &mut undo);
+        let staged = ph!(phase_timing::STAGE, self.stage_batch(&batch, &now, &mut undo));
         let (new, event_ids, rev_ids, pred_ids, suppressed) = match staged {
             Ok(x) => x,
             Err(e) => {
@@ -1435,7 +1438,7 @@ impl VersionedLog {
         }
         // Conflict check only when something will be written (a no-op re-submission reads nothing from
         // disk; the log is append-only, so "already stored" cannot become false behind our back).
-        if let Err(e) = self.check_manifest_unchanged() {
+        if let Err(e) = ph!(phase_timing::CONFLICT, self.check_manifest_unchanged()) {
             self.index.rollback(undo);
             return Err(e);
         }
@@ -1540,39 +1543,56 @@ impl VersionedLog {
 
     fn write_commit_ex(&mut self, new: Vec<(Table, Vec<Vec<Cell>>)>, recorded_at: String, fmt: LogFormat, forget: Option<manifest::ForgetRecord>, runs: Vec<manifest::RunRef>) -> Result<(), LogError> {
         let v = self.entries.len() as u64;
-        if v == 0 {
-            self.recover()?;
-        } else {
-            self.recover_next(v);
-        }
+        ph!(phase_timing::RECOVER, {
+            if v == 0 {
+                self.recover()?;
+            } else {
+                self.recover_next(v);
+            }
+        });
         // format 4: the dictionary for the events segment (maybe a new object, listed by this commit)
-        let (dict, new_dict) = match (fmt, new.iter().find(|(t, _)| *t == Table::Events)) {
+        let (dict, new_dict) = ph!(phase_timing::DICT, match (fmt, new.iter().find(|(t, _)| *t == Table::Events)) {
             (LogFormat::V4, Some((_, rows))) => self.choose_dict(rows)?,
             _ => (None, false),
-        };
+        });
         let mut dict_refs = Vec::new();
-        if let (Some(d), true) = (&dict, new_dict) {
-            let r = v4log::dict_ref(d);
-            let ddir = self.dir.join(v4log::DICT_DIR);
-            fs::create_dir_all(&ddir)?;
-            let tmp = self.dir.join(format!("{}.tmp", r.file));
-            write_synced(&tmp, d.to_bytes())?;
-            fs::rename(&tmp, self.dir.join(&r.file))?;
-            sync_dir(&ddir);
-            dict_refs.push(r);
-        }
+        ph!(phase_timing::DICT, {
+            if let (Some(d), true) = (&dict, new_dict) {
+                let r = v4log::dict_ref(d);
+                let ddir = self.dir.join(v4log::DICT_DIR);
+                fs::create_dir_all(&ddir)?;
+                let tmp = self.dir.join(format!("{}.tmp", r.file));
+                write_synced(&tmp, d.to_bytes())?;
+                fs::rename(&tmp, self.dir.join(&r.file))?;
+                sync_dir(&ddir);
+                dict_refs.push(r);
+            }
+        });
         let mut segs = Vec::new();
         for (t, rows) in &new {
-            let bytes = encode_seg(fmt.enc(), *t, rows, dict.as_ref(), self.v4_quick);
+            let (bytes, sha256) = ph!(phase_timing::ENCODE, {
+                let bytes = encode_seg(fmt.enc(), *t, rows, dict.as_ref(), self.v4_quick);
+                let sha256 = sha256_hex(&[&bytes]);
+                (bytes, sha256)
+            });
             let rel = format!("{}/{:010}.kore", t.name(), v);
             let tdir = self.dir.join(t.name());
-            fs::create_dir_all(&tdir)?;
             let tmp = self.dir.join(format!("{rel}.tmp"));
-            write_synced(&tmp, &bytes)?;
-            fs::rename(&tmp, self.dir.join(&rel))?;
-            sync_dir(&tdir);
-            segs.push(SegRef { table: t.name().to_string(), file: rel, sha256: sha256_hex(&[&bytes]), rows: rows.len() as u64, enc: fmt.enc() });
+            // same steps as `write_synced`, split so the S1 timers can tell write from fsync
+            let f = ph!(phase_timing::SEG_WRITE, {
+                fs::create_dir_all(&tdir)?;
+                let mut f = fs::File::create(&tmp)?;
+                f.write_all(&bytes)?;
+                f
+            });
+            ph!(phase_timing::SEG_FSYNC, f.sync_all())?;
+            drop(f);
+            ph!(phase_timing::SEG_RENAME, fs::rename(&tmp, self.dir.join(&rel)))?;
+            ph!(phase_timing::DIR_FSYNC, sync_dir(&tdir));
+            segs.push(SegRef { table: t.name().to_string(), file: rel, sha256, rows: rows.len() as u64, enc: fmt.enc() });
         }
+        #[cfg(feature = "commit-phase-timing")]
+        let t_mw = std::time::Instant::now();
         let prev = self.entries.last().map(|e| e.hash.clone()).unwrap_or_else(|| ZERO_HASH.to_string());
         let mut entry = Entry::new(v, recorded_at, segs, &prev);
         if forget.is_some() || !dict_refs.is_empty() || !runs.is_empty() {
@@ -1582,19 +1602,25 @@ impl VersionedLog {
             entry.reseal(&prev);
         }
         let line = serde_json::to_string(&entry).expect("entry serialises");
+        #[cfg(feature = "commit-phase-timing")]
+        phase_timing::add(phase_timing::MANIFEST_WRITE, t_mw);
         let want_level = fmt.manifest_level();
         let path = self.dir.join("MANIFEST");
         if self.journal && v > 0 && self.level >= want_level {
             // Journal append: the segments are already durable; the commit exists once this line
             // (with its newline) is fsynced. A crash in between leaves an unterminated tail that
             // `open` ignores. No rename, no directory entry changes, nothing is rewritten.
-            self.drop_torn_tail()?;
-            let mut rec = Vec::with_capacity(line.len() + 1);
-            rec.extend_from_slice(line.as_bytes());
-            rec.push(b'\n');
-            let mut f = fs::OpenOptions::new().append(true).open(&path)?;
-            f.write_all(&rec)?;
-            f.sync_all()?;
+            let (rec, f) = ph!(phase_timing::MANIFEST_WRITE, {
+                self.drop_torn_tail()?;
+                let mut rec = Vec::with_capacity(line.len() + 1);
+                rec.extend_from_slice(line.as_bytes());
+                rec.push(b'\n');
+                let mut f = fs::OpenOptions::new().append(true).open(&path)?;
+                f.write_all(&rec)?;
+                (rec, f)
+            });
+            ph!(phase_timing::MANIFEST_FSYNC, f.sync_all())?;
+            drop(f);
             self.manifest_raw.extend_from_slice(&rec);
         } else {
             // Atomic whole-file replacement (format 1/2 logs, genesis, or the switch to the journal header).
@@ -1612,7 +1638,7 @@ impl VersionedLog {
             let tmp = self.dir.join("MANIFEST.tmp");
             write_synced(&tmp, &raw)?;
             fs::rename(&tmp, &path)?;
-            sync_dir(&self.dir);
+            ph!(phase_timing::DIR_FSYNC, sync_dir(&self.dir));
             self.manifest_raw = raw;
             if want_level > self.level {
                 self.level = want_level;
