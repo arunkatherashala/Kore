@@ -294,6 +294,7 @@ const MAX_SQL_ROWS: usize = 200;
 
 fn sql(args: &Value, owner: &str) -> Result<Value, Value> {
     let q = req_str(args, "sql")?;
+    let page = crate::kore_query::json_opts(args).map_err(err)?;
     let log = open(owner)?;
     let snap = match (args.get("as_of_version"), args.get("as_of_time")) {
         (Some(_), Some(_)) => return Err(err("pass only one of as_of_version and as_of_time")),
@@ -310,6 +311,13 @@ fn sql(args: &Value, owner: &str) -> Result<Value, Value> {
         (None, None) => log.open_latest(),
     };
     let block = vl::run_readonly_sql(&snap, q).map_err(log_err)?;
+    if let Some(p) = page {
+        // QF: every row (or the asked page) as typed JSON; no row cap
+        let mut out = crate::kore_query::block_to_json(&block, p);
+        out["version"] = json!(snap.version);
+        out["recorded_at"] = json!(snap.recorded_at);
+        return Ok(plain(out.to_string()));
+    }
     let mut rendered = vl::sql::render(&block, 60);
     let lines: Vec<&str> = rendered.lines().collect();
     if block.num_rows > MAX_SQL_ROWS {
@@ -474,7 +482,10 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
           "inputSchema": { "type": "object", "properties": {
             "sql": { "type": "string" },
             "as_of_version": { "type": "integer", "minimum": 0, "description": "Query the log as it was at this version (see self_versions)" },
-            "as_of_time": { "type": "string", "description": "Query the log as it was at this ISO-8601 UTC time (latest version recorded by then)" }
+            "as_of_time": { "type": "string", "description": "Query the log as it was at this ISO-8601 UTC time (latest version recorded by then)" },
+            "format": { "type": "string", "enum": ["text", "json"], "description": "text (default): table cut at 200 rows. json: every row as typed JSON {columns, rows, total_rows, offset, returned, version, recorded_at}" },
+            "limit": { "type": "integer", "minimum": 0, "description": "json mode: return at most this many rows" },
+            "offset": { "type": "integer", "minimum": 0, "description": "json mode: skip this many rows first" }
           }, "required": ["sql"] } }),
         json!({ "name": "self_versions",
           "description": "List the commits of the versioned log: version, recorded_at, cumulative row counts, short hash.",

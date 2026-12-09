@@ -1803,3 +1803,51 @@ Criteria (fixed now, not changed after results):
   answers on a synthetic 500k-row session table are identical before and
   after, and ms per query before/after is recorded (release build).
 - **QF-d**: the full kore-self test suite passes with 0 failed.
+
+### QF result (2026-12-09, code = this commit, release build, tests `tests_qf::*`)
+
+- **QF-a: pass.** `self_query` and `self_sql` take `format` (`text` default |
+  `json`), `limit`, `offset`. Json mode returns
+  `{"columns":[{"name","type"}],"rows":[[..]],"total_rows","offset","returned"}`
+  (`self_sql` adds `version`, `recorded_at`), ints as JSON ints, floats in
+  shortest exact round-trip form (0.1+0.2 comes back as 0.30000000000000004),
+  bools as bools, NULL as null; paging checked (offset 1 limit 2, offset past
+  the end, negative limit rejected, unknown format rejected). Default output is
+  byte-identical: `qf_a_default_text_output_unchanged` compares the new
+  `self_query` output with the old handler body run verbatim on five queries
+  (including an error and a 300-row cut); `self_sql` default equals
+  `format:"text"` and still cuts at 200 rows. No golden file or existing test
+  was changed.
+- **QF-b: pass.** 5,000-row results come back complete in json mode on both
+  tools (`total_rows = returned = 5000`; every id, string and float checked;
+  NULLs where expected). Text mode still shows 100 / 200 rows as before.
+- **QF-c: applied, pass.** Before: `self_query` built a new `KqlContext` and
+  `block.clone()`d every session table on every call. Now `KoreSelf.query_ctx`
+  holds one copy, built on first use and dropped when `self_dml` or `self_load`
+  change `dml_tables`; `memories` is rebuilt per call as before.
+  `self_sql_explain` uses the same context. Answers identical: same answer
+  hashes in the before and after runs, and the interleaved bench asserts old
+  == new text on every round. Synthetic table: 500,000 rows (id int, v float
+  with NULL every 97th, s text). Clone of that table alone: 46-52 ms.
+  Interleaved in one process (old handler body vs new tool call, 15 rounds,
+  two runs), ms per query old -> new:
+  - `SELECT COUNT(*) AS n FROM big`: 133.7 -> 67.7; 136.0 -> 63.3
+  - `SELECT id, s FROM big WHERE id < 5`: 324.4 -> 222.7; 304.5 -> 232.5
+  - `SELECT COUNT(*), SUM(id) ... WHERE id >= 250000`: 566.1 -> 421.8; 253.1 -> 139.0
+
+  Separate runs (20 reps, before = pre-change binary) were 148.5 / 218.9 /
+  157.7 ms before and 141.9 / 628.7 / 697.8 then 102.2 / 380.2 / 336.1 ms
+  after; this machine was under heavy outside load (shell commands timing out)
+  so the separate runs swing by 3x and are not a fair comparison; the
+  interleaved numbers are the measurement.
+- **QF-d: pass.** `cargo test --release -p kore-self`: 777 passed, 0 failed,
+  12 ignored (including the two new `#[ignore]` benches).
+
+Limits: the cached context keeps a second resident copy of the session tables
+between queries (before, that copy existed only during a query). NaN and
+infinity have no JSON form and come back as null. `limit`/`offset` are read
+only in json mode. `self_sql` still opens the log and builds its tables per
+call (not a stored-table copy; not changed here). Clients parsing floats must
+use an exact parser to get the exact value (serde_json's default reader is
+not; Python's `json` is). The engine returns COUNT as float, so json mode
+shows `500000.0`, typed as the engine typed it.

@@ -69,6 +69,67 @@ pub fn block_to_display(block: &DataBlock) -> String {
     out.join("\n")
 }
 
+// ─── QF: typed JSON results (opt-in; text output above is unchanged) ────────
+
+/// Paging for json mode: `(offset, limit)`.
+pub type JsonPage = (usize, Option<usize>);
+
+/// Read the optional `format` / `limit` / `offset` tool arguments.
+/// `Ok(None)` = text mode (the default, output unchanged); `Ok(Some(page))` =
+/// json mode. `limit` and `offset` are only read in json mode.
+pub fn json_opts(args: &serde_json::Value) -> Result<Option<JsonPage>, String> {
+    match args.get("format") {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(f) => match f.as_str() {
+            Some("text") => return Ok(None),
+            Some("json") => {}
+            _ => return Err("'format' must be \"text\" or \"json\"".into()),
+        },
+    }
+    let num = |k: &str| -> Result<Option<usize>, String> {
+        match args.get(k) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => v.as_u64().map(|n| Some(n as usize)).ok_or_else(|| format!("'{k}' must be a non-negative integer")),
+        }
+    };
+    Ok(Some((num("offset")?.unwrap_or(0), num("limit")?)))
+}
+
+fn type_name(d: &kore_core::ColumnData) -> &'static str {
+    match d {
+        kore_core::ColumnData::Int64(_) => "int",
+        kore_core::ColumnData::Float64(_) => "float",
+        kore_core::ColumnData::Bool(_) => "bool",
+        kore_core::ColumnData::Str(_) | kore_core::ColumnData::StrDict { .. } => "text",
+    }
+}
+
+fn value_json(v: Value) -> serde_json::Value {
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Int(n) => serde_json::Value::from(n),
+        // shortest round-trip form, no rounding; NaN/inf have no JSON form and become null
+        Value::Float(f) => serde_json::Number::from_f64(f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
+        Value::Bool(b) => serde_json::Value::Bool(b),
+        Value::Str(s) => serde_json::Value::String(s),
+    }
+}
+
+/// Every row of `block` (after `offset`, at most `limit`) as typed JSON:
+/// `{"columns":[{"name","type"}],"rows":[[..]],"total_rows","offset","returned"}`.
+pub fn block_to_json(block: &DataBlock, page: JsonPage) -> serde_json::Value {
+    let (offset, limit) = page;
+    let start = offset.min(block.num_rows);
+    let end = limit.map_or(block.num_rows, |l| start.saturating_add(l).min(block.num_rows));
+    let columns: Vec<serde_json::Value> = block.columns.iter()
+        .map(|c| serde_json::json!({ "name": c.name, "type": type_name(&c.data) }))
+        .collect();
+    let rows: Vec<serde_json::Value> = (start..end)
+        .map(|i| serde_json::Value::Array(block.columns.iter().map(|c| value_json(c.data.get_value(i))).collect()))
+        .collect();
+    serde_json::json!({ "columns": columns, "rows": rows, "total_rows": block.num_rows, "offset": start, "returned": end - start })
+}
+
 /// Run a KQL query, return rows as Vec<Vec<String>> for easy display.
 pub fn query_rows(memories: &[Memory], sql: &str) -> Result<Vec<Vec<String>>, String> {
     let block = query(memories, sql)?;

@@ -76,6 +76,8 @@ mod measure;
 #[path = "learn_tests.rs"]
 mod learn_tests;
 mod redact;
+#[cfg(test)]
+mod tests_qf;
 
 use std::io::{BufRead, Write};
 use kore_distributed;
@@ -157,6 +159,9 @@ pub struct KoreSelf {
     assistant:         assistant::AssistantEngine,
     /// DML tables created via self_dml — persist between tool calls
     dml_tables:        std::collections::HashMap<String, kore_core::DataBlock>,
+    /// QF: read context holding one copy of `dml_tables`, reused by self_query
+    /// and self_sql_explain; set to None whenever `dml_tables` changes.
+    query_ctx:         Option<kore_sql::executor::KqlContext>,
     next_id:           u64,
     owner:             String,
     last_tick:         Instant,
@@ -228,6 +233,23 @@ fn demo_seed_requested() -> bool {
 }
 
 impl KoreSelf {
+    /// QF-c: run a read query over `memories` + the session tables. The
+    /// session tables are copied into the cached context once after each
+    /// change (`query_ctx = None`), not on every query. `memories` is rebuilt
+    /// per call, as before; a session table named `memories` still wins.
+    fn query_session(&mut self, sql: &str) -> Result<kore_core::DataBlock, kore_core::KoreError> {
+        let tables = &self.dml_tables;
+        let ctx = self.query_ctx.get_or_insert_with(|| {
+            let mut c = kore_sql::executor::KqlContext::new();
+            for (name, block) in tables { c.register(name, block.clone()); }
+            c
+        });
+        if !self.dml_tables.contains_key("memories") {
+            ctx.register("memories", kore_query::memories_to_block(&self.memories));
+        }
+        ctx.query(sql)
+    }
+
     /// Load saved state from disk, or create fresh identity.
     pub fn load_or_new(owner: &str) -> Self {
         if let Some((memories, id, cs, dr, sh, pred, soc, mort, evo, bc, asst, next_id)) = persistence::load(owner) {
@@ -255,6 +277,7 @@ impl KoreSelf {
                 broadcast:         bc,
                 assistant:         asst,
                 dml_tables:        std::collections::HashMap::new(),
+                query_ctx:         None,
                 next_id,
                 owner:             owner.to_string(),
                 last_tick:         Instant::now(),
@@ -295,6 +318,7 @@ impl KoreSelf {
                 broadcast:         broadcast::BroadcastEngine::new(),
                 assistant:         assistant::AssistantEngine::new(),
                 dml_tables:        std::collections::HashMap::new(),
+                query_ctx:         None,
                 next_id:           1,
                 owner:             owner.to_string(),
                 last_tick:         Instant::now(),
@@ -2510,17 +2534,17 @@ fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
                 });
                 json!({ "content": [{ "type": "text", "text": schema.to_string() }] })
             } else {
+                let page = match kore_query::json_opts(args) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                };
                 me.shadow.observe_query(sql);
-                // Build context with memories + any DML tables (LOAD TABLE, CREATE TABLE AS, etc.)
-                use kore_sql::executor::KqlContext;
-                let mut ctx = KqlContext::new();
-                ctx.register("memories", kore_query::memories_to_block(&me.memories));
-                for (name, block) in &me.dml_tables {
-                    ctx.register(name, block.clone());
-                }
-                let result = match ctx.query(sql) {
-                    Ok(block) => kore_query::block_to_display(&block),
-                    Err(e)    => format!("Query error: {e}"),
+                // Context with memories + any DML tables (LOAD TABLE, CREATE TABLE AS, etc.);
+                // session tables are copied once per change, not once per query (QF-c)
+                let result = match (me.query_session(sql), page) {
+                    (Ok(block), None)    => kore_query::block_to_display(&block),
+                    (Ok(block), Some(p)) => kore_query::block_to_json(&block, p).to_string(),
+                    (Err(e), _)          => format!("Query error: {e}"),
                 };
                 json!({ "content": [{ "type": "text", "text": result }] })
             }
@@ -2554,6 +2578,7 @@ fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
                 match ctx.execute_dml(sql) {
                     Ok((op, rows)) => {
                         // Persist new/updated tables back into KoreSelf session
+                        me.query_ctx = None;
                         for name in ctx.table_names() {
                             if name != "memories" {
                                 if let Some(block) = ctx.get(&name) {
@@ -2608,6 +2633,7 @@ fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
                         let rows = block.num_rows;
                         let cols: Vec<_> = block.columns.iter().map(|c| c.name.clone()).collect();
                         // Store in dml_tables for reuse
+                        me.query_ctx = None;
                         me.dml_tables.insert(as_name.to_string(), block);
                         json!({ "content": [{ "type": "text", "text": json!({
                             "status":   "loaded",
@@ -3365,11 +3391,7 @@ fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
             if sql.is_empty() {
                 return json!({"content":[{"type":"text","text":"Pass 'sql' argument."}]});
             }
-            use kore_sql::executor::KqlContext;
-            let mut ctx = KqlContext::new();
-            ctx.register("memories", kore_query::memories_to_block(&me.memories));
-            for (n, b) in &me.dml_tables { ctx.register(n, b.clone()); }
-            match ctx.query(sql) {
+            match me.query_session(sql) {
                 Err(e) => json!({ "content": [{"type":"text","text": format!("Error: {e}")}]}),
                 Ok(block) => {
                     let rows = block.num_rows;
@@ -4730,7 +4752,10 @@ fn tool_list() -> Value {
       { "name": "self_query",
         "description": "Run KQL (KORE SQL) on your memories: DISTINCT, CTEs, window functions, joins, CASE WHEN, HAVING, UNION ALL.",
         "inputSchema": { "type": "object", "properties": {
-          "sql": { "type": "string" }
+          "sql": { "type": "string" },
+          "format": { "type": "string", "enum": ["text", "json"], "description": "text (default): table of at most 100 rows. json: every row as typed JSON {columns, rows, total_rows, offset, returned}" },
+          "limit": { "type": "integer", "minimum": 0, "description": "json mode: return at most this many rows" },
+          "offset": { "type": "integer", "minimum": 0, "description": "json mode: skip this many rows first" }
         }}
       },
       { "name": "self_dml",
