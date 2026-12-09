@@ -1415,6 +1415,46 @@ Numbers only (one session, same 216 new events, 239 new rows in 73 new segments 
   the process is needed.
 - Not shown: speed gain of the quick writer in a live run; behaviour past one dictionary; a longer run.
 
+### LQt: in-process open and commit timing (numbers only; pre-registered before measuring)
+LQ could not say anything about speed because the stdio wall-clock timing was too noisy. LQt measures inside one
+process (new example `kore-self/examples/lq_timing.rs`, release build), numbers only, no pass/fail.
+- Homes: copies of `live-demo-home/c-f3` (format 3, quick off), `c-f4` (format 4, quick off) and `lq` (format 4,
+  quick on), each copied into a fresh scratch folder; the originals are never opened by the example. The log is
+  `<copy>/demo/log`.
+- Reported per copy before timing: number of segment files and log folder bytes.
+- Warm-up: one open per home, not counted.
+- Open: 20 opens per home, interleaved round-robin (c-f3, c-f4, lq, c-f3, ...), each open timed alone with
+  `Instant` around `VersionedLog::open` with the home's `OpenOptions { fast_open, v4_quick }`; the log is dropped
+  before the next open. Reported: median, p90, min in ms.
+- Commit: on one open log per home, 50 single-event commits per home, interleaved round-robin in the same order,
+  each timed alone (append of one event + commit). Reported: median, p90, min in ms, and log folder bytes written
+  per commit (folder size after minus before, mean over the 50 and median).
+- If p90 > 3x median for a row, the row is called noisy in the result.
+- Not changed after seeing results.
+
+### LQt result (2026-12-08, code 5fd86a63 + `examples/lq_timing.rs`, release, one run 15:52:29 to 15:52:35): numbers only
+Copies of the three LQd homes (originals unchanged: log bytes 715,300 / 795,537 / 813,590 before and after), one
+process, `fast_open` off (no home sets it), as pre-registered.
+
+| | format 3 (`c-f3`) | format 4 (`c-f4`) | format 4 quick (`lq`) |
+|---|---|---|---|
+| log at start: segments / log bytes | 373 / 715,300 | 374 / 795,537 | 374 / 813,590 |
+| open median / p90 / min ms (20 opens) | 15.85 / 16.92 / 13.62 | 15.54 / 16.99 / 13.82 | 15.71 / 17.28 / 13.71 |
+| commit median / p90 / min ms (50 commits) | 5.68 / 7.80 / 4.17 | 6.34 / 8.45 / 4.35 | 6.06 / 8.38 / 4.37 |
+| bytes written per commit, mean / median (range) | 687.6 / 688 (686-688) | 732.3 / 733 (730-733) | 735.6 / 736 (734-736) |
+
+- Warm-up opens (not counted): 21.60, 17.92, 15.86 ms.
+- No row is noisy by the pre-registered rule (p90 <= 1.4x median everywhere).
+- Open time is the same in all three formats within about 0.3 ms (2%), well inside the spread of each row. The
+  stdio numbers of LQ (1.5-7.8 s) were process start and tool overhead, not the log open (about 16 ms).
+- Commit: format 3 is about 0.4-0.7 ms faster at the median; the quick writer is about 0.3 ms faster than plain
+  format 4. The differences are smaller than each row's p90-median spread, so no ordering is claimed.
+- Bytes per commit include the segment file and the MANIFEST line (one events segment per commit). For one event
+  format 4 writes about 45 bytes more than format 3, and quick about 3 bytes more than plain format 4; the
+  per-event saving of LQ (format 4 38% smaller) shows up only in larger segments.
+- Limits: one machine, one run, about 1,641 events per log, single-event commits only, OS file cache warm
+  (copies read just before), the dictionary was already present (no dictionary write measured).
+
 ## L1: an owner answer counts for every form of the family that the row breaks (pre-registered before code)
 Defect from Day4 R4 (finding L1). The owner answered "wrong" on row 1270 (rule `total_amount <= 20000 unless DOLocationID in {265}`). Feedback is kept per rule code, so only that idea got the wrong (0+/1-). The plain form `thr|total_amount|20000` also breaks on row 1270 but had no feedback (0+/0-), so it won the family ("more support or a stricter form"). The owner's answer said the flag was wrong, and the result flags the same row again.
 Change: new key `live_family_feedback` (default off, fails closed). When on, an owner answer on a finding of rule X (row r) also counts for each other form c of the same family that breaks on r, in the accept/replace choice: "wrong" gives c a wrong and "right" gives c a right. A form that does not break on r gets nothing. The row is read from the finding event's `row:` line (the log alone, so replay stays pure). X keeps its own count as today.
@@ -1768,3 +1808,20 @@ Limits: one machine under load, 6 measured runs, CSV only (no parquet), format 4
 key off (the key-on KILL path saves what is kept, by code reading), no concurrent `live-feedback` writer during a
 batched check tested, the run-level saves (start, stop, gap, resume, expiry, the feedback decision step, the P2
 finish of a pending file) stay one commit each, and the key is not yet used in any real live run.
+
+### Day6 merge: `live_parallel_check` (S3) and `live_batch_commit` (LB) together (2026-12-09, branch `day6-w3`)
+Branch `day6-w3` = speed-check-w3 (33167a0f, S3) merged with live-batch-w3 (e4e455c9, S1 + LB) and log-quick-w3
+(fb26cf54, LQt). Both keys stay default off; `BOOL_KEYS` now has 19 keys.
+Defect found in the merge (fixed): the S3 fold cache (`run::fold_cached`) is keyed by the bytes of the log's
+MANIFEST. With `live_batch_commit` on, the saves of a file's check are kept in memory until the file's batched
+commit, so the MANIFEST does not change while they are pending; a cached fold during the check (after
+`learn_from_wrong`, in the back-check and in the decision step) returned the state without the kept events. Fix:
+while any event or revision is kept (`batch::pending()`), `fold_cached` does the plain fold (`run::load`, the log
+plus the kept events, with the LB flush point for kept revisions) and stores nothing. After the batched commit the
+MANIFEST differs, so the cache folds again; after a dropped batch (error) the MANIFEST is unchanged and the cached
+state is the log's state without the dropped events, which is correct.
+Test `live::tests::day6_parallel_check_and_batch_commit_together_give_the_same_log_as_both_off`: the S3 sequence
+(15 files, own ideas, back-checks, a synthetic "wrong" test answer, `live_wrongidea`, questions) with both keys off
+and both keys on gives the same log digest, replay output, P2 digest and summary; the key-on log replays with
+0 mismatches. Without the fix the same test fails (the first decision step with both keys on had `basis=1`
+instead of `basis=4`: it did not see the file it was deciding on).
