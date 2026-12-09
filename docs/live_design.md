@@ -1548,3 +1548,46 @@ Limits: one machine, one run per build, one process, warm OS cache, 30 commits p
 at start, no dictionary write in the timed commits (dict phase about 0), events only (no revisions), no crash
 testing of batched commits beyond the existing suite, and batching here is measurement only: the live loop still
 commits one event at a time; changing that is a separate decision.
+
+### LB: batched commits in the live loop (pre-registered before code)
+Base 1473cdac (branch `live-batch-w3`). S1 measured a single-event commit at about 10-12 ms (about 80% file-system
+calls) and a 100-event commit at about 0.12 ms per event. The live checker still saves the events of one file in
+several commits: the S3 `live_wrongidea` notes and their back-checks, the file event with its findings and
+questions, one S1c back-check note per older file, then the decision event with its `rule` revisions.
+
+Change (additive): new controller key `live_batch_commit` (default off; validated like the other `live_*` keys, so
+a bad value makes the controller invalid and nothing runs). On, the saves made while one file is checked are kept
+in memory and written as one `commit_batch` (events in the same order, then the revisions; the log already allows
+revisions to cite events of the same batch) when the file's check ends (normally or by a KILL stop, which saves
+what the key-off run would have saved). Read-your-writes: every read of the log during the file's check (the folds
+before the back-checks and the decision) sees the log plus the kept events, each with the event id the log will
+give it (sha256 of source, occurred_at, text, as today) and no duplicate; a read while kept revisions exist first
+writes the kept batch (a flush point). The journal rows of the file are written after its commit. If the check
+fails with an error, the kept events are dropped (nothing about the file is saved; it is checked again on the next
+run). Key off: no code path changes. Not batched: run start/stop, gap and resume notes, expiry and the feedback
+decision step (they are not part of a file's check).
+
+Pass (all must hold):
+- LBa: two fresh test homes, key off and key on, the same files and the same steps (back-checks on, a synthetic
+  test "wrong" answer between two runs so that `live_wrongidea` notes and their back-checks happen). The live events
+  (sources live and owner) are equal in content and order: source, kind, tags and text, with event ids compared
+  after mapping each id to its position in the log (ids are sha256 over `occurred_at`, a timestamp by design, like
+  `occurred_at` and `recorded_at`, which are left out), and the `nonce=` and `wall_ms=` fields of the run start/stop
+  texts left out (random and timing by design). Revisions equal in entity type, key, stance, confidence,
+  rationale, author and causes (mapped the same way; `valid_from` and `recorded_at` left out). The folded findings,
+  decisions (history), questions, accepted rules, evidence counts, back-checks and file order are equal. And the ids
+  the kept batch gave to the reads are the ids the log stored after the commit.
+- LBb: `live-replay` shows 0 mismatches on the key-on test home and on a key-on scratch copy of
+  `kw/live-demo-home/lq` after a run on new slices.
+- LBc: crash safety. (1) A test hook makes the batched commit of a file fail as a crash would (the kept events are
+  dropped, nothing written): the log keeps the version it had before that file (no event of the file in it,
+  `verify` passes); the next run checks that file exactly once (one `live_file` event per sha) and ends with the
+  same folded state as a run without the crash, with 0 replay mismatches. (2) The P2 power-cut sweep
+  (`live::tests::p2_*`, a cut at every save) run with the key on and `live_finish_pending` on: every cut ends like
+  the run without a cut and replays with 0 mismatches.
+- LBd: key off gives the same bytes as before: the existing tests pass unchanged (golden tests unchanged), and the
+  full `kore-self` suite passes in the release build.
+Numbers only (no pass/fail): commits per checked file and ms per checked file (run `wall_ms` / files), key off vs
+key on, on two scratch copies of `kw/live-demo-home/lq` with the same 12 new files (the halves of the 6 CSV slices
+in `kw/live-lq/staging`, since the slices themselves are already in the lq log), one run each.
+Not changed after seeing results.
