@@ -28,6 +28,8 @@ default = []
 # Author-written narration layers (becoming/worldview/meaning/story/... tools and
 # heartbeat prose). Off by default: the default build makes no such claims.
 legacy-narration = []
+# S1: commit phase timers in the versioned log (measurement only; off by default, normal builds unchanged).
+commit-phase-timing = []
 
 [dev-dependencies]
 tempfile = "3"

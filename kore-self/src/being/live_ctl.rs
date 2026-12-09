@@ -23,6 +23,7 @@
 //! live_idea_search           = on       # S1 own ideas: rules built from pieces after its own breaks (default off)
 //! live_family_feedback       = on       # L1: an answer on a finding counts for every family form its row breaks (default off)
 //! live_parallel_check        = on       # S3: fold cache and parallel rule evaluation, the same results (default off)
+//! live_batch_commit          = on       # LB: the saves of one checked file in one commit (default off)
 //! ```
 //!
 //! Fail closed: a missing or invalid file, or `live_watch` absent or off, means no run. A value outside its range
@@ -59,10 +60,11 @@ pub const KEY_NOTE_GAP: &str = "live_note_gap";
 pub const KEY_ALLOW_CORRECTION: &str = "live_allow_correction";
 pub const KEY_FAMILY_FEEDBACK: &str = "live_family_feedback";
 pub const KEY_PARALLEL_CHECK: &str = "live_parallel_check";
+pub const KEY_BATCH_COMMIT: &str = "live_batch_commit";
 pub const MAX_FOLDER_LEN: usize = 1024;
 
 /// The on/off keys after `live_watch` (each default off).
-pub const BOOL_KEYS: [&str; 18] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION, KEY_FAMILY_FEEDBACK, KEY_PARALLEL_CHECK];
+pub const BOOL_KEYS: [&str; 19] = [KEY_ROBUST, KEY_NEG_UNLESS, KEY_NEG_WITH, KEY_RECHECK, KEY_SUM_IF, KEY_AUTO_RESUME, KEY_IDEA, KEY_IDEA_SETS, KEY_IDEA_BACKCHECK, KEY_DRIFT, KEY_DRIFT_RATE, KEY_DRIFT_STRICT, KEY_LEARN_WRONG, KEY_FINISH_PENDING, KEY_NOTE_GAP, KEY_ALLOW_CORRECTION, KEY_FAMILY_FEEDBACK, KEY_PARALLEL_CHECK, KEY_BATCH_COMMIT];
 
 /// (key, min, max, default) of the numeric keys.
 pub const RANGES: [(&str, u64, u64, u64); 11] = [
@@ -132,6 +134,8 @@ pub struct LiveCfg {
     /// `live_parallel_check` (S3: a fold cache keyed by the log MANIFEST bytes and a parallel rule evaluation and
     /// own-idea search, merged in the fixed sequential order: the same results, faster).
     pub parallel_check: bool,
+    /// `live_batch_commit` (LB: the saves made while one file is checked are written as one commit).
+    pub batch_commit: bool,
 }
 
 fn d(k: &str) -> u64 {
@@ -172,6 +176,7 @@ impl Default for LiveCfg {
             allow_correction: false,
             family_fb: false,
             parallel_check: false,
+            batch_commit: false,
         }
     }
 }
@@ -255,6 +260,7 @@ pub fn from_text(text: Option<&str>) -> Result<LiveCfg, String> {
             KEY_ALLOW_CORRECTION => c.allow_correction = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_FAMILY_FEEDBACK => c.family_fb = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             KEY_PARALLEL_CHECK => c.parallel_check = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
+            KEY_BATCH_COMMIT => c.batch_commit = parse_bool(v).ok_or_else(|| format!("'{k}' needs on or off"))?,
             _ => {}
         }
     }
@@ -362,5 +368,24 @@ mod tests {
             assert!(Controller::parse_or_closed(bad).is_closed());
         }
         assert!(is_key(KEY_PARALLEL_CHECK) && validate_key(KEY_PARALLEL_CHECK, "on").is_ok() && validate_key(KEY_PARALLEL_CHECK, "x").is_err());
+    }
+
+    /// LB `live_batch_commit`: default off; on/off only; an invalid value makes the controller invalid (fail closed).
+    #[test]
+    fn lb_batch_commit_key_rules_fail_closed() {
+        assert!(!LiveCfg::default().batch_commit);
+        assert!(!from_text(Some("max_steps_per_run = 10
+")).unwrap().batch_commit, "no key = off");
+        assert!(from_text(Some("live_batch_commit = on
+")).unwrap().batch_commit);
+        assert!(!from_text(Some("live_batch_commit = off
+")).unwrap().batch_commit);
+        for bad in ["live_batch_commit = maybe", "live_batch_commit = 2", "live_batch_commit = on
+live_batch_commit = on"] {
+            assert!(from_text(Some(bad)).is_err(), "{bad}");
+            assert!(Controller::parse(bad).is_err(), "{bad}");
+            assert!(Controller::parse_or_closed(bad).is_closed());
+        }
+        assert!(is_key(KEY_BATCH_COMMIT) && validate_key(KEY_BATCH_COMMIT, "on").is_ok() && validate_key(KEY_BATCH_COMMIT, "x").is_err());
     }
 }

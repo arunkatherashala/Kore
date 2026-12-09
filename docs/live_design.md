@@ -1425,6 +1425,131 @@ Pass:
 - L1d: the replay of the test log shows 0 mismatches; the full kore-self suite passes.
 Not tested by L1: the Day4 log itself (its logged decisions were made with the key off; turning it on for an old log would change past decisions, so the key applies from the first run that has it on).
 
+### S1: where a commit's time goes, and batched commits (pre-registered before measuring)
+Base 76f0bae7 (branch `speed-commit-w3`). LQt (branch `log-quick-w3`, fb26cf54) measured one single-event commit at about
+6 ms median in all three formats, open about 16 ms; compression level made no difference. S1 asks where those ~6 ms
+go and whether several events in one commit cost less per event. Speed is numbers only, no pass/fail. Correctness
+has pass/fail.
+
+Method: one process, release build, new example `kore-self/examples/s1_commit_phases.rs`. Batching uses the existing
+`append_events(&[NewEvent])` (one slice = one commit); no new write API. Phase timers live inside the commit path
+behind a new cargo feature `commit-phase-timing` (default off). With the feature off the timer macro expands to the
+plain expression, so normal builds run the same code. Timers only read `Instant::now()`; they never touch the data.
+
+Phases timed (ms per commit, median and p90 over the timed commits):
+- recover: `recover_next` (removes leftover temp names for the next two versions; format 4 also scans for stray dictionaries);
+- conflict: `check_manifest_unchanged` (MANIFEST length and tail read);
+- stage: validate the batch and register ids in the in-memory index;
+- dict: format 4 dictionary choice, and a dictionary write if one happens (reported, expected rare);
+- encode: segment encode plus its sha256;
+- segment write: create the temp file and write the bytes;
+- segment fsync: `sync_all` of the segment;
+- segment rename: temp name to final name;
+- directory fsync: `sync_dir` of the table folder (and of the log folder when the MANIFEST is rewritten whole);
+- MANIFEST write: entry hash chain and JSON line, open for append and write;
+- MANIFEST fsync: `sync_all` of the MANIFEST;
+- other: wall time of `append_events` (timed in the example) minus the sum of the phases above.
+
+Homes: fresh copies of `C:/Users/skathera/kw/live-demo-home/{c-f3,c-f4,lq}/demo/log` into
+`C:/Users/skathera/AppData/Local/Temp/claude/7f7596edcdf0d251/75ecfc96-88bb-4174-9290-83105f566c76/scratchpad/s1/`;
+`lq` is opened with `v4_quick` on, the others with defaults (`fast_open` off). Originals are only read by the copy;
+their log bytes are listed before and after.
+
+Batch sizes 1, 10 and 100 events per commit. Order: per home one warm-up commit per batch size (not counted), then
+30 rounds; each round does, for each home in turn, one commit of 1, one of 10 and one of 100 events. So 30 timed
+commits per home per batch size (3,330 events per home plus 111 warm-up). Each event has a unique text of about the
+size of a live note.
+
+Reported: ms per commit and ms per event (commit time / batch size), median and p90, per home and batch size; ms per
+phase per batch size; bytes per event = (log folder bytes after minus before) / batch size, mean. A row with p90 > 3x
+median is called noisy in the result.
+
+Correctness pass criteria (S1c), per home, after all appends:
+- S1c1: every commit returns `created` and as many event ids as events sent; a fresh `open_with` has `event_count` =
+  start count + all sent events.
+- S1c2: for every sent event, `get_event` on the fresh reopened log returns a row whose sha256 over all fields equals
+  the sha256 of the row `get_event` gave on the writing log right after the run, and whose source, occurred_at, kind
+  and text equal what was sent.
+- S1c3: `verify` passes on the reopened log.
+- S1c4: on a further copy of the log, one byte in the middle of the last 100-event events segment is flipped;
+  `verify` must fail (the copy used for S1c1-S1c3 stays unchanged and still verifies).
+- S1c5: the timers do not change bytes: a deterministic run (fresh log, fixed clock, the same 1/10/100 batches) built
+  without and with the feature gives the same sha256 over every file of the log.
+- S1c6: the full `kore-self` suite passes in the release build; every target compiles; golden tests unchanged.
+Not changed after seeing results.
+
+### S1 result (2026-12-09, code = this commit, `examples/s1_commit_phases.rs`, release; run 08:40:22 to 08:41:08 local)
+Correctness: all pre-registered checks pass.
+- S1c1 PASS in all three homes: every commit `created` with one id per event; reopened `event_count` = start + 3,441
+  sent (5,082 / 5,082 / 5,092).
+- S1c2 PASS: 0 of 3,441 rows differ per home (row sha256 writer vs reopened, and source/occurred_at/kind/text vs sent).
+- S1c3 PASS: `verify` passes on each reopened log.
+- S1c4 PASS: one flipped byte in the middle of the last 100-event segment (e.g. byte 1932 of
+  `events/0000000413.kore`, 3,864 bytes, in `c-f3`) gives "checksum mismatch in segment" in all three; the unflipped
+  copy still verifies.
+- S1c5 PASS: the deterministic run gives the same sha256 over all files (`9dd62fa9...`) for the old code (before the
+  timers), the new code with the feature off, and the new code with the feature on.
+- S1c6 PASS: `cargo test -p kore-self --offline --release` (feature off): 8 test targets, 764 passed, 0 failed, 9 ignored; every target compiled; no golden file changed.
+- Originals untouched: log bytes and tree sha256 equal before and after (715,300 / 795,537 / 822,557). Note: `lq`
+  now has 822,557 bytes and 1,651 events, not the 813,590 / 1,641 of LQt; it changed between LQt and S1, not by S1.
+
+Commit time and size per batch (feature on; 30 timed commits per cell; ms per event = commit ms / batch):
+
+| home | batch | commit median / p90 ms | per event median ms | bytes per event |
+|---|---|---|---|---|
+| format 3 (`c-f3`) | 1 | 10.85 / 14.40 | 10.85 | 698.7 |
+| | 10 | 10.14 / 12.85 | 1.01 | 105.6 |
+| | 100 | 11.47 / 15.43 | 0.115 | 42.2 |
+| format 4 (`c-f4`) | 1 | 11.44 / 15.51 | 11.44 | 741.1 |
+| | 10 | 13.01 / 15.58 | 1.30 | 112.1 |
+| | 100 | 32.47 / 52.01 | 0.325 | 42.0 |
+| format 4 quick (`lq`) | 1 | 12.04 / 13.72 | 12.04 | 743.6 |
+| | 10 | 11.78 / 14.20 | 1.18 | 113.6 |
+| | 100 | 11.99 / 14.12 | 0.120 | 41.9 |
+
+A second run with the timers compiled out (feature off) gave commit medians 9.6 / 8.9 / 9.7 (f3), 10.5 / 11.4 / 27.8
+(f4), 9.7 / 9.6 / 11.3 (quick) ms for batch 1 / 10 / 100, the same bytes, and S1c1-S1c4 PASS again.
+
+Phases, batch 1, median ms per commit (p90 in the example output):
+
+| phase | f3 | f4 | f4 quick |
+|---|---|---|---|
+| recover (21 `remove_file` on names that do not exist; f4 also lists dicts) | 1.44 | 1.83 | 2.04 |
+| conflict (MANIFEST length + tail read) | 0.40 | 0.44 | 0.39 |
+| stage | 0.02 | 0.02 | 0.02 |
+| dict | 0.00 | 0.00 | 0.00 |
+| encode + sha256 | 0.07 | 0.31 | 0.14 |
+| segment write (create + write) | 1.86 | 1.88 | 1.97 |
+| segment fsync | 1.39 | 1.40 | 1.29 |
+| segment rename | 2.06 | 1.84 | 2.09 |
+| directory fsync | 0.08 | 0.07 | 0.07 |
+| MANIFEST write (hash chain, JSON, open append, write) | 0.58 | 0.56 | 0.65 |
+| MANIFEST fsync | 0.90 | 0.89 | 1.00 |
+| other (wall minus phases: clock, index/head update after the commit point) | 1.43 | 1.52 | 1.47 |
+
+At batch 100 the file phases stay the same (segment write 1.8-2.5, fsync 0.9, rename 1.7-2.1, recover 1.7-2.2 ms);
+what grows is stage (0.3 ms) and encode: 0.30 ms (f3), 0.70 ms (quick) and 19.1 ms (plain f4, p90 24.5).
+
+Reading:
+- Where the ~11 ms go (batch 1): about 80% (8.7 of 10.9 ms in f3) is file-system calls, not computing. The two fsyncs together are only
+  about 2.3 ms. The larger part is file metadata work: rename about 2 ms, create+write about 1.9 ms, and `recover`
+  about 1.4-2 ms for removing 21 names that are not there. Encode, stage and the hash chain are under 0.4 ms. Why
+  create, rename and failed removes cost about 0.1-2 ms each on this machine is not measured here (a file filter
+  such as a virus scanner is a guess, not shown).
+- Batching: with 100 events per commit the time per event falls from about 11 ms to about 0.12 ms in format 3 and
+  format 4 quick (about 90x), and to 0.33 ms in plain format 4 (its encode is about 19 ms per 100 events). A commit of
+  10 or 100 costs about the same as a commit of 1 in f3 and quick. Bytes per event fall from about 700-745 to about
+  42 (100 per commit), because the per-commit MANIFEST line and segment header are shared.
+- Noise: no row is noisy by the pre-registered rule (p90 <= 1.6x median for commit times; no phase p90 > 3x median, phases under 0.05 ms not judged).
+- This machine was slower today than in LQt: single-event commits took about 9.6-12 ms here against about 6 ms in
+  LQt, in both the timed and the untimed build. So compare phases with each other, not with LQt.
+
+Limits: one machine, one run per build, one process, warm OS cache, 30 commits per cell, about 1,650 events per log
+at start, no dictionary write in the timed commits (dict phase about 0), events only (no revisions), no crash
+testing of batched commits beyond the existing suite, and batching here is measurement only: the live loop still
+commits one event at a time; changing that is a separate decision.
+
+
 ### S3: faster file check, same results (pre-registered before code)
 Goal: make the check of one file faster with exactly the same results. In the LQ run the time from a file being
 added to it being checked was 1-8 s (median 4 s); that time also holds the wait for the next poll (`live_poll_secs`
@@ -1544,3 +1669,102 @@ repetitions; the machine was shared with other builds, the means carry spikes up
   983 to 558 ms per new file (fresh) and 1,437 to 1,248 (home).
 - Not measured: a real live run with the key on (the 1-8 s "added to checked" time also holds the poll pause of 5 s,
   which S3 does not change); memory of the cached state (one copy per owner and thread).
+
+### LB: batched commits in the live loop (pre-registered before code)
+Base 1473cdac (branch `live-batch-w3`). S1 measured a single-event commit at about 10-12 ms (about 80% file-system
+calls) and a 100-event commit at about 0.12 ms per event. The live checker still saves the events of one file in
+several commits: the S3 `live_wrongidea` notes and their back-checks, the file event with its findings and
+questions, one S1c back-check note per older file, then the decision event with its `rule` revisions.
+
+Change (additive): new controller key `live_batch_commit` (default off; validated like the other `live_*` keys, so
+a bad value makes the controller invalid and nothing runs). On, the saves made while one file is checked are kept
+in memory and written as one `commit_batch` (events in the same order, then the revisions; the log already allows
+revisions to cite events of the same batch) when the file's check ends (normally or by a KILL stop, which saves
+what the key-off run would have saved). Read-your-writes: every read of the log during the file's check (the folds
+before the back-checks and the decision) sees the log plus the kept events, each with the event id the log will
+give it (sha256 of source, occurred_at, text, as today) and no duplicate; a read while kept revisions exist first
+writes the kept batch (a flush point). The journal rows of the file are written after its commit. If the check
+fails with an error, the kept events are dropped (nothing about the file is saved; it is checked again on the next
+run). Key off: no code path changes. Not batched: run start/stop, gap and resume notes, expiry and the feedback
+decision step (they are not part of a file's check).
+
+Pass (all must hold):
+- LBa: two fresh test homes, key off and key on, the same files and the same steps (back-checks on, a synthetic
+  test "wrong" answer between two runs so that `live_wrongidea` notes and their back-checks happen). The live events
+  (sources live and owner) are equal in content and order: source, kind, tags and text, with event ids compared
+  after mapping each id to its position in the log (ids are sha256 over `occurred_at`, a timestamp by design, like
+  `occurred_at` and `recorded_at`, which are left out), and the `nonce=` and `wall_ms=` fields of the run start/stop
+  texts left out (random and timing by design). Revisions equal in entity type, key, stance, confidence,
+  rationale, author and causes (mapped the same way; `valid_from` and `recorded_at` left out). The folded findings,
+  decisions (history), questions, accepted rules, evidence counts, back-checks and file order are equal. And the ids
+  the kept batch gave to the reads are the ids the log stored after the commit.
+- LBb: `live-replay` shows 0 mismatches on the key-on test home and on a key-on scratch copy of
+  `kw/live-demo-home/lq` after a run on new slices.
+- LBc: crash safety. (1) A test hook makes the batched commit of a file fail as a crash would (the kept events are
+  dropped, nothing written): the log keeps the version it had before that file (no event of the file in it,
+  `verify` passes); the next run checks that file exactly once (one `live_file` event per sha) and ends with the
+  same folded state as a run without the crash, with 0 replay mismatches. (2) The P2 power-cut sweep
+  (`live::tests::p2_*`, a cut at every save) run with the key on and `live_finish_pending` on: every cut ends like
+  the run without a cut and replays with 0 mismatches.
+- LBd: key off gives the same bytes as before: the existing tests pass unchanged (golden tests unchanged), and the
+  full `kore-self` suite passes in the release build.
+Numbers only (no pass/fail): commits per checked file and ms per checked file (run `wall_ms` / files), key off vs
+key on, on two scratch copies of `kw/live-demo-home/lq` with the same 12 new files (the halves of the 6 CSV slices
+in `kw/live-lq/staging`, since the slices themselves are already in the lq log), one run each.
+Not changed after seeing results.
+
+### LB result (2026-12-09, code = this commit, release build; binary sha256 192f0c07)
+All pre-registered criteria pass.
+- LBa **pass** (`live::tests::lb_a_b_key_on_gives_the_same_content_order_and_ids_as_key_off_and_replays`): two
+  fresh test homes, key off and key on, 7 files in two runs, a synthetic test "wrong" answer on two findings between
+  the runs (L1 files, so `live_wrongidea` notes, back-checks, questions and decisions all happen). The content string
+  (live events: id position, source, kind, tags, text; revisions with causes; folded findings, questions, answers,
+  history, accepted rules, evidence counts, back-checks, file order, steps, `n_live`) is equal. The ids the kept
+  batch gave to the reads equal the ids the log returned for the batched commits, and each is in the log.
+  Two test-harness fixes before the first pass, neither a change of criterion: both homes now watch the same folder
+  path (the run start text holds a hash of the folder path), and revision causes are compared as sorted positions (the
+  log stores causes sorted by event id, a hash over `occurred_at`).
+- LBb **pass**: the same test, replay of the key-on home 0 mismatches; and the key-on scratch copies of
+  `kw/live-demo-home/lq` after a run on 12 new files: `live-replay` 0 mismatches (115 decisions, 1,304 findings,
+  60 files against the log only, 12 re-checked from bytes), the same counts as the key-off copies.
+- LBc **pass**: (1) `live::tests::lb_c_a_crash_before_the_batched_commit_leaves_the_log_and_the_file_is_checked_once_on_restart`:
+  the test hook fails the first file's batched commit; the run ends with an error, the log has no event of the file
+  (only the authorize and run start events), `verify` passes; the next run checks all 6 files, each exactly once (one
+  `live_file` event per sha), replay 0 mismatches, and the P2 digest equals a key-on run without the crash.
+  (2) `live::tests::lb_c_p2_power_cut_at_every_save_with_the_key_on_ends_like_the_run_without_a_cut`: P2 sweep with
+  the key on and `live_finish_pending` on, 8 saves, a cut at each: 0 failing.
+- LBd **pass**: key off runs no new code path (`process_file` returns the old steps unchanged; the hooks in `load`,
+  `commit` and `journal` do nothing without a kept batch). Full suite `cargo test -p kore-self --offline --release`:
+  8 test targets, 768 passed, 0 failed, 9 ignored (S1: 764; +4 LB tests, `being::live_ctl::tests::lb_batch_commit_key_rules_fail_closed`
+  and the three above); no existing test or golden file changed.
+- Originals: the tree sha256 of `kw/live-demo-home/lq` was the same before and after the runs (bc2e54c1);
+  `kw/live-lq/staging` was only read.
+
+Numbers only. Test home (7 files): saves key off 26, key on 15 (8 batched commits: one per checked file and one for
+the S3 wrong-answer search that runs before an already seen file and writes no file event; the same events are
+saved there with the key off). Scratch copies of the lq home (format 4 quick), 12 new files of 1,500 rows (the halves
+of the 6 CSV slices of `kw/live-lq/staging`), one run each, `live_max_polls = 1`, all 12 files in one poll:
+
+| run (order) | key | commits in the run | commits per file | run `wall_ms` | ms per file |
+|---|---|---|---|---|---|
+| 1 | off | 42 | 3.08 (37 / 12; 5 per run) | 24,959 | 2,080 |
+| 2 | on | 17 | 1.00 (12 / 12; 5 per run) | 72,259 | 6,022 |
+| a | on | 17 | 1.00 | 57,004 | 4,750 |
+| b | off | 42 | 3.08 | 50,745 | 4,229 |
+| c | off | 42 | 3.08 | 28,128 | 2,344 |
+| d | on | 17 | 1.00 | 18,901 | 1,575 |
+
+(commits = MANIFEST lines added by the run; per file = commits minus the 5 run-level saves, which are not part of a
+file's check and are the same with both keys.) All six runs gave the same summary (12 files, 18,000 rows,
+62 findings, 10 questions) and the same replay counts.
+- Commits per checked file fall from about 3.1 (file, decision, about 1.1 back-check notes) to 1.
+- Time per file: no conclusion. The same key varied 2.1-4.2 s (off) and 1.6-6.0 s (on) between runs; this machine
+  was under heavy other load during the session (other builds; simple `grep` calls took over 2 minutes). By S1, the
+  25 commits saved per run are worth about 0.25-0.3 s of a 19-72 s run, below this noise. A quieter machine and
+  more runs are needed for a time number.
+
+Limits: one machine under load, 6 measured runs, CSV only (no parquet), format 4 quick only for the real-data runs
+(the tests use the default format), no KILL inside a batched check tested beyond the existing kill tests with the
+key off (the key-on KILL path saves what is kept, by code reading), no concurrent `live-feedback` writer during a
+batched check tested, the run-level saves (start, stop, gap, resume, expiry, the feedback decision step, the P2
+finish of a pending file) stay one commit each, and the key is not yet used in any real live run.

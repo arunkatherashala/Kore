@@ -213,10 +213,16 @@ pub fn redact(owner: &str, s: &str) -> String {
 }
 
 pub(crate) fn load(owner: &str) -> Result<(Vec<EventRow>, Vec<RevisionRow>), String> {
+    // LB (`live_batch_commit`): kept revisions are written first; kept events are shown after the log's
+    if super::batch::needs_flush() {
+        super::batch::flush(owner, true)?;
+    }
     let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let log = crate::log_tools::open(owner).map_err(|v| v.to_string())?;
     let snap = log.open_latest();
-    Ok((snap.rows(), snap.rows()))
+    let mut ev = snap.rows();
+    super::batch::extend_view(&mut ev);
+    Ok((ev, snap.rows()))
 }
 
 pub(crate) fn fold(owner: &str) -> Result<State, String> {
@@ -235,6 +241,11 @@ thread_local! {
 /// MANIFEST is read before the log is opened, so a commit in between makes the next read differ: the cache can be
 /// stale only towards folding again. MANIFEST not readable: the plain fold, nothing kept.
 pub(crate) fn fold_cached(owner: &str) -> Result<State, String> {
+    // LB + S3: while a file's saves are kept (`live_batch_commit`), the MANIFEST does not show them, so a cached
+    // state would miss them: fold the log plus the kept events (the plain fold) and keep nothing.
+    if super::batch::pending() {
+        return fold(owner);
+    }
     let Ok(dir) = crate::safety::safe_path(owner, "log") else { return fold(owner) };
     let m = {
         let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -297,6 +308,10 @@ fn power_cut() -> bool {
 }
 
 pub(crate) fn commit(owner: &str, events: Vec<NewEvent>, revisions: Vec<NewRevision>) -> Result<Vec<String>, String> {
+    // LB (`live_batch_commit`): while a file is checked, the save is kept and written with the file's batch
+    if let Some(r) = super::batch::keep(&events, &revisions) {
+        return r;
+    }
     #[cfg(test)]
     if power_cut() {
         return Err("power cut (test)".into());
@@ -328,6 +343,7 @@ pub(crate) fn journal(owner: &str, file: &str, rows: Vec<Value>) {
     if rows.is_empty() {
         return;
     }
+    let Some(rows) = super::batch::keep_journal(file, rows) else { return };
     #[cfg(test)]
     if CUT_AT.with(|c| c.get()).is_some_and(|k| SAVES.with(|s| s.get()) >= k) {
         return;
@@ -523,6 +539,22 @@ fn refuse_file(owner: &str, sha: &str, kind: &str, name: &str, why: &str, day: &
 }
 
 fn process_file(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str, tot: &mut Totals, hooks: &Hooks) -> Result<FileOutcome, String> {
+    if !cfg.batch_commit {
+        return process_file_steps(owner, cfg, name, path, kind, tot, hooks);
+    }
+    // LB (`live_batch_commit`): the saves of this file's check in one commit at its end (also at a KILL stop, which
+    // saves what the key-off run saves); an error drops them: nothing about the file is saved, the next run checks it
+    super::batch::begin();
+    match process_file_steps(owner, cfg, name, path, kind, tot, hooks) {
+        Ok(o) => super::batch::flush(owner, false).map(|_| o),
+        Err(e) => {
+            super::batch::drop_kept();
+            Err(e)
+        }
+    }
+}
+
+fn process_file_steps(owner: &str, cfg: &LiveCfg, name: &str, path: &Path, kind: &str, tot: &mut Totals, hooks: &Hooks) -> Result<FileOutcome, String> {
     let cap_bytes = cfg.max_file_mb * 1024 * 1024;
     let Ok(m) = std::fs::metadata(path) else { return Ok(FileOutcome::Done) };
     let t0 = Instant::now();
