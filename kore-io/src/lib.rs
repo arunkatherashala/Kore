@@ -741,6 +741,31 @@ mod tests {
         assert_eq!(infer_type(&["true", "false"]), InferredType::Bool);
     }
 
+    /// C3: empty (and quoted empty) is NULL in every type; `01, , 03` stays
+    /// text; an all-empty column is an all-NULL text column.
+    #[test]
+    fn test_csv_p0_c3_empty_is_null() {
+        let csv = "i,f,b,code,none\n5,1.5,true,01,\n,,,,\n\"\",\"\",\"\",\"\",\"\"\n7,2.5,false,03,\n";
+        for b in all_readers(csv, "c3") {
+            assert_eq!(b.num_rows, 4);
+            assert_eq!(b.columns[0].data, ColumnData::Int64(vec![Some(5), None, None, Some(7)]));
+            assert_eq!(b.columns[1].data, ColumnData::Float64(vec![Some(1.5), None, None, Some(2.5)]));
+            assert_eq!(b.columns[2].data, ColumnData::Bool(vec![Some(true), None, None, Some(false)]));
+            assert_eq!(strs(&b, "code"), vec![Some("01".into()), None, None, Some("03".into())]);
+            assert_eq!(b.columns[4].data, ColumnData::Str(vec![None; 4]));
+        }
+        // Empty values after the sample do not change the type; a code with an
+        // empty value after the sample still turns the column into text.
+        let mut s = String::from("n,c\n");
+        for i in 0..1100 { s.push_str(&format!("{i},{i}\n")); }
+        s.push_str(",\n,01\n");
+        let b = CsvReader::from_bytes(s.as_bytes()).unwrap();
+        let ColumnData::Int64(n) = &b.columns[0].data else { panic!("n should be Int64") };
+        assert_eq!((n[1099], n[1100], n[1101]), (Some(1099), None, None));
+        assert_eq!(strs(&b, "c")[1100..].to_vec(), vec![None, Some("01".into())]);
+        assert_eq!(strs(&b, "c")[7], Some("7".into()));
+    }
+
     /// C2: short and long rows are counted and reported; strict rejects them.
     #[test]
     fn test_csv_p0_c2_malformed_rows_reported() {

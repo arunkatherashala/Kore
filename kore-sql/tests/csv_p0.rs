@@ -70,3 +70,39 @@ fn csv_p0_copy_malformed_rows_reported_and_strict() {
     assert_eq!(op, "COPY FROM (malformed rows: 2)");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// C3: empty is NULL in every type; a text code column with an empty value
+/// stays text (empty does not break leading-zero detection or re-inference);
+/// an all-empty column is usable.
+#[test]
+fn csv_p0_copy_empty_is_null_every_type() {
+    let mut csv = String::from("id,i,f,b,code,late,none\n");
+    for r in 0..1200 {
+        let e = r % 4 == 1;
+        let late = if r == 1100 { "\"\"".to_string() } else if r == 1150 { "007".to_string() } else { r.to_string() };
+        csv.push_str(&format!("{r},{},{},{},{},{late},\n",
+            if e { "" } else { "5" }, if e { "" } else { "1.5" }, if e { "" } else { "true" },
+            match r % 4 { 0 => "01", 1 => "", _ => "03" }));
+    }
+    let (dir, path) = write("empty", &csv);
+    let mut ctx = KqlContext::new();
+    ctx.execute_dml(&format!("COPY t FROM '{path}'")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    for c in ["i", "f", "b", "code"] {
+        assert_eq!(num(&ctx, &format!("SELECT COUNT(*) FROM t WHERE {c} IS NULL")), 300.0, "{c}");
+        assert_eq!(num(&ctx, &format!("SELECT COUNT({c}) FROM t")), 900.0, "{c}");
+    }
+    assert_eq!(num(&ctx, "SELECT SUM(i) FROM t"), 4500.0);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE code = '01'"), 300.0);
+    assert_eq!(text(&ctx, "SELECT code FROM t WHERE id = 0").as_deref(), Some("01"));
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE late IS NULL"), 1.0);
+    assert_eq!(text(&ctx, "SELECT late FROM t WHERE id = 1150").as_deref(), Some("007"));
+    assert_eq!(text(&ctx, "SELECT late FROM t WHERE id = 5").as_deref(), Some("5"));
+    // All-empty column.
+    assert_eq!(num(&ctx, "SELECT COUNT(none) FROM t"), 0.0);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE none IS NULL"), 1200.0);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE none = 'x'"), 0.0);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE COALESCE(none, 'd') = 'd'"), 1200.0);
+    let r = ctx.query("SELECT id, none FROM t WHERE id < 3 ORDER BY id").unwrap();
+    assert_eq!(r.num_rows, 3);
+}
