@@ -209,6 +209,15 @@ fn p0_correlated_subquery_text_aggregates() {
         strs(&["A|q|2020-01-15", "B|z|2020-02-02", "C|NULL|2021-01-01"]));
     assert_eq!(rows(&c, "SELECT code, (SELECT MAX(cd) FROM t t2 WHERE t2.code = t1.code) FROM (SELECT DISTINCT code FROM t) t1 ORDER BY code"),
         strs(&["A|z", "B|z", "C|y"]));
+    assert_eq!(ids(&c, "SELECT id FROM t WHERE d = (SELECT MAX(d) FROM t t2 WHERE t2.code = t.code) ORDER BY id"), vec![4, 6, 7]);
+    // in WHERE the old code decorrelated these into one f64 per key: text became 0 / NULL and no row matched
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE d = (SELECT MAX(d) FROM t t2 WHERE t2.code = t1.code) ORDER BY id"), vec![4, 6, 7]);
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE s = (SELECT MAX(s) FROM t t2 WHERE t2.code = t1.code) ORDER BY id"), vec![3, 9]);
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE d > (SELECT MIN(d) FROM t t2 WHERE t2.code = t1.code) ORDER BY id"), vec![0, 2, 3, 4, 5, 7, 9]);
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE cd = (SELECT MAX(cd) FROM t t2 WHERE t2.code = t1.code) ORDER BY id"), vec![4, 6, 8]);
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE d = (SELECT MAX(d) FROM t t2 WHERE t2.code = t1.code AND t2.v > 1) ORDER BY id"), vec![0, 6, 9]);
+    // numeric aggregates keep the decorrelated path
+    assert_eq!(ids(&c, "SELECT id FROM t t1 WHERE v = (SELECT MAX(v) FROM t t2 WHERE t2.code = t1.code) ORDER BY id"), vec![0, 6, 9]);
     assert_eq!(rows(&c, "SELECT (SELECT MAX(s) FROM t), (SELECT MIN(d) FROM t)"), strs(&["z|2020-01-15"]));
 }
 
