@@ -17,15 +17,18 @@
 //! * If the pushed-down run fails, the query is re-run over full loads and
 //!   that result or error is returned, so error messages never change.
 //! * Row groups are skipped only for a single-table query without subqueries,
-//!   CTEs, joins or set operations, for WHERE conjuncts `int_col op int_literal`
-//!   (op one of `= < <= > >=`) on plain signed INT32/INT64 columns, and only
-//!   when the min/max statistics prove that no row of the group can match.
+//!   CTEs, joins or set operations, and only when the min/max and null-count
+//!   statistics prove that no row of the group can make the WHERE clause TRUE
+//!   (see [`crate::stats_prune`] and docs/ZONE_MAPS.md: `= < <= > >=`,
+//!   BETWEEN, IN lists, IS [NOT] NULL, AND, OR of prunable branches, on
+//!   integer, float, text, date, timestamp and boolean columns).
 //!   If every group would be skipped, the smallest one is still read so the
 //!   engine sees a table of the same shape.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use crate::stats_prune::{may_match, prefix_instants, ColStats, Domain, Inst};
 use kore_core::{DataBlock, KoreError};
 use kore_object_store::ObjectStore;
 use kore_sql::ast::*;
@@ -44,6 +47,9 @@ pub struct LazyParquetTable {
     meta: Arc<ParquetMetaData>,
     /// Top-level column names, file order.
     columns: Vec<String>,
+    /// Arrow type each top-level column decodes to (as the reader sees it,
+    /// embedded Arrow schema included); `None` if it could not be derived.
+    arrow_types: Option<Vec<arrow_schema::DataType>>,
 }
 
 impl LazyParquetTable {
@@ -59,8 +65,13 @@ impl LazyParquetTable {
         let meta_bytes = store.get_range(key, file_len - 8 - meta_len, meta_len as usize)?;
         let meta = ParquetMetaDataReader::decode_metadata(&meta_bytes).map_err(|e| err(e.to_string()))?;
         let columns = meta.file_metadata().schema_descr().root_schema().get_fields()
-            .iter().map(|f| f.name().to_string()).collect();
-        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta: Arc::new(meta), columns })
+            .iter().map(|f| f.name().to_string()).collect::<Vec<String>>();
+        let meta = Arc::new(meta);
+        use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
+        let arrow_types = ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).ok()
+            .map(|m| m.schema().fields().iter().map(|f| f.data_type().clone()).collect::<Vec<_>>())
+            .filter(|v| v.len() == columns.len());
+        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types })
     }
 
     /// Top-level column names in file order.
@@ -138,6 +149,8 @@ pub struct PushdownContext {
     pub base: KqlContext,
     lazy: BTreeMap<String, LazyParquetTable>,
     last: Mutex<PushdownReport>,
+    /// Skip row groups from statistics (on by default).
+    prune: bool,
 }
 
 /// Per-table decision before reading.
@@ -159,8 +172,12 @@ impl PushdownContext {
     pub fn new() -> Self { Self::with_base(KqlContext::new()) }
 
     pub fn with_base(base: KqlContext) -> Self {
-        Self { base, lazy: BTreeMap::new(), last: Mutex::new(PushdownReport::default()) }
+        Self { base, lazy: BTreeMap::new(), last: Mutex::new(PushdownReport::default()), prune: true }
     }
+
+    /// Turn row-group skipping from statistics on or off (projection pushdown
+    /// stays on either way).
+    pub fn set_row_group_pruning(&mut self, on: bool) { self.prune = on; }
 
     /// Register `key` of `store` as a lazy Parquet table (fetches the footer).
     pub fn register_parquet(&mut self, name: &str, store: Arc<dyn ObjectStore>, key: &str) -> Result<(), KoreError> {
@@ -299,7 +316,7 @@ impl PushdownContext {
             if idx.is_empty() { idx.push(t.cheapest_column()); }
             let cols = idx.iter().map(|&i| t.columns[i].clone()).collect();
             let rgs = match single {
-                Some(s) if s.from.name.eq_ignore_ascii_case(name) => prune_row_groups(t, s),
+                Some(s) if self.prune && s.from.name.eq_ignore_ascii_case(name) => prune_row_groups(t, s),
                 _ => None,
             };
             out.push((name.clone(), cols, rgs));
@@ -452,36 +469,11 @@ fn single_table_stmt(q: &Query) -> Option<&SelectStmt> {
     if sub { None } else { Some(s) }
 }
 
-fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
-    match e {
-        Expr::BinOp { op: BinOpKind::And, left, right } => { conjuncts(left, out); conjuncts(right, out); }
-        other => out.push(other),
-    }
-}
+// ── Row-group pruning from Parquet statistics (docs/ZONE_MAPS.md) ───────────
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Cmp { Eq, Lt, Le, Gt, Ge }
-
-/// `col op int` / `int op col` -> (column name, op as `col op lit`, literal).
-fn simple_pred(e: &Expr) -> Option<(&str, Cmp, i64)> {
-    let Expr::BinOp { op, left, right } = e else { return None };
-    let cmp = match op {
-        BinOpKind::Eq => Cmp::Eq, BinOpKind::Lt => Cmp::Lt, BinOpKind::Le => Cmp::Le,
-        BinOpKind::Gt => Cmp::Gt, BinOpKind::Ge => Cmp::Ge, _ => return None,
-    };
-    match (left.as_ref(), right.as_ref()) {
-        (Expr::Col(c) | Expr::QualCol(_, c), Expr::Int(v)) => Some((c.as_str(), cmp, *v)),
-        (Expr::Int(v), Expr::Col(c) | Expr::QualCol(_, c)) => Some((c.as_str(), match cmp {
-            Cmp::Eq => Cmp::Eq, Cmp::Lt => Cmp::Gt, Cmp::Le => Cmp::Ge, Cmp::Gt => Cmp::Lt, Cmp::Ge => Cmp::Le,
-        }, *v)),
-        _ => None,
-    }
-}
-
-/// Leaf index of a top-level column that is a plain signed INT32/INT64 (decoded
-/// as Int64 by kore-parquet), matched by name case-insensitively and uniquely.
-fn int_leaf(t: &LazyParquetTable, name: &str) -> Option<usize> {
-    use parquet::basic::{ConvertedType, Type as Phys};
+/// Leaf index of a top-level column with exactly one flat leaf, matched by
+/// name case-insensitively and uniquely.
+fn flat_leaf(t: &LazyParquetTable, name: &str) -> Option<(usize, usize)> {
     let hits: Vec<usize> = (0..t.columns.len()).filter(|&i| t.columns[i].eq_ignore_ascii_case(name)).collect();
     if hits.len() != 1 { return None; }
     let root = hits[0];
@@ -490,51 +482,102 @@ fn int_leaf(t: &LazyParquetTable, name: &str) -> Option<usize> {
     if leaves.len() != 1 { return None; }
     let d = sd.column(leaves[0]);
     if d.path().parts().len() != 1 || d.max_rep_level() != 0 { return None; }
-    let conv = d.converted_type();
-    let plain = d.logical_type_ref().is_none() && conv == ConvertedType::NONE;
-    let ok = match d.physical_type() {
-        Phys::INT32 => plain || conv == ConvertedType::INT_32,
-        Phys::INT64 => plain || conv == ConvertedType::INT_64,
-        _ => false,
+    Some((root, leaves[0]))
+}
+
+const MIN_DAY: i64 = -719_528; // 0000-01-01
+const MAX_DAY: i64 = 2_932_896; // 9999-12-31
+
+/// Statistics of column `name` in row group `rg`, in the domain the engine
+/// compares the decoded values in. `None` when anything is not certain: the
+/// column is not a flat leaf, the Arrow type it decodes to is not one
+/// kore-parquet decodes faithfully, or the statistics are absent. Min/max are
+/// dropped (null count kept) when they are missing, NaN, inexact (truncated),
+/// deprecated (byte arrays), or the column order is not type-defined.
+fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats> {
+    use arrow_schema::DataType as A;
+    use parquet::basic::{ColumnOrder, LogicalType, SortOrder, TimeUnit, Type as Phys};
+    use parquet::file::statistics::Statistics as S;
+    let (root, leaf) = flat_leaf(t, name)?;
+    let atype = t.arrow_types.as_ref()?.get(root)?.clone();
+    let desc = t.meta.file_metadata().schema_descr().column(leaf);
+    let phys = desc.physical_type();
+    let logical = desc.logical_type_ref();
+    let order = t.meta.file_metadata().column_order(leaf);
+    let defined = matches!(order, ColumnOrder::TYPE_DEFINED_ORDER(_));
+    let chunk = t.meta.row_group(rg).column(leaf);
+    let rows = u64::try_from(t.meta.row_group(rg).num_rows()).ok()?;
+    let st = chunk.statistics()?;
+    let nulls = st.null_count_opt();
+    let domain: Option<Domain> = match (&atype, st) {
+        (A::Int8 | A::Int16 | A::Int32 | A::Int64, S::Int32(s)) if phys == Phys::INT32 =>
+            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Int { lo: *a as i64, hi: *b as i64 }),
+        (A::Int64, S::Int64(s)) if phys == Phys::INT64 =>
+            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Int { lo: *a, hi: *b }),
+        (A::Float32, S::Float(s)) if phys == Phys::FLOAT && defined =>
+            s.min_opt().zip(s.max_opt()).filter(|(a, b)| !a.is_nan() && !b.is_nan())
+                .map(|(a, b)| Domain::Float { lo: *a as f64, hi: *b as f64, nan_free: false }),
+        (A::Float64, S::Double(s)) if phys == Phys::DOUBLE && defined =>
+            s.min_opt().zip(s.max_opt()).filter(|(a, b)| !a.is_nan() && !b.is_nan())
+                .map(|(a, b)| Domain::Float { lo: *a, hi: *b, nan_free: false }),
+        (A::Boolean, S::Boolean(s)) if phys == Phys::BOOLEAN =>
+            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Bool { lo: *a, hi: *b }),
+        (A::Utf8 | A::LargeUtf8, S::ByteArray(s)) if phys == Phys::BYTE_ARRAY => {
+            let ok = order == ColumnOrder::TYPE_DEFINED_ORDER(SortOrder::UNSIGNED)
+                && !st.is_min_max_deprecated() && s.min_is_exact() && s.max_is_exact();
+            match (ok, s.min_bytes_opt(), s.max_bytes_opt()) {
+                (true, Some(a), Some(b)) => Some(Domain::Text { lo: a.to_vec(), hi: b.to_vec(), inst: prefix_instants(a, b) }),
+                _ => None,
+            }
+        }
+        (A::Date32, S::Int32(s)) if phys == Phys::INT32 && matches!(logical, Some(LogicalType::Date)) => {
+            s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a as i64, *b as i64))
+                .filter(|(a, b)| *a >= MIN_DAY && *b <= MAX_DAY)
+                .map(|(a, b)| Domain::Text {
+                    lo: kore_sql::datetime::fmt_date(a).into_bytes(),
+                    hi: kore_sql::datetime::fmt_date(b).into_bytes(),
+                    inst: Some(((a, 0, 0), (b, 0, 0))),
+                })
+        }
+        (A::Timestamp(_, _), S::Int64(s)) if phys == Phys::INT64 => {
+            let Some(LogicalType::Timestamp(ts)) = logical else { return None };
+            // the reader converts to the Arrow unit; the instant does not change
+            let per_sec: i64 = match ts.unit { TimeUnit::MILLIS => 1_000, TimeUnit::MICROS => 1_000_000, TimeUnit::NANOS => 1_000_000_000 };
+            let inst = |v: i64| -> Inst {
+                let secs = v.div_euclid(per_sec);
+                ((secs.div_euclid(86_400)), secs.rem_euclid(86_400), v.rem_euclid(per_sec) * (1_000_000_000 / per_sec))
+            };
+            s.min_opt().zip(s.max_opt()).map(|(a, b)| (inst(*a), inst(*b)))
+                .filter(|(a, b)| a.0 >= MIN_DAY && b.0 <= MAX_DAY)
+                .map(|(a, b)| {
+                    let secs_text = |x: Inst| kore_sql::datetime::fmt_ts(x.0, x.1, 0);
+                    // every decoded value is "YYYY-MM-DD HH:MM:SS" plus an optional
+                    // fraction of at most 9 digits, so these bound it byte-wise
+                    Domain::Text { lo: secs_text(a).into_bytes(), hi: format!("{}.999999999", secs_text(b)).into_bytes(), inst: Some((a, b)) }
+                })
+        }
+        (A::Int8 | A::Int16 | A::Int32 | A::Int64 | A::Float32 | A::Float64 | A::Boolean | A::Utf8 | A::LargeUtf8 | A::Date32, _) => None,
+        (A::Timestamp(..), _) if phys == Phys::INT64 => None,
+        _ => return None,
     };
-    if ok { Some(leaves[0]) } else { None }
-}
-
-/// (min, max) of a column chunk, if the statistics have both.
-fn int_min_max(t: &LazyParquetTable, rg: usize, leaf: usize) -> Option<(i64, i64)> {
-    use parquet::file::statistics::Statistics;
-    match t.meta.row_group(rg).column(leaf).statistics()? {
-        Statistics::Int32(s) => Some((*s.min_opt()? as i64, *s.max_opt()? as i64)),
-        Statistics::Int64(s) => Some((*s.min_opt()?, *s.max_opt()?)),
-        _ => None,
-    }
-}
-
-/// True when no value in [min, max] satisfies `v op lit` (nulls never match).
-fn proves_empty(min: i64, max: i64, op: Cmp, lit: i64) -> bool {
-    match op {
-        Cmp::Eq => lit < min || lit > max,
-        Cmp::Gt => max <= lit,
-        Cmp::Ge => max < lit,
-        Cmp::Lt => min >= lit,
-        Cmp::Le => min > lit,
-    }
+    Some(ColStats { domain, nulls, rows })
 }
 
 /// Row groups that may hold a matching row; `None` = all (no pruning).
 fn prune_row_groups(t: &LazyParquetTable, s: &SelectStmt) -> Option<Vec<usize>> {
     let w = s.where_clause.as_ref()?;
-    let mut cs = Vec::new();
-    conjuncts(w, &mut cs);
-    let preds: Vec<(usize, Cmp, i64)> = cs.iter().filter_map(|e| {
-        let (c, op, v) = simple_pred(e)?;
-        Some((int_leaf(t, c)?, op, v))
+    // a SELECT alias with a column's name could shadow it; skip such names
+    let shadowed: HashSet<String> = s.projections.iter().filter_map(|p| match p {
+        Projection::Expr { expr, alias: Some(a) } => {
+            let same = matches!(expr, Expr::Col(c) | Expr::QualCol(_, c) if c.eq_ignore_ascii_case(a));
+            if same { None } else { Some(a.to_lowercase()) }
+        }
+        _ => None,
     }).collect();
-    if preds.is_empty() { return None; }
     let n = t.meta.num_row_groups();
-    let keep: Vec<usize> = (0..n).filter(|&rg| !preds.iter().any(|&(leaf, op, v)| {
-        int_min_max(t, rg, leaf).map_or(false, |(lo, hi)| proves_empty(lo, hi, op, v))
-    })).collect();
+    let keep: Vec<usize> = (0..n).filter(|&rg| {
+        may_match(w, &|c: &str| if shadowed.contains(&c.to_lowercase()) { None } else { rg_col_stats(t, rg, c) })
+    }).collect();
     if keep.len() == n { return None; }
     if keep.is_empty() {
         let smallest = (0..n).min_by_key(|&rg| t.row_group_bytes(rg))?;
