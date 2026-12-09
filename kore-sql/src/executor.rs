@@ -702,6 +702,7 @@ impl KqlContext {
 
         // Auto-detect format from extension
         let ext = path_raw.rsplit('.').next().unwrap_or("").to_lowercase();
+        let mut malformed = 0usize;
         let block = match ext.as_str() {
             "parquet" => {
                 kore_parquet::ParquetReader::new(path_raw)
@@ -714,16 +715,25 @@ impl KqlContext {
             }
             _ => {
                 // CSV / TSV / text
-                let mut reader = kore_io::CsvReader::new(path_raw).delimiter(delimiter);
+                // STRICT true: a row with the wrong field count fails the COPY.
+                let strict = opts_upper.contains("STRICT")
+                    && !opts_upper.contains("STRICT FALSE") && !opts_upper.contains("STRICT=FALSE");
+                let mut reader = kore_io::CsvReader::new(path_raw).delimiter(delimiter).strict(strict);
                 if !has_header { reader = reader.no_header(); }
-                reader.read()
-                    .map_err(|e| KoreError::InvalidArgument(format!("CSV: {e}")))?
+                let (block, report) = reader.read_with_report()
+                    .map_err(|e| KoreError::InvalidArgument(format!("CSV: {e}")))?;
+                malformed = report.malformed_rows;
+                block
             }
         };
 
         let rows = block.num_rows;
         self.register_mut(table_name, block.clone());
         self.register(table_name, block);
+        // Malformed CSV rows (padded / cut) are reported, not silent.
+        if malformed > 0 {
+            return Ok((format!("COPY FROM (malformed rows: {malformed})"), rows));
+        }
         Ok(("COPY FROM".into(), rows))
     }
 

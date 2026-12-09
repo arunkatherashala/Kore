@@ -70,22 +70,56 @@ fn parse_bool(s: &str) -> Option<bool> {
 
 // ── CSV Reader ────────────────────────────────────────────────────────────────
 
+/// A row whose field count differs from the header (or that ends inside quotes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MalformedRow {
+    /// 1-based data row (not counting the header).
+    pub row:      usize,
+    /// 1-based physical line where the row starts.
+    pub line:     u64,
+    pub fields:   usize,
+    pub expected: usize,
+    pub unterminated_quote: bool,
+}
+
+/// What a CSV load saw besides the data.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CsvReport {
+    pub rows:           usize,
+    /// Rows with too few fields (padded with NULL) plus rows with too many
+    /// (extra fields dropped) plus rows cut off by EOF inside quotes.
+    pub malformed_rows: usize,
+    pub short_rows:     usize,
+    pub long_rows:      usize,
+    pub first_malformed: Option<MalformedRow>,
+}
+
 pub struct CsvReader {
     path:        PathBuf,
     delimiter:   u8,
     has_header:  bool,
     sample_rows: usize,   // rows to sample for type inference
+    strict:      bool,
 }
 
 impl CsvReader {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), delimiter: b',', has_header: true, sample_rows: 1000 }
+        Self { path: path.into(), delimiter: b',', has_header: true, sample_rows: 1000, strict: false }
     }
 
     pub fn delimiter(mut self, d: u8) -> Self { self.delimiter = d; self }
     pub fn no_header(mut self) -> Self { self.has_header = false; self }
+    /// Strict mode: a row with the wrong number of fields (or EOF inside
+    /// quotes) is an error. Default (false): short rows are padded with NULL,
+    /// extra fields are dropped, and the rows are counted in `CsvReport`.
+    pub fn strict(mut self, on: bool) -> Self { self.strict = on; self }
 
     pub fn read(&self) -> Result<DataBlock, IoError> {
+        self.read_with_report().map(|(b, _)| b)
+    }
+
+    /// Like `read`, plus the report (malformed-row count).
+    pub fn read_with_report(&self) -> Result<(DataBlock, CsvReport), IoError> {
         let file   = File::open(&self.path)?;
         self.read_from(BufReader::new(file))
     }
@@ -99,16 +133,41 @@ impl CsvReader {
     /// Parse CSV held in memory using this reader's options (delimiter,
     /// header). The path given to `new` is not used.
     pub fn read_bytes(&self, data: &[u8]) -> Result<DataBlock, IoError> {
+        self.read_from(data).map(|(b, _)| b)
+    }
+
+    /// Like `read_bytes`, plus the report.
+    pub fn read_bytes_with_report(&self, data: &[u8]) -> Result<(DataBlock, CsvReport), IoError> {
         self.read_from(data)
     }
 
-    fn read_from<R: BufRead>(&self, reader: R) -> Result<DataBlock, IoError> {
+    /// Count (or, in strict mode, reject) a record whose shape is wrong.
+    fn check_record(&self, rec: &Record, row: usize, n_cols: usize, report: &mut CsvReport) -> Result<(), IoError> {
+        let nf = rec.fields.len();
+        if nf == n_cols && !rec.unterminated_quote { return Ok(()); }
+        let bad = MalformedRow { row, line: rec.line, fields: nf, expected: n_cols,
+                                 unterminated_quote: rec.unterminated_quote };
+        if self.strict {
+            return Err(IoError::Parse(if bad.unterminated_quote {
+                format!("CSV row {row} (line {}): input ends inside a quoted field", bad.line)
+            } else {
+                format!("CSV row {row} (line {}): {nf} fields, expected {n_cols}", bad.line)
+            }));
+        }
+        report.malformed_rows += 1;
+        if nf < n_cols { report.short_rows += 1; } else if nf > n_cols { report.long_rows += 1; }
+        if report.first_malformed.is_none() { report.first_malformed = Some(bad); }
+        Ok(())
+    }
+
+    fn read_from<R: BufRead>(&self, reader: R) -> Result<(DataBlock, CsvReport), IoError> {
         let mut parser = RecordParser::new(reader, self.delimiter);
         let mut rec = Record::default();
+        let mut report = CsvReport::default();
 
         // Headers (or the first data row when there is no header)
         if !parser.next_record(&mut rec)? {
-            return Ok(DataBlock::empty());
+            return Ok((DataBlock::empty(), report));
         }
         let mut raw: Vec<Vec<String>> = Vec::new();
         let headers: Vec<String> = if self.has_header {
@@ -116,6 +175,7 @@ impl CsvReader {
         } else {
             let first = rec.strings()?;
             let names = (0..first.len()).map(|i| format!("col{i}")).collect();
+            if rec.unterminated_quote { self.check_record(&rec, 1, rec.fields.len(), &mut report)?; }
             raw.push(first);
             names
         };
@@ -123,11 +183,13 @@ impl CsvReader {
 
         // Parse all rows
         while parser.next_record(&mut rec)? {
+            self.check_record(&rec, raw.len() + 1, n_cols, &mut report)?;
             let mut fields = rec.strings()?;
             fields.resize(n_cols, String::new());
             raw.push(fields);
         }
         let n_rows = raw.len();
+        report.rows = n_rows;
 
         // Infer types from sample
         let sample_n = self.sample_rows.min(n_rows);
@@ -166,7 +228,7 @@ impl CsvReader {
         }
 
         let _ = raw; // drop early
-        Ok(DataBlock { columns, num_rows: n_rows })
+        Ok((DataBlock { columns, num_rows: n_rows }, report))
     }
 }
 
@@ -677,5 +739,38 @@ mod tests {
         assert_eq!(infer_type(&["0.5", "0", "-0.25"]), InferredType::Float64);
         assert_eq!(infer_type(&["01", "2"]), InferredType::Str);
         assert_eq!(infer_type(&["true", "false"]), InferredType::Bool);
+    }
+
+    /// C2: short and long rows are counted and reported; strict rejects them.
+    #[test]
+    fn test_csv_p0_c2_malformed_rows_reported() {
+        let csv = "a,b,c\n1,x,2.5\n2,y\n3,z,1.5,extra\n4,\"w, q\",0.5\n5\n";
+        let r = CsvReader::new("unused");
+        let (b, rep) = r.read_bytes_with_report(csv.as_bytes()).unwrap();
+        assert_eq!(b.num_rows, 5);
+        assert_eq!(rep.rows, 5);
+        assert_eq!((rep.malformed_rows, rep.short_rows, rep.long_rows), (3, 2, 1));
+        assert_eq!(rep.first_malformed, Some(MalformedRow { row: 2, line: 3, fields: 2, expected: 3, unterminated_quote: false }));
+        // Default: short rows padded with NULL, extra fields dropped.
+        assert_eq!(strs(&b, "b"), vec![Some("x".into()), Some("y".into()), Some("z".into()), Some("w, q".into()), None]);
+        assert!(matches!(&b.columns[2].data, ColumnData::Float64(v) if *v == vec![Some(2.5), None, Some(1.5), Some(0.5), None]));
+        // File path gives the same report.
+        let dir = std::env::temp_dir().join("kore_io_csvp0_c2");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, csv).unwrap();
+        assert_eq!(CsvReader::new(&path).read_with_report().unwrap().1, rep);
+        // Strict: the first bad row is an error naming it.
+        let e = CsvReader::new(&path).strict(true).read().unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(e.contains("row 2") && e.contains("line 3") && e.contains("2 fields, expected 3"), "{e}");
+        // A good file has an empty report, strict or not.
+        let (_, ok) = CsvReader::new("u").strict(true).read_bytes_with_report(b"a,b\n1,\"x\ny\"\n").unwrap();
+        assert_eq!(ok, CsvReport { rows: 1, ..Default::default() });
+        // EOF inside quotes is malformed (and an error in strict mode).
+        let (_, uq) = CsvReader::new("u").read_bytes_with_report(b"a,b\n1,\"open\n").unwrap();
+        assert_eq!(uq.malformed_rows, 1);
+        assert!(uq.first_malformed.unwrap().unterminated_quote);
+        assert!(CsvReader::new("u").strict(true).read_bytes(b"a,b\n1,\"open\n").is_err());
     }
 }
