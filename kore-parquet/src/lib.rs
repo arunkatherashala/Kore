@@ -19,6 +19,12 @@ use arrow_array::{
     Array, RecordBatch, Int32Array, Int64Array,
     Float32Array, Float64Array,
     StringArray, LargeStringArray,
+    BooleanArray, PrimitiveArray, ArrowPrimitiveType,
+};
+use arrow_array::types::{
+    Int8Type, Int16Type, UInt8Type, UInt16Type, UInt32Type,
+    Date32Type, Date64Type,
+    TimestampSecondType, TimestampMillisecondType, TimestampMicrosecondType, TimestampNanosecondType,
 };
 
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
@@ -229,7 +235,79 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
         ArrowType::Float64 => { let mut out: Vec<Option<f64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Float64Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Float64(out) }
         ArrowType::Float32 => { let mut out: Vec<Option<f64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Float32Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i) as f64) }); } } ColumnData::Float64(out) }
         ArrowType::Utf8 | ArrowType::LargeUtf8 => { let mut out: Vec<Option<String>> = Vec::with_capacity(total); for b in batches { let arr = b.column(ci); if let Some(a) = arr.as_any().downcast_ref::<StringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } else if let Some(a) = arr.as_any().downcast_ref::<LargeStringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } } ColumnData::Str(out) }
+        ArrowType::Boolean => { let mut out: Vec<Option<bool>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<BooleanArray>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Bool(out) }
+        ArrowType::Int16  => ColumnData::Int64(prim_values::<Int16Type, _>(batches, ci, total, |v| v as i64)),
+        ArrowType::Int8   => ColumnData::Int64(prim_values::<Int8Type, _>(batches, ci, total, |v| v as i64)),
+        ArrowType::UInt32 => ColumnData::Int64(prim_values::<UInt32Type, _>(batches, ci, total, |v| v as i64)),
+        ArrowType::UInt16 => ColumnData::Int64(prim_values::<UInt16Type, _>(batches, ci, total, |v| v as i64)),
+        ArrowType::UInt8  => ColumnData::Int64(prim_values::<UInt8Type, _>(batches, ci, total, |v| v as i64)),
+        // kore-core has no date/timestamp type: dates and timestamps become
+        // ISO-8601 text (UTC), whose text order equals time order, so MIN/MAX
+        // and comparisons against '2024-01-02' style literals work.
+        ArrowType::Date32 => ColumnData::Str(prim_values::<Date32Type, _>(batches, ci, total, |d| format_date(d as i64))),
+        ArrowType::Date64 => ColumnData::Str(prim_values::<Date64Type, _>(batches, ci, total, |ms| format_date(ms.div_euclid(86_400_000)))),
+        ArrowType::Timestamp(unit, _tz) => {
+            use arrow_schema::TimeUnit;
+            // Parquet INT96 timestamps are decoded by the Arrow reader as
+            // Timestamp(Nanosecond), so they take this arm too. Stored values
+            // are UTC-normalised when a timezone is set; we print them in UTC.
+            ColumnData::Str(match unit {
+                TimeUnit::Second      => prim_values::<TimestampSecondType, _>(batches, ci, total, |v| format_timestamp(v, 1, 0)),
+                TimeUnit::Millisecond => prim_values::<TimestampMillisecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000, 3)),
+                TimeUnit::Microsecond => prim_values::<TimestampMicrosecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000_000, 6)),
+                TimeUnit::Nanosecond  => prim_values::<TimestampNanosecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000_000_000, 9)),
+            })
+        }
         _ => ColumnData::Str(vec![None; total]),
+    }
+}
+
+/// Collect one primitive column across batches, mapping each non-null value.
+fn prim_values<T: ArrowPrimitiveType, X>(batches: &[RecordBatch], ci: usize, total: usize, f: impl Fn(T::Native) -> X) -> Vec<Option<X>> {
+    let mut out: Vec<Option<X>> = Vec::with_capacity(total);
+    for b in batches {
+        let a = b.column(ci).as_any().downcast_ref::<PrimitiveArray<T>>().unwrap();
+        for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(f(a.value(i))) }); }
+    }
+    out
+}
+
+/// Days since 1970-01-01 -> (year, month, day), proleptic Gregorian
+/// (H. Hinnant's civil_from_days).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// "YYYY-MM-DD" for days since the Unix epoch.
+fn format_date(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// "YYYY-MM-DD HH:MM:SS[.f...]" (UTC) for `v` units since the Unix epoch,
+/// where `per_sec` units make one second. The fraction is printed with a
+/// fixed `frac_digits` width per unit and omitted when zero; both keep text
+/// order equal to time order.
+fn format_timestamp(v: i64, per_sec: i64, frac_digits: usize) -> String {
+    let secs = v.div_euclid(per_sec);
+    let frac = v.rem_euclid(per_sec);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let (hh, mm, ss) = (sod / 3600, (sod / 60) % 60, sod % 60);
+    if frac == 0 || frac_digits == 0 {
+        format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+    } else {
+        format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}.{frac:0w$}", w = frac_digits)
     }
 }
 
@@ -893,5 +971,199 @@ mod tests {
         // Unknown column / row group are errors, not silent.
         assert!(read_ranged(bytes.len() as u64, fetch, Some(&["nope"]), None).is_err());
         assert!(read_ranged(bytes.len() as u64, fetch, None, Some(&[99])).is_err());
+    }
+
+    // ── Type fidelity: bool / timestamp / date (docs/TYPES_FIX.md, T3) ──
+
+    fn typed_bytes() -> Vec<u8> {
+        use arrow_array::{ArrayRef, BooleanArray, Date32Array, TimestampMillisecondArray,
+            TimestampMicrosecondArray, TimestampNanosecondArray, TimestampSecondArray};
+        use parquet::arrow::ArrowWriter;
+        // 2024-01-01 00:57:55 UTC = 1704070675 s.
+        let flag = BooleanArray::from(vec![Some(true), None, Some(false), Some(true)]);
+        let ms = TimestampMillisecondArray::from(vec![Some(1_704_070_675_000), Some(1_704_070_675_123), None, Some(-500)]);
+        let us = TimestampMicrosecondArray::from(vec![Some(1_704_070_675_000_000), Some(1_704_070_675_000_001), Some(0), None])
+            .with_timezone("UTC");
+        let ns = TimestampNanosecondArray::from(vec![Some(1_709_164_800_000_000_000), None, Some(951_782_400_123_456_789), Some(1)]);
+        let sec = TimestampSecondArray::from(vec![Some(1_704_070_675), Some(253_402_300_799), None, Some(0)])
+            .with_timezone("+05:30");
+        // 2024-02-29 = 19782, 2000-02-29 = 11016, 1969-12-31 = -1.
+        let date = Date32Array::from(vec![Some(19_782), Some(11_016), Some(-1), None]);
+        let batch = RecordBatch::try_from_iter(vec![
+            ("flag", Arc::new(flag) as ArrayRef),
+            ("ts_ms", Arc::new(ms) as ArrayRef),
+            ("ts_us", Arc::new(us) as ArrayRef),
+            ("ts_ns", Arc::new(ns) as ArrayRef),
+            ("ts_s", Arc::new(sec) as ArrayRef),
+            ("d", Arc::new(date) as ArrayRef),
+        ]).unwrap();
+        let props = WriterProperties::builder().set_max_row_group_row_count(Some(2)).build();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), Some(props)).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        buf
+    }
+
+    fn s(v: &str) -> Option<String> { Some(v.to_string()) }
+
+    fn check_typed(b: &DataBlock) {
+        assert_eq!(b.num_rows, 4);
+        let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
+        assert_eq!(col("flag"), &ColumnData::Bool(vec![Some(true), None, Some(false), Some(true)]));
+        assert_eq!(col("ts_ms"), &ColumnData::Str(vec![
+            s("2024-01-01 00:57:55"), s("2024-01-01 00:57:55.123"), None, s("1969-12-31 23:59:59.500")]));
+        assert_eq!(col("ts_us"), &ColumnData::Str(vec![
+            s("2024-01-01 00:57:55"), s("2024-01-01 00:57:55.000001"), s("1970-01-01 00:00:00"), None]));
+        assert_eq!(col("ts_ns"), &ColumnData::Str(vec![
+            s("2024-02-29 00:00:00"), None, s("2000-02-29 00:00:00.123456789"), s("1970-01-01 00:00:00.000000001")]));
+        assert_eq!(col("ts_s"), &ColumnData::Str(vec![
+            s("2024-01-01 00:57:55"), s("9999-12-31 23:59:59"), None, s("1970-01-01 00:00:00")]));
+        assert_eq!(col("d"), &ColumnData::Str(vec![s("2024-02-29"), s("2000-02-29"), s("1969-12-31"), None]));
+    }
+
+    #[test]
+    fn test_types_bool_timestamp_date_all_readers() {
+        let bytes = typed_bytes();
+        let p = std::env::temp_dir().join("kore_pq_types_fix.parquet");
+        std::fs::write(&p, &bytes).unwrap();
+        let from_file = ParquetReader::new(&p).read().unwrap();
+        std::fs::remove_file(&p).ok();
+        check_typed(&from_file);
+        let from_bytes = ParquetReader::from_bytes(bytes.clone()).read().unwrap();
+        check_typed(&from_bytes);
+        let fetch = |st: u64, l: usize| Ok(bytes[st as usize..st as usize + l].to_vec());
+        let (ranged, _) = read_ranged(bytes.len() as u64, fetch, None, None).unwrap();
+        check_typed(&ranged);
+        // Projected + one row group (rows 2..4). Output follows schema order.
+        let (part, _) = read_ranged(bytes.len() as u64, fetch, Some(&["ts_ms", "flag"]), Some(&[1])).unwrap();
+        assert_eq!(part.columns[0].data, ColumnData::Bool(vec![Some(false), Some(true)]));
+        assert_eq!(part.columns[1].data, ColumnData::Str(vec![None, s("1969-12-31 23:59:59.500")]));
+    }
+
+    #[test]
+    fn test_types_int96_timestamp() {
+        use parquet::column::writer::ColumnWriter;
+        use parquet::data_type::Int96;
+        let schema = Arc::new(parse_message_type("message s { OPTIONAL INT96 t; }").unwrap());
+        let mut buf = Vec::new();
+        {
+            let mut fw = SerializedFileWriter::new(&mut buf, schema, Arc::new(WriterProperties::builder().build())).unwrap();
+            let mut rg = fw.next_row_group().unwrap();
+            let mut cw = rg.next_column().unwrap().unwrap();
+            if let ColumnWriter::Int96ColumnWriter(w) = cw.untyped() {
+                // INT96 = nanos-of-day (u64 LE as two u32) + Julian day (u32).
+                let mk = |jd: u32, nanos: u64| { let mut v = Int96::new(); v.set_data(nanos as u32, (nanos >> 32) as u32, jd); v };
+                let vals = vec![mk(2_440_588, 0), mk(2_460_311, 3_475_000_000_000 + 123_456_000)];
+                w.write_batch(&vals, Some(&[1, 0, 1]), None).unwrap();
+            } else { panic!("expected INT96 writer"); }
+            cw.close().unwrap();
+            rg.close().unwrap();
+            fw.close().unwrap();
+        }
+        let b = ParquetReader::from_bytes(buf).read().unwrap();
+        // JD 2440588 = 1970-01-01, JD 2460311 = 2024-01-01; 3475 s = 00:57:55.
+        assert_eq!(b.columns[0].data, ColumnData::Str(vec![
+            s("1970-01-01 00:00:00"), None, s("2024-01-01 00:57:55.123456000")]));
+    }
+
+    #[test]
+    fn test_types_text_order_equals_time_order() {
+        let vals: Vec<i64> = vec![-1_500_000, -1, 0, 1, 999_999, 1_000_000, 1_704_070_675_000_000, 1_704_153_599_999_999, 1_704_153_600_000_000];
+        let txt: Vec<String> = vals.iter().map(|&v| format_timestamp(v, 1_000_000, 6)).collect();
+        for w in txt.windows(2) { assert!(w[0] < w[1], "{} !< {}", w[0], w[1]); }
+        assert!(txt[7].as_str() < "2024-01-02" && txt[8].as_str() >= "2024-01-02");
+        let mut prev = String::new();
+        for d in -25_567..47_482 {
+            let t = format_date(d);
+            assert!(t > prev);
+            assert_eq!(days_from_civil_ref(&t), d, "{t}");
+            prev = t;
+        }
+        assert_eq!(format_date(47_481), "2099-12-31");
+        assert_eq!(format_date(-25_567), "1900-01-01");
+    }
+
+    /// Independent reference: "YYYY-MM-DD" -> days since epoch by counting
+    /// days per year/month (not the civil_from_days algorithm under test).
+    fn days_from_civil_ref(t: &str) -> i64 {
+        let y: i64 = t[0..4].parse().unwrap();
+        let m: usize = t[5..7].parse().unwrap();
+        let d: i64 = t[8..10].parse().unwrap();
+        let leap = |y: i64| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let mut days: i64 = 0;
+        if y >= 1970 { for yy in 1970..y { days += if leap(yy) { 366 } else { 365 }; } }
+        else { for yy in y..1970 { days -= if leap(yy) { 366 } else { 365 }; } }
+        let ml = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        for mm in 0..m - 1 { days += ml[mm]; }
+        days + d - 1
+    }
+
+    /// Independent reference: "YYYY-MM-DD HH:MM:SS[.ffffff]" -> epoch micros.
+    fn micros_ref(t: &str) -> i64 {
+        let days = days_from_civil_ref(&t[0..10]);
+        let hh: i64 = t[11..13].parse().unwrap();
+        let mi: i64 = t[14..16].parse().unwrap();
+        let ss: i64 = t[17..19].parse().unwrap();
+        let frac: i64 = if t.len() > 19 { format!("{:0<6}", &t[20..])[..6].parse().unwrap() } else { 0 };
+        ((days * 86_400 + hh * 3600 + mi * 60 + ss) * 1_000_000) + frac
+    }
+
+    /// T3 on the public NYC taxi file: the engine's decoded pickup MIN/MAX and
+    /// `< '2024-01-02'` count against a reference computed from the raw INT64
+    /// micros via the low-level parquet column reader. Skipped if absent.
+    #[test]
+    fn test_types_taxi_pickup_vs_raw_micros() {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        use parquet::column::reader::ColumnReader;
+        let p = std::path::Path::new("C:/Users/skathera/Projects/kore-realdata/nyc-taxi-2024-01/yellow_tripdata_2024-01.parquet");
+        if !p.exists() { eprintln!("taxi file absent; skipped"); return; }
+        let r = SerializedFileReader::new(File::open(p).unwrap()).unwrap();
+        let sd = r.metadata().file_metadata().schema_descr_ptr();
+        let ci = (0..sd.num_columns()).find(|&i| sd.column(i).name() == "tpep_pickup_datetime").unwrap();
+        eprintln!("pickup physical={:?} logical={:?} converted={:?}",
+            sd.column(ci).physical_type(), sd.column(ci).logical_type_ref(), sd.column(ci).converted_type());
+        let (mut n, mut nulls, mut mn, mut mx, mut lt) = (0usize, 0usize, i64::MAX, i64::MIN, 0usize);
+        let cutoff: i64 = 1_704_153_600_000_000; // 2024-01-02 00:00:00 UTC in micros
+        for rg in 0..r.num_row_groups() {
+            let rgr = r.get_row_group(rg).unwrap();
+            let ColumnReader::Int64ColumnReader(mut cr) = rgr.get_column_reader(ci).unwrap() else { panic!("not INT64") };
+            loop {
+                let (mut vals, mut defs) = (Vec::new(), Vec::new());
+                let (recs, _, _) = cr.read_records(65_536, Some(&mut defs), None, &mut vals).unwrap();
+                if recs == 0 { break; }
+                n += recs;
+                nulls += recs - vals.len();
+                for &v in &vals { mn = mn.min(v); mx = mx.max(v); if v < cutoff { lt += 1; } }
+            }
+        }
+        let b = ParquetReader::new(p).read().unwrap();
+        assert_eq!(b.num_rows, n);
+        let ColumnData::Str(col) = &b.columns.iter().find(|c| c.name == "tpep_pickup_datetime").unwrap().data
+            else { panic!("expected Str") };
+        let got_nulls = col.iter().filter(|v| v.is_none()).count();
+        let txt: Vec<&str> = col.iter().flatten().map(|s| s.as_str()).collect();
+        let got_min = *txt.iter().min().unwrap();
+        let got_max = *txt.iter().max().unwrap();
+        let got_lt = txt.iter().filter(|s| **s < "2024-01-02").count();
+        eprintln!("taxi rows={n} nulls={nulls} raw_min={mn} raw_max={mx} raw_lt={lt} | engine min={got_min} max={got_max} lt={got_lt}");
+        assert_eq!(got_nulls, nulls);
+        assert_eq!(micros_ref(got_min), mn);
+        assert_eq!(micros_ref(got_max), mx);
+        assert_eq!(got_lt, lt);
+        assert!(lt > 0 && lt < n);
+        // Every value round-trips to its raw micros (first row group).
+        let (rg0, _) = {
+            let bytes = std::fs::read(p).unwrap();
+            let fetch = |st: u64, l: usize| Ok(bytes[st as usize..st as usize + l].to_vec());
+            read_ranged(bytes.len() as u64, fetch, Some(&["tpep_pickup_datetime"]), Some(&[0])).unwrap()
+        };
+        let rgr = r.get_row_group(0).unwrap();
+        let ColumnReader::Int64ColumnReader(mut cr) = rgr.get_column_reader(ci).unwrap() else { panic!() };
+        let (mut vals, mut defs) = (Vec::new(), Vec::new());
+        cr.read_records(rg0.num_rows, Some(&mut defs), None, &mut vals).unwrap();
+        let ColumnData::Str(c0) = &rg0.columns[0].data else { panic!() };
+        let decoded: Vec<i64> = c0.iter().flatten().map(|t| micros_ref(t)).collect();
+        assert_eq!(decoded, vals);
     }
 }

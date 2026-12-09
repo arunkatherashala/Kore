@@ -36,9 +36,19 @@ pub enum IoError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InferredType { Int64, Float64, Bool, Str }
 
+/// True for values like "01", "007", "-01", "00.5": a leading zero followed by
+/// another digit. Such values are codes (zip, product, state codes), and
+/// parsing them as numbers would lose the zeros. "0" and "0.5" are not codes.
+fn has_leading_zero(s: &str) -> bool {
+    let t = s.strip_prefix('+').or_else(|| s.strip_prefix('-')).unwrap_or(s);
+    let b = t.as_bytes();
+    b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit()
+}
+
 fn infer_type(samples: &[&str]) -> InferredType {
     let non_empty: Vec<&str> = samples.iter().copied().filter(|s| !s.is_empty()).collect();
     if non_empty.is_empty() { return InferredType::Str; }
+    if non_empty.iter().any(|s| has_leading_zero(s)) { return InferredType::Str; }
 
     if non_empty.iter().all(|s| s.parse::<i64>().is_ok()) { return InferredType::Int64; }
     if non_empty.iter().all(|s| s.parse::<f64>().is_ok()) { return InferredType::Float64; }
@@ -132,7 +142,14 @@ impl CsvReader {
             let samples: Vec<&str> = raw[..sample_n].iter()
                 .map(|row| row[ci].as_str())
                 .collect();
-            let typ = infer_type(&samples);
+            let mut typ = infer_type(&samples);
+            // The sample only covers the first rows. A non-text type must hold
+            // for every row, or later values (text, leading-zero codes) would
+            // be turned into NULL or lose digits; check the whole column.
+            if typ != InferredType::Str && sample_n < n_rows {
+                let all: Vec<&str> = raw.iter().map(|row| row[ci].as_str()).collect();
+                typ = infer_type(&all);
+            }
 
             let data = match typ {
                 InferredType::Int64 => ColumnData::Int64(
@@ -376,5 +393,76 @@ mod tests {
         std::fs::write(&path, lines.join("\n")).unwrap();
         let block2 = NdJsonReader::new(&path).read().unwrap();
         assert_eq!(block2.num_rows, 3);
+    }
+
+    // ── Type fidelity (docs/TYPES_FIX.md, T1/T2) ──
+
+    /// The probe: 1,500 rows, code alternating "01"/"23", kind = i except
+    /// "XO" at row 1200 (past the 1,000-row sample).
+    fn probe_csv() -> String {
+        let mut s = String::from("id,code,kind,zero,half\n");
+        for i in 0..1500 {
+            let code = if i % 2 == 0 { "01" } else { "23" };
+            let kind = if i == 1200 { "XO".to_string() } else { i.to_string() };
+            s.push_str(&format!("{i},{code},{kind},0,0.5\n"));
+        }
+        s
+    }
+
+    fn check_probe(b: &DataBlock) {
+        assert_eq!(b.num_rows, 1500);
+        let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
+        // T1: leading-zero codes stay text.
+        let ColumnData::Str(code) = col("code") else { panic!("code should be Str") };
+        assert_eq!(code[0].as_deref(), Some("01"));
+        assert_eq!(code[1].as_deref(), Some("23"));
+        assert_eq!(code.iter().filter(|v| v.as_deref() == Some("01")).count(), 750);
+        // T2: late text is kept; other rows keep their values.
+        let ColumnData::Str(kind) = col("kind") else { panic!("kind should be Str") };
+        assert_eq!(kind[1200].as_deref(), Some("XO"));
+        assert_eq!(kind[1199].as_deref(), Some("1199"));
+        assert_eq!(kind.iter().filter(|v| v.is_none()).count(), 0);
+        // "0" and "0.5" stay numeric; id stays Int64.
+        assert!(matches!(col("id"), ColumnData::Int64(_)));
+        assert!(matches!(col("zero"), ColumnData::Int64(v) if v[0] == Some(0)));
+        assert!(matches!(col("half"), ColumnData::Float64(v) if v[0] == Some(0.5)));
+    }
+
+    #[test]
+    fn test_types_leading_zero_and_late_text_file_and_bytes() {
+        let csv = probe_csv();
+        let dir = std::env::temp_dir().join("kore_io_types_fix");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.csv");
+        std::fs::write(&path, &csv).unwrap();
+        let from_file = CsvReader::new(&path).read().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        check_probe(&from_file);
+        check_probe(&CsvReader::from_bytes(csv.as_bytes()).unwrap());
+        check_probe(&CsvReader::new("unused").read_bytes(csv.as_bytes()).unwrap());
+    }
+
+    #[test]
+    fn test_types_late_float_and_late_leading_zero() {
+        // Int in the sample, a float later -> Float64 (not NULL).
+        let mut s = String::from("v,z\n");
+        for i in 0..1100 { s.push_str(&format!("{i},{i}\n")); }
+        s.push_str("2.5,007\n");
+        let b = CsvReader::from_bytes(s.as_bytes()).unwrap();
+        assert_eq!(b.columns[0].data, ColumnData::Float64((0..1100).map(|i| Some(i as f64)).chain([Some(2.5)]).collect()));
+        // A leading-zero code past the sample turns the column into text.
+        let ColumnData::Str(z) = &b.columns[1].data else { panic!("z should be Str") };
+        assert_eq!(z[1100].as_deref(), Some("007"));
+        assert_eq!(z[5].as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn test_has_leading_zero() {
+        for v in ["01", "00", "007", "-01", "+01", "00.5", "0123456789"] { assert!(has_leading_zero(v), "{v}"); }
+        for v in ["0", "0.5", "-0", "-0.5", "10", "1", "", "-", "0e5", "0x1", "abc"] { assert!(!has_leading_zero(v), "{v}"); }
+        assert_eq!(infer_type(&["0", "1", "10"]), InferredType::Int64);
+        assert_eq!(infer_type(&["0.5", "0", "-0.25"]), InferredType::Float64);
+        assert_eq!(infer_type(&["01", "2"]), InferredType::Str);
+        assert_eq!(infer_type(&["true", "false"]), InferredType::Bool);
     }
 }
