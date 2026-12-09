@@ -776,11 +776,25 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             if input.columns[i].name == *name { Some(i) } else { None }
         };
         let shared = !crate::testing::no_gs_shared();
-        let key_vals: Vec<Vec<V>> = spec.exprs.iter().map(|e| {
-            if shared && direct(e).is_some() { Vec::new() } else { (0..n_in).map(|r| evaluator.eval(e, &input, r)).collect() }
+        // expression keys the column evaluator produces with the row evaluator's values (SUBSTR of a text column,
+        // DOUBLE arithmetic; the projection fast path), computed once as a column instead of a value per row.
+        // Every column the expression reads must be named exactly, so it resolves to the same input column.
+        let exact_cols = |e: &Expr| -> bool {
+            let mut cols = Vec::new();
+            crate::rewrite::referenced_cols(e, &mut cols) && !cols.is_empty()
+                && cols.iter().all(|c| input.columns.iter().filter(|x| x.name == *c).count() == 1)
+                && !matches!(e, Expr::Col(_) | Expr::QualCol(..))
+        };
+        let mat_keys: Vec<Option<Column>> = spec.exprs.iter().enumerate().map(|(k, e)| {
+            if !shared || crate::testing::no_expr_keys() || direct(e).is_some() || n_in < 4096 || !exact_cols(e) { return None; }
+            crate::executor::fast_project_expr(e, &input, format!("__gkm{k}"))
         }).collect();
-        let key_srcs: Vec<crate::rollup::KeySrc> = spec.exprs.iter().enumerate().map(|(k, e)| match direct(e) {
-            Some(ci) if shared => crate::rollup::KeySrc::Col(&input.columns[ci]),
+        let key_vals: Vec<Vec<V>> = spec.exprs.iter().enumerate().map(|(k, e)| {
+            if shared && (direct(e).is_some() || mat_keys[k].is_some()) { Vec::new() } else { evaluator.eval_all(e, &input, n_in) }
+        }).collect();
+        let key_srcs: Vec<crate::rollup::KeySrc> = spec.exprs.iter().enumerate().map(|(k, e)| match (direct(e), &mat_keys[k]) {
+            (Some(ci), _) if shared => crate::rollup::KeySrc::Col(&input.columns[ci]),
+            (_, Some(c)) => crate::rollup::KeySrc::Col(c),
             _ => crate::rollup::KeySrc::Vals(&key_vals[k]),
         }).collect();
         // single grouping set over plain key columns: typed group codes (rollup's shared grouping serves multi-set statements)

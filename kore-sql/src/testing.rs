@@ -121,6 +121,13 @@ pub fn set_no_text_join(on: bool) { kore_join::set_no_text_join(on); }
 /// (docs/QUERY_SPEED.md); A/B oracle, the values are identical.
 pub fn set_no_dict_gather(on: bool) { kore_join::set_no_dict_gather(on); }
 
+static NO_EXPR_KEYS: AtomicBool = AtomicBool::new(false);
+/// Evaluate GROUP BY expression keys row by row in the general path (the old code) instead of once as a column
+/// (docs/QUERY_SPEED.md); A/B oracle.
+pub fn set_no_expr_keys(on: bool) { NO_EXPR_KEYS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_expr_keys() -> bool { NO_EXPR_KEYS.load(Ordering::Relaxed) }
+
 static NO_TYPED_SORT: AtomicBool = AtomicBool::new(false);
 /// Sort window partitions and general-path output with the generic `cmp_keys` comparator on one thread (the
 /// old code) instead of typed comparators and the parallel stable sort (docs/QUERY_SPEED.md); A/B oracle.

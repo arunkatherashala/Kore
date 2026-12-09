@@ -6961,7 +6961,7 @@ fn grab_col(block: &mut DataBlock, i: usize, take: bool) -> Column {
 
 /// Projected expressions the vectorized evaluator can produce directly: arithmetic over numeric columns
 /// (the row interpreter always yields floats for those) and SUBSTR(col, <int>[, <int>]) of a text column.
-fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) -> Option<Column> {
+pub(crate) fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) -> Option<Column> {
     use rayon::prelude::*;
     match expr {
         Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div, .. } => {

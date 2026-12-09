@@ -173,6 +173,47 @@ fn qs_typed_sort_matches_generic_sort() {
 }
 
 #[test]
+fn qs_expression_group_keys_match_row_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 70_000usize;
+    let txt = ["2024-03-15 10:00:00", "2023-12-01", "é2024-x", "ab", "", "Ωmega long text", "2025"];
+    let mut c = KqlContext::new();
+    c.register("g", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::str_col("d", (0..n).map(|i| if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].to_string()) }).collect()),
+        // many distinct values: SUBSTR stays plain text (no dictionary)
+        Column::str_col("u", (0..n).map(|i| Some(format!("u{:06}-{}", (i * 7919) % 50_000, i % 3))).collect()),
+        Column::str_col("k", (0..n).map(|i| Some(["a", "b", "c"][i % 3].to_string())).collect()),
+        Column::float64("f", (0..n).map(|i| if i % 11 == 1 { None } else { Some((i % 9) as f64 * 0.5) }).collect()),
+        Column::int64("v", (0..n as i64).map(|i| Some(i % 5)).collect()),
+    ]).unwrap());
+    let qs = [
+        "SELECT SUBSTR(d, 1, 4) AS y, k, SUM(v), COUNT(*) FROM g GROUP BY SUBSTR(d, 1, 4), k ORDER BY y, k",
+        // no ORDER BY: groups come out in the same order as before
+        "SELECT SUBSTR(d, 1, 4), k, SUM(v), COUNT(*) FROM g GROUP BY SUBSTR(d, 1, 4), k",
+        "SELECT SUBSTR(d, 2), COUNT(*), MIN(id) FROM g GROUP BY SUBSTR(d, 2)",
+        "SELECT SUBSTR(d, 3, 2), COUNT(DISTINCT k) FROM g GROUP BY SUBSTR(d, 3, 2) ORDER BY 1",
+        "SELECT SUBSTR(u, 2, 5), COUNT(*) FROM g GROUP BY SUBSTR(u, 2, 5) ORDER BY 1 LIMIT 50",
+        "SELECT f * 2, COUNT(*), SUM(v) FROM g GROUP BY f * 2",
+        "SELECT SUBSTR(d, 1, 4) AS y, COUNT(*) FROM g GROUP BY y HAVING COUNT(*) > 10 ORDER BY y DESC",
+        "SELECT SUBSTR(d, 1, 4) AS y, k, SUM(v) FROM g GROUP BY ROLLUP(SUBSTR(d, 1, 4), k) ORDER BY 1, 2",
+    ];
+    for q in qs {
+        let (fast, slow) = both(&c, q, kore_sql::testing::set_no_expr_keys);
+        assert_eq!(fast, slow, "{q}");
+    }
+    // hand-checked: the year groups of the 70,000 rows
+    let r = c.query("SELECT SUBSTR(d, 1, 4) AS y, COUNT(*) FROM g GROUP BY SUBSTR(d, 1, 4) ORDER BY y").unwrap();
+    let mut want: std::collections::BTreeMap<Option<String>, i64> = Default::default();
+    for i in 0..n {
+        let k = if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].chars().take(4).collect::<String>()) };
+        *want.entry(k).or_default() += 1;
+    }
+    let want: Vec<String> = want.into_iter().map(|(k, v)| format!("s:{k:?}|i:Some({v})")).collect();
+    assert_eq!(rows(&r), want);
+}
+
+#[test]
 fn qs_dictionary_gather_of_small_join_side_matches_plain_text() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let c = join_ctx(100_000);
