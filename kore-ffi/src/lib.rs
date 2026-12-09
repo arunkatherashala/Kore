@@ -395,6 +395,115 @@ pub unsafe extern "C" fn kore_session_query(
     }
 }
 
+/// Load a CSV file with the kore-io `CsvReader` (RFC 4180: quoted commas, quoted line breaks, `""`
+/// escapes; empty value = NULL; Bool / Int64 / Float64 / text inference over the whole column).
+/// `strict != 0`: a row with the wrong number of fields is an error naming the row.
+/// Otherwise short rows are padded with NULL and extra fields dropped.
+/// Returns the number of malformed rows (>= 0) on success, -1 on error (see kore_last_error()).
+/// Added next to kore_session_load_csv, which keeps its own line-based loader unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_csv_rfc(
+    sess:   *mut KoreSession,
+    table:  *const c_char,
+    path:   *const c_char,
+    strict: c_int,
+) -> i64 {
+    let s = match (ptr_to_str(table), ptr_to_str(path)) {
+        (Some(t), Some(p)) => (t, p),
+        _ => { set_error("null pointer in kore_session_load_csv_rfc"); return -1; }
+    };
+    if sess.is_null() { set_error("null session"); return -1; }
+    match kore_io::CsvReader::new(s.1).strict(strict != 0).read_with_report() {
+        Ok((block, report)) => { (*sess).ctx.register(s.0, block); report.malformed_rows as i64 }
+        Err(e) => { set_error(format!("{e}")); -1 }
+    }
+}
+
+/// Execute a SQL query and return the result as column-major JSON (UTF-8):
+/// `{"names":[...],"types":[...],"num_rows":N,"columns":[[col 0 values],[col 1 values],...]}`.
+/// Column order and names are the engine's (no sorting, no name stripping). Types are
+/// `"int64" | "float64" | "bool" | "str"`. Every row is written (no limit); ints are JSON integers;
+/// finite floats use the shortest round-trip form (full precision); NaN / +-inf are written as the
+/// tokens `NaN`, `Infinity`, `-Infinity` (accepted by Python's `json`); NULL is `null`.
+/// The caller MUST free the returned string with kore_free_string. Returns NULL on error.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_query_columns(
+    sess: *mut KoreSession,
+    sql:  *const c_char,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let sql_str = match ptr_to_str(sql) { Some(s) => s, None => { set_error("null sql"); return std::ptr::null_mut(); } };
+    match kore_sql::query(sql_str, &(*sess).ctx) {
+        Ok(block) => {
+            let json = block_to_columns_json(&block);
+            drop(block);
+            match CString::new(json) {
+                Ok(cs) => cs.into_raw(),
+                Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
+            }
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// Execute a SQL query and return only its row count (no result serialisation), or -1 on error.
+/// Lets a caller time the engine separately from result marshalling.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_query_num_rows(
+    sess: *mut KoreSession,
+    sql:  *const c_char,
+) -> i64 {
+    if sess.is_null() { set_error("null session"); return -1; }
+    let sql_str = match ptr_to_str(sql) { Some(s) => s, None => { set_error("null sql"); return -1; } };
+    match kore_sql::query(sql_str, &(*sess).ctx) {
+        Ok(block) => block.num_rows as i64,
+        Err(e) => { set_error(format!("{e}")); -1 }
+    }
+}
+
+fn block_to_columns_json(block: &DataBlock) -> Vec<u8> {
+    let n = block.num_rows;
+    let mut out: Vec<u8> = Vec::with_capacity(64 + n * 12 * block.columns.len().max(1));
+    out.extend_from_slice(b"{\"names\":[");
+    for (i, c) in block.columns.iter().enumerate() {
+        if i > 0 { out.push(b','); }
+        write_json_str(&mut out, &c.name);
+    }
+    out.extend_from_slice(b"],\"types\":[");
+    for (i, c) in block.columns.iter().enumerate() {
+        if i > 0 { out.push(b','); }
+        out.extend_from_slice(match &c.data {
+            ColumnData::Int64(_) => b"\"int64\"" as &[u8],
+            ColumnData::Float64(_) => b"\"float64\"",
+            ColumnData::Bool(_) => b"\"bool\"",
+            ColumnData::Str(_) | ColumnData::StrDict { .. } => b"\"str\"",
+        });
+    }
+    out.extend_from_slice(b"],\"num_rows\":");
+    out.extend_from_slice(n.to_string().as_bytes());
+    out.extend_from_slice(b",\"columns\":[");
+    for (i, c) in block.columns.iter().enumerate() {
+        if i > 0 { out.push(b','); }
+        out.push(b'[');
+        for r in 0..n {
+            if r > 0 { out.push(b','); }
+            match &c.data {
+                ColumnData::Float64(v) => match v.get(r) {
+                    Some(Some(f)) if f.is_finite() => { let _ = serde_json::to_writer(&mut out, f); }
+                    Some(Some(f)) if f.is_nan() => out.extend_from_slice(b"NaN"),
+                    Some(Some(f)) if *f > 0.0 => out.extend_from_slice(b"Infinity"),
+                    Some(Some(_)) => out.extend_from_slice(b"-Infinity"),
+                    _ => out.extend_from_slice(b"null"),
+                },
+                other => write_cell(&mut out, other, r),
+            }
+        }
+        out.push(b']');
+    }
+    out.extend_from_slice(b"]}");
+    out
+}
+
 /// Return the row count of a registered table, or -1 if not found.
 #[no_mangle]
 pub unsafe extern "C" fn kore_session_row_count(
@@ -773,5 +882,91 @@ mod json_tests {
         let old = block_to_json_via_map(&block).into_bytes();
         // the map based writer sorts keys too (serde_json::Map is a BTreeMap)
         assert_eq!(String::from_utf8(new).unwrap(), String::from_utf8(old).unwrap());
+    }
+}
+
+
+#[cfg(test)]
+mod session_ffi_tests {
+    use super::*;
+
+    fn cstr(s: &str) -> CString { CString::new(s).unwrap() }
+
+    unsafe fn query_cols(sess: *mut KoreSession, sql: &str) -> Result<serde_json::Value, String> {
+        let q = cstr(sql);
+        let p = kore_session_query_columns(sess, q.as_ptr());
+        if p.is_null() {
+            let e = kore_last_error();
+            return Err(if e.is_null() { String::new() } else { CStr::from_ptr(e).to_string_lossy().into_owned() });
+        }
+        let text = CStr::from_ptr(p).to_str().unwrap().to_string();
+        kore_free_string(p);
+        Ok(serde_json::from_str(&text).unwrap())
+    }
+
+    #[test]
+    fn columns_json_keeps_order_types_precision_and_every_row() {
+        let n = 150_000usize;
+        let block = DataBlock::new(vec![
+            Column { name: "z".into(), data: ColumnData::Int64((0..n as i64).map(|i| if i % 10 == 3 { None } else { Some(i * 1_000_000_007) }).collect()) },
+            Column { name: "a".into(), data: ColumnData::Float64((0..n).map(|i| Some(i as f64 / 3.0 + 0.1)).collect()) },
+            Column { name: "s".into(), data: ColumnData::Str((0..n).map(|i| if i % 7 == 0 { None } else { Some(format!("q\"{i}")) }).collect()) },
+            Column { name: "b".into(), data: ColumnData::Bool((0..n).map(|i| Some(i % 2 == 0)).collect()) },
+        ]).unwrap();
+        unsafe {
+            let b = kore_block_new();
+            (*b).inner = block;
+            let sess = kore_session_new();
+            assert_eq!(kore_session_register_block(sess, cstr("t").as_ptr(), b), 0);
+            kore_block_free(b);
+            let v = query_cols(sess, "SELECT z, a, s, b FROM t").unwrap();
+            // the engine's own names (qualified by table here), in SELECT order
+            assert_eq!(v["names"], serde_json::json!(["t.z", "t.a", "t.s", "t.b"]));
+            assert_eq!(v["types"], serde_json::json!(["int64", "float64", "str", "bool"]));
+            assert_eq!(v["num_rows"], serde_json::json!(n));
+            let cols = v["columns"].as_array().unwrap();
+            assert_eq!(cols[0].as_array().unwrap().len(), n);
+            assert_eq!(cols[0][5].as_i64(), Some(5 * 1_000_000_007));
+            assert!(cols[0][3].is_null());
+            assert_eq!(cols[1][149_999].as_f64(), Some(149_999f64 / 3.0 + 0.1));
+            assert_eq!(cols[2][1].as_str(), Some("q\"1"));
+            assert!(cols[2][0].is_null());
+            assert_eq!(cols[3][0].as_bool(), Some(true));
+            assert_eq!(kore_session_query_num_rows(sess, cstr("SELECT z FROM t").as_ptr()), n as i64);
+            let c = query_cols(sess, "SELECT COUNT(*) AS n FROM t").unwrap();
+            assert_eq!(c["types"][0], "int64");
+            assert_eq!(c["columns"][0][0].as_i64(), Some(n as i64));
+            let e = query_cols(sess, "SELECT x FROM no_such_table").unwrap_err();
+            assert!(!e.is_empty());
+            kore_session_free(sess);
+        }
+    }
+
+    #[test]
+    fn non_finite_floats_are_tokens() {
+        let block = DataBlock::new(vec![Column { name: "f".into(), data: ColumnData::Float64(vec![Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), None, Some(-0.0)]) }]).unwrap();
+        let text = String::from_utf8(block_to_columns_json(&block)).unwrap();
+        assert!(text.ends_with("\"columns\":[[NaN,Infinity,-Infinity,null,-0.0]]}"), "{text}");
+    }
+
+    #[test]
+    fn load_csv_rfc_handles_quoted_line_breaks_and_reports_short_rows() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("kore_ffi_rfc_{}.csv", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            write!(f, "id,note,x\n1,\"two\nlines, \"\"q\"\"\",1.5\n2,plain\n3,,2.5\n").unwrap();
+        }
+        let sess = kore_session_new();
+        unsafe {
+            let p = cstr(path.to_str().unwrap());
+            assert_eq!(kore_session_load_csv_rfc(sess, cstr("t").as_ptr(), p.as_ptr(), 0), 1);
+            assert_eq!(kore_session_row_count(sess, cstr("t").as_ptr()), 3);
+            let v = query_cols(sess, "SELECT note FROM t WHERE id = 1").unwrap();
+            assert_eq!(v["columns"][0][0].as_str(), Some("two\nlines, \"q\""));
+            assert_eq!(kore_session_load_csv_rfc(sess, cstr("u").as_ptr(), p.as_ptr(), 1), -1);
+            kore_session_free(sess);
+        }
+        std::fs::remove_file(path).ok();
     }
 }
