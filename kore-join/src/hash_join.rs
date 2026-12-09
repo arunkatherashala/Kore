@@ -69,6 +69,15 @@ impl HashJoin {
             }
         }
 
+        // ── Text keys on both sides: borrowed &str keys, row-id pairs, one gather per column ──
+        if let (Some(rc), Some(lc)) = (right_int_col, left_int_col) {
+            if let (Some(lk), Some(rk)) = (text_keys(&lc.data), text_keys(&rc.data)) {
+                let (lidx, ridx) = join_text_row_ids(&lk, &rk, cfg.join_type);
+                drop((lk, rk));
+                return build_result_idx(left, right, &lidx, &ridx);
+            }
+        }
+
         // ── Fallback: generic JoinKey path (handles Str/Bool/Null keys) ────────
         let mut table: HashMap<JoinKey, Vec<usize>> = HashMap::with_capacity(right.num_rows);
         for i in 0..right.num_rows {
@@ -448,6 +457,93 @@ impl FlatTable {
     }
 }
 
+static NO_TEXT_JOIN: AtomicBool = AtomicBool::new(false);
+
+/// Send text-key joins down the generic `JoinKey` path again (A/B oracle for `join_text_row_ids`).
+pub fn set_no_text_join(on: bool) { NO_TEXT_JOIN.store(on, Ordering::Relaxed); }
+
+/// Text-key joins use `join_text_row_ids` (not switched off by `set_no_text_join`).
+pub fn text_join_on() -> bool { !NO_TEXT_JOIN.load(Ordering::Relaxed) }
+
+/// Borrowed keys of a text column (Str or StrDict), None for other types, when the text join is switched off,
+/// or when the column is too long for 32-bit row ids.
+pub fn text_keys(c: &kore_core::ColumnData) -> Option<Vec<Option<&str>>> {
+    use kore_core::ColumnData;
+    if NO_TEXT_JOIN.load(Ordering::Relaxed) || c.len() >= u32::MAX as usize { return None; }
+    match c {
+        ColumnData::Str(v) => Some(v.iter().map(|x| x.as_deref()).collect()),
+        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == u8::MAX { None } else { dict.get(k as usize).map(|s| s.as_str()) }).collect()),
+        _ => None,
+    }
+}
+
+/// String hasher, eight bytes per step.
+#[derive(Default, Clone, Copy)]
+struct StrHasher(u64);
+
+impl std::hash::Hasher for StrHasher {
+    fn finish(&self) -> u64 { let h = self.0; (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26) }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks { self.write_u64(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])); }
+        let rem = chunks.remainder();
+        let mut w = 0u64;
+        for (i, &b) in rem.iter().enumerate() { w |= (b as u64) << (8 * i); }
+        self.write_u64(w ^ ((rem.len() as u64) << 58));
+    }
+    fn write_u8(&mut self, i: u8) { self.write_u64(i as u64); }
+    fn write_usize(&mut self, i: usize) { self.write_u64(i as u64); }
+    fn write_u64(&mut self, i: u64) { self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95); }
+}
+
+/// Row-id pairs (left, right) of a join on text keys, u32::MAX = no row. Keys are equal when their bytes are
+/// equal and a NULL key matches nothing, as in the generic `JoinKey` path. The pairs and their order are that
+/// path's: left rows in order, each with its matching right rows in ascending order (LEFT / FULL keep an
+/// unmatched left row once, with no right row); RIGHT / FULL then append the unmatched right rows ascending.
+pub fn join_text_row_ids(lk: &[Option<&str>], rk: &[Option<&str>], join_type: JoinType) -> (Vec<u32>, Vec<u32>) {
+    const NONE: u32 = u32::MAX;
+    type Map<'a> = HashMap<&'a str, u32, std::hash::BuildHasherDefault<StrHasher>>;
+    // chains: head[key] = first right row, next[row] = following right row with the same key (ascending)
+    let mut head: Map = Map::with_capacity_and_hasher(rk.len().min(1 << 20), Default::default());
+    let mut next: Vec<u32> = vec![NONE; rk.len()];
+    for (i, k) in rk.iter().enumerate().rev() {
+        if let Some(k) = k {
+            let h = head.entry(k).or_insert(NONE);
+            next[i] = *h;
+            *h = i as u32;
+        }
+    }
+    let keep_unmatched = matches!(join_type, JoinType::Left | JoinType::Full);
+    const PCHUNK: usize = 32_768;
+    let n = lk.len();
+    let probe = |c: usize| -> (Vec<u32>, Vec<u32>) {
+        let (lo, hi) = (c * PCHUNK, ((c + 1) * PCHUNK).min(n));
+        let mut li: Vec<u32> = Vec::with_capacity(hi - lo);
+        let mut ri: Vec<u32> = Vec::with_capacity(hi - lo);
+        for p in lo..hi {
+            let mut e = match lk[p] { Some(k) => head.get(k).copied().unwrap_or(NONE), None => NONE };
+            if e == NONE {
+                if keep_unmatched { li.push(p as u32); ri.push(NONE); }
+                continue;
+            }
+            while e != NONE { li.push(p as u32); ri.push(e); e = next[e as usize]; }
+        }
+        (li, ri)
+    };
+    let nch = n.div_ceil(PCHUNK);
+    let parts: Vec<(Vec<u32>, Vec<u32>)> = if serial_join() || nch <= 1 { (0..nch).map(probe).collect() } else { (0..nch).into_par_iter().map(probe).collect() };
+    let total: usize = parts.iter().map(|p| p.0.len()).sum();
+    let mut lidx: Vec<u32> = Vec::with_capacity(total);
+    let mut ridx: Vec<u32> = Vec::with_capacity(total);
+    for (a, b) in parts { lidx.extend_from_slice(&a); ridx.extend_from_slice(&b); }
+    if matches!(join_type, JoinType::Right | JoinType::Full) {
+        let mut matched = vec![false; rk.len()];
+        for &r in &ridx { if r != NONE { matched[r as usize] = true; } }
+        for (r, m) in matched.iter().enumerate() { if !m { lidx.push(NONE); ridx.push(r as u32); } }
+    }
+    (lidx, ridx)
+}
+
 /// Gather both sides' columns for row-id pairs (u32::MAX = no row, i.e. NULL), one column per task.
 pub(crate) fn build_result_idx(left: &DataBlock, right: &DataBlock, lidx: &[u32], ridx: &[u32]) -> Result<DataBlock, KoreError> {
     let left_names: std::collections::HashSet<&str> = left.columns.iter().map(|c| c.name.as_str()).collect();
@@ -512,9 +608,47 @@ fn gather_with<T: Send, F: Fn(u32) -> T + Sync>(idx: &[u32], f: F) -> Vec<T> {
     out
 }
 
+static NO_DICT_GATHER: AtomicBool = AtomicBool::new(false);
+
+/// Always gather plain text as plain text (A/B oracle for `dict_gather`).
+pub fn set_no_dict_gather(on: bool) { NO_DICT_GATHER.store(on, Ordering::Relaxed); }
+
+/// Output rows from which a small plain-text source (a dimension table) is gathered as dictionary text.
+pub const DICT_GATHER_MIN: usize = 1 << 16;
+
+/// A plain-text column `src` gathered into many rows (at least `DICT_GATHER_MIN`, and four times the source)
+/// as dictionary text (`StrDict`, one code per row) when the source holds at most 254 distinct values: the
+/// same values and NULLs, without one String per output row. None = not applicable.
+fn dict_gather(src: &[Option<String>], idx: &[u32]) -> Option<kore_core::ColumnData> {
+    if NO_DICT_GATHER.load(Ordering::Relaxed) || idx.len() < DICT_GATHER_MIN || src.len().saturating_mul(4) > idx.len() { return None; }
+    let mut dict: Vec<String> = Vec::new();
+    let mut pos: HashMap<&str, u8, std::hash::BuildHasherDefault<StrHasher>> = HashMap::default();
+    let mut code_of: Vec<u8> = Vec::with_capacity(src.len());
+    for v in src {
+        code_of.push(match v {
+            None => u8::MAX,
+            Some(s) => match pos.get(s.as_str()) {
+                Some(&c) => c,
+                None => {
+                    if dict.len() >= 254 { return None; }
+                    let c = dict.len() as u8;
+                    dict.push(s.clone());
+                    pos.insert(s.as_str(), c);
+                    c
+                }
+            },
+        });
+    }
+    let codes = gather_with(idx, |i| if i == u32::MAX { u8::MAX } else { code_of[i as usize] });
+    Some(kore_core::ColumnData::StrDict { codes, dict })
+}
+
 fn gather(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
     use kore_core::ColumnData;
     const NONE: u32 = u32::MAX;
+    if let ColumnData::Str(v) = src {
+        if let Some(d) = dict_gather(v, idx) { return d; }
+    }
     match src {
         ColumnData::Int64(v) => ColumnData::Int64(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
         ColumnData::Float64(v) => ColumnData::Float64(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),

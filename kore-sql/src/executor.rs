@@ -3498,21 +3498,38 @@ fn lazy_right_hash_join(
         if ok && cols.iter().all(|n| find_col_in_block(n, &names).is_some()) { right_only.push(crate::rewrite::unqualify(&c, alias)) } else { return Ok(None) }
     }
     let Some(ri) = names.columns.iter().position(|c| c.name == rk) else { return Ok(None) };
-    let (Some(Column { data: ColumnData::Int64(lv), .. }), ColumnData::Int64(rv_all)) = (find_col(left, &lk), &src.columns[ri].data) else { return Ok(None) };
+    let Some(lcol) = find_col(left, &lk) else { return Ok(None) };
+    // Int64 keys on both sides, or text keys (Str / StrDict) on both sides
+    let int_keys = matches!((&lcol.data, &src.columns[ri].data), (ColumnData::Int64(_), ColumnData::Int64(_)));
+    let is_text = |d: &ColumnData| matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. });
+    let text_keys = !int_keys && is_text(&lcol.data) && is_text(&src.columns[ri].data);
+    if !int_keys && !text_keys { return Ok(None); }
     if left.num_rows >= u32::MAX as usize || src.num_rows >= u32::MAX as usize { return Ok(None); }
     let __tj = std::time::Instant::now();
     let fidx: Option<Vec<usize>> = match crate::rewrite::and_all(right_only) {
         Some(p) => match crate::vecexpr::filter_idx(&p, src) { Some(i) => Some(i), None => return Ok(None) },
         None => None,
     };
-    prof!(__tj, "    lazy join: right filtered rows={}", fidx.as_ref().map(|v| v.len()).unwrap_or(src.num_rows));
+    prof!(__tj, "    lazy join: right filtered rows={} text={}", fidx.as_ref().map(|v| v.len()).unwrap_or(src.num_rows), text_keys);
     let jt = if *kind == JoinKind::Left { JoinType::Left } else { JoinType::Inner };
-    let (lidx, mut ridx) = match &fidx {
-        Some(f) => {
-            let rv: Vec<Option<i64>> = f.iter().map(|&i| rv_all[i]).collect();
-            HashJoin::join_row_ids(lv, &rv, jt)
+    let (lidx, mut ridx) = match (&lcol.data, &src.columns[ri].data) {
+        (ColumnData::Int64(lv), ColumnData::Int64(rv_all)) => match &fidx {
+            Some(f) => {
+                let rv: Vec<Option<i64>> = f.iter().map(|&i| rv_all[i]).collect();
+                HashJoin::join_row_ids(lv, &rv, jt)
+            }
+            None => HashJoin::join_row_ids(lv, rv_all, jt),
+        },
+        (ld, rd) => {
+            let (Some(lk), Some(rk_all)) = (kore_join::text_keys(ld), kore_join::text_keys(rd)) else { return Ok(None) };
+            match &fidx {
+                Some(f) => {
+                    let rk: Vec<Option<&str>> = f.iter().map(|&i| rk_all[i]).collect();
+                    kore_join::join_text_row_ids(&lk, &rk, jt)
+                }
+                None => kore_join::join_text_row_ids(&lk, &rk_all, jt),
+            }
         }
-        None => HashJoin::join_row_ids(lv, rv_all, jt),
     };
     if let Some(f) = &fidx {
         // row ids into the filtered key list -> row ids into the catalog table
@@ -3574,8 +3591,11 @@ fn hash_join_with_residual(
     let keep_col = |name: &str, key: &str| -> bool {
         name == key || keep.map_or(true, |k| needs_col(k, name.rsplit('.').next().unwrap_or(name)) || needs_col(k, name))
     };
+    // (text keys on both sides too: row ids from `kore_join::join_text_row_ids`, the generic path's pairs)
+    let is_text = |d: &ColumnData| matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. });
     let int_keys = other.is_empty() && keep.is_some() && match (find_col(left, &lk), find_col(right, &rk)) {
-        (Some(l), Some(r)) => matches!((&l.data, &r.data), (ColumnData::Int64(_), ColumnData::Int64(_)))
+        (Some(l), Some(r)) => (matches!((&l.data, &r.data), (ColumnData::Int64(_), ColumnData::Int64(_)))
+                || (is_text(&l.data) && is_text(&r.data) && kore_join::text_join_on()))
             && left.num_rows < u32::MAX as usize && right.num_rows < u32::MAX as usize,
         _ => false,
     };
@@ -3599,11 +3619,16 @@ fn hash_join_with_residual(
     if int_keys {
         use rayon::prelude::*;
         let rb: &DataBlock = filtered.as_ref().unwrap_or(right);
-        if let (Some(ColumnData::Int64(lv)), Some(ColumnData::Int64(rv))) =
-            (find_col(left, &lk).map(|c| &c.data), find_col(rb, &rk).map(|c| &c.data))
-        {
-            let jt = if *kind == JoinKind::Left { JoinType::Left } else { JoinType::Inner };
-            let (lidx, ridx) = HashJoin::join_row_ids(lv, rv, jt);
+        let jt = if *kind == JoinKind::Left { JoinType::Left } else { JoinType::Inner };
+        let ids = match (find_col(left, &lk).map(|c| &c.data), find_col(rb, &rk).map(|c| &c.data)) {
+            (Some(ColumnData::Int64(lv)), Some(ColumnData::Int64(rv))) => Some(HashJoin::join_row_ids(lv, rv, jt)),
+            (Some(ld), Some(rd)) => match (kore_join::text_keys(ld), kore_join::text_keys(rd)) {
+                (Some(a), Some(b)) => Some(kore_join::join_text_row_ids(&a, &b, jt)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((lidx, ridx)) = ids {
             prof!(__tj, "    join: row ids n={}", lidx.len());
             let lnames: std::collections::HashSet<&str> = left.columns.iter().map(|c| c.name.as_str()).collect();
             let mut jobs: Vec<(String, &ColumnData, &[u32])> = Vec::new();

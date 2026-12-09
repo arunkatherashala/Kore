@@ -113,6 +113,14 @@ pub(crate) fn no_substr_dict() -> bool { NO_SUBSTR_DICT.load(Ordering::Relaxed) 
 /// key / lazy-join pre-steps) so results can be compared with the original serial code, exactly.
 pub fn set_no_par_join(on: bool) { kore_join::set_serial_join(on); }
 
+/// Join text keys through the generic `JoinKey` path (owned Strings, pair list) instead of borrowed keys and
+/// row ids (docs/QUERY_SPEED.md); A/B oracle, results are identical.
+pub fn set_no_text_join(on: bool) { kore_join::set_no_text_join(on); }
+
+/// Gather plain text from a small join side as plain text again, instead of as dictionary text
+/// (docs/QUERY_SPEED.md); A/B oracle, the values are identical.
+pub fn set_no_dict_gather(on: bool) { kore_join::set_no_dict_gather(on); }
+
 #[inline]
 pub(crate) fn no_par_join() -> bool { kore_join::serial_join() }
 pub(crate) static NO_PLAN_SIP: AtomicBool = AtomicBool::new(false);
