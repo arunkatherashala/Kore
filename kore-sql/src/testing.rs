@@ -121,6 +121,13 @@ pub fn set_no_text_join(on: bool) { kore_join::set_no_text_join(on); }
 /// (docs/QUERY_SPEED.md); A/B oracle, the values are identical.
 pub fn set_no_dict_gather(on: bool) { kore_join::set_no_dict_gather(on); }
 
+static NO_TYPED_SORT: AtomicBool = AtomicBool::new(false);
+/// Sort window partitions and general-path output with the generic `cmp_keys` comparator on one thread (the
+/// old code) instead of typed comparators and the parallel stable sort (docs/QUERY_SPEED.md); A/B oracle.
+pub fn set_no_typed_sort(on: bool) { NO_TYPED_SORT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_typed_sort() -> bool { NO_TYPED_SORT.load(Ordering::Relaxed) }
+
 #[inline]
 pub(crate) fn no_par_join() -> bool { kore_join::serial_join() }
 pub(crate) static NO_PLAN_SIP: AtomicBool = AtomicBool::new(false);

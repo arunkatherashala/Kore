@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use kore_core::KoreError;
+use kore_core::{ColumnData, KoreError};
 
 use crate::aggs::{self, AggInput};
 use crate::ast::{Expr, FrameBound, FrameMode, OrderByItem, WindowFn, WindowSpec};
@@ -422,6 +422,39 @@ fn kof(v: &V) -> K<'_> {
     }
 }
 
+/// `kof` of a float value.
+#[inline]
+fn fkof(f: f64) -> K<'static> {
+    if f.is_nan() { K::NaN } else if f.fract() == 0.0 && f.abs() < 9.0e15 { K::I(f as i64) } else { K::F(f.to_bits()) }
+}
+
+/// Dictionary codes (first-appearance order) of a column, equal where `dict_codes` of the values `eval_expr`
+/// reads from it would be equal (same `kof` key), without a value per row.
+fn col_codes(c: &ColumnData) -> (Vec<u32>, usize) {
+    let mut map: HashMap<K<'_>, u32> = HashMap::new();
+    let mut out: Vec<u32> = Vec::with_capacity(c.len());
+    macro_rules! code { ($k:expr) => {{ let k = $k; let next = map.len() as u32; *map.entry(k).or_insert(next) }} }
+    match c {
+        ColumnData::Int64(v) => for x in v { out.push(code!(x.map_or(K::Null, K::I))); },
+        ColumnData::Float64(v) => for x in v { out.push(code!(x.map_or(K::Null, fkof))); },
+        ColumnData::Bool(v) => for x in v { out.push(code!(x.map_or(K::Null, K::B))); },
+        ColumnData::Str(v) => for x in v { out.push(code!(x.as_deref().map_or(K::Null, K::S))); },
+        ColumnData::StrDict { codes, dict } => {
+            // one lookup per dictionary entry (entries may repeat a string: the lookup is by text)
+            let mut per: Vec<u32> = vec![u32::MAX; dict.len()];
+            for &k in codes {
+                let id = if k == u8::MAX || (k as usize) >= dict.len() { code!(K::Null) } else {
+                    if per[k as usize] == u32::MAX { per[k as usize] = code!(K::S(dict[k as usize].as_str())); }
+                    per[k as usize]
+                };
+                out.push(id);
+            }
+        }
+    }
+    let cnt = map.len();
+    (out, cnt)
+}
+
 /// Dictionary codes of a column in first-appearance order.
 fn dict_codes(col: &[V]) -> (Vec<u32>, usize) {
     let mut map: HashMap<K, u32> = HashMap::new();
@@ -433,24 +466,47 @@ fn dict_codes(col: &[V]) -> (Vec<u32>, usize) {
     (codes, map.len())
 }
 
-enum KData<'a> { Int(Vec<i64>), Flt(Vec<f64>), Gen(&'a [V]) }
+enum KData<'a> { Int(Vec<i64>), Flt(Vec<f64>), Txt(Vec<&'a str>), Gen(&'a [V]) }
 
 /// One ORDER BY key with a typed comparator (NULL placement and DESC identical to `cmp_keys`).
-struct KCol<'a> { d: KData<'a>, nulls: Option<Vec<bool>>, desc: bool, nulls_first: bool }
+pub(crate) struct KCol<'a> { d: KData<'a>, nulls: Option<Vec<bool>>, desc: bool, nulls_first: bool }
 
 impl<'a> KCol<'a> {
-    fn new(col: &'a [V], item: &OrderByItem) -> KCol<'a> {
+    pub(crate) fn new(col: &'a [V], item: &OrderByItem) -> KCol<'a> {
         let nulls_first = item.nulls_first.unwrap_or(!item.desc);
         let has_null = col.iter().any(|v| matches!(v, V::Null));
         let nulls = if has_null { Some(col.iter().map(|v| matches!(v, V::Null)).collect()) } else { None };
         let all_int = col.iter().all(|v| matches!(v, V::Int(_) | V::Null));
         let all_flt = col.iter().all(|v| matches!(v, V::Float(_) | V::Null));
+        // text only: `aggs::total_cmp` of two strings is `scalar::cmp_str`
+        let all_txt = !crate::testing::no_typed_sort() && col.iter().all(|v| matches!(v, V::Str(_) | V::Null));
         let d = if all_int {
             KData::Int(col.iter().map(|v| if let V::Int(i) = v { *i } else { 0 }).collect())
         } else if all_flt {
             KData::Flt(col.iter().map(|v| if let V::Float(f) = v { *f } else { 0.0 }).collect())
+        } else if all_txt {
+            KData::Txt(col.iter().map(|v| if let V::Str(s) = v { s.as_str() } else { "" }).collect())
         } else { KData::Gen(col) };
         KCol { d, nulls, desc: item.desc, nulls_first }
+    }
+    /// The KCol `new` builds from this column's values (as `eval_expr` reads them), built from the column itself:
+    /// no value per row. None for types it does not cover (Bool) or when typed sorting is switched off.
+    pub(crate) fn from_col(c: &'a ColumnData, item: &OrderByItem) -> Option<KCol<'a>> {
+        if crate::testing::no_typed_sort() { return None; }
+        let nulls_first = item.nulls_first.unwrap_or(!item.desc);
+        let (d, nulls): (KData<'a>, Vec<bool>) = match c {
+            ColumnData::Int64(v) => (KData::Int(v.iter().map(|x| x.unwrap_or(0)).collect()), v.iter().map(|x| x.is_none()).collect()),
+            ColumnData::Float64(v) => (KData::Flt(v.iter().map(|x| x.unwrap_or(0.0)).collect()), v.iter().map(|x| x.is_none()).collect()),
+            ColumnData::Str(v) => (KData::Txt(v.iter().map(|x| x.as_deref().unwrap_or("")).collect()), v.iter().map(|x| x.is_none()).collect()),
+            ColumnData::StrDict { codes, dict } => (
+                KData::Txt(codes.iter().map(|&k| if k == u8::MAX { "" } else { dict.get(k as usize).map_or("", |s| s.as_str()) }).collect()),
+                codes.iter().map(|&k| k == u8::MAX || dict.get(k as usize).is_none()).collect(),
+            ),
+            ColumnData::Bool(_) => return None,
+        };
+        // (an all-NULL column compares Equal everywhere, whichever representation holds the placeholders)
+        let nulls = if nulls.iter().any(|&b| b) { Some(nulls) } else { None };
+        Some(KCol { d, nulls, desc: item.desc, nulls_first })
     }
     #[inline]
     fn cmp(&self, a: usize, b: usize) -> Ordering {
@@ -465,10 +521,66 @@ impl<'a> KCol<'a> {
         let o = match &self.d {
             KData::Int(v) => v[a].cmp(&v[b]),
             KData::Flt(v) => v[a].total_cmp(&v[b]),
+            KData::Txt(v) => crate::scalar::cmp_str(v[a], v[b]),
             KData::Gen(v) => aggs::total_cmp(&v[a], &v[b]),
         };
         if self.desc { o.reverse() } else { o }
     }
+}
+
+/// Stable sort of the row numbers `order` by the key columns `keys[k][row]` (each compared like `cmp_keys` with
+/// `items[k]`), the same order as `order.sort_by(cmp_keys ...)`: typed comparators, and the parallel stable sort
+/// for long inputs (stable, so ties keep their input order exactly as the serial sort does).
+/// One sort key: the values of every row, or a resolved input column (read in place).
+pub(crate) enum KeyIn<'a> { Vals(Vec<V>), Col(&'a ColumnData) }
+
+/// `sort_rows` over keys given as values or as columns. A column key sorts exactly as the values
+/// `eval_expr` reads from it would (see `KCol::from_col`).
+pub(crate) fn sort_rows_in(order: &mut [usize], keys: &[KeyIn], items: &[OrderByItem]) {
+    let typed: Option<Vec<KCol>> = keys.iter().zip(items).map(|(k, it)| match k {
+        KeyIn::Vals(v) => if crate::testing::no_typed_sort() { None } else { Some(KCol::new(v, it)) },
+        KeyIn::Col(c) => KCol::from_col(c, it),
+    }).collect();
+    let Some(kcols) = typed else {
+        // old path: the values of every key and the generic comparator
+        let vals: Vec<Vec<V>> = keys.iter().map(|k| match k {
+            KeyIn::Vals(v) => v.clone(),
+            KeyIn::Col(c) => (0..c.len()).map(|r| crate::executor::cell_of_data(c, r)).collect(),
+        }).collect();
+        return sort_rows(order, &vals, items);
+    };
+    let cmp = |a: &usize, b: &usize| -> Ordering {
+        for k in &kcols {
+            let o = k.cmp(*a, *b);
+            if o != Ordering::Equal { return o; }
+        }
+        Ordering::Equal
+    };
+    if order.len() >= PAR_SORT_MIN { order.par_sort_by(cmp) } else { order.sort_by(cmp) }
+}
+
+pub(crate) fn sort_rows(order: &mut [usize], keys: &[Vec<V>], items: &[OrderByItem]) {
+    if crate::testing::no_typed_sort() {
+        order.sort_by(|&a, &b| {
+            for (k, item) in items.iter().enumerate() {
+                let o = cmp_keys(&keys[k][a], &keys[k][b], item);
+                if o != Ordering::Equal { return o; }
+            }
+            Ordering::Equal
+        });
+        return;
+    }
+    let kcols: Vec<KCol> = keys.iter().zip(items).map(|(c, it)| KCol::new(c, it)).collect();
+    let cmp = |a: &usize, b: &usize| -> Ordering {
+        for k in &kcols {
+            let o = k.cmp(*a, *b);
+            if o != Ordering::Equal { return o; }
+        }
+        Ordering::Equal
+    };
+    let t = std::time::Instant::now();
+    if order.len() >= PAR_SORT_MIN { order.par_sort_by(cmp) } else { order.sort_by(cmp) }
+    if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  sort_rows n={} keys={}", t.elapsed().as_secs_f64() * 1000.0, order.len(), kcols.len()); }
 }
 
 struct NPart {
@@ -528,15 +640,27 @@ fn monotone(frames: &[(usize, usize)]) -> bool {
 /// Evaluate `func` OVER `spec` for each of `n` rows. `ev(expr, row)` evaluates an expression for a row.
 /// Linear / n log n: typed partition keys, typed sorts, per-partition parallelism, sliding frames.
 pub fn evaluate(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V) -> Result<Vec<V>, KoreError> {
+    evaluate_cols(func, spec, n, ev, &[], &[])
+}
+
+/// `evaluate`, with some PARTITION BY / ORDER BY expressions given as resolved input columns
+/// (`pcols[k]` / `ocols[k]`; None = evaluate through `ev`): their keys are read from the column in place
+/// instead of as one value per row. Same result as `evaluate`.
+pub(crate) fn evaluate_cols(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
+                            pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>]) -> Result<Vec<V>, KoreError> {
     if crate::testing::slow_window() { return evaluate_slow(func, spec, n, ev); }
+    let typed_cols = !crate::testing::no_typed_sort();
+    let pcol = |k: usize| -> Option<&ColumnData> { if typed_cols { pcols.get(k).copied().flatten().filter(|c| c.len() == n) } else { None } };
 
     // ── partitions: typed dictionary codes, first-appearance order ──
+    let __tw = std::time::Instant::now();
     let (pids, nparts): (Vec<u32>, usize) = if spec.partition_by.is_empty() { (Vec::new(), usize::from(n > 0)) } else {
         let mut cols: Vec<Vec<V>> = spec.partition_by.iter().map(|_| Vec::with_capacity(n)).collect();
-        for r in 0..n { for (k, e) in spec.partition_by.iter().enumerate() { cols[k].push(ev(e, r)); } }
-        let (mut ids, mut cnt) = dict_codes(&cols[0]);
-        for c in &cols[1..] {
-            let (codes, _) = dict_codes(c);
+        for r in 0..n { for (k, e) in spec.partition_by.iter().enumerate() { if pcol(k).is_none() { cols[k].push(ev(e, r)); } } }
+        let codes_of = |k: usize| -> (Vec<u32>, usize) { match pcol(k) { Some(c) => col_codes(c), None => dict_codes(&cols[k]) } };
+        let (mut ids, mut cnt) = codes_of(0);
+        for k in 1..cols.len() {
+            let (codes, _) = codes_of(k);
             let mut map: HashMap<(u32, u32), u32> = HashMap::new();
             for (i, id) in ids.iter_mut().enumerate() {
                 let next = map.len() as u32;
@@ -556,9 +680,19 @@ pub fn evaluate(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut
         v
     };
 
+    macro_rules! wprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  window: {}", __tw.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
+    wprof!("partitions done n={}", nparts);
     // ── ordering ──
-    let okeys: Vec<Vec<V>> = spec.order_by.iter().map(|o| (0..n).map(|r| ev(&o.expr, r)).collect()).collect();
-    let kcols: Vec<KCol> = okeys.iter().zip(spec.order_by.iter()).map(|(c, it)| KCol::new(c, it)).collect();
+    // a column key is read in place only without a frame clause (RANGE / interval frames read the key values)
+    let ocol = |k: usize| -> Option<&ColumnData> {
+        if !typed_cols || spec.frame.is_some() { return None; }
+        ocols.get(k).copied().flatten().filter(|c| c.len() == n && !matches!(c, ColumnData::Bool(_)))
+    };
+    let okeys: Vec<Vec<V>> = spec.order_by.iter().enumerate().map(|(k, o)| if ocol(k).is_some() { Vec::new() } else { (0..n).map(|r| ev(&o.expr, r)).collect() }).collect();
+    let kcols: Vec<KCol> = okeys.iter().zip(spec.order_by.iter()).enumerate().map(|(k, (c, it))| match ocol(k).and_then(|col| KCol::from_col(col, it)) {
+        Some(kc) => kc,
+        None => KCol::new(c, it),
+    }).collect();
     let cmp_rows = |a: usize, b: usize| -> Ordering {
         for k in &kcols {
             let o = k.cmp(a, b);
@@ -581,6 +715,7 @@ pub fn evaluate(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut
         NPart { rows, peer_lo, peer_hi }
     };
     let parts: Vec<NPart> = if n >= PAR_MIN_ROWS && part_rows.len() > 1 { part_rows.into_par_iter().map(build).collect() } else { part_rows.into_iter().map(build).collect() };
+    wprof!("partitions sorted");
 
     let mut out: Vec<V> = vec![V::Null; n];
 

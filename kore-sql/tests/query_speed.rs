@@ -129,6 +129,49 @@ fn qs_text_key_joins_match_generic_path() {
     assert_eq!(rows(&r), vec![format!("i:Some({expect})")]);
 }
 
+/// Text sort keys with ties, NULLs, dates of different lengths (compared as instants) and mixed types.
+fn sort_ctx(n: usize) -> KqlContext {
+    let ds = [Some("2024-03-15"), Some("2024-03-15 00:00:00"), Some("2024-03-14 23:59:59"), None, Some("2023-01-01"), Some("abc"), Some("2024-03-15 00:00:01"), Some("Zed"), Some("")];
+    let mut c = KqlContext::new();
+    c.register("w", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::str_col("g", s(&(0..n).map(|i| [Some("x"), Some("y"), None, Some("z")][(i * 7 / 5) % 4]).collect::<Vec<_>>())),
+        Column::str_col("d", s(&(0..n).map(|i| ds[(i * 3 + i / 4) % ds.len()]).collect::<Vec<_>>())),
+        Column::int64("v", (0..n as i64).map(|i| if i % 13 == 5 { None } else { Some((i * 37) % 101) }).collect()),
+        Column::float64("f", (0..n).map(|i| if i % 9 == 2 { None } else { Some(((i * 17) % 23) as f64 / 4.0) }).collect()),
+    ]).unwrap());
+    c
+}
+
+#[test]
+fn qs_typed_sort_matches_generic_sort() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for n in [50usize, 70_000] {
+        let c = sort_ctx(n);
+        let qs = [
+            "SELECT id, g, d FROM w ORDER BY d, g",
+            "SELECT id, d FROM w ORDER BY d DESC NULLS FIRST, v",
+            "SELECT id, g, d, v FROM w ORDER BY g DESC, d NULLS LAST, f DESC",
+            // ties only: the stable sort keeps input order
+            "SELECT id FROM w ORDER BY g",
+            // window: partition + text order keys, and the output order of a window query without ORDER BY
+            "SELECT id, g, LAG(v) OVER (PARTITION BY g ORDER BY d, id) AS p FROM w",
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY d DESC, v) AS rn, LEAD(f, 2) OVER (PARTITION BY g ORDER BY d DESC, v) AS nx FROM w",
+            "SELECT id, SUM(v) OVER (PARTITION BY d ORDER BY g, id) AS s FROM w ORDER BY id",
+            "SELECT g, COUNT(*), MAX(d) FROM w GROUP BY g ORDER BY MAX(d), g",
+        ];
+        for q in qs {
+            let (fast, slow) = both(&c, q, kore_sql::testing::set_no_typed_sort);
+            assert_eq!(fast, slow, "{q} n={n}");
+        }
+    }
+    // hand-checked: dates of different lengths compare as instants ('2024-03-15' = '2024-03-15 00:00:00')
+    let c = sort_ctx(9);
+    // rows 0, 3, 6 hold '2024-03-15', '2024-03-15', '2024-03-15 00:00:00' (one instant), row 2 '2024-03-15 00:00:01'
+    let r = c.query("SELECT id FROM w WHERE d LIKE '2024%' ORDER BY d, id").unwrap();
+    assert_eq!(rows(&r), ["i:Some(0)", "i:Some(3)", "i:Some(6)", "i:Some(2)"].map(String::from).to_vec());
+}
+
 #[test]
 fn qs_dictionary_gather_of_small_join_side_matches_plain_text() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

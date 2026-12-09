@@ -5854,10 +5854,11 @@ pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
             ExprVal::Bool(b) => ExprVal::Bool(!b),
             _                => ExprVal::Null,
         },
-        Expr::Col(_) | Expr::QualCol(_, _) => {
+        // a bare name is looked up as it is (no copy of the name per row)
+        Expr::Col(n) => get_cell(block, n, row),
+        Expr::QualCol(_, _) => {
             let full = match expr {
                 Expr::QualCol(t, c) => format!("{}.{}", t, c),
-                Expr::Col(n)        => n.clone(),
                 _                   => unreachable!(),
             };
             let v = get_cell(block, &full, row);
@@ -6200,16 +6201,33 @@ fn struct_field_cell(block: &DataBlock, col: &str, field: &str, row: usize) -> O
     Some(crate::structs::field(&v, field).unwrap_or_else(|| { crate::scalar::set_error(format!("no such struct field {field}")); ExprVal::Null }))
 }
 
-fn get_cell(block: &DataBlock, col_name: &str, row: usize) -> ExprVal {    // Try exact match, then suffix match (for qualified names)
-    let col = block.columns.iter().find(|c| {
+fn get_cell(block: &DataBlock, col_name: &str, row: usize) -> ExprVal {
+    match cell_col(block, col_name) {
+        None => ExprVal::Null,
+        Some(c) => cell_of(c, row),
+    }
+}
+
+/// The column `get_cell` (and so `eval_expr` of a bare name) reads for `col_name`: exact name, then a qualified
+/// name ending in `.col_name`, then a case-insensitive match. Resolving it once lets a caller read many rows.
+pub(crate) fn cell_col<'a>(block: &'a DataBlock, col_name: &str) -> Option<&'a Column> {
+    block.columns.iter().find(|c| {
         c.name == col_name || {
             let cn = c.name.len(); let nm = col_name.len();
             cn > nm && c.name.as_bytes()[cn - nm - 1] == b'.' && &c.name[cn - nm..] == col_name
         }
-    }).or_else(|| ci_find_col(block, col_name));
-    match col {
-        None => ExprVal::Null,
-        Some(c) => match &c.data {
+    }).or_else(|| ci_find_col(block, col_name))
+}
+
+/// The value `get_cell` gives for `row` of a resolved column.
+#[inline]
+pub(crate) fn cell_of(c: &Column, row: usize) -> ExprVal { cell_of_data(&c.data, row) }
+
+/// `cell_of` on the column data.
+#[inline]
+pub(crate) fn cell_of_data(d: &ColumnData, row: usize) -> ExprVal {
+    {
+        match d {
             ColumnData::Int64(v)   => v.get(row).and_then(|x| x.as_ref()).map(|&i| ExprVal::Int(i)).unwrap_or(ExprVal::Null),
             ColumnData::Float64(v) => v.get(row).and_then(|x| x.as_ref()).map(|&f| ExprVal::Float(f)).unwrap_or(ExprVal::Null),
             ColumnData::Bool(v)    => v.get(row).and_then(|x| x.as_ref()).map(|&b| ExprVal::Bool(b)).unwrap_or(ExprVal::Null),

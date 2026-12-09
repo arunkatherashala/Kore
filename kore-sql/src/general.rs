@@ -274,6 +274,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// `eval(e, block, r)` for every row `0..n`. A bare column name is resolved once (the column `eval_expr`
+    /// would read for it) instead of once per row; anything else is evaluated row by row.
+    fn eval_all(&self, e: &Expr, block: &DataBlock, n: usize) -> Vec<V> {
+        if let (Expr::Col(name), false) = (e, crate::testing::no_typed_sort()) {
+            return match crate::executor::cell_col(block, name) {
+                Some(c) => (0..n).map(|r| crate::executor::cell_of(c, r)).collect(),
+                None => vec![V::Null; n],
+            };
+        }
+        (0..n).map(|r| self.eval(e, block, r)).collect()
+    }
+
     fn run_sub(&self, sub: &SelectStmt, block: &DataBlock, row: usize) -> Option<SubResult> {
         let bound = match bind_outer(sub, block, row, self.ctx, &self.outer_map.borrow(), &self.outer_aliases.borrow()) {
             Ok(b) => b,
@@ -686,6 +698,21 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let qualify = qualify.map(|q| resolve_windows(&q)).transpose()?;
     let order_exprs: Vec<Expr> = order_exprs.iter().map(|e| resolve_windows(e)).collect::<Result<_, _>>()?;
 
+    // ORDER BY expressions with select aliases substituted (computed here, before the input may be moved below)
+    let order_pre: Vec<Option<Expr>> = {
+        // ordinals and output-column references are resolved against the output later
+        let mut v = Vec::new();
+        for (i, e) in order_exprs.iter().enumerate() {
+            let direct = matches!(stmt.order_by[i].expr, Expr::Int(_))
+                // a qualified name (c.g) names ONE column: only an output column of that exact name (not a bare-name
+                // twin from another table, a.g) can stand in for it
+                || matches!(&stmt.order_by[i].expr, Expr::QualCol(..)) && matches!(e, Expr::Col(full) if items.iter().any(|it| it.name.eq_ignore_ascii_case(full)))
+                || matches!(&stmt.order_by[i].expr, Expr::Col(c) if items.iter().any(|it| bare_name(&it.name).eq_ignore_ascii_case(c)))
+                || matches!(&stmt.order_by[i].expr, Expr::Col(c) if proj_alias.iter().any(|(a, _)| a.eq_ignore_ascii_case(c)));
+            v.push(if direct { None } else { Some(alias_expr(e)) });
+        }
+        v
+    };
     // ── grouping ──
     let mut g_block: DataBlock;
     let rewrite: Box<dyn Fn(&Expr) -> Result<Expr, KoreError>>;
@@ -900,7 +927,8 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             Ok(out)
         });
     } else {
-        g_block = input.clone();
+        // not grouped: the input is not read again, so it is moved instead of copied
+        g_block = input;
         rewrite = Box::new(|e: &Expr| Ok(e.clone()));
     }
     let n = g_block.num_rows;
@@ -910,20 +938,6 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut items_g: Vec<Expr> = items_exprs.iter().map(|e| rewrite(e)).collect::<Result<_, _>>()?;
     let having_g = having.as_ref().map(|h| rewrite(h)).transpose()?;
     let mut qualify_g = qualify.as_ref().map(|q| rewrite(q)).transpose()?;
-    let order_pre: Vec<Option<Expr>> = {
-        // ordinals and output-column references are resolved against the output later
-        let mut v = Vec::new();
-        for (i, e) in order_exprs.iter().enumerate() {
-            let direct = matches!(stmt.order_by[i].expr, Expr::Int(_))
-                // a qualified name (c.g) names ONE column: only an output column of that exact name (not a bare-name
-                // twin from another table, a.g) can stand in for it
-                || matches!(&stmt.order_by[i].expr, Expr::QualCol(..)) && matches!(e, Expr::Col(full) if items.iter().any(|it| it.name.eq_ignore_ascii_case(full)))
-                || matches!(&stmt.order_by[i].expr, Expr::Col(c) if items.iter().any(|it| bare_name(&it.name).eq_ignore_ascii_case(c)))
-                || matches!(&stmt.order_by[i].expr, Expr::Col(c) if proj_alias.iter().any(|(a, _)| a.eq_ignore_ascii_case(c)));
-            v.push(if direct { None } else { Some(alias_expr(e)) });
-        }
-        v
-    };
     let mut order_g: Vec<Option<Expr>> = Vec::new();
     for o in &order_pre {
         order_g.push(match o { Some(e) => Some(rewrite(&resolve_windows(e)?)?), None => None });
@@ -952,8 +966,28 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let mut new_cols: Vec<Column> = Vec::new();
         for (k, w) in windows.iter().enumerate() {
             let Expr::Window { func, spec } = w else { unreachable!() };
-            let mut ev = |e: &Expr, r: usize| evaluator.eval(e, &g_block, r);
-            let vals = window::evaluate(func, spec, nrows, &mut ev)?;
+            // bare column names are resolved once per expression (the window evaluator asks for every row in turn)
+            let fast = !crate::testing::no_typed_sort();
+            let mut last: Option<(String, Option<&Column>)> = None;
+            let gb = &g_block;
+            let mut ev = |e: &Expr, r: usize| -> V {
+                if let (Expr::Col(name), true) = (e, fast) {
+                    let col = match &last {
+                        Some((k, c)) if k == name => *c,
+                        _ => { let c = crate::executor::cell_col(gb, name); last = Some((name.clone(), c)); c }
+                    };
+                    return match col { Some(c) => crate::executor::cell_of(c, r), None => V::Null };
+                }
+                evaluator.eval(e, gb, r)
+            };
+            // PARTITION BY / ORDER BY keys that are bare columns are read from the column in place
+            let res_col = |e: &Expr| -> Option<&ColumnData> {
+                if !fast { return None; }
+                match e { Expr::Col(name) => crate::executor::cell_col(gb, name).map(|c| &c.data), _ => None }
+            };
+            let pcols: Vec<Option<&ColumnData>> = spec.partition_by.iter().map(&res_col).collect();
+            let ocols: Vec<Option<&ColumnData>> = spec.order_by.iter().map(|o| res_col(&o.expr)).collect();
+            let vals = window::evaluate_cols(func, spec, nrows, &mut ev, &pcols, &ocols)?;
             gprof!("window {} done", k);
             last_window_spec = Some(spec.clone());
             new_cols.push(vals_to_column(format!("__w{k}"), vals, None));
@@ -993,11 +1027,12 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 }
             }
         }
-        let vals: Vec<V> = (0..n).map(|r| evaluator.eval(e, &g_block, r)).collect();
+        let vals: Vec<V> = evaluator.eval_all(e, &g_block, n);
         let hint = column_hint_g(e, &g_block);
         out_cols.push(vals_to_column(it.name.clone(), vals, hint));
     }
     evaluator.check()?;
+    gprof!("projection done");
 
     // ── ORDER BY keys ──
     let mut keys: Vec<Vec<V>> = Vec::new();
@@ -1018,38 +1053,35 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 let by_name = items.iter().position(|it| bare_name(&it.name).eq_ignore_ascii_case(c));
                 col_vals(by_alias.or(by_name).unwrap_or(0))
             }
-            (_, Some(e)) => (0..n).map(|r| evaluator.eval(e, &g_block, r)).collect(),
+            (_, Some(e)) => evaluator.eval_all(e, &g_block, n),
             _ => vec![V::Null; n],
         };
         keys.push(k);
     }
     evaluator.check()?;
 
+    gprof!("order keys done");
     // ── sort, DISTINCT, OFFSET / LIMIT ──
     let mut order: Vec<usize> = (0..n).collect();
     if !stmt.order_by.is_empty() {
-        order.sort_by(|&a, &b| {
-            for (k, item) in stmt.order_by.iter().enumerate() {
-                let o = cmp_keys(&keys[k][a], &keys[k][b], item);
-                if o != std::cmp::Ordering::Equal { return o; }
-            }
-            std::cmp::Ordering::Equal
-        });
+        window::sort_rows(&mut order, &keys, &stmt.order_by);
     } else if let Some(spec) = &last_window_spec {
         // no outer ORDER BY: rows come out in the order of the last window (partition keys, then its ORDER BY),
         // as they leave a window operator in Spark, instead of in input order
         let items: Vec<OrderByItem> = spec.partition_by.iter()
             .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None })
             .chain(spec.order_by.iter().cloned()).collect();
-        let wkeys: Vec<Vec<V>> = items.iter().map(|it| (0..n).map(|r| evaluator.eval(&it.expr, &g_block, r)).collect()).collect();
-        order.sort_by(|&a, &b| {
-            for (k, item) in items.iter().enumerate() {
-                let o = cmp_keys(&wkeys[k][a], &wkeys[k][b], item);
-                if o != std::cmp::Ordering::Equal { return o; }
-            }
-            std::cmp::Ordering::Equal
-        });
+        // bare column keys are read from the column in place (no value per row)
+        let wkeys: Vec<window::KeyIn> = items.iter().map(|it| match (&it.expr, crate::testing::no_typed_sort()) {
+            (Expr::Col(name), false) => match crate::executor::cell_col(&g_block, name) {
+                Some(c) => window::KeyIn::Col(&c.data),
+                None => window::KeyIn::Vals(vec![V::Null; n]),
+            },
+            _ => window::KeyIn::Vals(evaluator.eval_all(&it.expr, &g_block, n)),
+        }).collect();
+        window::sort_rows_in(&mut order, &wkeys, &items);
     }
+    gprof!("sorted");
     if stmt.distinct {
         let out_vals: Vec<Vec<V>> = out_cols.iter().map(column_values).collect();
         let mut seen = HashSet::new();
