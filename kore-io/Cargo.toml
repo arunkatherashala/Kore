@@ -8,4 +8,5 @@ kore-core  = { workspace = true }
 kore-store = { workspace = true }
 thiserror  = { workspace = true }
 serde_json = { workspace = true }
+rayon      = { workspace = true }
 

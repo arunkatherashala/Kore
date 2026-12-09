@@ -2986,6 +2986,7 @@ version = "1.0.0"
 dependencies = [
  "kore-core",
  "kore-store",
+ "rayon",
  "serde_json",
  "thiserror 2.0.18",
 ]

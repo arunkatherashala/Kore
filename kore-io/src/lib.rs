@@ -16,6 +16,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
+use rayon::prelude::*;
 
 // ── Error type ────────────────────────────────────────────────────────────────
 
@@ -45,6 +46,9 @@ fn has_leading_zero(s: &str) -> bool {
     b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit()
 }
 
+/// Reference type rule over collected samples. The reader uses the
+/// equivalent single-pass `ColText::infer`; this stays as the test oracle.
+#[cfg(test)]
 fn infer_type(samples: &[&str]) -> InferredType {
     let non_empty: Vec<&str> = samples.iter().copied().filter(|s| !s.is_empty()).collect();
     if non_empty.is_empty() { return InferredType::Str; }
@@ -169,66 +173,188 @@ impl CsvReader {
         if !parser.next_record(&mut rec)? {
             return Ok((DataBlock::empty(), report));
         }
-        let mut raw: Vec<Vec<String>> = Vec::new();
         let headers: Vec<String> = if self.has_header {
             rec.strings()?
         } else {
-            let first = rec.strings()?;
-            let names = (0..first.len()).map(|i| format!("col{i}")).collect();
-            if rec.unterminated_quote { self.check_record(&rec, 1, rec.fields.len(), &mut report)?; }
-            raw.push(first);
-            names
+            (0..rec.fields.len()).map(|i| format!("col{i}")).collect()
         };
         let n_cols = headers.len();
-
-        // Parse all rows
-        while parser.next_record(&mut rec)? {
-            self.check_record(&rec, raw.len() + 1, n_cols, &mut report)?;
-            let mut fields = rec.strings()?;
-            fields.resize(n_cols, String::new());
-            raw.push(fields);
+        let mut cols: Vec<ColBuf> = (0..n_cols).map(|_| ColBuf::default()).collect();
+        let mut n_rows = 0usize;
+        if !self.has_header {
+            if rec.unterminated_quote { self.check_record(&rec, 1, n_cols, &mut report)?; }
+            push_record(&mut cols, &rec)?;
+            n_rows += 1;
         }
-        let n_rows = raw.len();
+
+        // Parse all rows straight into per-column byte buffers.
+        while parser.next_record(&mut rec)? {
+            self.check_record(&rec, n_rows + 1, n_cols, &mut report)?;
+            push_record(&mut cols, &rec)?;
+            n_rows += 1;
+        }
         report.rows = n_rows;
 
-        // Infer types from sample
+        // Build typed columns, one column per task.
         let sample_n = self.sample_rows.min(n_rows);
+        let built: Vec<Result<ColumnData, IoError>> = cols.into_par_iter()
+            .map(|c| c.build(sample_n))
+            .collect();
         let mut columns: Vec<Column> = Vec::with_capacity(n_cols);
-
-        for (ci, name) in headers.iter().enumerate() {
-            let samples: Vec<&str> = raw[..sample_n].iter()
-                .map(|row| row[ci].as_str())
-                .collect();
-            let mut typ = infer_type(&samples);
-            // The sample only covers the first rows. A non-text type must hold
-            // for every row, or later values (text, leading-zero codes) would
-            // be turned into NULL or lose digits; check the whole column.
-            if typ != InferredType::Str && sample_n < n_rows {
-                let all: Vec<&str> = raw.iter().map(|row| row[ci].as_str()).collect();
-                typ = infer_type(&all);
-            }
-
-            let data = match typ {
-                InferredType::Int64 => ColumnData::Int64(
-                    raw.iter().map(|row| row[ci].parse::<i64>().ok()).collect()
-                ),
-                InferredType::Float64 => ColumnData::Float64(
-                    raw.iter().map(|row| row[ci].parse::<f64>().ok()).collect()
-                ),
-                InferredType::Bool => ColumnData::Bool(
-                    raw.iter().map(|row| parse_bool(&row[ci])).collect()
-                ),
-                InferredType::Str => ColumnData::Str(
-                    raw.iter().map(|row| {
-                        if row[ci].is_empty() { None } else { Some(row[ci].clone()) }
-                    }).collect()
-                ),
-            };
-            columns.push(Column { name: name.clone(), data });
+        for (name, data) in headers.into_iter().zip(built) {
+            columns.push(Column { name, data: data? });
         }
-
-        let _ = raw; // drop early
         Ok((DataBlock { columns, num_rows: n_rows }, report))
+    }
+}
+
+/// Text columns with at most this many distinct values (and at least
+/// `DICT_MIN_ROWS` rows) are built as `ColumnData::StrDict` (u8 codes;
+/// 255 is NULL, so 254 values at most).
+const DICT_MAX_VALUES: usize = 254;
+/// Dictionary encoding only pays off on larger columns; small tables keep
+/// plain `Str` as before.
+const DICT_MIN_ROWS: usize = 65_536;
+
+/// Append one record's fields to the column buffers: a short record is
+/// padded with empty (NULL) fields, extra fields are dropped.
+fn push_record(cols: &mut [ColBuf], rec: &Record) -> Result<(), IoError> {
+    let nf = rec.fields.len();
+    for (ci, c) in cols.iter_mut().enumerate() {
+        if ci < nf { c.bytes.extend_from_slice(rec.field(ci)); }
+        let end = u32::try_from(c.bytes.len()).map_err(|_| IoError::Parse(
+            "CSV column with more than 4 GiB of text is not supported".into()))?;
+        c.ends.push(end);
+    }
+    Ok(())
+}
+
+/// One column's raw field text: all fields back to back, and each end offset.
+#[derive(Default)]
+struct ColBuf {
+    bytes: Vec<u8>,
+    ends:  Vec<u32>,
+}
+
+/// Raw text of a column that passed UTF-8 validation.
+struct ColText<'a> { s: &'a str, ends: &'a [u32] }
+
+impl<'a> ColText<'a> {
+    #[inline]
+    fn get(&self, i: usize) -> &'a str {
+        let a = if i == 0 { 0 } else { self.ends[i - 1] as usize };
+        // Field boundaries sit next to ASCII bytes (delimiter, quote, LF) or
+        // whole trimmed chars, so they are char boundaries.
+        &self.s[a..self.ends[i] as usize]
+    }
+
+    fn len(&self) -> usize { self.ends.len() }
+
+    /// Same answer as `infer_type` over rows `0..n`, without collecting.
+    fn infer(&self, n: usize) -> InferredType {
+        let (mut any, mut int_ok, mut float_ok, mut bool_ok) = (false, true, true, true);
+        for i in 0..n {
+            let v = self.get(i);
+            if v.is_empty() { continue; }
+            any = true;
+            if has_leading_zero(v) { return InferredType::Str; }
+            if int_ok && v.parse::<i64>().is_err() { int_ok = false; }
+            // An i64 always parses as f64, so floats only need checking once
+            // the column is known not to be all-integer.
+            if !int_ok && float_ok && v.parse::<f64>().is_err() { float_ok = false; }
+            if bool_ok && parse_bool(v).is_none() { bool_ok = false; }
+            if !int_ok && !float_ok && !bool_ok { return InferredType::Str; }
+        }
+        if !any { InferredType::Str }
+        else if int_ok { InferredType::Int64 }
+        else if float_ok { InferredType::Float64 }
+        else if bool_ok { InferredType::Bool }
+        else { InferredType::Str }
+    }
+
+    /// Parse every row as i64. None if a value is not an integer or is a
+    /// leading-zero code (then the column is not Int64).
+    fn try_int(&self) -> Option<Vec<Option<i64>>> {
+        let mut out = Vec::with_capacity(self.len());
+        for i in 0..self.len() {
+            let v = self.get(i);
+            if v.is_empty() { out.push(None); continue; }
+            if has_leading_zero(v) { return None; }
+            out.push(Some(v.parse::<i64>().ok()?));
+        }
+        Some(out)
+    }
+
+    fn try_float(&self) -> Option<Vec<Option<f64>>> {
+        let mut out = Vec::with_capacity(self.len());
+        for i in 0..self.len() {
+            let v = self.get(i);
+            if v.is_empty() { out.push(None); continue; }
+            if has_leading_zero(v) { return None; }
+            out.push(Some(v.parse::<f64>().ok()?));
+        }
+        Some(out)
+    }
+
+    /// Text column; dictionary-encoded when it is large and low-cardinality.
+    fn text(&self) -> ColumnData {
+        let n = self.len();
+        if n >= DICT_MIN_ROWS {
+            if let Some(d) = self.try_dict() { return d; }
+        }
+        ColumnData::Str((0..n).map(|i| {
+            let v = self.get(i);
+            if v.is_empty() { None } else { Some(v.to_string()) }
+        }).collect())
+    }
+
+    fn try_dict(&self) -> Option<ColumnData> {
+        let mut index: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+        let mut dict: Vec<String> = Vec::new();
+        let mut codes = Vec::with_capacity(self.len());
+        for i in 0..self.len() {
+            let v = self.get(i);
+            if v.is_empty() { codes.push(u8::MAX); continue; }
+            let code = match index.get(v) {
+                Some(&c) => c,
+                None => {
+                    if dict.len() >= DICT_MAX_VALUES { return None; }
+                    let c = dict.len() as u8;
+                    index.insert(v, c);
+                    dict.push(v.to_string());
+                    c
+                }
+            };
+            codes.push(code);
+        }
+        if dict.is_empty() { return None; } // all NULL: keep plain Str
+        Some(ColumnData::StrDict { codes, dict })
+    }
+}
+
+impl ColBuf {
+    /// Build the typed column. Type rule (unchanged): infer from the first
+    /// `sample_n` rows; a non-text type must then hold for the whole column,
+    /// otherwise the type is re-inferred over the whole column.
+    fn build(self, sample_n: usize) -> Result<ColumnData, IoError> {
+        let s = std::str::from_utf8(&self.bytes).map_err(|_| IoError::Io(io::Error::new(
+            io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")))?;
+        let t = ColText { s, ends: &self.ends };
+        let n = t.len();
+        let mut typ = t.infer(sample_n);
+        if typ == InferredType::Int64 {
+            match t.try_int() { Some(v) => return Ok(ColumnData::Int64(v)), None => typ = t.infer(n) }
+        } else if typ == InferredType::Float64 {
+            match t.try_float() { Some(v) => return Ok(ColumnData::Float64(v)), None => typ = t.infer(n) }
+        } else if typ == InferredType::Bool && sample_n < n {
+            typ = t.infer(n);
+        }
+        Ok(match typ {
+            InferredType::Int64 => ColumnData::Int64((0..n).map(|i| t.get(i).parse::<i64>().ok()).collect()),
+            InferredType::Float64 => ColumnData::Float64((0..n).map(|i| t.get(i).parse::<f64>().ok()).collect()),
+            InferredType::Bool => ColumnData::Bool((0..n).map(|i| parse_bool(t.get(i))).collect()),
+            InferredType::Str => t.text(),
+        })
     }
 }
 

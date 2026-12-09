@@ -106,3 +106,32 @@ fn csv_p0_copy_empty_is_null_every_type() {
     let r = ctx.query("SELECT id, none FROM t WHERE id < 3 ORDER BY id").unwrap();
     assert_eq!(r.num_rows, 3);
 }
+
+/// C4: a large low-cardinality text column is loaded as StrDict; SQL answers
+/// match the values computed from the generated rows.
+#[test]
+fn csv_p0_copy_dictionary_text_column() {
+    let cats = ["red", "green", "blue", "Lee, Ann"];
+    let n = 70_000usize;
+    let mut csv = String::from("id,cat,code\n");
+    let mut red = 0; let mut nulls = 0; let mut lee_sum = 0i64;
+    for i in 0..n {
+        let c = if i % 97 == 0 { nulls += 1; "" } else { cats[(i * 7 + i / 3) % 4] };
+        if c == "red" { red += 1; }
+        if c == "Lee, Ann" { lee_sum += i as i64; }
+        let cq = if c.contains(',') { format!("\"{c}\"") } else { c.to_string() };
+        csv.push_str(&format!("{i},{cq},{:02}\n", i % 12));
+    }
+    let (dir, path) = write("dict", &csv);
+    let block = kore_io::CsvReader::new(&path).read().unwrap();
+    assert!(matches!(&block.columns[1].data, ColumnData::StrDict { dict, .. } if dict.len() == 4));
+    let mut ctx = KqlContext::new();
+    ctx.execute_dml(&format!("COPY t FROM '{path}'")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE cat = 'red'"), red as f64);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE cat IS NULL"), nulls as f64);
+    assert_eq!(num(&ctx, "SELECT SUM(id) FROM t WHERE cat = 'Lee, Ann'"), lee_sum as f64);
+    assert_eq!(num(&ctx, "SELECT COUNT(*) FROM t WHERE code = '01'"), (0..n).filter(|i| i % 12 == 1).count() as f64);
+    let r = ctx.query("SELECT cat, COUNT(*) AS c FROM t GROUP BY cat ORDER BY cat").unwrap();
+    assert_eq!(r.num_rows, 5);
+}
