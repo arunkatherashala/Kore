@@ -11,6 +11,7 @@
 
 mod analyze;
 pub mod cloud;
+pub mod pushdown;
 pub mod dag;
 mod exec;
 mod plan;
