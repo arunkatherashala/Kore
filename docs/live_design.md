@@ -1825,3 +1825,13 @@ Test `live::tests::day6_parallel_check_and_batch_commit_together_give_the_same_l
 and both keys on gives the same log digest, replay output, P2 digest and summary; the key-on log replays with
 0 mismatches. Without the fix the same test fails (the first decision step with both keys on had `basis=1`
 instead of `basis=4`: it did not see the file it was deciding on).
+
+## Day6: a real run with the owner's 10 Day5 answers and the new keys on (pre-registered before the run)
+Home: a copy of `kw/live-demo-home/lq` (Day5 + LQd + the owner's 10 literal answers to the Day5 questions, recorded 2026-12-08 with `live-feedback`), named `kw/live-demo-home/day6`. Controller: the copy's keys plus `live_family_feedback = on`, `live_parallel_check = on`, `live_batch_commit = on`, and live_folder set to `kw/live-day6/folder`; re-signed. Binary `kore-self-d6` (the merge of speed-check-w3, live-batch-w3 and log-quick-w3). 12 new slices at offset + 210,000 (unused by any earlier run), one every 60 s, poll 5 s, live_max_polls 240, as Day5.
+Pass (all must hold):
+- D6-F1: `live-replay` on a copy of the home shows 0 mismatches before and after the run.
+- D6-F2: exactly the 12 new files are checked, each once, 36,000 rows; the count watch never fires.
+- D6-F4: on the frozen taxi held-out (read-only `rules_eval.py`, never fed), no accepted rule at the end breaks on more than 1% of its evaluated rows.
+- D6-F5: exit 0, empty run.err, stop `max_polls`, refused 0.
+- D6-A: the owner said "wrong" (the row is fine) on 5 flagged rows: Day5 Q2 (row 2264 of taxi_01_rows_90000.csv), Q4 (row 160 of taxi_02_rows_330000.parquet), Q6 (row 15 of taxi_03_rows_570000.csv), Q8 (row 2312 of taxi_05_rows_1050000.csv), Q9 (row 408 of taxi_06_rows_1290000.parquet). At the end of the run, no accepted rule breaks on any of these 5 rows, unless that rule's feedback precision (counting family answers) is >= 0.9. Checked with `rules_eval.py` on a CSV holding exactly these 5 rows, taken from the original slices.
+Numbers only (no pass/fail): added-to-checked seconds (median, max), ms per file check, commits per file, log bytes growth, accepted rules count, and for the 2 rows the owner said "right" on (Q7 row 2963 of taxi_04_rows_810000.parquet, Q10 row 1659 of taxi_07_rows_1530000.csv) whether an accepted rule still flags them; compared with Day5 and LQd where the same number exists.
