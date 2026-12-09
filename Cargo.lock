@@ -2754,6 +2754,7 @@ dependencies = [
  "kore-catalyst",
  "kore-core",
  "kore-fault",
+ "kore-io",
  "kore-metrics",
  "kore-net",
  "kore-object-store",
@@ -3220,6 +3221,7 @@ version = "1.0.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "bytes",
  "kore-core",
  "parquet",
  "serde_json",

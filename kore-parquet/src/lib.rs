@@ -81,14 +81,27 @@ pub struct RowGroupReadStats {
     pub read_row_groups: usize,
 }
 
+/// Where a `ParquetReader` gets its bytes from.
+enum ParquetSource {
+    /// A local file (the original behaviour of `ParquetReader::new`).
+    Path(PathBuf),
+    /// A whole Parquet file held in memory (e.g. an object fetched from S3).
+    Bytes(bytes::Bytes),
+}
+
 pub struct ParquetReader {
-    path: PathBuf,
+    source: ParquetSource,
     filter: Option<ParquetFilter>,
 }
 
 impl ParquetReader {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), filter: None }
+        Self { source: ParquetSource::Path(path.into()), filter: None }
+    }
+
+    /// Read a whole Parquet file held in memory. Same decoding as `new(path)`.
+    pub fn from_bytes(data: impl Into<bytes::Bytes>) -> Self {
+        Self { source: ParquetSource::Bytes(data.into()), filter: None }
     }
 
     /// Attach a filter predicate for row-group pruning.
@@ -98,19 +111,10 @@ impl ParquetReader {
     }
 
     pub fn read(&self) -> Result<DataBlock, ParquetError> {
-        let file    = File::open(&self.path)?;
-        let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
-        let schema  = builder.schema().clone();
-        let reader  = builder.with_batch_size(131_072).build()?;
-        let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
-        if batches.is_empty() { return Ok(DataBlock::empty()); }
-        let total: usize = batches.iter().map(|b| b.num_rows()).sum();
-        let mut columns: Vec<Column> = Vec::with_capacity(schema.fields().len());
-        for (ci, field) in schema.fields().iter().enumerate() {
-            let data = build_kore_column(&batches, ci, field.data_type(), total);
-            columns.push(Column { name: field.name().clone(), data });
-        }
-        let block = DataBlock { columns, num_rows: total };
+        let block = match &self.source {
+            ParquetSource::Path(p)  => read_all(File::open(p)?)?,
+            ParquetSource::Bytes(b) => read_all(b.clone())?,
+        };
 
         if let Some(filter) = &self.filter {
             Ok(apply_post_read_filter(&block, filter))
@@ -124,8 +128,10 @@ impl ParquetReader {
     pub fn read_with_stats(&self) -> Result<(DataBlock, RowGroupReadStats), ParquetError> {
         use parquet::file::reader::{FileReader, SerializedFileReader};
 
-        let file = File::open(&self.path)?;
-        let parquet_reader = SerializedFileReader::new(file)?;
+        let parquet_reader: Box<dyn FileReader> = match &self.source {
+            ParquetSource::Path(p)  => Box::new(SerializedFileReader::new(File::open(p)?)?),
+            ParquetSource::Bytes(b) => Box::new(SerializedFileReader::new(b.clone())?),
+        };
         let metadata = parquet_reader.metadata();
         let num_row_groups = metadata.num_row_groups();
 
@@ -225,6 +231,214 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
         ArrowType::Utf8 | ArrowType::LargeUtf8 => { let mut out: Vec<Option<String>> = Vec::with_capacity(total); for b in batches { let arr = b.column(ci); if let Some(a) = arr.as_any().downcast_ref::<StringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } else if let Some(a) = arr.as_any().downcast_ref::<LargeStringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } } ColumnData::Str(out) }
         _ => ColumnData::Str(vec![None; total]),
     }
+}
+
+/// Decode every column and row group from a ChunkReader into a DataBlock.
+/// Shared by the file and the in-memory paths so both decode identically.
+fn read_all<T: parquet::file::reader::ChunkReader + 'static>(input: T) -> Result<DataBlock, ParquetError> {
+    let builder = ParquetRecordBatchReaderBuilder::try_new(input)?;
+    let schema  = builder.schema().clone();
+    let reader  = builder.with_batch_size(131_072).build()?;
+    let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
+    if batches.is_empty() { return Ok(DataBlock::empty()); }
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    let mut columns: Vec<Column> = Vec::with_capacity(schema.fields().len());
+    for (ci, field) in schema.fields().iter().enumerate() {
+        let data = build_kore_column(&batches, ci, field.data_type(), total);
+        columns.push(Column { name: field.name().clone(), data });
+    }
+    Ok(DataBlock { columns, num_rows: total })
+}
+
+// ── Range reads (footer first, then only the needed column chunks) ──────────
+
+/// What a ranged read fetched.
+#[derive(Debug, Clone, Default)]
+pub struct RangedReadStats {
+    /// Size of the whole Parquet object.
+    pub file_len: u64,
+    /// Number of range requests issued (footer + column chunk ranges).
+    pub requests: usize,
+    /// Total bytes fetched across all range requests.
+    pub bytes_fetched: u64,
+    /// Row groups decoded.
+    pub row_groups_read: usize,
+    /// Top-level columns decoded.
+    pub columns_read: usize,
+}
+
+fn range_err(msg: impl Into<String>) -> ParquetError {
+    ParquetError::Parquet(parquet::errors::ParquetError::General(msg.into()))
+}
+
+/// A ChunkReader that only holds the byte ranges that were fetched. Any read
+/// outside those ranges is an error (never silently zero-filled).
+struct SparseChunkReader {
+    len: u64,
+    /// (start offset in the file, bytes), sorted by start.
+    segments: Vec<(u64, bytes::Bytes)>,
+}
+
+impl SparseChunkReader {
+    fn segment_for(&self, start: u64, len: u64) -> parquet::errors::Result<(&bytes::Bytes, usize)> {
+        for (s, b) in &self.segments {
+            let end = *s + b.len() as u64;
+            if start >= *s && start + len <= end {
+                return Ok((b, (start - *s) as usize));
+            }
+        }
+        Err(parquet::errors::ParquetError::General(format!(
+            "range read: bytes {start}..{} were not fetched", start + len)))
+    }
+}
+
+impl parquet::file::reader::Length for SparseChunkReader {
+    fn len(&self) -> u64 { self.len }
+}
+
+impl parquet::file::reader::ChunkReader for SparseChunkReader {
+    type T = std::io::Cursor<bytes::Bytes>;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<Self::T> {
+        let (b, off) = self.segment_for(start, 0)?;
+        Ok(std::io::Cursor::new(b.slice(off..)))
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<bytes::Bytes> {
+        let (b, off) = self.segment_for(start, length as u64)?;
+        Ok(b.slice(off..off + length))
+    }
+}
+
+/// Read a Parquet object through a range-fetch function, fetching the footer
+/// first and then only the column chunks of the requested columns and row
+/// groups.
+///
+/// * `file_len` — total size of the object.
+/// * `fetch(start, len)` — returns exactly `len` bytes starting at `start`
+///   (e.g. an S3 GET with `Range: bytes=start-(start+len-1)`).
+/// * `columns` — top-level column names to decode (`None` = all). Output
+///   columns follow file schema order.
+/// * `row_groups` — row group indices to decode (`None` = all), in the order
+///   given.
+pub fn read_ranged<F>(
+    file_len: u64,
+    mut fetch: F,
+    columns: Option<&[&str]>,
+    row_groups: Option<&[usize]>,
+) -> Result<(DataBlock, RangedReadStats), ParquetError>
+where
+    F: FnMut(u64, usize) -> Result<Vec<u8>, String>,
+{
+    use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
+    use parquet::arrow::ProjectionMask;
+
+    let mut stats = RangedReadStats { file_len, ..Default::default() };
+    let mut get = |start: u64, len: usize, stats: &mut RangedReadStats| -> Result<bytes::Bytes, ParquetError> {
+        let v = fetch(start, len).map_err(range_err)?;
+        if v.len() != len {
+            return Err(range_err(format!("range read: asked {len} bytes at {start}, got {}", v.len())));
+        }
+        stats.requests += 1;
+        stats.bytes_fetched += len as u64;
+        Ok(bytes::Bytes::from(v))
+    };
+
+    // 1. Footer: last 8 bytes = metadata length (u32 LE) + "PAR1".
+    if file_len < 12 { return Err(range_err("range read: object too small to be Parquet")); }
+    let tail = get(file_len - 8, 8, &mut stats)?;
+    if &tail[4..8] != b"PAR1" { return Err(range_err("range read: missing PAR1 footer magic")); }
+    let meta_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
+    if meta_len + 8 > file_len { return Err(range_err("range read: footer length exceeds object size")); }
+    let meta_start = file_len - 8 - meta_len;
+    let meta_bytes = get(meta_start, meta_len as usize, &mut stats)?;
+    let mut footer = Vec::with_capacity(meta_len as usize + 8);
+    footer.extend_from_slice(&meta_bytes);
+    footer.extend_from_slice(&tail);
+    let footer_reader = SparseChunkReader { len: file_len, segments: vec![(meta_start, bytes::Bytes::from(footer))] };
+    let arrow_meta = ArrowReaderMetadata::load(&footer_reader, ArrowReaderOptions::new())?;
+    let pq_meta = arrow_meta.metadata().clone();
+    let schema_descr = pq_meta.file_metadata().schema_descr_ptr();
+
+    // 2. Resolve the projection (root columns) and row groups.
+    let arrow_schema = arrow_meta.schema().clone();
+    let roots: Vec<usize> = match columns {
+        None => (0..arrow_schema.fields().len()).collect(),
+        Some(names) => {
+            let mut v = Vec::with_capacity(names.len());
+            for n in names {
+                let idx = arrow_schema.fields().iter().position(|f| f.name() == n)
+                    .ok_or_else(|| range_err(format!("range read: no column named '{n}'")))?;
+                if !v.contains(&idx) { v.push(idx); }
+            }
+            v.sort_unstable();
+            v
+        }
+    };
+    let rgs: Vec<usize> = match row_groups {
+        None => (0..pq_meta.num_row_groups()).collect(),
+        Some(r) => {
+            for &i in r {
+                if i >= pq_meta.num_row_groups() {
+                    return Err(range_err(format!("range read: row group {i} out of {}", pq_meta.num_row_groups())));
+                }
+            }
+            r.to_vec()
+        }
+    };
+
+    // 3. Byte ranges of the needed column chunks, merged when adjacent.
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    for &rg in &rgs {
+        let rg_meta = pq_meta.row_group(rg);
+        for leaf in 0..schema_descr.num_columns() {
+            if roots.contains(&schema_descr.get_column_root_idx(leaf)) {
+                let (s, l) = rg_meta.column(leaf).byte_range();
+                ranges.push((s, s + l));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in ranges {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => { if e > last.1 { last.1 = e; } }
+            _ => merged.push((s, e)),
+        }
+    }
+
+    // 4. Fetch them and decode through the normal Arrow reader.
+    let mut segments = footer_reader.segments;
+    for (s, e) in merged {
+        if e > file_len { return Err(range_err("range read: column chunk beyond object end")); }
+        let b = get(s, (e - s) as usize, &mut stats)?;
+        segments.push((s, b));
+    }
+    segments.sort_by_key(|(s, _)| *s);
+    let sparse = SparseChunkReader { len: file_len, segments };
+
+    let mask = ProjectionMask::roots(&schema_descr, roots.iter().copied());
+    let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(sparse, arrow_meta)
+        .with_projection(mask)
+        .with_row_groups(rgs.clone())
+        .with_batch_size(131_072)
+        .build()?;
+    let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
+    stats.row_groups_read = rgs.len();
+    stats.columns_read = roots.len();
+
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    let mut out: Vec<Column> = Vec::with_capacity(roots.len());
+    for (ci, &root) in roots.iter().enumerate() {
+        let field = arrow_schema.field(root);
+        let data = if batches.is_empty() {
+            build_kore_column(&[], ci, field.data_type(), 0)
+        } else {
+            build_kore_column(&batches, ci, field.data_type(), total)
+        };
+        out.push(Column { name: field.name().clone(), data });
+    }
+    Ok((DataBlock { columns: out, num_rows: total }, stats))
 }
 
 
@@ -610,5 +824,74 @@ mod tests {
         assert!(stats.total_row_groups >= 1);
         assert_eq!(stats.read_row_groups + stats.skipped_row_groups, stats.total_row_groups);
         assert_eq!(b2.num_rows, 1);
+    }
+    fn multi_rg_bytes() -> Vec<u8> {
+        use arrow_array::{ArrayRef, Int64Array, Float64Array, StringArray};
+        use parquet::arrow::ArrowWriter;
+        let ids: Vec<Option<i64>> = (0..20).map(|i| if i % 7 == 3 { None } else { Some(i) }).collect();
+        let vals: Vec<Option<f64>> = (0..20).map(|i| Some(i as f64 * 0.5)).collect();
+        let tags: Vec<Option<String>> = (0..20).map(|i| if i % 5 == 0 { None } else { Some(format!("t{i}")) }).collect();
+        let batch = RecordBatch::try_from_iter(vec![
+            ("id",  Arc::new(Int64Array::from(ids)) as ArrayRef),
+            ("val", Arc::new(Float64Array::from(vals)) as ArrayRef),
+            ("tag", Arc::new(StringArray::from(tags)) as ArrayRef),
+        ]).unwrap();
+        let props = WriterProperties::builder().set_max_row_group_row_count(Some(6)).build();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), Some(props)).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        buf
+    }
+
+    fn assert_same(a: &DataBlock, b: &DataBlock) {
+        assert_eq!(a.num_rows, b.num_rows);
+        assert_eq!(a.columns.len(), b.columns.len());
+        for (x, y) in a.columns.iter().zip(&b.columns) {
+            assert_eq!(x.name, y.name);
+            assert_eq!(x.data, y.data, "column {}", x.name);
+        }
+    }
+
+    #[test]
+    fn test_from_bytes_matches_file_read() {
+        let bytes = multi_rg_bytes();
+        let p = std::env::temp_dir().join("kore_pq_from_bytes_test.parquet");
+        std::fs::write(&p, &bytes).unwrap();
+        let from_file  = ParquetReader::new(&p).read().unwrap();
+        let from_bytes = ParquetReader::from_bytes(bytes.clone()).read().unwrap();
+        assert_eq!(from_file.num_rows, 20);
+        assert_same(&from_file, &from_bytes);
+        let (_, s1) = ParquetReader::new(&p).with_filter(ParquetFilter::Gt("id".into(), ParquetValue::Int(15))).read_with_stats().unwrap();
+        let (_, s2) = ParquetReader::from_bytes(bytes).with_filter(ParquetFilter::Gt("id".into(), ParquetValue::Int(15))).read_with_stats().unwrap();
+        assert_eq!(s1.total_row_groups, s2.total_row_groups);
+        assert_eq!(s1.skipped_row_groups, s2.skipped_row_groups);
+        std::fs::remove_file(&p).ok();
+    }
+
+    #[test]
+    fn test_read_ranged_full_and_projected() {
+        let bytes = multi_rg_bytes();
+        let full = ParquetReader::from_bytes(bytes.clone()).read().unwrap();
+        let fetch = |s: u64, l: usize| Ok(bytes[s as usize..s as usize + l].to_vec());
+
+        // All columns, all row groups == full read.
+        let (all, st) = read_ranged(bytes.len() as u64, fetch, None, None).unwrap();
+        assert_same(&full, &all);
+        assert!(st.row_groups_read >= 4);
+
+        // One column, row groups 1 and 3 (rows 6..12 and 18..20).
+        let (part, st2) = read_ranged(bytes.len() as u64, fetch, Some(&["tag"]), Some(&[1, 3])).unwrap();
+        assert_eq!(part.columns.len(), 1);
+        assert_eq!(part.columns[0].name, "tag");
+        let idx: Vec<usize> = (6..12).chain(18..20).collect();
+        let want = full.select_rows(&idx);
+        assert_eq!(part.num_rows, idx.len());
+        assert_eq!(part.columns[0].data, want.columns[2].data);
+        assert!(st2.bytes_fetched < st.bytes_fetched);
+
+        // Unknown column / row group are errors, not silent.
+        assert!(read_ranged(bytes.len() as u64, fetch, Some(&["nope"]), None).is_err());
+        assert!(read_ranged(bytes.len() as u64, fetch, None, Some(&[99])).is_err());
     }
 }

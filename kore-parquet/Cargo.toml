@@ -10,4 +10,5 @@ parquet      = { workspace = true }
 arrow-array  = { workspace = true }
 arrow-schema = { workspace = true }
 serde_json   = { workspace = true }
+bytes        = "1"
 

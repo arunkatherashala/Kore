@@ -77,7 +77,22 @@ impl CsvReader {
 
     pub fn read(&self) -> Result<DataBlock, IoError> {
         let file   = File::open(&self.path)?;
-        let reader = BufReader::new(file);
+        self.read_from(BufReader::new(file))
+    }
+
+    /// Parse CSV held in memory (e.g. an object fetched from S3) with the
+    /// default options (comma, header row). Same parsing as `read()`.
+    pub fn from_bytes(data: &[u8]) -> Result<DataBlock, IoError> {
+        Self::new(PathBuf::new()).read_bytes(data)
+    }
+
+    /// Parse CSV held in memory using this reader's options (delimiter,
+    /// header). The path given to `new` is not used.
+    pub fn read_bytes(&self, data: &[u8]) -> Result<DataBlock, IoError> {
+        self.read_from(data)
+    }
+
+    fn read_from<R: BufRead>(&self, reader: R) -> Result<DataBlock, IoError> {
         let mut lines: Vec<String> = reader.lines().collect::<io::Result<_>>()?;
 
         if lines.is_empty() {
@@ -326,6 +341,27 @@ mod tests {
         let block2 = CsvReader::new(&path).read().unwrap();
         assert_eq!(block2.num_rows, 3);
         assert_eq!(block2.columns.len(), 3);
+    }
+
+    #[test]
+    fn test_csv_from_bytes_matches_file_read() {
+        let csv = "id,score,name,flag\n1,3.5,Alice,true\n2,,Bob,false\n3,1.25,,true\n";
+        let dir  = std::env::temp_dir().join("kore_io_csv_bytes_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.csv");
+        std::fs::write(&path, csv).unwrap();
+        let from_file  = CsvReader::new(&path).read().unwrap();
+        let from_bytes = CsvReader::from_bytes(csv.as_bytes()).unwrap();
+        assert_eq!(from_file.num_rows, from_bytes.num_rows);
+        assert_eq!(from_file.columns.len(), from_bytes.columns.len());
+        for (a, b) in from_file.columns.iter().zip(&from_bytes.columns) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.data, b.data);
+        }
+        let semi = CsvReader::new("unused").delimiter(b';').read_bytes(b"a;b\n1;x\n").unwrap();
+        assert_eq!(semi.num_rows, 1);
+        assert_eq!(semi.columns[1].name, "b");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

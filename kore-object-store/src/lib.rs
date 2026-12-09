@@ -35,6 +35,34 @@ pub trait ObjectStore: Send + Sync {
         self.get(path).is_ok()
     }
     fn store_name(&self) -> &str;
+
+    /// Read `len` bytes of `path` starting at byte `start`.
+    ///
+    /// Default impl: fetch the whole object, then slice (so every existing
+    /// store works unchanged). Stores that can do better (local file seek,
+    /// S3 HTTP `Range`) override it. Errors if the range runs past the end.
+    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        let all = self.get(path)?;
+        slice_range(&all, path, start, len)
+    }
+
+    /// Size of the object in bytes.
+    /// Default impl: fetch the whole object and measure it.
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+        Ok(self.get(path)?.len() as u64)
+    }
+}
+
+fn slice_range(all: &[u8], path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+    let s = usize::try_from(start)
+        .map_err(|_| KoreError::InvalidArgument(format!("range start too large: {start}")))?;
+    let e = s.checked_add(len)
+        .ok_or_else(|| KoreError::InvalidArgument("range overflow".into()))?;
+    if e > all.len() {
+        return Err(KoreError::InvalidArgument(format!(
+            "range {s}..{e} past end of {path} ({} bytes)", all.len())));
+    }
+    Ok(all[s..e].to_vec())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +117,28 @@ impl ObjectStore for LocalStore {
 
     fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
         std::fs::read(self.resolve(path))
+            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+    }
+
+    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let p = self.resolve(path);
+        let mut f = std::fs::File::open(&p)
+            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        let size = f.metadata().map_err(|e| KoreError::InvalidArgument(e.to_string()))?.len();
+        if start.checked_add(len as u64).map_or(true, |e| e > size) {
+            return Err(KoreError::InvalidArgument(format!(
+                "range {start}+{len} past end of {path} ({size} bytes)")));
+        }
+        f.seek(SeekFrom::Start(start)).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        let mut buf = vec![0u8; len];
+        f.read_exact(&mut buf).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        Ok(buf)
+    }
+
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+        std::fs::metadata(self.resolve(path))
+            .map(|m| m.len())
             .map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
@@ -206,6 +256,45 @@ impl ObjectStore for S3Store {
             let bytes = resp.body.collect().await
                 .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {e}")))?;
             Ok(bytes.into_bytes().to_vec())
+        })
+    }
+
+    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        if len == 0 { return Ok(Vec::new()); }
+        // HTTP Range is inclusive on both ends: bytes=a-b.
+        let range = format!("bytes={}-{}", start, start + len as u64 - 1);
+        Self::rt().block_on(async {
+            let resp = self.client
+                .get_object()
+                .bucket(&self.bucket)
+                .key(path)
+                .range(range)
+                .send()
+                .await
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 range get: {e}")))?;
+            let bytes = resp.body.collect().await
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {e}")))?;
+            let v = bytes.into_bytes().to_vec();
+            if v.len() != len {
+                return Err(KoreError::InvalidArgument(format!(
+                    "S3 range get: asked {len} bytes at {start} of {path}, got {}", v.len())));
+            }
+            Ok(v)
+        })
+    }
+
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+        Self::rt().block_on(async {
+            let resp = self.client
+                .head_object()
+                .bucket(&self.bucket)
+                .key(path)
+                .send()
+                .await
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 head: {e}")))?;
+            resp.content_length()
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| KoreError::InvalidArgument(format!("S3 head: no content length for {path}")))
         })
     }
 
@@ -353,6 +442,16 @@ impl ObjectStore for MemoryStore {
     }
     fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
         self.data.lock().unwrap().get(path).cloned()
+            .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))
+    }
+    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        let guard = self.data.lock().unwrap();
+        let all = guard.get(path)
+            .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))?;
+        slice_range(all, path, start, len)
+    }
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+        self.data.lock().unwrap().get(path).map(|v| v.len() as u64)
             .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))
     }
     fn delete(&self, path: &str) -> Result<(), KoreError> {
@@ -523,6 +622,41 @@ mod tests {
         assert_eq!(listed.len(), 2);
         let back = read_block(&store, "blocks/b1.kore").unwrap();
         assert_eq!(back.num_rows, blk.num_rows);
+    }
+
+    /// A store that only implements the required methods, to exercise the
+    /// default `get_range` / `object_size`.
+    struct PlainStore(MemoryStore);
+    impl ObjectStore for PlainStore {
+        fn store_name(&self) -> &str { "plain" }
+        fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.0.put(p, d) }
+        fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> { self.0.get(p) }
+        fn delete(&self, p: &str) -> Result<(), KoreError> { self.0.delete(p) }
+        fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> { self.0.list(p) }
+    }
+
+    fn check_ranges(store: &dyn ObjectStore) {
+        let data: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        store.put("r/obj.bin", &data).unwrap();
+        assert_eq!(store.object_size("r/obj.bin").unwrap(), 1000);
+        assert_eq!(store.get_range("r/obj.bin", 0, 10).unwrap(), data[0..10].to_vec());
+        assert_eq!(store.get_range("r/obj.bin", 990, 10).unwrap(), data[990..1000].to_vec());
+        assert_eq!(store.get_range("r/obj.bin", 300, 0).unwrap(), Vec::<u8>::new());
+        assert!(store.get_range("r/obj.bin", 995, 10).is_err());
+        assert!(store.get_range("r/missing.bin", 0, 1).is_err());
+    }
+
+    #[test]
+    fn test_get_range_default_impl() { check_ranges(&PlainStore(MemoryStore::new())); }
+
+    #[test]
+    fn test_get_range_memory() { check_ranges(&MemoryStore::new()); }
+
+    #[test]
+    fn test_get_range_local() {
+        let tmp = std::env::temp_dir().join("kore_obj_store_range_test");
+        check_ranges(&LocalStore::new(&tmp));
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[cfg(feature = "s3")]
