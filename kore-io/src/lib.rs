@@ -103,36 +103,31 @@ impl CsvReader {
     }
 
     fn read_from<R: BufRead>(&self, reader: R) -> Result<DataBlock, IoError> {
-        let mut lines: Vec<String> = reader.lines().collect::<io::Result<_>>()?;
+        let mut parser = RecordParser::new(reader, self.delimiter);
+        let mut rec = Record::default();
 
-        if lines.is_empty() {
+        // Headers (or the first data row when there is no header)
+        if !parser.next_record(&mut rec)? {
             return Ok(DataBlock::empty());
         }
-
-        let delimiter = self.delimiter as char;
-
-        // Headers
+        let mut raw: Vec<Vec<String>> = Vec::new();
         let headers: Vec<String> = if self.has_header {
-            let h = lines.remove(0);
-            h.split(delimiter).map(|s| s.trim().to_string()).collect()
+            rec.strings()?
         } else {
-            let first_count = lines[0].split(delimiter).count();
-            (0..first_count).map(|i| format!("col{i}")).collect()
+            let first = rec.strings()?;
+            let names = (0..first.len()).map(|i| format!("col{i}")).collect();
+            raw.push(first);
+            names
         };
-
         let n_cols = headers.len();
-        let n_rows = lines.len();
 
         // Parse all rows
-        let raw: Vec<Vec<String>> = lines.iter()
-            .map(|line| {
-                let mut fields: Vec<String> = line.split(delimiter)
-                    .map(|s| s.trim().trim_matches('"').to_string())
-                    .collect();
-                fields.resize(n_cols, String::new());
-                fields
-            })
-            .collect();
+        while parser.next_record(&mut rec)? {
+            let mut fields = rec.strings()?;
+            fields.resize(n_cols, String::new());
+            raw.push(fields);
+        }
+        let n_rows = raw.len();
 
         // Infer types from sample
         let sample_n = self.sample_rows.min(n_rows);
@@ -173,6 +168,177 @@ impl CsvReader {
         let _ = raw; // drop early
         Ok(DataBlock { columns, num_rows: n_rows })
     }
+}
+
+// ── RFC 4180 record parser ────────────────────────────────────────────────────
+
+/// One CSV record: the unescaped bytes of all fields, and each field's range.
+#[derive(Default)]
+struct Record {
+    buf:    Vec<u8>,
+    fields: Vec<(usize, usize)>,
+    /// The input ended inside a quoted field.
+    unterminated_quote: bool,
+    /// 1-based physical line where the record starts.
+    line: u64,
+}
+
+impl Record {
+    fn field(&self, i: usize) -> &[u8] {
+        let (a, b) = self.fields[i];
+        &self.buf[a..b]
+    }
+
+    fn strings(&self) -> Result<Vec<String>, IoError> {
+        (0..self.fields.len()).map(|i| {
+            String::from_utf8(self.field(i).to_vec()).map_err(|_| self.utf8_error())
+        }).collect()
+    }
+
+    fn utf8_error(&self) -> IoError {
+        IoError::Io(io::Error::new(io::ErrorKind::InvalidData,
+            format!("stream did not contain valid UTF-8 (record at line {})", self.line)))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PState {
+    /// At the start of a field: leading spaces, tabs and CRs are skipped.
+    Start,
+    /// Inside an unquoted field (or text after a closing quote).
+    Unquoted,
+    /// Inside a quoted field.
+    Quoted,
+    /// A quote inside a quoted field: either `""` (escape) or the closing quote.
+    QuoteInQuoted,
+    /// After the closing quote: whitespace is ignored until the delimiter.
+    AfterQuoted,
+}
+
+/// Streaming RFC 4180 splitter over any `BufRead`. A field may be quoted with
+/// `"`; inside quotes the delimiter and line breaks are data and `""` is one
+/// quote. Records end at LF (a CR before it is dropped by the trim). Unquoted
+/// fields are trimmed as the old reader did; quoted fields are kept exactly.
+/// Lenient on bad input: a quote inside an unquoted field is data, text after
+/// a closing quote is appended, and EOF inside quotes ends the record (flagged
+/// in `Record::unterminated_quote`).
+struct RecordParser<R> {
+    reader:  R,
+    delim:   u8,
+    line:    u64,
+    started: bool,
+}
+
+impl<R: BufRead> RecordParser<R> {
+    fn new(reader: R, delim: u8) -> Self { Self { reader, delim, line: 1, started: false } }
+
+    #[inline]
+    fn end_field(rec: &mut Record, start: usize, quoted: bool) {
+        let end = rec.buf.len();
+        let r = if quoted { (start, end) } else { trim_range(&rec.buf, start, end) };
+        rec.fields.push(r);
+    }
+
+    /// Read the next record into `rec`. Returns false at end of input.
+    fn next_record(&mut self, rec: &mut Record) -> Result<bool, IoError> {
+        rec.buf.clear();
+        rec.fields.clear();
+        rec.unterminated_quote = false;
+        rec.line = self.line;
+        let d = self.delim;
+        let mut state = PState::Start;
+        let mut fstart = 0usize;
+        let mut quoted = false;
+        let mut any = false; // saw at least one byte of this record
+        loop {
+            let chunk = match self.reader.fill_buf() {
+                Ok(c) => c,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let n = chunk.len();
+            if n == 0 {
+                if !any { return Ok(false); }
+                if state == PState::Quoted { rec.unterminated_quote = true; }
+                Self::end_field(rec, fstart, quoted);
+                return Ok(true);
+            }
+            let mut i = 0usize;
+            if !self.started {
+                self.started = true;
+                if chunk.starts_with(&[0xEF, 0xBB, 0xBF]) { i = 3; } // UTF-8 BOM
+            }
+            if i < n { any = true; }
+            while i < n {
+                match state {
+                    PState::Start => match chunk[i] {
+                        b'"' => { state = PState::Quoted; quoted = true; i += 1; }
+                        b' ' | b'\t' | b'\r' => i += 1,
+                        _ => state = PState::Unquoted,
+                    },
+                    PState::Unquoted => {
+                        // Copy the run up to the next delimiter or LF.
+                        match chunk[i..].iter().position(|&c| c == d || c == b'\n') {
+                            None => { rec.buf.extend_from_slice(&chunk[i..]); i = n; }
+                            Some(k) => {
+                                rec.buf.extend_from_slice(&chunk[i..i + k]);
+                                let c = chunk[i + k];
+                                i += k + 1;
+                                Self::end_field(rec, fstart, quoted);
+                                quoted = false;
+                                fstart = rec.buf.len();
+                                state = PState::Start;
+                                if c == b'\n' {
+                                    self.line += 1;
+                                    self.reader.consume(i);
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    }
+                    PState::Quoted => {
+                        let q = chunk[i..].iter().position(|&c| c == b'"');
+                        let k = q.unwrap_or(n - i);
+                        let run = &chunk[i..i + k];
+                        self.line += run.iter().filter(|&&c| c == b'\n').count() as u64;
+                        rec.buf.extend_from_slice(run);
+                        i += k;
+                        if q.is_some() { state = PState::QuoteInQuoted; i += 1; }
+                    }
+                    PState::QuoteInQuoted => {
+                        if chunk[i] == b'"' { rec.buf.push(b'"'); state = PState::Quoted; i += 1; }
+                        else { state = PState::AfterQuoted; }
+                    }
+                    PState::AfterQuoted => match chunk[i] {
+                        b' ' | b'\t' | b'\r' => i += 1,
+                        // Delimiter / LF end the field; other text is appended as is.
+                        _ => state = PState::Unquoted,
+                    },
+                }
+            }
+            self.reader.consume(n);
+        }
+    }
+}
+
+/// ASCII bytes that `str::trim` removes.
+#[inline]
+fn is_ws(c: u8) -> bool { matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) }
+
+/// Trim the byte range `buf[a..b]` the way `str::trim` would.
+#[inline]
+fn trim_range(buf: &[u8], mut a: usize, mut b: usize) -> (usize, usize) {
+    while a < b && is_ws(buf[a]) { a += 1; }
+    while b > a && is_ws(buf[b - 1]) { b -= 1; }
+    // A non-ASCII edge may be Unicode whitespace (e.g. U+00A0): use str::trim.
+    if a < b && (buf[a] >= 0x80 || buf[b - 1] >= 0x80) {
+        if let Ok(s) = std::str::from_utf8(&buf[a..b]) {
+            let t = s.trim_start();
+            a += s.len() - t.len();
+            b = a + t.trim_end().len();
+        }
+    }
+    (a, b)
 }
 
 // ── CSV Writer ────────────────────────────────────────────────────────────────
@@ -454,6 +620,53 @@ mod tests {
         let ColumnData::Str(z) = &b.columns[1].data else { panic!("z should be Str") };
         assert_eq!(z[1100].as_deref(), Some("007"));
         assert_eq!(z[5].as_deref(), Some("5"));
+    }
+
+    // ── CSV P0 (docs/CSV_P0.md) ──
+
+    fn all_readers(csv: &str, tag: &str) -> Vec<DataBlock> {
+        let dir = std::env::temp_dir().join(format!("kore_io_csvp0_{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, csv).unwrap();
+        let from_file = CsvReader::new(&path).read().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        vec![from_file,
+             CsvReader::from_bytes(csv.as_bytes()).unwrap(),
+             CsvReader::new("unused").read_bytes(csv.as_bytes()).unwrap()]
+    }
+
+    fn strs(b: &DataBlock, name: &str) -> Vec<Option<String>> {
+        let c = b.columns.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no column {name}"));
+        match &c.data {
+            ColumnData::Str(_) | ColumnData::StrDict { .. } => c.data.dict_to_str_vec(),
+            other => panic!("{name}: expected text, got {other:?}"),
+        }
+    }
+
+    /// C1: quoted commas, quoted LF and CRLF line breaks, "" escapes.
+    #[test]
+    fn test_csv_p0_c1_rfc4180() {
+        let csv = "id,name,note,tail\n\
+                   1,\"Smith, Ann\",plain,t1\n\
+                   2,\"two\nlines\",\"say \"\"hi\"\", ok\",t2\n\
+                   3,x,\"a\r\nb\",t3\r\n\
+                   4,\"\",\"\"\"\",t4\n";
+        for b in all_readers(csv, "c1") {
+            assert_eq!(b.num_rows, 4);
+            // Quoted commas and line breaks do not shift the columns after them.
+            assert_eq!(strs(&b, "tail"), vec![Some("t1".into()), Some("t2".into()), Some("t3".into()), Some("t4".into())]);
+            assert!(matches!(&b.columns[0].data, ColumnData::Int64(v) if *v == vec![Some(1), Some(2), Some(3), Some(4)]));
+            assert_eq!(strs(&b, "name"), vec![Some("Smith, Ann".into()), Some("two\nlines".into()), Some("x".into()), None]);
+            assert_eq!(strs(&b, "note"), vec![Some("plain".into()), Some("say \"hi\", ok".into()), Some("a\r\nb".into()), Some("\"".into())]);
+        }
+        // Quoted header names, a delimiter other than comma inside quotes.
+        let b = CsvReader::new("unused").delimiter(b';').read_bytes(b"\"a;b\";c\n\"1;2\";3\n").unwrap();
+        assert_eq!(b.columns[0].name, "a;b");
+        assert_eq!(strs(&b, "a;b"), vec![Some("1;2".into())]);
+        // Quoted numbers are still numbers; no trailing newline at EOF.
+        let b = CsvReader::from_bytes(b"n\n\"5\"\n\"7\"").unwrap();
+        assert!(matches!(&b.columns[0].data, ColumnData::Int64(v) if *v == vec![Some(5), Some(7)]));
     }
 
     #[test]
