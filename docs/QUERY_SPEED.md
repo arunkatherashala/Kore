@@ -92,3 +92,97 @@ returns columns `d.region`, `d.m`). Registered as a table, such a column does no
 `c.region`: `t a JOIN d2 c ON a.region = c.region` silently returns 0 rows (cross product, then a
 filter that never matches) and `COUNT(c.region)` in a LEFT JOIN fails with `column not found`.
 The harness strips the qualifier from the dimension tables before registering them.
+
+## The latency spike (SQL P0: one 14 s run of the SUBSTR GROUP BY)
+
+It reproduces, and it is not work done by the engine. The harness records, for every timed
+run, the process CPU time (all threads, `GetProcessTimes`), the page-fault count and the
+system's available memory. On the unchanged code (082153b3), 200 runs of q2n and q3 and 60
+runs of q6 on the busy machine:
+
+- slow runs came in clusters (q3 runs 156-188; q2n runs 53-65, 130-135 and 151-183), at times
+  when other agents' builds were running;
+- a slow run used the same CPU time as a normal one (q3: 160-560 ms CPU for 1.5-37 s wall,
+  normal runs ~460 ms wall; q2n: 0.5-1.2 s CPU for 5-81 s wall; q6: 1.5 s CPU for 49.6 s wall)
+  and exactly the same number of page faults (q3: 13,458 or 13,459 in every run, slow or
+  not), with 4-6 GB of physical memory still available;
+- so during a slow run the process was not computing, not paging and not allocating
+  more: it was waiting for CPU. A parallel query waits for its slowest worker, so when
+  the 8 cores are taken by other processes one descheduled rayon thread stalls the
+  whole query.
+
+Conclusion: the spike is CPU starvation by other load on the machine, made worse by the
+fork-join fan-out. Not an allocator, spill or hash-table-resize problem (the spill path is
+off without a memory limit; the fault count does not move). It cannot be fixed in the
+engine. Not verified on a quiet machine (none was available during this work). The new code needs much less CPU per query,
+which shortens the window in which starvation can hit.
+
+## Changes (each with its own tests in `kore-sql/tests/query_speed.rs` and an A/B switch)
+
+| commit | change | switch (old path) |
+|--------|--------|-------------------|
+| bbe187a8 | `text IN (numbers / NULL / mixed)` column-at-a-time: decided once per distinct text value with `scalar::eq_vals` (q2n) | `set_no_vecexpr` |
+| 02a941f6 | text-key joins on borrowed `&str` keys and row ids (same pairs and order as the `JoinKey` path); lazy and residual joins accept text keys and gather only needed columns; a small plain-text join side gathered into many rows becomes StrDict (q7) | `set_no_text_join`, `set_no_dict_gather` |
+| 413a20db | general path: typed sort keys (text, read from the column in place), rayon stable parallel sort, window PARTITION BY / ORDER BY keys from the column, bare columns resolved once, input moved instead of copied (q6) | `set_no_typed_sort` |
+| 36d82999 | GROUP BY expression keys (SUBSTR, DOUBLE arithmetic) computed once as a column (q3) | `set_no_expr_keys` |
+
+Every old path is kept and reachable through its switch; shapes the new code does not cover
+(other key types, frames with offsets, ambiguous names, Bool sort keys) use the old code.
+
+## Results
+
+**Q-a: PASS.** compare.py `ALL EQUAL` for the 3 dimension tables and all 9 queries, before
+(082153b3) and after (36d82999), against DuckDB 1.4.3 (exact text / int, floats within 1e-6
+relative, row order compared).
+
+**Q-b: PASS.** `cargo test --offline --release -p kore-sql -p kore-coord -p kore-io -p kore-core -p kore-parquet`
+on 36d82999: 46 test binaries, 498 passed, 0 failed, 8 ignored (includes sql_correctness,
+sql_p0, csv_p0, csv_p0_identity, differential, ds_regress, p1_* .. p5_*, and the 5 new
+query_speed tests). `cargo test -p kore-join`: 13 passed, 0 failed, 1 ignored.
+
+**Numbers.** The machine stayed shared with other agents for the whole session, and its load
+changed by 2-10x between runs (q1 alone went from 0.5 to 14 ms p50). So the fair before/after
+is a back-to-back pair: the baseline binary (082153b3 engine, same harness) and the new
+binary, 30 runs each, one right after the other, 8 threads. DuckDB (8 threads) was measured in
+the final run, a few minutes earlier. All ms.
+
+| query | before p50 | before p95 | before max | after p50 | after p95 | after max | DuckDB p50 | DuckDB p95 | DuckDB max |
+|-------|-----------:|-----------:|-----------:|----------:|----------:|----------:|-----------:|-----------:|-----------:|
+| q1  |     2.6 |    15.0 |    15.3 |   4.3 |    12.3 |    12.7 |   1.0 |   7.2 |  13.9 |
+| q2  |    36.4 |    62.4 |    68.9 |  38.4 |    67.7 |    78.6 |  30.5 |  56.8 |  61.6 |
+| q2n | 1,252.7 | 1,581.0 | 1,956.3 |  34.1 |    66.9 |    75.7 |  35.4 |  49.1 |  64.4 |
+| q3  |   441.2 |   499.5 |   517.7 | 268.8 |   338.6 |   392.1 |  24.8 |  42.3 |  51.9 |
+| q4  |     4.5 |    33.1 |    42.4 |   5.5 |    36.7 |    50.5 |  14.3 |  29.7 |  42.5 |
+| q4b |    26.5 |    53.1 |    66.0 |  37.5 |    69.8 |    86.1 |  24.9 |  45.6 |  48.7 |
+| q5  |   239.9 |   351.5 |   385.3 | 289.3 |   447.1 |   559.2 |  61.9 |  96.2 | 104.6 |
+| q6  | 2,448.7 | 3,378.1 | 3,441.4 | 417.0 | 1,261.8 | 1,382.8 | 277.5 | 372.0 | 542.9 |
+| q7  | 1,175.7 | 1,556.5 | 1,612.7 | 524.0 |   843.0 |   953.7 |  49.7 |  87.1 |  91.2 |
+
+First run after load (warm-up, same pair): q2n 1,143 -> 32; q3 429 -> 302; q6 2,689 -> 789;
+q7 1,269 -> 685; DuckDB first runs q2n 49, q3 24, q6 354, q7 55.
+
+Summary: q2n about 37x faster (now level with DuckDB), q6 about 6x (1.5x DuckDB at p50), q7
+about 2.2x, q3 about 1.6x. q1, q2, q4, q4b and q5 are unchanged within the noise (their code
+paths did not change; q5 joins on BIGINT ids and groups on a CASE key, which still runs row
+by row). q6's p95/max in the "after" column are two runs at ~1.3 s with CPU time equal to
+wall time (other load), not engine stalls.
+
+## Limits
+
+- Noise: no quiet machine was available; numbers between sessions differ by several times.
+  Only the back-to-back pair is a like-for-like comparison.
+- Still far from DuckDB on q3 (11x), q5 (5x) and q7 (10x). The remaining cost is mostly
+  copying and freeing per-row Strings: every query copies the text columns it reads out of
+  the registered table (`load_table` deep-copies `Vec<Option<String>>`; avoiding that needs
+  shared column storage, i.e. a ColumnData change, which was out of scope here), and the
+  general path still builds a Value per row for aggregate inputs and CASE / function keys.
+- Row-range parallel filters: the column evaluator (`vecexpr`) already evaluates predicates in
+  parallel 65,536-row windows merged in row order, with the single-thread path below one
+  window; the only filter shape found on the row path (q2n) now uses it. LIKE on plain text
+  already ran there (substring search for `%x%`). No other filter work was needed for these
+  queries.
+- Dictionary gather turns some join outputs from Str into StrDict (values identical); code
+  that only has a Str fast path falls back to its general path for such columns.
+- The 14 s spike: explained (CPU starvation), not removed; see the section above.
+- Not done: typed accumulators / per-group hash sets for COUNT(DISTINCT) on the general path,
+  CASE keys as columns (q5), and avoiding the per-query table copy.

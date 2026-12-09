@@ -149,6 +149,9 @@ fn main() {
                 println!("  slow run {name}#{i}: wall={:.1}ms cpu={:.1}ms faults={} ws={:.0}MB sys_avail={:.0}MB (median {:.1}ms)", d.0, d.1, d.2, d.3, d.4, med);
             }
         }
+        let mut cpu: Vec<f64> = diag.iter().map(|d| d.1).collect();
+        cpu.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("  {name} process cpu per run (all threads, 15.6 ms ticks): p50={:.1}ms max={:.1}ms; wall p50 {:.1}ms", cpu[cpu.len() / 2], cpu[cpu.len() - 1], med);
         let v = sorted;
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
         println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={}", p(0.5), p(0.95), v[v.len() - 1], r.num_rows);
