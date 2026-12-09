@@ -69,4 +69,90 @@ must show 0 failed.
 
 ## Results
 
-(filled in at the end)
+Build and tests: `cargo ... --offline --release`, own target dir.
+
+Synthetic data: generator `scratchpad/csvp0/gen.py` (fixed seed 20261209,
+deterministic; copy committed at `scripts/csv_p0/gen.py`), full path of the
+session copy:
+`C:/Users/skathera/AppData/Local/Temp/claude/7f7596edcdf0d251/75ecfc96-88bb-4174-9290-83105f566c76/scratchpad/csvp0/gen.py`.
+`python -I gen.py synth.csv` gives 550,000 rows x 25 columns, 138 MB, with 250
+quoted names with commas, 30 quoted notes with line breaks and `""`, 30 short
+rows, 40 `XO` values in `code_x` after row 1,000, about 1% empty values in every
+column and one all-empty column. `--clean` gives the same file without quoted
+values and short rows (the old reader can parse it), used for old-vs-new identity.
+Comparison script: `scripts/csv_p0/compare.py SOURCE DUMP`; the dump is written by
+`cargo run --release -p kore-io --example csv_p0_bench -- new synth.csv 1 dump.csv`.
+
+- **C1 PASS (was broken).** `kore-io` `test_csv_p0_c1_rfc4180` failed first (6 rows
+  instead of 4). Also `kore-sql/tests/csv_p0.rs::csv_p0_copy_codes_late_text_and_quotes`
+  (through COPY: `01`/`03` codes stay text, `WHERE code = '01'` = 750, `XO` at row
+  1200 kept with 0 NULLs, quoted commas / line breaks do not shift columns).
+  Synthetic file: 550,000 rows (old reader: 550,060 rows and 14 of 25 columns fell
+  to text); 250 names with commas, 30 notes with line breaks, all equal DuckDB and
+  pandas.
+- **C2 PASS (was silent).** `test_csv_p0_c2_malformed_rows_reported`,
+  `csv_p0_copy_malformed_rows_reported_and_strict`. Choice: default kept (short rows
+  padded with NULL, extra fields dropped, EOF inside quotes ends the row), now
+  counted in `CsvReport`; `strict(true)` / `COPY ... WITH (STRICT true)` fails with
+  `CSV row R (line L): N fields, expected M`. COPY's result tag becomes
+  `COPY FROM (malformed rows: N)` when N > 0 (unchanged `COPY FROM` otherwise).
+  Synthetic file: KORE reports 30 malformed (30 short, 0 long; first at data row
+  15,464, physical line 15,467). DuckDB `store_rejects`: 30 rows rejected
+  (`reject_errors` has 392 entries, one per missing column, 30 distinct lines;
+  first line 15,465 = header + row 15,464); DuckDB drops these rows by default and
+  pads them with `null_padding=true`. pandas pads short rows with NaN without a
+  warning (`on_bad_lines='warn'` only covers long rows: 0 warnings).
+- **C3 PASS, already fixed.** `test_csv_p0_c3_empty_is_null`,
+  `csv_p0_copy_empty_is_null_every_type` passed on the starting code (the old reader
+  already mapped empty to NULL; the identity test also runs the C3 input through
+  the old reader with the same result). Empty and quoted-empty are NULL in Int64,
+  Float64, Bool, text and StrDict; `01, , 03` stays text; an all-empty column is an
+  all-NULL `Str` column usable in COUNT / IS NULL / = / COALESCE / projection.
+- **C4 PASS.** New reader: the RFC 4180 parser appends each field straight into a
+  per-column byte buffer (plus u32 end offsets); columns are then built in
+  parallel with rayon (one task per column): UTF-8 check, the same type rule
+  (sample of 1,000 rows, then the whole column for non-text types), typed values.
+  Text with at most 254 distinct values in a column of at least 65,536 rows
+  becomes `StrDict` (smaller columns stay `Str`, as before).
+  Identity: `kore-io/tests/csv_p0_identity.rs` compares with the old reader (kept
+  as an oracle in `kore-io/tests/legacy_csv/mod.rs`): 18 small inputs including
+  kore_bench.csv, whitespace / Unicode / CRLF / no-header / tab cases, the
+  type-fidelity probes, generated 2,000 and 120,000-row files, and (via
+  `KORE_CSV_P0_FILES`) the 138 MB clean synthetic file: identical (types, bit-equal
+  floats, NULLs; StrDict by value). Against DuckDB and pandas on the full
+  synthetic file: 25/25 columns identical (NULL positions and values; decimal sums
+  relative difference 0, limit 1e-6). `csv_p0_copy_dictionary_text_column` checks
+  SQL answers on a StrDict column loaded through COPY.
+
+Numbers: `csv_p0_bench`, 5 runs per mode in one process (p95 of 5 runs is the
+slowest run); peak = Windows process peak commit (`PeakPagefileUsage`) from a
+separate 1-run process. The machine was shared with other builds, so times are
+noisy.
+
+| file | metric | old reader | new reader |
+|---|---|---|---|
+| synth.csv (138 MB) | load ms p50 | 5,109 | 1,132 |
+| | load ms p95 | 5,732 | 1,198 |
+| | peak commit MB | 1,489 | 423 |
+| | rows / malformed reported | 550,060 (wrong) / none | 550,000 / 30 |
+| synth_clean.csv (138 MB) | load ms p50 | 5,196 | 1,243 |
+| | load ms p95 | 5,701 | 1,398 |
+| | peak commit MB | 1,361 | 421 |
+
+About 4.2x faster and 3.2-3.5x less peak memory.
+
+Test suite: `cargo test --offline --release -p kore-io -p kore-sql -p kore-coord -p kore-core`:
+42 test binaries, 454 passed, 0 failed, 8 ignored (baseline on ece92def: 444 passed,
+0 failed, 8 ignored; +10 are the new CSV P0 tests).
+
+Limits:
+- Unquoted fields are still trimmed (old behaviour; pandas keeps spaces). A quote
+  in the middle of an unquoted field is data; text after a closing quote is
+  appended; whitespace right after a closing quote is dropped.
+- Quoted empty `""` is NULL (as pandas; DuckDB reads it as an empty string).
+- A blank line is a row of NULLs (as before) and counts as malformed when the
+  file has more than one column; pandas and DuckDB skip blank lines.
+- One column may hold at most 4 GiB of text (u32 offsets); bigger is an error.
+- The record split is single-threaded (quoted line breaks make chunk splits
+  unsafe without a pre-scan); only column building is parallel.
+- A UTF-8 BOM is now dropped from the first header name (before it was kept).
