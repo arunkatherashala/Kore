@@ -1424,3 +1424,63 @@ Pass:
 - L1c: with the key off, every decision is the same as before (all existing tests pass, golden tests unchanged).
 - L1d: the replay of the test log shows 0 mismatches; the full kore-self suite passes.
 Not tested by L1: the Day4 log itself (its logged decisions were made with the key off; turning it on for an old log would change past decisions, so the key applies from the first run that has it on).
+
+### S3: faster file check, same results (pre-registered before code)
+Goal: make the check of one file faster with exactly the same results. In the LQ run the time from a file being
+added to it being checked was 1-8 s (median 4 s); that time also holds the wait for the next poll (`live_poll_secs`
+5 there), which S3 does not change.
+
+Baseline (code 76f0bae7 plus a test-only phase timer, `live::s3_bench`, release build, this machine, 2026-12-09,
+another agent's builds running at the same time, so the numbers are noisy). Inputs: the 12 staging slices of LQ
+(3,000 rows each, read only) and a scratch copy of the LQ home (`lq/demo`, never the original). "fresh": an empty
+owner with the LQ controller keys, the 12 slices added one at a time, one run (one poll) per slice. "home": the copy
+of the LQ home (after its 12 files), then the 6 CSV slices with one more line end (same rows, new sha) added one at a
+time. ms per new file, mean of 3 repetitions (a first single run in brackets, less load):
+
+| phase (per new file) | fresh | home |
+|---|---|---|
+| fold (open log + fold the state; calls per run = 1 per poll + 2 per file in the folder) | 184 per call [44] | 535 per call [230] |
+| file already seen (each older file of the folder, before the new one: fold, learn_from_wrong, fold) | 2,110 per run [523] | 2,749 per run [1,221] |
+| process_file of the new file, total | 1,894 [895] | 3,169 [1,242] |
+| - check_table (all) | 522 [406] | 680 [397] |
+| -- prep (categories, proposals, bind) | 77 [63] | 97 [59] |
+| -- rule evaluation over rows | 93 [77] | 179 [93] |
+| -- own-idea search (`live_idea_search`) | 346 [262] | 389 [236] |
+| - file events, commit, journal | 3 / 105 / 30 | 2 / 236 / 61 |
+| - back-check (fold, read, parse, eval, commit; 45 back-check events in 11 files) | 624 [247] | 0 (no new idea) |
+| - decision step (fold / compute / commit) | 157 / 21 / 105 | 734 / 132 / 293 |
+| one run (one poll, all files of the folder) | 5,410 [1,752] | 10,114 [3,844] |
+
+Where the time goes: folding the log again and again (before every file of the folder, twice with
+`live_learn_from_wrong` on, then again in the back-check and the decision step), then the own-idea search and the
+rule evaluation, then log commits.
+
+Planned change, behind a new controller key `live_parallel_check` (default off; on/off only; an invalid value makes
+the controller invalid, fail closed; the same pattern as the other `live_*` keys in `being/live_ctl.rs`, validated by
+`controller.rs`):
+1. Skip repeated work: a fold cache. The folded state is kept with the exact bytes of the log's MANIFEST read before
+   the log was opened; a later fold reads the MANIFEST again and, when its bytes are equal, uses a copy of the kept
+   state instead of opening and folding the log again. Any commit (this process or another) changes the MANIFEST, so
+   it folds again. MANIFEST not readable: no cache (the plain fold). One cache per thread and owner; read only, it
+   writes nothing.
+2. In `check_table`, the rule evaluation over the rows runs per form in parallel (rayon, already a dependency), and
+   the own-idea search runs per breaking rule in parallel, the candidate ideas are counted in parallel; every result
+   is merged in the fixed order of the sequential code (form order, then the same sorting), so the output is the
+   same value.
+Not changed: what is written, when it is written, the order of the events, the commit grouping, the event texts
+(the key is not in any header), the decisions code.
+
+Pass criteria:
+- S3a: with the key on, the findings, decisions, questions and every log event's content are identical to key off
+  on the same inputs. Compared after the same sequence of files: the replay output (`report::replay` JSON) is equal,
+  and a content hash of the log is equal, where (as in the existing replay tests) times are left out: the hash is over
+  every event's source, kind, tags and text, and every revision's entity type, key, stance, confidence, rationale,
+  author and causes, with recorded/occurred/valid-from times left out, event ids replaced by their position in the
+  log, and the run-only values `nonce=`, `wall_ms=` and `live gap secs=` blanked. Tested by a suite test on a
+  synthetic folder that exercises own ideas, value sets, back-checks, a synthetic "wrong" test answer and
+  `live_learn_from_wrong`, and by the S3 bench on the 12 staging slices (fresh and home).
+- S3b: `live-replay` shows 0 mismatches on a key-on test home (the suite test and the bench homes).
+- S3c: key off = same bytes as before (no key-off code path changes its output; golden tests unchanged); the full
+  kore-self suite passes; every example and test target compiles.
+Numbers only (not a pass criterion): ms per file check, key off vs key on, per phase, same machine, same session,
+off and on runs alternated, 3 repetitions each.
