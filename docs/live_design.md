@@ -1768,3 +1768,38 @@ Limits: one machine under load, 6 measured runs, CSV only (no parquet), format 4
 key off (the key-on KILL path saves what is kept, by code reading), no concurrent `live-feedback` writer during a
 batched check tested, the run-level saves (start, stop, gap, resume, expiry, the feedback decision step, the P2
 finish of a pending file) stay one commit each, and the key is not yet used in any real live run.
+
+### QF: full results and no per-query table copies (pre-registered before code)
+
+Context (checked on ae3a3527 before any change): `self_query` (main.rs) renders
+through `kore_query::block_to_display`, which prints at most 100 rows and cuts
+cells; `self_sql` (log_tools.rs) cuts its text table at 200 rows. Both print
+numbers as text. `self_query` builds a new `KqlContext` on every call and
+registers `block.clone()` of every session table in `dml_tables` (a deep copy
+of all column vectors), so QF-c applies to `self_query`. `self_sql` builds its
+tables from the opened log snapshot on each call (no stored table is cloned);
+that is a different cost and is out of scope here.
+
+Change, additive only:
+- New optional arguments on `self_query` and `self_sql`: `format` (`"text"`
+  default, or `"json"`), `limit` and `offset` (non-negative integers, honoured
+  in json mode). In json mode the tool text is one JSON object:
+  `{"columns":[{"name","type"}], "rows":[[...]], "total_rows", "offset",
+  "returned"}` with ints as JSON integers, floats unrounded, bools as bools,
+  NULL as null. No row cap unless `limit` is given.
+- `self_query` keeps one cached `KqlContext` holding the session tables; it is
+  dropped and rebuilt only when `dml_tables` changes (`self_dml`, `self_load`).
+  `memories` is still rebuilt on every call, as before.
+
+Criteria (fixed now, not changed after results):
+- **QF-a**: with `format:"json"` both tools return every row as typed JSON
+  (ints as ints, floats unrounded, NULL as null); `limit`/`offset` page
+  correctly. Without `format` the output is byte-identical to before (a test
+  compares the default output to `block_to_display` / the old render), and all
+  existing tests and golden files pass unchanged.
+- **QF-b**: a 5,000-row result comes back complete in json mode
+  (`total_rows = returned = 5000`, all values checked) on both tools.
+- **QF-c**: `self_query` no longer deep-copies session tables per query; the
+  answers on a synthetic 500k-row session table are identical before and
+  after, and ms per query before/after is recorded (release build).
+- **QF-d**: the full kore-self test suite passes with 0 failed.
