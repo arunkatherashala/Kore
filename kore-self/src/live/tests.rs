@@ -1356,3 +1356,173 @@ fn l1_through_the_gate_the_answered_row_is_not_flagged_again_with_the_key_and_th
     }
     assert_ne!(fam_of[0], fam_of[1]);
 }
+
+// ─── LB (docs/live_design.md): batched commits in the live loop ─────────────────────────────────────────────
+
+const LB_CTL: &str = "live_idea_search = on\nlive_robust_evidence = on\nlive_idea_sets = on\nlive_idea_backcheck = on\nlive_learn_from_wrong = on\nlive_finish_pending = on\n";
+
+/// Drop the value of `key=` up to the next whitespace (random or timing fields by design).
+fn lb_strip(s: &str, key: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(key) {
+        out.push_str(&rest[..i + key.len()]);
+        rest = &rest[i + key.len()..];
+        let j = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        out.push('_');
+        rest = &rest[j..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// LBa: the content of a live home with timestamps left out and every event or revision id mapped to its position.
+fn lb_content(o: &str) -> String {
+    let (ev, rv) = events(o);
+    let causes: Vec<crate::versioned::CauseRow> = {
+        let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        crate::log_tools::open(o).unwrap().open_latest().rows()
+    };
+    // the log keeps causes sorted by id (a hash over occurred_at): compare them as sorted positions
+    let at: std::collections::HashMap<&str, usize> = ev.iter().enumerate().map(|(i, e)| (e.event_id.as_str(), i)).collect();
+    let mut s = String::new();
+    for e in ev.iter().filter(|e| e.source == SOURCE || e.source == OWNER_SOURCE) {
+        s.push_str(&format!("EV {} {} {} {} {}\n", e.event_id, e.source, e.kind, e.tags, lb_strip(&lb_strip(&e.text, "nonce="), "wall_ms=")));
+    }
+    for r in &rv {
+        let mut c: Vec<usize> = causes.iter().filter(|c| c.rev_id == r.rev_id).map(|c| at.get(c.event_id.as_str()).copied().unwrap_or(usize::MAX)).collect();
+        c.sort();
+        s.push_str(&format!("RV {} {} {} {} {} {} {:?} {:?}\n", r.rev_id, r.entity_type, r.key, r.stance, r.confidence, r.rationale, r.supersedes, r.author));
+        s.push_str(&format!("RC {:?}\n", c));
+    }
+    let st = run::fold(o).unwrap();
+    s.push_str(&p2_digest(o));
+    for (step, d, rev) in &st.history {
+        s.push_str(&format!("H {step} {d:?} {rev}\n"));
+    }
+    for q in st.questions.values() {
+        s.push_str(&format!("Q {} {} {} {} {} {} {} {:?} {:?} {:?} {:?}\n", q.id, q.event_id, q.kind, q.random, q.target, q.sha, q.row, q.firing, q.rules, q.text, q.row_text));
+    }
+    for f in st.findings.values() {
+        s.push_str(&format!("FD {} {} {} {} {} {} {} {}\n", f.id, f.event_id, f.sha, f.row, f.family, f.code, f.rev, f.day));
+    }
+    for (k, a) in &st.answers {
+        s.push_str(&format!("AN {k} {} {}\n", a.event_id, a.verdict));
+    }
+    s.push_str(&format!("N steps={} n_live={} backchecks={} wrong_done={:?}\n", st.steps, st.n_live, st.backchecks, st.wrong_done));
+    // ids last, the longest first (no id is replaced inside a longer one)
+    let mut ids: Vec<(String, String)> = ev.iter().enumerate().map(|(i, e)| (e.event_id.clone(), format!("E{i}"))).collect();
+    ids.extend(rv.iter().enumerate().map(|(i, r)| (r.rev_id.clone(), format!("V{i}"))));
+    ids.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (id, p) in ids {
+        if !id.is_empty() {
+            s = s.replace(&id, &p);
+        }
+    }
+    s
+}
+
+/// LBa steps (L1 files): f0..f4 (the plain threshold is accepted after f0..f3 and breaks on f4), a synthetic test
+/// "wrong" answer on two findings of one rule in one file, then f5, f6 (wrong-answer ideas and back-checks).
+/// Both homes watch the same folder path (`shared`, emptied first), since the run start text names its hash.
+fn lb_steps(o: &str, extra: &str, shared: &Path) -> (String, u64) {
+    let (dir, _own) = setup(o, &format!("{LB_CTL}{extra}"));
+    let _ = std::fs::remove_dir_all(shared);
+    std::fs::create_dir_all(shared).unwrap();
+    let f = fwd(shared);
+    std::fs::write(dir.join("controller.txt"), format!("live_watch = on\nlive_folder = {f}\nlive_max_polls = 1\nlive_poll_secs = 5\n{LB_CTL}{extra}")).unwrap();
+    run::SAVES.with(|s| s.set(0));
+    for k in 0..5 {
+        std::fs::write(shared.join(format!("f{k}.csv")), l1_csv(k, false)).unwrap();
+    }
+    assert_eq!(run_live_with(o, &f, &hooks()).unwrap()["files"], 5);
+    let st = run::fold(o).unwrap();
+    let mut by: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    for x in st.findings.values() {
+        by.entry((x.sha.clone(), x.code.clone())).or_default().push(x.id.clone());
+    }
+    let two = by.values().find(|v| v.len() >= 2).expect("two findings of one rule in one file").clone();
+    for id in &two[..2] {
+        assert!(report::feedback(o, id, "wrong", "synthetic test answer").unwrap().contains("recorded"));
+    }
+    for k in 5..7 {
+        std::fs::write(shared.join(format!("f{k}.csv")), l1_csv(k, false)).unwrap();
+    }
+    assert_eq!(run_live_with(o, &f, &hooks()).unwrap()["files"], 2);
+    let saves = run::SAVES.with(|s| s.get());
+    (f, saves)
+}
+
+#[test]
+fn lb_a_b_key_on_gives_the_same_content_order_and_ids_as_key_off_and_replays() {
+    super::batch::GIVEN.with(|g| g.borrow_mut().clear());
+    super::batch::STORED.with(|g| g.borrow_mut().clear());
+    super::batch::COMMITS.with(|c| c.set(0));
+    super::batch::POINTS.with(|p| p.borrow_mut().clear());
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = tmp.path().join("watched");
+    let (_, saves_off) = lb_steps("live-lb-off", "", &shared);
+    assert!(super::batch::GIVEN.with(|g| g.borrow().is_empty()), "key off: nothing is kept");
+    let (f1, saves_on) = lb_steps("live-lb-on", "live_batch_commit = on\n", &shared);
+    let (off, on) = (lb_content("live-lb-off"), lb_content("live-lb-on"));
+    assert!(on.contains("live_wrongidea") && on.contains("live_backcheck") && on.contains("live_decide") && on.contains("live_question"), "all steps happen");
+    if off != on {
+        let d = off.lines().zip(on.lines()).find(|(a, b)| a != b).map(|(a, b)| format!("off {a}\non  {b}")).unwrap_or_else(|| format!("lines {} vs {}", off.lines().count(), on.lines().count()));
+        panic!("LBa: key on differs from key off:\n{d}");
+    }
+    // the ids the reads saw are the ids the log stored, and each is in the log
+    let (given, stored) = (super::batch::GIVEN.with(|g| g.borrow().clone()), super::batch::STORED.with(|g| g.borrow().clone()));
+    assert!(!given.is_empty());
+    assert_eq!(given, stored, "LBa: kept ids = stored ids");
+    let ids: std::collections::HashSet<String> = events("live-lb-on").0.into_iter().map(|e| e.event_id).collect();
+    assert!(given.iter().all(|i| ids.contains(i)));
+    // LBb
+    let r = report::replay("live-lb-on", Some(&f1)).unwrap();
+    assert_eq!(r["mismatches"], 0, "LBb: {r}");
+    let commits = super::batch::COMMITS.with(|c| c.get());
+    let points = super::batch::POINTS.with(|p| p.borrow().clone());
+    // one per checked file, and one for the S3 wrong-answer search, which runs before the already seen f0 of
+    // the second run (no file event; key off saves the same events there)
+    assert_eq!(commits, 7 + 1 + points.len() as u64, "one batched commit per checked file plus the flush points {points:?}");
+    eprintln!("LB numbers (test home, 7 files): saves key off {saves_off}, key on {saves_on} ({commits} batched commits, flush points {points:?})");
+    assert!(saves_on < saves_off);
+}
+
+#[test]
+fn lb_c_a_crash_before_the_batched_commit_leaves_the_log_and_the_file_is_checked_once_on_restart() {
+    let ctl = "live_batch_commit = on\n";
+    // reference: the same files without a crash
+    let (_d, _fo, f) = p2_setup("live-lbc-ref", ctl);
+    p2_run("live-lbc-ref", &f, None);
+    let want = p2_digest("live-lbc-ref");
+    let o = "live-lbc";
+    let (_d2, _fo2, f2) = p2_setup(o, ctl);
+    super::batch::CRASH.with(|c| c.set(true));
+    let r = run_live_with(o, &f2, &hooks());
+    super::batch::CRASH.with(|c| c.set(false));
+    assert!(r.is_err(), "the crash ends the run: {r:?}");
+    let (ev, _) = events(o);
+    assert!(!ev.iter().any(|e| e.source == SOURCE && e.tags.split(',').any(|t| t != "live" && t != "live_run" && !t.starts_with("day:"))), "no event of the file is in the log");
+    {
+        let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        crate::log_tools::open(o).unwrap().verify().unwrap();
+    }
+    let v = run_live_with(o, &f2, &hooks()).unwrap();
+    assert_eq!(v["files"], 6, "{v}");
+    let (ev, _) = events(o);
+    let mut per: std::collections::BTreeMap<String, usize> = Default::default();
+    for e in ev.iter().filter(|e| e.source == SOURCE && e.tags.split(',').any(|t| t == "live_file")) {
+        *per.entry(e.text.lines().next().unwrap_or("").to_string()).or_default() += 1;
+    }
+    assert_eq!(per.len(), 6);
+    assert!(per.values().all(|n| *n == 1), "each file checked exactly once: {per:?}");
+    assert_eq!(report::replay(o, Some(&f2)).unwrap()["mismatches"], 0);
+    assert_eq!(p2_digest(o), want);
+}
+
+#[test]
+fn lb_c_p2_power_cut_at_every_save_with_the_key_on_ends_like_the_run_without_a_cut() {
+    let (saves, bad) = p2_sweep("lb", "live_finish_pending = on\nlive_batch_commit = on\n");
+    assert!(saves >= 6, "{saves}");
+    assert!(bad.is_empty(), "{bad:#?}");
+}

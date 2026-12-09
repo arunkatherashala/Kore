@@ -8,6 +8,7 @@
 //!   loop and the replay);
 //! * `run.rs`: the gate and the polling loop; `report.rs`: report, why, feedback and replay.
 
+pub(crate) mod batch;
 pub mod forms;
 pub mod learn;
 pub mod report;

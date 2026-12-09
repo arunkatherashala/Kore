@@ -1591,3 +1591,59 @@ Numbers only (no pass/fail): commits per checked file and ms per checked file (r
 key on, on two scratch copies of `kw/live-demo-home/lq` with the same 12 new files (the halves of the 6 CSV slices
 in `kw/live-lq/staging`, since the slices themselves are already in the lq log), one run each.
 Not changed after seeing results.
+
+### LB result (2026-12-09, code = this commit, release build; binary sha256 192f0c07)
+All pre-registered criteria pass.
+- LBa **pass** (`live::tests::lb_a_b_key_on_gives_the_same_content_order_and_ids_as_key_off_and_replays`): two
+  fresh test homes, key off and key on, 7 files in two runs, a synthetic test "wrong" answer on two findings between
+  the runs (L1 files, so `live_wrongidea` notes, back-checks, questions and decisions all happen). The content string
+  (live events: id position, source, kind, tags, text; revisions with causes; folded findings, questions, answers,
+  history, accepted rules, evidence counts, back-checks, file order, steps, `n_live`) is equal. The ids the kept
+  batch gave to the reads equal the ids the log returned for the batched commits, and each is in the log.
+  Two test-harness fixes before the first pass, neither a change of criterion: both homes now watch the same folder
+  path (the run start text holds a hash of the folder path), and revision causes are compared as sorted positions (the
+  log stores causes sorted by event id, a hash over `occurred_at`).
+- LBb **pass**: the same test, replay of the key-on home 0 mismatches; and the key-on scratch copies of
+  `kw/live-demo-home/lq` after a run on 12 new files: `live-replay` 0 mismatches (115 decisions, 1,304 findings,
+  60 files against the log only, 12 re-checked from bytes), the same counts as the key-off copies.
+- LBc **pass**: (1) `live::tests::lb_c_a_crash_before_the_batched_commit_leaves_the_log_and_the_file_is_checked_once_on_restart`:
+  the test hook fails the first file's batched commit; the run ends with an error, the log has no event of the file
+  (only the authorize and run start events), `verify` passes; the next run checks all 6 files, each exactly once (one
+  `live_file` event per sha), replay 0 mismatches, and the P2 digest equals a key-on run without the crash.
+  (2) `live::tests::lb_c_p2_power_cut_at_every_save_with_the_key_on_ends_like_the_run_without_a_cut`: P2 sweep with
+  the key on and `live_finish_pending` on, 8 saves, a cut at each: 0 failing.
+- LBd **pass**: key off runs no new code path (`process_file` returns the old steps unchanged; the hooks in `load`,
+  `commit` and `journal` do nothing without a kept batch). Full suite `cargo test -p kore-self --offline --release`:
+  8 test targets, 768 passed, 0 failed, 9 ignored (S1: 764; +4 LB tests, `being::live_ctl::tests::lb_batch_commit_key_rules_fail_closed`
+  and the three above); no existing test or golden file changed.
+- Originals: the tree sha256 of `kw/live-demo-home/lq` was the same before and after the runs (bc2e54c1);
+  `kw/live-lq/staging` was only read.
+
+Numbers only. Test home (7 files): saves key off 26, key on 15 (8 batched commits: one per checked file and one for
+the S3 wrong-answer search that runs before an already seen file and writes no file event; the same events are
+saved there with the key off). Scratch copies of the lq home (format 4 quick), 12 new files of 1,500 rows (the halves
+of the 6 CSV slices of `kw/live-lq/staging`), one run each, `live_max_polls = 1`, all 12 files in one poll:
+
+| run (order) | key | commits in the run | commits per file | run `wall_ms` | ms per file |
+|---|---|---|---|---|---|
+| 1 | off | 42 | 3.08 (37 / 12; 5 per run) | 24,959 | 2,080 |
+| 2 | on | 17 | 1.00 (12 / 12; 5 per run) | 72,259 | 6,022 |
+| a | on | 17 | 1.00 | 57,004 | 4,750 |
+| b | off | 42 | 3.08 | 50,745 | 4,229 |
+| c | off | 42 | 3.08 | 28,128 | 2,344 |
+| d | on | 17 | 1.00 | 18,901 | 1,575 |
+
+(commits = MANIFEST lines added by the run; per file = commits minus the 5 run-level saves, which are not part of a
+file's check and are the same with both keys.) All six runs gave the same summary (12 files, 18,000 rows,
+62 findings, 10 questions) and the same replay counts.
+- Commits per checked file fall from about 3.1 (file, decision, about 1.1 back-check notes) to 1.
+- Time per file: no conclusion. The same key varied 2.1-4.2 s (off) and 1.6-6.0 s (on) between runs; this machine
+  was under heavy other load during the session (other builds; simple `grep` calls took over 2 minutes). By S1, the
+  25 commits saved per run are worth about 0.25-0.3 s of a 19-72 s run, below this noise. A quieter machine and
+  more runs are needed for a time number.
+
+Limits: one machine under load, 6 measured runs, CSV only (no parquet), format 4 quick only for the real-data runs
+(the tests use the default format), no KILL inside a batched check tested beyond the existing kill tests with the
+key off (the key-on KILL path saves what is kept, by code reading), no concurrent `live-feedback` writer during a
+batched check tested, the run-level saves (start, stop, gap, resume, expiry, the feedback decision step, the P2
+finish of a pending file) stay one commit each, and the key is not yet used in any real live run.
