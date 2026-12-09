@@ -4497,7 +4497,7 @@ fn decorrelate_expr(
                         if !corr.is_empty() {
                             if let Some(Projection::Expr { expr: proj_expr, .. }) = sq.projections.first() {
                                 // only aggregate subqueries are rewritten here; a plain column per outer key is left to the row evaluator
-                                if !crate::rewrite::contains_agg(proj_expr) { return expr.clone(); }
+                                if !crate::rewrite::contains_agg(proj_expr) || min_max_non_numeric(proj_expr, sq, ctx) { return expr.clone(); }
                                 // Apply non-correlation filters to inner block first
                                 let mut filtered = inner_block.clone();
                                 for fc in &filters {
@@ -4609,6 +4609,28 @@ fn decorrelate_expr(
     }
 }
 
+/// True when a MIN/MAX in `proj` may take a non-numeric argument. Both decorrelation paths above keep one f64
+/// per outer key, so text (dates as text, StrDict) would come back as a number or 0; such subqueries are left
+/// to the per-row evaluator. Numeric means: a numeric column of the subquery's tables, a literal number, or
+/// arithmetic over those.
+fn min_max_non_numeric(proj: &Expr, sq: &SelectStmt, ctx: &KqlContext) -> bool {
+    fn numeric(e: &Expr, sq: &SelectStmt, ctx: &KqlContext) -> bool {
+        match e {
+            Expr::Int(_) | Expr::Float(_) => true,
+            Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Mod, left, right } =>
+                numeric(left, sq, ctx) && numeric(right, sq, ctx),
+            Expr::Col(c) | Expr::QualCol(_, c) => std::iter::once(&sq.from).chain(sq.joins.iter().map(|j| &j.table))
+                .filter_map(|t| ctx.get(&t.name))
+                .flat_map(|b| b.columns.iter())
+                .find(|col| col.name.rsplit('.').next().unwrap_or(&col.name) == c.as_str())
+                .is_some_and(|col| matches!(col.data, ColumnData::Int64(_) | ColumnData::Float64(_))),
+            _ => false,
+        }
+    }
+    crate::rewrite::extract_aggs(proj).1.iter().any(|(_, a)| matches!(a,
+        Expr::Agg { func: AggFunc::Min | AggFunc::Max, expr } if !numeric(expr, sq, ctx)))
+}
+
 /// Replace correlated scalar aggregate subqueries (see `correlated_scalar_values`) by a per-row column.
 /// Must run BEFORE `resolve_subqueries`, which would otherwise evaluate them standalone and, because an
 /// unknown outer column evaluates to NULL instead of failing, bake a wrong constant into the predicate.
@@ -4647,7 +4669,7 @@ fn correlated_scalar_values(outer: &DataBlock, sq: &SelectStmt, ctx: &KqlContext
     }
     let Some(w) = &sq.where_clause else { return Ok(None) };
     let Projection::Expr { expr: proj, .. } = &sq.projections[0] else { return Ok(None) };
-    if !crate::rewrite::contains_agg(proj) { return Ok(None); }
+    if !crate::rewrite::contains_agg(proj) || min_max_non_numeric(proj, sq, ctx) { return Ok(None); }
 
     // the real columns of the subquery's own tables
     let mut inner_cols: Vec<(String, String)> = Vec::new();
