@@ -1424,3 +1424,56 @@ Pass:
 - L1c: with the key off, every decision is the same as before (all existing tests pass, golden tests unchanged).
 - L1d: the replay of the test log shows 0 mismatches; the full kore-self suite passes.
 Not tested by L1: the Day4 log itself (its logged decisions were made with the key off; turning it on for an old log would change past decisions, so the key applies from the first run that has it on).
+
+### S1: where a commit's time goes, and batched commits (pre-registered before measuring)
+Base 76f0bae7 (branch `speed-commit-w3`). LQt (branch `log-quick-w3`, fb26cf54) measured one single-event commit at about
+6 ms median in all three formats, open about 16 ms; compression level made no difference. S1 asks where those ~6 ms
+go and whether several events in one commit cost less per event. Speed is numbers only, no pass/fail. Correctness
+has pass/fail.
+
+Method: one process, release build, new example `kore-self/examples/s1_commit_phases.rs`. Batching uses the existing
+`append_events(&[NewEvent])` (one slice = one commit); no new write API. Phase timers live inside the commit path
+behind a new cargo feature `commit-phase-timing` (default off). With the feature off the timer macro expands to the
+plain expression, so normal builds run the same code. Timers only read `Instant::now()`; they never touch the data.
+
+Phases timed (ms per commit, median and p90 over the timed commits):
+- recover: `recover_next` (removes leftover temp names for the next two versions; format 4 also scans for stray dictionaries);
+- conflict: `check_manifest_unchanged` (MANIFEST length and tail read);
+- stage: validate the batch and register ids in the in-memory index;
+- dict: format 4 dictionary choice, and a dictionary write if one happens (reported, expected rare);
+- encode: segment encode plus its sha256;
+- segment write: create the temp file and write the bytes;
+- segment fsync: `sync_all` of the segment;
+- segment rename: temp name to final name;
+- directory fsync: `sync_dir` of the table folder (and of the log folder when the MANIFEST is rewritten whole);
+- MANIFEST write: entry hash chain and JSON line, open for append and write;
+- MANIFEST fsync: `sync_all` of the MANIFEST;
+- other: wall time of `append_events` (timed in the example) minus the sum of the phases above.
+
+Homes: fresh copies of `C:/Users/skathera/kw/live-demo-home/{c-f3,c-f4,lq}/demo/log` into
+`C:/Users/skathera/AppData/Local/Temp/claude/7f7596edcdf0d251/75ecfc96-88bb-4174-9290-83105f566c76/scratchpad/s1/`;
+`lq` is opened with `v4_quick` on, the others with defaults (`fast_open` off). Originals are only read by the copy;
+their log bytes are listed before and after.
+
+Batch sizes 1, 10 and 100 events per commit. Order: per home one warm-up commit per batch size (not counted), then
+30 rounds; each round does, for each home in turn, one commit of 1, one of 10 and one of 100 events. So 30 timed
+commits per home per batch size (3,330 events per home plus 111 warm-up). Each event has a unique text of about the
+size of a live note.
+
+Reported: ms per commit and ms per event (commit time / batch size), median and p90, per home and batch size; ms per
+phase per batch size; bytes per event = (log folder bytes after minus before) / batch size, mean. A row with p90 > 3x
+median is called noisy in the result.
+
+Correctness pass criteria (S1c), per home, after all appends:
+- S1c1: every commit returns `created` and as many event ids as events sent; a fresh `open_with` has `event_count` =
+  start count + all sent events.
+- S1c2: for every sent event, `get_event` on the fresh reopened log returns a row whose sha256 over all fields equals
+  the sha256 of the row `get_event` gave on the writing log right after the run, and whose source, occurred_at, kind
+  and text equal what was sent.
+- S1c3: `verify` passes on the reopened log.
+- S1c4: on a further copy of the log, one byte in the middle of the last 100-event events segment is flipped;
+  `verify` must fail (the copy used for S1c1-S1c3 stays unchanged and still verifies).
+- S1c5: the timers do not change bytes: a deterministic run (fresh log, fixed clock, the same 1/10/100 batches) built
+  without and with the feature gives the same sha256 over every file of the log.
+- S1c6: the full `kore-self` suite passes in the release build; every target compiles; golden tests unchanged.
+Not changed after seeing results.
