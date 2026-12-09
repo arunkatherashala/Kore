@@ -413,6 +413,19 @@ impl LikePlan {
     }
 }
 
+/// A literal as the row evaluator sees it (None for anything that is not a plain literal).
+fn lit_val(e: &Expr) -> Option<crate::executor::ExprVal> {
+    use crate::executor::ExprVal as V;
+    Some(match e {
+        Expr::Int(i) => V::Int(*i),
+        Expr::Float(f) => V::Float(*f),
+        Expr::Str(s) => V::Str(s.clone()),
+        Expr::Bool(b) => V::Bool(*b),
+        Expr::Null => V::Null,
+        _ => return None,
+    })
+}
+
 fn not(v: Vec<u8>) -> Vec<u8> {
     v.into_iter().map(|x| match x { TRUE => FALSE, FALSE => TRUE, o => o }).collect()
 }
@@ -496,6 +509,29 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                     (0..n).map(|i| match v.num(i) {
                         None => NULL,
                         Some(a) => if set.iter().any(|b| a == *b) { TRUE } else { FALSE },
+                    }).collect()
+                }
+            } else if v.is_text() && !values.iter().all(|x| matches!(x, Expr::Str(_))) {
+                // text against a list with numbers / NULL / booleans (`code IN (10, 20)`): the row evaluator's
+                // answer depends only on the text, so it is computed once per distinct value with the same
+                // comparison (`scalar::eq_vals`, three-valued like `eval_expr`'s IN)
+                let lits: Vec<crate::executor::ExprVal> = values.iter().map(lit_val).collect::<Option<_>>()?;
+                let decide = |s: &str| -> u8 {
+                    let lv = crate::executor::ExprVal::Str(s.to_string());
+                    let mut saw_null = false;
+                    for rv in &lits {
+                        match crate::scalar::eq_vals(&lv, rv) { Some(true) => return TRUE, Some(false) => {}, None => saw_null = true }
+                    }
+                    if saw_null { NULL } else { FALSE }
+                };
+                if let Val::D(codes, dict) = &v {
+                    let table: Vec<u8> = dict.iter().map(|s| decide(s)).collect();
+                    codes.iter().map(|&c| if c == u8::MAX { NULL } else { table.get(c as usize).copied().unwrap_or(NULL) }).collect()
+                } else {
+                    let mut memo: std::collections::HashMap<&str, u8, std::hash::BuildHasherDefault<crate::executor::FxHasher>> = Default::default();
+                    (0..n).map(|i| match v.text(i) {
+                        None => NULL,
+                        Some(a) => *memo.entry(a).or_insert_with(|| decide(a)),
                     }).collect()
                 }
             } else if v.is_text() {
