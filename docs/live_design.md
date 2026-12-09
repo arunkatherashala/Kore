@@ -1835,3 +1835,64 @@ Pass (all must hold):
 - D6-F5: exit 0, empty run.err, stop `max_polls`, refused 0.
 - D6-A: the owner said "wrong" (the row is fine) on 5 flagged rows: Day5 Q2 (row 2264 of taxi_01_rows_90000.csv), Q4 (row 160 of taxi_02_rows_330000.parquet), Q6 (row 15 of taxi_03_rows_570000.csv), Q8 (row 2312 of taxi_05_rows_1050000.csv), Q9 (row 408 of taxi_06_rows_1290000.parquet). At the end of the run, no accepted rule breaks on any of these 5 rows, unless that rule's feedback precision (counting family answers) is >= 0.9. Checked with `rules_eval.py` on a CSV holding exactly these 5 rows, taken from the original slices.
 Numbers only (no pass/fail): added-to-checked seconds (median, max), ms per file check, commits per file, log bytes growth, accepted rules count, and for the 2 rows the owner said "right" on (Q7 row 2963 of taxi_04_rows_810000.parquet, Q10 row 1659 of taxi_07_rows_1530000.csv) whether an accepted rule still flags them; compared with Day5 and LQd where the same number exists.
+
+### Day6 result (run 2026-12-09 15:12:11 to 15:34:41 local, binary kore-self-d6, home kw/live-demo-home/day6)
+Code: branch `day6-w3`, merge a3435703 (speed-check-w3 + live-batch-w3 + log-quick-w3, with the fold-cache fix of
+"Day6 merge" above); pre-registration 610a9827. Binary `kw/live-bin/kore-self-d6.exe` sha256 684c1a10d5a5adb9...
+Run: 240 polls, stop `max_polls`, exit 0, run.err empty; 12 files, 36,000 rows, 12 decisions, 10 questions (open),
+0 refused, run `wall_ms` 1,347,627. The feeder added a file every 64-82 s (60 s sleep plus the copy on a loaded
+machine), the last at 15:25:24. Count watch: 26 checks, never fired, the last "added=12 checked=12".
+All pre-registered criteria pass.
+- D6-F1 **pass**: `live-replay` on copies of the home. Before the run: 0 mismatches (114 decisions, 1,242 findings,
+  48 files against the log, 12 re-checked from bytes, 113 back-checks). After the run: 0 mismatches (126 decisions,
+  2,386 findings, 60 files against the log, 12 re-checked from bytes, 146 back-checks).
+- D6-F2 **pass**: the 12 new files were checked once each (one journal `file` row each), 3,000 rows each. Findings
+  per file 13, 12, 7, 7, 17, 14, 9, 14, 17, 24, 10, 20,733 (logged 1,000, the `live_max_findings_per_file` cap).
+- D6-F4 **pass**: 81 rules accepted at the end. `rules_eval.py` (kw/idea-w3/scripts, read-only; held-out
+  SHA256SUMS 26 OK) on `kw/frozen/heldout-2024-01-off120000/csv` evaluates 54: fake 0, highest
+  `idea|ne:VendorID:1|sum~total_amount~...` 73 of 27,331 rows (0.27%), then
+  `idea|out:RatecodeID:3;4;5|thr~tolls_amount~1000` 40 of 35,454 (0.11%). Flags in total 121 (Day5: 109).
+  Not evaluated by the script (27): dur 1, imp 14, month 2, neg-with 8, order 1, speed 1.
+- D6-F5 **pass**: exit 0, run.err empty, stop `max_polls`, refused 0.
+- D6-A **pass**: on a CSV of exactly the 5 "wrong" rows (rebuilt from the Day5 slices, regenerated with
+  `LIVE_DEMO_OFFSET=90000` into a scratch folder, as CSV; the row numbers are 0-based data rows, which matches the
+  Day5 question texts, e.g. Q2 row 2264: trip_distance 42.80, fare_amount 250.00, total_amount 329.70; 1-based did
+  not match any of the 7 rows), `rules_eval.py` with the 81 accepted rules: 0 rules break on any of the 5 rows.
+  Before the run (the lq home's 78 rules) 2 did: `thr|tip_amount|5000` (Q2) and
+  `idea|out:DOLocationID:1;265|thr~tolls_amount~2000` (Q8). The feedback decision step at the run start replaced
+  `thr:tip_amount` by `thr|tip_amount|10000`, `thr:tolls_amount` by `idea|out:RatecodeID:3;4;5|thr~tolls_amount~1000`
+  and `thr:total_amount` by `thr|total_amount|50000`. No exception through the 0.9 precision clause was needed.
+Numbers only:
+- Added to checked (feeder time after the move to the file's batched commit time in the MANIFEST, whole seconds):
+  -1 to 5 s, median 2.5 s, max 5 s (the -1 is second rounding; the feeder writes its time after the move). Day5 and
+  LQd: 1 to 8 s, median 4 s (Day5, to the check event).
+- ms per file check: not measured inside the process in this run. Upper bound: the added-to-commit time above (at
+  most 5 s, which holds the poll wait of up to 5 s). Run `wall_ms` / files = 112 s is mostly polls, not checks.
+- Commits per file: 1.00. The run added 18 MANIFEST versions (332 to 349): 4 at the run start, one per checked file
+  (336 to 347, 12-26 events each, 1,008 for file 12), 2 at the end. Day5 and LQd (key off): about 3.1 per file (LB).
+- Log bytes: 822,557 to 970,297 (+147,740) for 1,144 new logged findings. LQd (the same log format, 149 new
+  findings): folder growth 228,453 incl. the 118,432-byte shared dictionary written once; Day5 (format 3): +156,011.
+- Accepted rules: 81 (Day5 end 75, lq home before this run 78).
+- The 2 rows the owner said "right" on: Q10 (row 1659 of taxi_07_rows_1530000.csv) is still flagged by an accepted
+  rule, `idea|out:DOLocationID:264;265|thr~fare_amount~20000` (fare 234.00; `rules_eval.py`). Q7 (row 2963 of
+  taxi_04_rows_810000.parquet: payment_type 2, tip_amount 10.00) is still flagged by the accepted
+  `imp|payment_type|2|tip_amount|0`. That is an imp form, which the script does not evaluate, so this was read by
+  hand from the row and the rule text.
+Observations (not pass/fail):
+- File 12 (source rows 2,850,000 + 3,000, near the end of the January file) has payment_type 0 and no
+  passenger_count, RatecodeID, store_and_fwd_flag, congestion_surcharge or Airport_fee on all 3,000 rows. Every
+  `notnull` rule on those columns and `dom|payment_type|1;2;3;4` broke on all 3,000 rows, and both VendorID sum
+  ideas broke on about 1,330 rows each. The decision step after file 12 did not retire them, and no file came after
+  it, so they are still accepted at the end. The held-out (offset 120,000) has no such rows, so F4
+  does not see it. This is the data, not the merge. The next run on such rows would show whether drift or retirement
+  follows.
+- `imp|RatecodeID|99|improvement_surcharge|100` and `...|mta_tax|50` were accepted, retired and accepted again
+  within the last three files (held precision near 0.9 and the owner's Day4 "right"). They are not settled.
+- By hand, none of the 27 forms the script skips break on the 5 "wrong" rows either (for example Q2 is 42.80 miles
+  in 51 min 22 s, 49.99 mph, under `speed|...|50`). This is not part of the pre-registered check.
+Limits: one run of 22 minutes on one loaded machine. Whole-second times. No in-process timing. `rules_eval.py`
+evaluates 54 of 81 rules. D6-A covers 5 rows and is a check on the script's forms only. The questions stay open
+(no owner answers recorded in this run). The family-feedback, parallel-check and batch-commit keys were on
+together, so this run cannot say which key caused which effect. File 12's null rows came on the last file.
+Originals: `kw/live-demo-home/lq` had the same tree sha256 list before and after (395 files); `kw/live-lq` was not
+touched.
