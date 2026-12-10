@@ -4,7 +4,7 @@ Branch `engine-recon-use` (local only, not pushed).
 
 ## Why
 
-Recon work asks for one account at a time: `WHERE AccountId = x` on a 1.86M-row table. Every such
+Interactive checks often ask for one id at a time: `WHERE AccountId = x` on a 1.86M-row table. Every such
 query scanned the whole BIGINT column (2.6 ms), and a one-table `SELECT *` first copied the whole
 table (341-384 ms, fixed in docs/PREFIX_SCAN.md).
 
@@ -32,7 +32,7 @@ table (341-384 ms, fixed in docs/PREFIX_SCAN.md).
   unknown table / column and a non-BIGINT key.
 - `key_index_bench.rs` (opt-in, `#[ignore]`, `KORE_AV_PARQUET=<file>`): timings below.
 
-## Numbers (1,860,933 rows, `AccountValuesVAParquet/AsOfDate=2025-12-31`, Windows laptop)
+## Numbers (1,860,933 rows, one Spark-written partition of 6 columns, Windows laptop)
 
 In the engine (Rust, p50):
 
@@ -45,7 +45,7 @@ In the engine (Rust, p50):
 | `lookup()` index probe, key with 2,349 rows (no columns) | 1,300 |
 | `lookup()` 1 column, 2,349 rows | 3,100 |
 
-Through Python (`KoreSession`, JSON result, p50, 300 different accounts):
+Through Python (`KoreSession`, JSON result, p50, 300 different ids):
 
 | Lookup | us |
 |---|---|

@@ -4,9 +4,9 @@ Branch `engine-recon-use` (local only, not pushed), from `origin/master-kore-eng
 
 ## Why
 
-Real use: the legacy Scala outputs on S3 are thousands of small Spark Parquet files per
-partition (e.g. `AccountValuesVAParquet/AsOfDate=2025-12-31/`: 1,387 files, 65.6 MB, one row
-group each). Checking a list of accounts meant a 40-60 minute pandas/boto3 scan. KORE could only
+Typical Spark output on S3 is thousands of small Parquet files per
+partition (the test prefix: 1,387 files, 65.6 MB, 17 columns, one row
+group each). Picking a list of ids out of many such partitions took tens of minutes. KORE could only
 read one local Parquet file from Python, and its `s3` feature had never compiled.
 
 ## What changed
@@ -40,7 +40,7 @@ read one local Parquet file from Python, and its `s3` feature had never compiled
 
 Prefix: 1,387 objects, 65.6 MB. Query: 6 of 17 columns, `AccountId IN (200 ids)` (40,348 rows),
 and the same `AND ActivityDate = '2025-12-31'` (123 rows). Every run in a fresh process (no
-cache), 3 runs each, Windows laptop over VPN. Every run of every engine returned the same rows
+cache), 3 runs each, Windows laptop, remote network. Every run of every engine returned the same rows
 (same hash).
 
 | Engine | 200 ids p50 (min-max) | 200 ids + date p50 (min-max) |
@@ -79,7 +79,7 @@ Test `scan::tests::test_s6_cache_serves_unchanged_objects_and_refetches_changed_
 writes and 5 requests; second scan 5 hits, 0 requests, 0 bytes, same rows; after one object is
 rewritten with a newer modified time, 4 hits + 1 write + 1 request, and the new values are returned.
 
-Real S3 (same prefix and 200-account filter as above, same rows/hash every run):
+Real S3 (same prefix and 200-id filter as above, same rows/hash every run):
 
 | Run | s | requests | MB fetched |
 |---|---|---|---|
