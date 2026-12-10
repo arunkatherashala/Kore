@@ -64,3 +64,100 @@ Every new path has its own tests comparing it with the old path (kept, behind an
 | q6 | 1,491.7 | 1,997.6 | 2,034.3 | 199.4 | 286.9 | 384.1 |
 | q7 | 500.8 | 758.7 | 830.9 | 44.7 | 66.4 | 76.7 |
 | q8 | 84.4 | 127.9 | 132.6 | 26.8 | 45.4 | 55.0 |
+
+## Changes (each with tests in `kore-sql/tests/agg_speed.rs` and an off-switch in `kore_sql::testing`)
+
+| commit | change | switch (old path) |
+|--------|--------|-------------------|
+| 9b32209b | general GROUP BY: typed group ids hashed from the column data (dictionary entries looked up once) and typed accumulators (COUNT, COUNT(DISTINCT) with one hash set of (group, value code), SUM, AVG, MIN, MAX) in arrays indexed by group id; one pass in row order, so every group adds its values in the same order as before (bit-identical; the old rollup merge `0.0 + partial` is reproduced) | `set_no_typed_agg` / `KORE_NO_TYPED_AGG` |
+| 63613bcf | searched CASE GROUP BY keys with constant results computed as one column (conditions column-at-a-time, text results as a dictionary column) | `set_no_case_col` / `KORE_NO_CASE_COL` |
+| ffbece62 | a window query without an outer ORDER BY: output order from the window's already sorted partitions (partitions sorted by key, concatenated) instead of a second sort of all rows | `set_no_window_order` / `KORE_NO_WINDOW_ORDER` |
+| f058614c | GROUP BY expression keys (SUBSTR, DOUBLE arithmetic, CASE) computed on the registered table; the statement runs on a stand-in table with the key column, so the text column the key read is never copied | `set_no_agg_shadow` / `KORE_NO_AGG_SHADOW` |
+
+Every old path is kept and reachable through its switch. Shapes the new code does not cover fall back to it: several
+grouping sets, FILTER / statistical / ordered aggregates, SUM / AVG over text, keys that are row-evaluated
+expressions, CASE with non-constant results or DOUBLE comparisons, window partitions on DOUBLE / BOOLEAN or
+expression keys, statements with joins / subqueries / windows / `*` for the stand-in table.
+
+Code width: the new code reads dictionary codes as `u32` with `u32::MAX` / `kore_core::DICT_NULL` as NULL (the width
+master moved to during this work); nothing in it depends on the width beyond that constant.
+
+## Findings
+
+- **CASE vs WHERE on NaN.** For a DOUBLE column holding NaN, `CASE WHEN x > 0.5 THEN ..` (row evaluator) takes the
+  branch (NaN treated as greater, like Spark and DuckDB), while `WHERE x > 0.5` (column evaluator and the row filter)
+  drops the row. Pre-existing and not changed here (it would change answers of existing paths); the CASE column skips
+  DOUBLE comparisons so it cannot introduce the difference. Worth a separate fix.
+- `git fetch` was run once at the start of this work, against the GitHub remote, before the no-network rule was
+  applied; every later merge used refs already present locally.
+
+## Results
+
+The final numbers **include the merges** of master-kore-engine made during this work: 7b1a95ee (StrDict codes u32,
+more text columns as dictionaries), 3894759b (scoreboard) and a0d9d3d8 (join speed: typed join keys, join chain).
+Master's harness gained join queries q8-q11, so the Q1-shape query pre-registered above as q8 is named **q12** in the
+final harness (same SQL).
+
+**A1: PASS.** compare.py `ALL EQUAL` against DuckDB 1.4.3 for the 3 dimension tables and all 14 harness queries
+(q1-q12, q2n, q4b), including q3, q5, q6 and q12 (exact text / int, floats within 1e-6 relative, row order compared).
+At baseline (c00d6217) also `ALL EQUAL` (see Baseline). The new paths are bit-identical to the old ones on the test
+tables (agg_speed.rs compares floats by their bits), so summation order is unchanged.
+
+**A2: PASS.** `cargo test --offline --release -p kore-sql -p kore-coord -p kore-io -p kore-core -p kore-parquet -p kore-ffi`
+on the merged tree (bdb4dd35): 51 test binaries, 532 passed, **0 failed**, 11 ignored. This includes agg_speed (5 new
+tests), join_speed, prefix_fix, sql_p0, query_speed, sql_correctness, differential, ds_regress and p1_* .. p5_*.
+
+**Numbers.** The machine was heavily shared during the final runs. Sequential runs of the same binary differed by
+2-10x (q12 measured 34 ms p50 in one profile run and 368 ms in the final one), so a sequential before/after is not a
+fair comparison. The fair pair is interleaved: `QS_AB_AGG=1` makes the harness run each query once with the four
+AGG_SPEED paths switched off (`set_no_typed_agg`, `set_no_case_col`, `set_no_window_order`, `set_no_agg_shadow`)
+before every timed run, so the old and new paths see the same load. 30 pairs per query, 8 threads. DuckDB (8 threads)
+was measured in the same session about 10 minutes earlier, under different load, so its column is for reference only.
+All times in ms.
+
+| query | old p50 | old p95 | old max | new p50 | new p95 | new max | DuckDB p50 | DuckDB p95 | DuckDB max | old/new p50 |
+|-------|--------:|--------:|--------:|--------:|--------:|--------:|-----------:|-----------:|-----------:|------------:|
+| q1 | 1.5 | 12.8 | 22.6 | 1.4 | 22.5 | 27.9 | 0.9 | 1.6 | 1.7 | 1.07x |
+| q2 | 25.3 | 57.5 | 62.2 | 17.8 | 47.5 | 58.0 | 22.2 | 40.8 | 43.1 | 1.42x |
+| q2n | 18.8 | 42.3 | 44.8 | 15.9 | 31.2 | 53.1 | 19.9 | 43.3 | 47.4 | 1.18x |
+| q3 | 175.5 | 226.1 | 227.6 | 85.4 | 127.4 | 144.2 | 19.7 | 34.9 | 44.0 | 2.06x |
+| q4 | 2.7 | 24.1 | 28.4 | 2.8 | 22.7 | 26.7 | 6.4 | 13.0 | 15.9 | 0.96x |
+| q4b | 21.6 | 34.7 | 48.9 | 17.3 | 49.2 | 55.0 | 10.6 | 17.0 | 19.4 | 1.25x |
+| q5 | 268.2 | 444.5 | 487.7 | 168.1 | 382.5 | 412.7 | 40.0 | 68.4 | 97.1 | 1.60x |
+| q6 | 1,408.5 | 1,825.2 | 1,891.3 | 682.5 | 792.8 | 822.4 | 185.6 | 226.5 | 292.0 | 2.06x |
+| q7 | 326.1 | 501.9 | 504.9 | 158.9 | 312.5 | 377.1 | 31.4 | 50.1 | 59.9 | 2.05x |
+| q8 | 865.7 | 1,156.6 | 1,228.2 | 801.2 | 1,101.9 | 1,381.3 | 46.8 | 66.7 | 76.3 | 1.08x |
+| q9 | 105.5 | 159.4 | 310.6 | 108.8 | 200.7 | 236.4 | 9.3 | 17.3 | 21.9 | 0.97x |
+| q10 | 18.8 | 57.8 | 62.8 | 15.0 | 42.1 | 60.4 | 13.2 | 19.6 | 29.1 | 1.25x |
+| q11 | 49.3 | 80.7 | 126.3 | 47.9 | 91.8 | 116.2 | 15.3 | 31.1 | 32.5 | 1.03x |
+| q12 | 381.2 | 497.0 | 534.0 | 367.6 | 501.7 | 515.4 | 22.2 | 35.4 | 44.6 | 1.04x |
+
+Target queries: q3 2.1x faster, q5 1.6x, q6 2.1x, q7 2.1x (its GROUP BY after the joins now takes the typed path) and
+q2 1.4x (COUNT(DISTINCT) is typed). q12 (Q1 shape) and the join-only queries do not change. They do not use the
+general aggregation path: q12 already ran on the fused filter + aggregate path.
+
+Profiles at a less loaded moment (KORE_PROF=1, single runs, ms):
+- q3: the general part went from 82 to 14 with the typed path, and the whole query from about 170 to 60-90 with the
+  registered-table keys (key column 11-15, stand-in table 6, grouping 12).
+- q5: grouping went from 97 to 7, and the whole query from about 150 to 42, of which 31 is the join.
+- q6: the second sort went from 240-390 to 11.
+
+TPC-H SF1 scoreboard (scripts/scoreboard/run.py): not re-run. It has no interleaved mode, and under the load of the
+final session a sequential before/after would mostly measure the load.
+
+## Limits
+
+- Still behind DuckDB on:
+  - q3: computing the key column, and copying the remaining columns into the general path;
+  - q5: the join, which is out of scope here;
+  - q6: the window sort on text keys, LAG through one Value per row, and copying `ts_created` into the general path
+    and freeing it;
+  - q7: the joins.
+- The typed path needs a single grouping set, column keys, and COUNT / COUNT(DISTINCT) / SUM / AVG / MIN / MAX over
+  typed columns. Everything else runs the old code.
+- Accumulation is serial, in row order, per aggregate (different aggregates run in parallel). This keeps the results
+  bit-identical. Parallel partial aggregation would change the float summation order and was not done.
+- The CASE column skips DOUBLE comparisons because of the NaN difference under Findings.
+- The window order shortcut covers integer and text partition columns read in place, without QUALIFY.
+- From the scoreboard notes, not done: TPC-H Q10 (7-key GROUP BY after joins, on the classic path), the expression
+  and filter costs of Q9 / Q6, and the subquery shapes of Q11 / Q22.

@@ -160,17 +160,26 @@ fn main() {
         let mut diag: Vec<(f64, f64, u64, f64, f64)> = Vec::with_capacity(runs); // wall, cpu, faults, ws, avail
         // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
         // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
-        let ab = std::env::var_os("QS_AB").is_some();
+        // QS_AB_AGG=1 (docs/AGG_SPEED.md): the same, with the aggregation-speed paths switched off instead.
+        let ab_agg = std::env::var_os("QS_AB_AGG").is_some();
+        let ab = ab_agg || std::env::var_os("QS_AB").is_some();
+        let switch = |off: bool| if ab_agg {
+            kore_sql::testing::set_no_typed_agg(off);
+            kore_sql::testing::set_no_case_col(off);
+            kore_sql::testing::set_no_window_order(off);
+            kore_sql::testing::set_no_agg_shadow(off);
+        } else {
+            kore_sql::testing::set_no_join_chain(off);
+            kore_sql::testing::set_no_typed_keys(off);
+        };
         let mut old_v: Vec<f64> = Vec::new();
         for _ in 0..runs {
             if ab {
-                kore_sql::testing::set_no_join_chain(true);
-                kore_sql::testing::set_no_typed_keys(true);
+                switch(true);
                 let t = Instant::now();
                 std::hint::black_box(ctx.query(sql).unwrap());
                 old_v.push(t.elapsed().as_secs_f64() * 1e3);
-                kore_sql::testing::set_no_join_chain(false);
-                kore_sql::testing::set_no_typed_keys(false);
+                switch(false);
             }
             let s0 = proc_stats();
             let t = Instant::now();
