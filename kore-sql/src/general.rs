@@ -1215,6 +1215,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         None => order.into_iter().skip(start).collect(),
     };
     let result = DataBlock { columns: out_cols, num_rows: n }.select_rows(&order);
+    gprof!("output gathered");
+    drop(g_block);
+    gprof!("intermediate freed");
     Ok(result)
 }
 
