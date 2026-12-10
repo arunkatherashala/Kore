@@ -21,6 +21,7 @@ pub mod general;
 pub mod aggs;
 pub mod rollup;
 pub(crate) mod typedagg;
+pub(crate) mod casecol;
 pub mod desugar;
 pub mod hashes;
 pub mod arrays;

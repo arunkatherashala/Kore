@@ -113,3 +113,34 @@ fn typed_general_agg_hand_checked() {
     assert_eq!(r[2], format!("s:Some(\"y\")|i:Some(1)|i:Some(1)|i:Some(1)|i:Some(2)|f:Some({})|f:Some({})|f:Some({})", (-0.0f64).to_bits(), (-0.0f64).to_bits(), 2.0f64.to_bits()));
     assert_eq!(r[3], format!("s:None|i:Some(1)|i:Some(1)|i:Some(1)|i:Some(4)|f:None|f:None|f:Some({})", 4.0f64.to_bits()));
 }
+
+#[test]
+fn case_key_column_matches_row_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_case_col(on);
+    for n in [3usize, 5000, 70_000] {
+        let c = ctx(n);
+        for case in [
+            "CASE WHEN ks IS NULL THEN 'missing' WHEN ks = 'a' THEN 'open' ELSE 'other' END",
+            "CASE WHEN ki > 0 THEN 'pos' WHEN ki < 0 THEN 'neg' END",
+            "CASE WHEN kd = 'p' THEN 1 WHEN kd IS NULL THEN NULL ELSE 2 END",
+            "CASE WHEN xf > 0.5 THEN 1.5 ELSE 2.5 END",
+            "CASE WHEN ki = 1 OR ks LIKE 'B%' THEN 'z' WHEN NOT (xi < 0) THEN 'y' ELSE 'x' END",
+            "CASE WHEN kb THEN 'T' ELSE 'F' END",
+        ] {
+            for force in [true, false] {
+                kore_sql::testing::set_force_general(force);
+                let q = format!("SELECT {case} AS k, COUNT(*) AS n, SUM(xi) AS s FROM t GROUP BY 1 ORDER BY 1 NULLS FIRST");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                let q = format!("SELECT kd, {case} AS k, COUNT(*) AS n, SUM(xf) AS s FROM t GROUP BY kd, {case}");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+            }
+            kore_sql::testing::set_force_general(false);
+        }
+    }
+    let before = kore_sql::testing::case_col_hits();
+    run(&ctx(5000), "SELECT CASE WHEN ks = 'a' THEN 'A' ELSE 'B' END AS k, COUNT(*) FROM t GROUP BY 1");
+    assert!(kore_sql::testing::case_col_hits() > before, "the CASE column was not used");
+}

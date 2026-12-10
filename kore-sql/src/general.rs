@@ -852,7 +852,12 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         };
         let mat_keys: Vec<Option<Column>> = spec.exprs.iter().enumerate().map(|(k, e)| {
             if !shared || crate::testing::no_expr_keys() || direct(e).is_some() || n_in < 4096 || !exact_cols(e) { return None; }
-            crate::executor::fast_project_expr(e, &input, format!("__gkm{k}"))
+            crate::executor::fast_project_expr(e, &input, format!("__gkm{k}")).or_else(|| {
+                // a searched CASE with constant results (docs/AGG_SPEED.md)
+                let c = crate::casecol::case_column(e, &input)?;
+                crate::testing::CASE_COL_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some(Column { name: format!("__gkm{k}"), data: c })
+            })
         }).collect();
         let key_vals: Vec<Vec<V>> = spec.exprs.iter().enumerate().map(|(k, e)| {
             if shared && (direct(e).is_some() || mat_keys[k].is_some()) { Vec::new() } else { evaluator.eval_all(e, &input, n_in) }

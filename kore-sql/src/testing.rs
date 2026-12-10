@@ -528,3 +528,15 @@ pub(crate) fn no_typed_agg() -> bool {
 /// Aggregations the typed general path served so far.
 pub fn typed_agg_hits() -> usize { TYPED_AGG_HITS.load(Ordering::Relaxed) }
 
+pub(crate) static NO_CASE_COL: AtomicBool = AtomicBool::new(false);
+pub(crate) static CASE_COL_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Evaluate a searched CASE GROUP BY key row by row (the old code) instead of as one column (casecol.rs).
+/// Also `KORE_NO_CASE_COL`.
+pub fn set_no_case_col(on: bool) { NO_CASE_COL.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_case_col() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_CASE_COL.load(Ordering::Relaxed) || env_on("KORE_NO_CASE_COL", &ENV)
+}
+/// CASE keys computed as a column so far.
+pub fn case_col_hits() -> usize { CASE_COL_HITS.load(Ordering::Relaxed) }
