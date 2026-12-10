@@ -46,6 +46,7 @@ pub mod maps;
 pub mod hof;
 pub(crate) mod bind;
 pub(crate) mod spill_ops;
+pub(crate) mod joinchain;
 
 pub use ast::*;
 pub use executor::{KqlContext, ExprVal, execute, execute_query};

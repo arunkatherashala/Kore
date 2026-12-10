@@ -19,9 +19,9 @@ pub const DIMS: [(&str, &str); 3] = [
 
 /// Extras: q2n is the SQL P0 latency shape (numbers in IN against the text column `code_x`; DuckDB runs it
 /// with `TRY_CAST(code_x AS DOUBLE)`, see duck.py). q4b is LIKE on a plain (non-dictionary) text column,
-/// since `name` loads as StrDict. q8 (docs/AGG_SPEED.md) is the TPC-H Q1 shape: a filter, two text keys, sums of
+/// since `name` loads as StrDict. q12 (docs/AGG_SPEED.md) is the TPC-H Q1 shape: a filter, two text keys, sums of
 /// arithmetic, averages and COUNT(*).
-pub const QUERIES: [(&str, &str); 10] = [
+pub const QUERIES: [(&str, &str); 14] = [
     ("q1", "SELECT COUNT(*) AS n FROM t"),
     ("q2", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN ('100', '150', '200', '250', '300', '350', '400', '450', '500', '999') GROUP BY category ORDER BY category NULLS FIRST"),
     ("q2n", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN (100, 150, 200, 250, 300, 350, 400, 450, 500, 999) GROUP BY category ORDER BY category NULLS FIRST"),
@@ -31,7 +31,13 @@ pub const QUERIES: [(&str, &str); 10] = [
     ("q5", "SELECT x.region, CASE WHEN y.status IS NULL THEN 'missing' WHEN y.status = 'open' THEN 'open' ELSE 'other' END AS st, COUNT(*) AS n, SUM(x.qty) AS q FROM (SELECT id, region, qty FROM t WHERE qty > 2500) x LEFT JOIN (SELECT id, status FROM t WHERE units < 50) y ON x.id = y.id GROUP BY 1, 2 ORDER BY 1 NULLS FIRST, 2"),
     ("q6", "SELECT code_state, COUNT(prev_amt) AS n_prev, SUM(amount - prev_amt) AS s_diff, MAX(prev_amt) AS mx FROM (SELECT code_state, amount, LAG(amount) OVER (PARTITION BY code_state ORDER BY ts_created, id) AS prev_amt FROM t WHERE ts_created IS NOT NULL AND id IS NOT NULL) w GROUP BY code_state ORDER BY code_state NULLS FIRST"),
     ("q7", "SELECT c.cat_group, d.city_band, COUNT(*) AS n, SUM(t.qty) AS q, COUNT(c.cat_group) AS nc FROM t LEFT JOIN dim_cat c ON t.category = c.category LEFT JOIN dim_city d ON t.city = d.city GROUP BY c.cat_group, d.city_band ORDER BY 1 NULLS FIRST, 2 NULLS FIRST"),
-    ("q8", "SELECT category, status, SUM(qty) AS sq, SUM(amount) AS sa, SUM(amount * (1 - rate)) AS sd, SUM(amount * (1 - rate) * (1 + rate)) AS sc, AVG(qty) AS aq, AVG(amount) AS aa, AVG(rate) AS ar, COUNT(*) AS n FROM t WHERE ts_created <= '2022-06-30' GROUP BY category, status ORDER BY category NULLS FIRST, status NULLS FIRST"),
+    // join extras (docs/JOIN_SPEED.md): BIGINT self-join + text-key dimension, anti-shaped LEFT JOIN,
+    // text output gather through two joins, IN-subquery semi join
+    ("q8", "SELECT r.manager, COUNT(*) AS n, SUM(a.qty) AS q FROM t a JOIN t b ON a.id = b.id JOIN dim_region r ON b.region = r.region GROUP BY r.manager ORDER BY 1"),
+    ("q9", "SELECT COUNT(*) AS n, SUM(t.qty) AS q FROM t LEFT JOIN dim_city d ON t.city = d.city WHERE d.city IS NULL"),
+    ("q10", "SELECT t.id, t.name, t.city, d.city_band, c.cat_group FROM t JOIN dim_city d ON t.city = d.city LEFT JOIN dim_cat c ON t.category = c.category WHERE t.qty > 4950 AND t.id IS NOT NULL ORDER BY t.id"),
+    ("q11", "SELECT t.region, COUNT(*) AS n, SUM(t.qty) AS q FROM t WHERE t.category IN (SELECT category FROM dim_cat WHERE cat_group = 'staples') GROUP BY t.region ORDER BY 1 NULLS FIRST"),
+    ("q12", "SELECT category, status, SUM(qty) AS sq, SUM(amount) AS sa, SUM(amount * (1 - rate)) AS sd, SUM(amount * (1 - rate) * (1 + rate)) AS sc, AVG(qty) AS aq, AVG(amount) AS aa, AVG(rate) AS ar, COUNT(*) AS n FROM t WHERE ts_created <= '2022-06-30' GROUP BY category, status ORDER BY category NULLS FIRST, status NULLS FIRST"),
 ];
 
 fn cell(c: &ColumnData, i: usize) -> String {
@@ -152,7 +158,20 @@ fn main() {
         if let Some(dir) = &dump_dir { dump(&r, &dir.join(format!("{name}.tsv"))); }
         let mut v = Vec::with_capacity(runs);
         let mut diag: Vec<(f64, f64, u64, f64, f64)> = Vec::with_capacity(runs); // wall, cpu, faults, ws, avail
+        // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
+        // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
+        let ab = std::env::var_os("QS_AB").is_some();
+        let mut old_v: Vec<f64> = Vec::new();
         for _ in 0..runs {
+            if ab {
+                kore_sql::testing::set_no_join_chain(true);
+                kore_sql::testing::set_no_typed_keys(true);
+                let t = Instant::now();
+                std::hint::black_box(ctx.query(sql).unwrap());
+                old_v.push(t.elapsed().as_secs_f64() * 1e3);
+                kore_sql::testing::set_no_join_chain(false);
+                kore_sql::testing::set_no_typed_keys(false);
+            }
             let s0 = proc_stats();
             let t = Instant::now();
             let r = ctx.query(sql).unwrap();
@@ -176,6 +195,11 @@ fn main() {
         let v = sorted;
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
         println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={}", p(0.5), p(0.95), v[v.len() - 1], r.num_rows);
+        if ab {
+            old_v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let o = |q: f64| old_v[((old_v.len() as f64 - 1.0) * q).round() as usize];
+            println!("{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms", o(0.5), o(0.95), old_v[old_v.len() - 1]);
+        }
     }
     println!("peak_commit_mb after_load={peak_load_mb:.0} end={:.0}", peak_commit_mb());
 }

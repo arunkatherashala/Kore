@@ -71,6 +71,10 @@ impl HashJoin {
 
         // ── Text keys on both sides: borrowed &str keys, row-id pairs, one gather per column ──
         if let (Some(rc), Some(lc)) = (right_int_col, left_int_col) {
+            // typed kernel: keys read in place, dictionary codes looked up once per value (same pairs)
+            if let Some((lidx, ridx)) = crate::typed_keys::join_text_cols(&lc.data, &rc.data, None, cfg.join_type) {
+                return build_result_idx(left, right, &lidx, &ridx);
+            }
             if let (Some(lk), Some(rk)) = (text_keys(&lc.data), text_keys(&rc.data)) {
                 let (lidx, ridx) = join_text_row_ids(&lk, &rk, cfg.join_type);
                 drop((lk, rk));
@@ -479,7 +483,9 @@ pub fn text_keys(c: &kore_core::ColumnData) -> Option<Vec<Option<&str>>> {
 
 /// String hasher, eight bytes per step.
 #[derive(Default, Clone, Copy)]
-struct StrHasher(u64);
+pub(crate) struct StrHasher(u64);
+/// The text-key hasher, for the typed key kernels.
+pub(crate) type StrHasherPub = StrHasher;
 
 impl std::hash::Hasher for StrHasher {
     fn finish(&self) -> u64 { let h = self.0; (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26) }

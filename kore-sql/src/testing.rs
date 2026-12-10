@@ -566,3 +566,17 @@ pub(crate) fn no_agg_shadow() -> bool {
 }
 /// Statements whose expression keys were computed on the registered table so far.
 pub fn agg_shadow_hits() -> usize { AGG_SHADOW_HITS.load(Ordering::Relaxed) }
+// ─── join speed (docs/JOIN_SPEED.md) ─────────────────────────────────────────
+
+static NO_JOIN_CHAIN: AtomicBool = AtomicBool::new(false);
+/// Run explicit equi-join chains through the join loop again (A/B oracle for `joinchain::try_join_chain`).
+pub fn set_no_join_chain(on: bool) { NO_JOIN_CHAIN.store(on, Ordering::Relaxed); }
+pub(crate) fn no_join_chain() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_JOIN_CHAIN.load(Ordering::Relaxed) || env_flag("KORE_NO_JOIN_CHAIN", &E)
+}
+pub(crate) static JOIN_CHAIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// How many statements ran their explicit joins as a row-id chain.
+pub fn join_chain_hits() -> usize { JOIN_CHAIN_HITS.load(Ordering::Relaxed) }
+/// Typed key kernels (dictionary codes looked up once per value, keys read through row ids) off: the gathered-key kernels run.
+pub fn set_no_typed_keys(on: bool) { kore_join::typed_keys::set_no_typed_keys(on); }
