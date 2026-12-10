@@ -131,6 +131,16 @@ char* kore_session_query_columns(KoreSession* sess, const char* sql);
 /** Execute a SQL query and return only its row count (no serialisation), or -1 on error. */
 int64_t kore_session_query_num_rows(KoreSession* sess, const char* sql);
 
+/** Rows of `table` whose BIGINT `key_col` is one of keys[0..nkeys] (key index, docs/KEY_INDEX.md).
+ *  `columns`: comma-separated names or NULL for all.  Column-major JSON like
+ *  kore_session_query_columns (free with kore_free_string); NULL on error. */
+char* kore_session_lookup(KoreSession* sess, const char* table, const char* key_col,
+                          const int64_t* keys, size_t nkeys, const char* columns);
+
+/** kore_session_lookup for a text key column; a NULL key matches no row. */
+char* kore_session_lookup_text(KoreSession* sess, const char* table, const char* key_col,
+                               const char* const* keys, size_t nkeys, const char* columns);
+
 #ifdef __cplusplus
 }
 #endif

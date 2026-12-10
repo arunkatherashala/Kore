@@ -368,6 +368,7 @@ pub unsafe extern "C" fn kore_session_load_parquet(
 /// applied exactly. `threads <= 0` = default (128). `prune == 0` reads every row group (for comparison).
 /// `tail_guess <= 0` = default bytes read from each object's end to get its footer in one request.
 /// Returns a JSON report (free with kore_free_string), NULL on error (see kore_last_error()).
+/// No local object cache; see kore_session_load_parquet_prefix_cached.
 #[no_mangle]
 pub unsafe extern "C" fn kore_session_load_parquet_prefix(
     sess:    *mut KoreSession,
@@ -379,9 +380,28 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
     prune:   c_int,
     tail_guess: i64,
 ) -> *mut c_char {
+    kore_session_load_parquet_prefix_cached(sess, table, url, columns, filter, threads, prune, tail_guess, std::ptr::null())
+}
+
+/// kore_session_load_parquet_prefix plus a local object cache (docs/KEY_INDEX.md, "S3 prefix cache").
+/// `cache_dir`: NULL/"" = no cache (the default of the plain function); otherwise objects whose listing
+/// has a modified time are kept under `<cache_dir>/<bucket>/` and unchanged ones (same size and
+/// modified time) are read from that copy on later loads. Use a temp/cache directory, not a repository.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_parquet_prefix_cached(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    url:     *const c_char,
+    columns: *const c_char,
+    filter:  *const c_char,
+    threads: c_int,
+    prune:   c_int,
+    tail_guess: i64,
+    cache_dir: *const c_char,
+) -> *mut c_char {
     let (t, u) = match (ptr_to_str(table), ptr_to_str(url)) {
         (Some(t), Some(u)) => (t, u),
-        _ => { set_error("null pointer in kore_session_load_parquet_prefix"); return std::ptr::null_mut(); }
+        _ => { set_error("null pointer in kore_session_load_parquet_prefix_cached"); return std::ptr::null_mut(); }
     };
     if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
     let cols: Option<Vec<String>> = ptr_to_str(columns)
@@ -393,6 +413,10 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
         threads: if threads > 0 { threads as usize } else { kore_coord::scan::PrefixScan::default().threads },
         prune: prune != 0,
         tail_guess: if tail_guess > 0 { tail_guess as u64 } else { kore_coord::scan::PrefixScan::default().tail_guess },
+        // one sub-directory per bucket, so two buckets with the same key never share a copy
+        cache_dir: ptr_to_str(cache_dir).filter(|d| !d.trim().is_empty()).map(|d| {
+            std::path::Path::new(d).join(cache_subdir(u))
+        }),
         ..Default::default()
     };
     let (store, prefix) = match prefix_store(u) {
@@ -408,11 +432,19 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
                 "rows_read": r.rows_read, "rows_out": r.rows_out,
                 "bytes_fetched": r.bytes_fetched, "requests": r.requests,
                 "list_ms": r.list_ms, "scan_ms": r.scan_ms,
+                "cache_hits": r.cache_hits, "cache_writes": r.cache_writes,
             }).to_string();
             CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
         }
         Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
     }
+}
+
+/// Cache sub-directory of a prefix URL: the bucket name (only `[A-Za-z0-9._-]` kept), or `local`.
+fn cache_subdir(url: &str) -> String {
+    let b: String = url.strip_prefix("s3://").and_then(|r| r.split('/').next()).unwrap_or("")
+        .chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+    if b.is_empty() || b.chars().all(|c| c == '.') { "local".into() } else { b }
 }
 
 /// The store and key prefix for a `kore_session_load_parquet_prefix` URL.
@@ -519,6 +551,76 @@ pub unsafe extern "C" fn kore_session_query_columns(
                 Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
             }
         }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// Rows of `table` whose BIGINT column `key_col` equals one of `keys[0..nkeys]`, without SQL
+/// (`KqlContext::lookup`, key index; docs/KEY_INDEX.md). `columns`: comma-separated names, or NULL/""
+/// for all. Returns the same column-major JSON as kore_session_query_columns (free with
+/// kore_free_string), NULL on error (see kore_last_error()).
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_lookup(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    key_col: *const c_char,
+    keys:    *const i64,
+    nkeys:   usize,
+    columns: *const c_char,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (t, k) = match (ptr_to_str(table), ptr_to_str(key_col)) {
+        (Some(t), Some(k)) => (t, k),
+        _ => { set_error("null pointer in kore_session_lookup"); return std::ptr::null_mut(); }
+    };
+    if keys.is_null() && nkeys > 0 { set_error("null keys"); return std::ptr::null_mut(); }
+    let ks: &[i64] = if nkeys == 0 { &[] } else { std::slice::from_raw_parts(keys, nkeys) };
+    let cols: Option<Vec<&str>> = ptr_to_str(columns)
+        .map(|c| c.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    match (*sess).ctx.lookup(t, k, ks, cols.as_deref()) {
+        Ok(block) => match CString::new(block_to_columns_json(&block)) {
+            Ok(cs) => cs.into_raw(),
+            Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
+        },
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// kore_session_lookup for a text key column (`KqlContext::lookup_text`): `keys[0..nkeys]` are UTF-8
+/// C strings; a NULL entry matches no row (as `IN (.., NULL)` in SQL). Same JSON result and errors.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_lookup_text(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    key_col: *const c_char,
+    keys:    *const *const c_char,
+    nkeys:   usize,
+    columns: *const c_char,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (t, k) = match (ptr_to_str(table), ptr_to_str(key_col)) {
+        (Some(t), Some(k)) => (t, k),
+        _ => { set_error("null pointer in kore_session_lookup_text"); return std::ptr::null_mut(); }
+    };
+    if keys.is_null() && nkeys > 0 { set_error("null keys"); return std::ptr::null_mut(); }
+    let raw: &[*const c_char] = if nkeys == 0 { &[] } else { std::slice::from_raw_parts(keys, nkeys) };
+    let mut ks: Vec<&str> = Vec::with_capacity(raw.len());
+    for &p in raw {
+        if p.is_null() { continue; }
+        match CStr::from_ptr(p).to_str() {
+            Ok(s) => ks.push(s),
+            Err(_) => { set_error("lookup key is not valid UTF-8"); return std::ptr::null_mut(); }
+        }
+    }
+    let cols: Option<Vec<&str>> = ptr_to_str(columns)
+        .map(|c| c.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    match (*sess).ctx.lookup_text(t, k, &ks, cols.as_deref()) {
+        Ok(block) => match CString::new(block_to_columns_json(&block)) {
+            Ok(cs) => cs.into_raw(),
+            Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
+        },
         Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
     }
 }

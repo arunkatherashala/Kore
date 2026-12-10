@@ -270,3 +270,167 @@ fn test_star_one_table_plan_equals_copy_first() {
         assert_eq!(rows(&fast), rows(&slow), "{q}");
     }
 }
+
+/// docs/KEY_INDEX.md: `col = int` / `col IN (ints)` answered from the adaptive key index give exactly the scan's
+/// result (names, order, values), the index is really used, and a re-registered table never sees a stale index.
+#[test]
+fn test_key_index_equals_scan() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 50_000usize;
+    let mk = |shift: i64| {
+        let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 53 == 7 { None } else { Some((i * 7919) % 5_000 - 40 + shift) }).collect();
+        let amt: Vec<Option<f64>> = (0..n).map(|i| if i % 13 == 2 { None } else { Some(i as f64 * 0.25) }).collect();
+        let d: Vec<Option<String>> = (0..n).map(|i| Some(format!("2025-{:02}-{:02}", 1 + i % 12, 1 + i % 28))).collect();
+        let g: Vec<Option<i64>> = (0..n as i64).map(|i| Some(i % 3)).collect();
+        DataBlock::new(vec![Column::int64("ItemId", ids), Column::float64("amt", amt), Column::str_col("d", d), Column::int64("g", g)]).unwrap()
+    };
+    let mut c = KqlContext::new();
+    c.register("items", mk(0));
+    c.register("dim", DataBlock::new(vec![Column::int64("ItemId", vec![Some(17), Some(4_900), Some(-3)]), Column::str_col("nm", s(&[Some("a"), Some("b"), Some("c")]))]).unwrap());
+    let qs = [
+        "SELECT * FROM items WHERE ItemId = 17",
+        "SELECT ItemId, amt FROM items WHERE 17 = ItemId ORDER BY amt",
+        "SELECT * FROM items WHERE ItemId IN (17, 4900, 17, 123456, 0)",
+        "SELECT d, amt FROM items WHERE ItemId IN (5, 6) AND amt > 1000 AND d LIKE '2025-0%'",
+        "SELECT * FROM items WHERE ItemId = 17 OR ItemId = 18",
+        "SELECT * FROM items WHERE ItemId IN (17, NULL)",
+        "SELECT * FROM items WHERE ItemId = NULL",
+        "SELECT * FROM items WHERE ItemId IS NULL",
+        "SELECT * FROM items WHERE ItemId NOT IN (17)",
+        "SELECT * FROM items WHERE itemid = 4959",
+        "SELECT * FROM items a WHERE a.ItemId = 100 AND a.g = 1",
+        "SELECT COUNT(*), SUM(amt) FROM items WHERE ItemId = 17",
+        "SELECT ItemId, COUNT(*) FROM items WHERE ItemId IN (1, 2, 3) GROUP BY ItemId ORDER BY ItemId",
+        "SELECT a.ItemId, a.amt, dim.nm FROM items a JOIN dim ON a.ItemId = dim.ItemId WHERE a.ItemId = 17",
+        "SELECT * FROM items WHERE ItemId = 1 AND amt IS NULL",
+        "SELECT * FROM items WHERE g = 1 ORDER BY ItemId LIMIT 5",
+        "SELECT * FROM items WHERE ItemId = 999999",
+        "SELECT * FROM items WHERE ItemId = -40",
+        "SELECT * FROM items WHERE ItemId = 17.0",
+        "SELECT * FROM items WHERE ItemId = '17'",
+        "SELECT * FROM items WHERE ItemId IN (1, 2) AND g = 0 ORDER BY amt DESC LIMIT 3",
+    ];
+    let names = |b: &DataBlock| b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    let check = |c: &KqlContext| {
+        for q in qs {
+            kore_sql::testing::set_no_key_index(true);
+            let slow = c.query(q);
+            kore_sql::testing::set_no_key_index(false);
+            for round in 0..3 {
+                let fast = c.query(q);
+                match (&slow, &fast) {
+                    (Ok(slow), Ok(fast)) => {
+                        assert_eq!(names(fast), names(slow), "{q} round {round}");
+                        assert_eq!(rows(fast), rows(slow), "{q} round {round}");
+                    }
+                    (Err(a), Err(b)) => assert_eq!(format!("{a}"), format!("{b}"), "{q} round {round}"),
+                    _ => panic!("{q} round {round}: scan {:?} vs index {:?}", slow.as_ref().map(|b| b.num_rows), fast.as_ref().map(|b| b.num_rows)),
+                }
+            }
+        }
+    };
+    let (b0, h0) = (kore_sql::keyindex::builds(), kore_sql::keyindex::hits());
+    check(&c);
+    assert!(kore_sql::keyindex::builds() > b0, "index never built");
+    assert!(kore_sql::keyindex::hits() > h0 + 10, "index rarely used");
+    // new data under the same name: a fresh Arc, so a fresh (unbuilt) index
+    c.register("items", mk(1));
+    check(&c);
+    let mut d = c.clone();
+    d.execute_dml("INSERT INTO items VALUES (17, 1.5, '2025-01-01', 2)").unwrap();
+    check(&d);
+    assert_eq!(d.query("SELECT COUNT(*) FROM items WHERE ItemId = 17 AND d = '2025-01-01' AND g = 2").unwrap().num_rows, 1);
+}
+
+/// Mixed table for the direct lookups: BIGINT key with NULLs and duplicates, plain text key, dictionary text key.
+fn lookup_block(n: usize, shift: i64) -> DataBlock {
+    let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 41 == 9 { None } else { Some((i * 31) % 997 - 5 + shift) }).collect();
+    let txt: Vec<Option<String>> = (0..n).map(|i| if i % 17 == 1 { None } else { Some(format!("t{}", (i as i64 + shift) % 50)) }).collect();
+    let words = ["red", "Red", "", "blue", "green"];
+    let codes: Vec<u32> = (0..n).map(|i| if i % 23 == 4 { u32::MAX } else { ((i + shift as usize) % words.len()) as u32 }).collect();
+    let amt: Vec<Option<f64>> = (0..n).map(|i| Some(i as f64 / 3.0)).collect();
+    DataBlock::new(vec![
+        Column::int64("ItemId", ids), Column::str_col("txt", txt),
+        Column::str_dict("color", codes, words.iter().map(|w| w.to_string()).collect()), Column::float64("amt", amt),
+    ]).unwrap()
+}
+
+/// `KqlContext::lookup` / `lookup_text` return exactly `SELECT <cols> FROM t WHERE k IN (keys)` (scan path), for
+/// indexed and small (scanned) tables: hit, miss, duplicates, empty list, NULL rows, integer and text keys (plain
+/// and dictionary); after re-registering the table they see the new data; errors name a missing table / column
+/// and a wrong key type.
+#[test]
+fn test_direct_lookup_equals_sql() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = KqlContext::new();
+    for (name, n) in [("big", 30_000usize), ("small", 100)] { c.register(name, lookup_block(n, 0)); }
+    let bare = |b: &DataBlock| b.columns.iter().map(|c| c.name.rsplit('.').next().unwrap().to_string()).collect::<Vec<_>>();
+    let col_sets: [Option<Vec<&str>>; 4] = [None, Some(vec!["amt", "ItemId"]), Some(vec!["txt"]), Some(vec!["color", "txt"])];
+    let check = |c: &KqlContext| {
+        let h0 = kore_sql::keyindex::hits();
+        for t in ["big", "small"] {
+            for keys in [vec![17i64], vec![-5, 17, 17, 990, 123_456], vec![], vec![424_242], vec![-6]] {
+                for cols in &col_sets {
+                    let list = if keys.is_empty() { "NULL".to_string() } else { keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ") };
+                    let sel = cols.as_ref().map(|v| v.join(", ")).unwrap_or_else(|| "*".into());
+                    let sql = format!("SELECT {sel} FROM {t} WHERE ItemId IN ({list})");
+                    kore_sql::testing::set_no_key_index(true);
+                    let want = c.query(&sql).unwrap();
+                    for off in [true, false, false] {
+                        kore_sql::testing::set_no_key_index(off);
+                        let got = c.lookup(t, "itemid", &keys, cols.as_deref()).unwrap();
+                        assert_eq!(bare(&got), bare(&want), "{sql}");
+                        assert_eq!(rows(&got), rows(&want), "{sql} (index off: {off})");
+                    }
+                }
+            }
+            for (col, keys) in [
+                ("txt", vec!["t17"]), ("txt", vec!["t3", "t17", "t3", "nope"]), ("txt", vec![]), ("txt", vec!["T17"]),
+                ("color", vec!["red"]), ("color", vec!["Red", "", "blue", "red"]), ("color", vec!["purple"]),
+            ] {
+                for cols in &col_sets {
+                    let list = if keys.is_empty() { "NULL".to_string() } else { keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ") };
+                    let sel = cols.as_ref().map(|v| v.join(", ")).unwrap_or_else(|| "*".into());
+                    let sql = format!("SELECT {sel} FROM {t} WHERE {col} IN ({list})");
+                    kore_sql::testing::set_no_key_index(true);
+                    let want = c.query(&sql).unwrap();
+                    // a NULL in the SQL list matches nothing: same rows as without it
+                    if !keys.is_empty() {
+                        let with_null = c.query(&format!("SELECT {sel} FROM {t} WHERE {col} IN ({list}, NULL)")).unwrap();
+                        assert_eq!(rows(&with_null), rows(&want), "{sql} + NULL");
+                    }
+                    for off in [true, false, false] {
+                        kore_sql::testing::set_no_key_index(off);
+                        let got = c.lookup_text(t, col, &keys, cols.as_deref()).unwrap();
+                        assert_eq!(bare(&got), bare(&want), "{sql}");
+                        assert_eq!(rows(&got), rows(&want), "{sql} (index off: {off})");
+                    }
+                }
+            }
+        }
+        kore_sql::testing::set_no_key_index(false);
+        assert!(kore_sql::keyindex::hits() > h0, "index never used");
+    };
+    check(&c);
+    // re-register `big` with other values: the old index must not answer for it
+    let before = c.lookup("big", "ItemId", &[17], None).unwrap().num_rows;
+    for (name, n) in [("big", 30_000usize), ("small", 100)] { c.register(name, lookup_block(n, 3)); }
+    check(&c);
+    let after = c.lookup("big", "ItemId", &[17], None).unwrap().num_rows;
+    let scan_after = c.query("SELECT COUNT(*) AS n FROM big WHERE ItemId = 17").unwrap();
+    assert_eq!(rows(&scan_after), vec![format!("i:Some({after})")]);
+    assert!(before > 0 && after > 0);
+    // DML builds a new block too
+    let mut d = c.clone();
+    d.execute_dml("INSERT INTO big VALUES (17, 'fresh', 'red', 0.5)").unwrap();
+    assert_eq!(d.lookup("big", "ItemId", &[17], None).unwrap().num_rows, after + 1);
+    assert_eq!(d.lookup_text("big", "txt", &["fresh"], None).unwrap().num_rows, 1);
+    assert_eq!(c.lookup_text("big", "txt", &["fresh"], None).unwrap().num_rows, 0);
+
+    assert!(format!("{}", c.lookup("nope", "ItemId", &[1], None).unwrap_err()).contains("unknown table"));
+    assert!(format!("{}", c.lookup("big", "nope", &[1], None).unwrap_err()).contains("unknown column"));
+    assert!(format!("{}", c.lookup("big", "ItemId", &[1], Some(&["nope"])).unwrap_err()).contains("unknown column"));
+    assert!(format!("{}", c.lookup("big", "txt", &[1], None).unwrap_err()).contains("not BIGINT"));
+    assert!(format!("{}", c.lookup_text("big", "ItemId", &["1"], None).unwrap_err()).contains("not text"));
+    assert!(format!("{}", c.lookup_text("big", "amt", &["1"], None).unwrap_err()).contains("not text"));
+}
