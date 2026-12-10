@@ -391,7 +391,7 @@ pub fn collect_stats(table_name: &str, block: &kore_core::DataBlock) -> TableSta
                 (nulls, Some(0.0), Some(1.0), 2)
             }
             ColumnData::StrDict { codes, dict } => {
-                let nulls = codes.iter().filter(|&&c| c == u8::MAX).count();
+                let nulls = codes.iter().filter(|&&c| c == u32::MAX).count();
                 let distinct = dict.len();
                 (nulls, None, None, distinct)
             }

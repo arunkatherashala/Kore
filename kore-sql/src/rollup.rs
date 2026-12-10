@@ -39,7 +39,7 @@ impl KeySrc<'_> {
                 ColumnData::Float64(v) => v[r].map_or(V::Null, V::Float),
                 ColumnData::Bool(v) => v[r].map_or(V::Null, V::Bool),
                 ColumnData::Str(v) => v[r].as_ref().map_or(V::Null, |s| V::Str(s.clone())),
-                ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { V::Null } else { dict.get(codes[r] as usize).map_or(V::Null, |s| V::Str(s.clone())) },
+                ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { V::Null } else { dict.get(codes[r] as usize).map_or(V::Null, |s| V::Str(s.clone())) },
             },
         }
     }
@@ -68,7 +68,7 @@ impl KeySrc<'_> {
                 ColumnData::Float64(v) => run(v.iter().map(|x| x.map_or(K::Null, fkey)), v.len()),
                 ColumnData::Bool(v) => run(v.iter().map(|x| x.map_or(K::Null, K::B)), v.len()),
                 ColumnData::Str(v) => run(v.iter().map(|x| x.as_deref().map_or(K::Null, K::Str)), v.len()),
-                ColumnData::StrDict { codes, dict } => run(codes.iter().map(|&c| if c == u8::MAX { K::Null } else { dict.get(c as usize).map_or(K::Null, |s| K::Str(s.as_str())) }), codes.len()),
+                ColumnData::StrDict { codes, dict } => run(codes.iter().map(|&c| if c == u32::MAX { K::Null } else { dict.get(c as usize).map_or(K::Null, |s| K::Str(s.as_str())) }), codes.len()),
             },
         }
     }

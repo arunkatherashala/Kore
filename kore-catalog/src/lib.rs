@@ -175,7 +175,7 @@ impl ColStats {
             ColumnData::StrDict { codes, dict } => {
                 let mut seen = std::collections::HashSet::new();
                 for &c in codes {
-                    if c == u8::MAX { null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
+                    if c == u32::MAX { null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
                 }
                 Some(ColStats {
                     name: col_name.into(), dtype: "STRING".into(),

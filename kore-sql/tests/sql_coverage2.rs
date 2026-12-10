@@ -31,7 +31,7 @@ fn render(b: &DataBlock) -> String {
             }).unwrap_or("NULL".into()),
             ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
             ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-            ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+            ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         }).collect();
         rows.push(cells.join(","));
     }

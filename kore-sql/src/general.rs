@@ -168,7 +168,7 @@ pub fn column_values(c: &Column) -> Vec<V> {
         ColumnData::Float64(v) => v.iter().map(|x| x.map(V::Float).unwrap_or(V::Null)).collect(),
         ColumnData::Bool(v) => v.iter().map(|x| x.map(V::Bool).unwrap_or(V::Null)).collect(),
         ColumnData::Str(v) => v.iter().map(|x| x.as_ref().map(|s| V::Str(s.clone())).unwrap_or(V::Null)).collect(),
-        ColumnData::StrDict { codes, dict } => codes.iter().map(|&c| if c == u8::MAX { V::Null } else { dict.get(c as usize).map(|s| V::Str(s.clone())).unwrap_or(V::Null) }).collect(),
+        ColumnData::StrDict { codes, dict } => codes.iter().map(|&c| if c == u32::MAX { V::Null } else { dict.get(c as usize).map(|s| V::Str(s.clone())).unwrap_or(V::Null) }).collect(),
     }
 }
 
@@ -515,7 +515,7 @@ fn column_values_at(c: &Column, row: usize) -> Option<V> {
         ColumnData::Str(v) => v.get(row)?.as_ref().map(|s| V::Str(s.clone())).unwrap_or(V::Null),
         ColumnData::StrDict { codes, dict } => {
             let c = *codes.get(row)?;
-            if c == u8::MAX { V::Null } else { V::Str(dict.get(c as usize)?.clone()) }
+            if c == u32::MAX { V::Null } else { V::Str(dict.get(c as usize)?.clone()) }
         }
     })
 }
@@ -595,7 +595,7 @@ fn typed_group_ids(cols: &[&ColumnData], n: usize) -> (Vec<u32>, usize) {
             ColumnData::Bool(v) => for x in v { out.push(code!(x.map_or(K::Null, K::B))); },
             ColumnData::Str(v) => for x in v { out.push(code!(x.as_deref().map_or(K::Null, K::S))); },
             ColumnData::StrDict { codes: cs, dict } => for &c in cs {
-                out.push(code!(if c == u8::MAX { K::Null } else { dict.get(c as usize).map_or(K::Null, |s| K::S(s.as_str())) }));
+                out.push(code!(if c == u32::MAX { K::Null } else { dict.get(c as usize).map_or(K::Null, |s| K::S(s.as_str())) }));
             },
         }
         let cnt = map.len();
@@ -629,7 +629,7 @@ fn cell_value(d: &ColumnData, r: usize) -> V {
         ColumnData::Float64(v) => v[r].map_or(V::Null, V::Float),
         ColumnData::Bool(v) => v[r].map_or(V::Null, V::Bool),
         ColumnData::Str(v) => v[r].as_ref().map_or(V::Null, |s| V::Str(s.clone())),
-        ColumnData::StrDict { codes, dict } => { let c = codes[r]; if c == u8::MAX { V::Null } else { dict.get(c as usize).map_or(V::Null, |s| V::Str(s.clone())) } }
+        ColumnData::StrDict { codes, dict } => { let c = codes[r]; if c == u32::MAX { V::Null } else { dict.get(c as usize).map_or(V::Null, |s| V::Str(s.clone())) } }
     }
 }
 

@@ -472,7 +472,7 @@ pub fn text_keys(c: &kore_core::ColumnData) -> Option<Vec<Option<&str>>> {
     if NO_TEXT_JOIN.load(Ordering::Relaxed) || c.len() >= u32::MAX as usize { return None; }
     match c {
         ColumnData::Str(v) => Some(v.iter().map(|x| x.as_deref()).collect()),
-        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == u8::MAX { None } else { dict.get(k as usize).map(|s| s.as_str()) }).collect()),
+        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == u32::MAX { None } else { dict.get(k as usize).map(|s| s.as_str()) }).collect()),
         _ => None,
     }
 }
@@ -622,16 +622,16 @@ pub const DICT_GATHER_MIN: usize = 1 << 16;
 fn dict_gather(src: &[Option<String>], idx: &[u32]) -> Option<kore_core::ColumnData> {
     if NO_DICT_GATHER.load(Ordering::Relaxed) || idx.len() < DICT_GATHER_MIN || src.len().saturating_mul(4) > idx.len() { return None; }
     let mut dict: Vec<String> = Vec::new();
-    let mut pos: HashMap<&str, u8, std::hash::BuildHasherDefault<StrHasher>> = HashMap::default();
-    let mut code_of: Vec<u8> = Vec::with_capacity(src.len());
+    let mut pos: HashMap<&str, u32, std::hash::BuildHasherDefault<StrHasher>> = HashMap::default();
+    let mut code_of: Vec<u32> = Vec::with_capacity(src.len());
     for v in src {
         code_of.push(match v {
-            None => u8::MAX,
+            None => u32::MAX,
             Some(s) => match pos.get(s.as_str()) {
                 Some(&c) => c,
                 None => {
                     if dict.len() >= 254 { return None; }
-                    let c = dict.len() as u8;
+                    let c = dict.len() as u32;
                     dict.push(s.clone());
                     pos.insert(s.as_str(), c);
                     c
@@ -639,7 +639,7 @@ fn dict_gather(src: &[Option<String>], idx: &[u32]) -> Option<kore_core::ColumnD
             },
         });
     }
-    let codes = gather_with(idx, |i| if i == u32::MAX { u8::MAX } else { code_of[i as usize] });
+    let codes = gather_with(idx, |i| if i == u32::MAX { u32::MAX } else { code_of[i as usize] });
     Some(kore_core::ColumnData::StrDict { codes, dict })
 }
 
@@ -655,7 +655,7 @@ fn gather(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
         ColumnData::Bool(v) => ColumnData::Bool(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
         ColumnData::Str(v) => ColumnData::Str(gather_with(idx, |i| if i == NONE { None } else { v[i as usize].clone() })),
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
-            codes: gather_with(idx, |i| if i == NONE { u8::MAX } else { codes[i as usize] }),
+            codes: gather_with(idx, |i| if i == NONE { u32::MAX } else { codes[i as usize] }),
             dict: dict.clone(),
         },
     }
@@ -744,8 +744,8 @@ fn bulk_copy(src: &kore_core::ColumnData, idxs: &[Option<usize>]) -> kore_core::
             ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| x.clone()))).collect()),
         ColumnData::StrDict { codes, dict } =>
             ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| {
-                let c = codes.get(r).copied().unwrap_or(u8::MAX);
-                if c == u8::MAX { None } else { dict.get(c as usize).cloned() }
+                let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
             })).collect()),
     }
 }
@@ -896,7 +896,7 @@ mod tests {
         let mut r = Rng(3);
         let ints: Vec<Option<i64>> = (0..1000).map(|i| if i % 5 == 0 { None } else { Some(i) }).collect();
         let strs: Vec<Option<String>> = (0..1000).map(|i| if i % 7 == 0 { None } else { Some(format!("s{i}")) }).collect();
-        let codes: Vec<u8> = (0..1000).map(|i| if i % 9 == 0 { u8::MAX } else { (i % 5) as u8 }).collect();
+        let codes: Vec<u32> = (0..1000).map(|i| if i % 9 == 0 { u32::MAX } else { (i % 5) as u32 }).collect();
         let idx: Vec<u32> = (0..n).map(|_| if r.below(10) == 0 { u32::MAX } else { r.below(1000) as u32 }).collect();
         let cols = vec![
             ColumnData::Int64(ints),
@@ -908,7 +908,7 @@ mod tests {
             let ser: ColumnData = match c {
                 ColumnData::Int64(v) => ColumnData::Int64(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize] }).collect()),
                 ColumnData::Str(v) => ColumnData::Str(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize].clone() }).collect()),
-                ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: idx.iter().map(|&i| if i == u32::MAX { u8::MAX } else { codes[i as usize] }).collect(), dict: dict.clone() },
+                ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: idx.iter().map(|&i| if i == u32::MAX { u32::MAX } else { codes[i as usize] }).collect(), dict: dict.clone() },
                 _ => unreachable!(),
             };
             assert_eq!(par, ser);

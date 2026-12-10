@@ -41,7 +41,7 @@ fn render(b: &DataBlock) -> String {
             }).unwrap_or("NULL".into()),
             ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
             ColumnData::Str(v) => v[r].clone().map(|x| format!("'{x}'")).unwrap_or("NULL".into()),
-            ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { format!("'{}'", dict[codes[r] as usize]) },
+            ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { format!("'{}'", dict[codes[r] as usize]) },
         }).collect();
         rows.push(cells.join(","));
     }

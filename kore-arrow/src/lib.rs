@@ -140,7 +140,7 @@ impl ArrowBlock {
                 ColumnData::Str(v)     => ArrowColumnData::Str(ArrowStringArray::from_option_vec(v)),
                 ColumnData::StrDict { codes, dict } => {
                     let v: Vec<Option<String>> = codes.iter().map(|&c| {
-                        if c == u8::MAX { None } else { dict.get(c as usize).cloned() }
+                        if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
                     }).collect();
                     ArrowColumnData::Str(ArrowStringArray::from_option_vec(&v))
                 }

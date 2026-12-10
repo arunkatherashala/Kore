@@ -20,9 +20,9 @@ fn ctx() -> KqlContext {
                 Some("2020-05-05"), Some("2021-01-01"), Some("2022-08-08"), Some("2020-02-02"), Some("2021-12-12")]);
     let code = s(&[Some("B"), Some("A"), Some("A"), Some("B"), Some("A"), Some("A"), Some("C"), Some("B"), Some("B"), Some("A")]);
     let dict: Vec<String> = vec!["y".into(), "x".into(), "z".into()];
-    let cd: Vec<u8> = vec![0, 1, 1, 0, 2, 1, 0, 1, 2, 0];
+    let cd: Vec<u32> = vec![0, 1, 1, 0, 2, 1, 0, 1, 2, 0];
     let mut cdn = cd.clone();
-    cdn[7] = u8::MAX;
+    cdn[7] = u32::MAX;
     let v = vec![Some(5), Some(3), None, Some(3), Some(1), Some(3), Some(5), None, Some(1), Some(5)];
     let txt = s(&[Some("m"), None, Some("a"), Some("z"), Some("b"), Some("a"), None, Some("c"), Some("a"), Some("q")]);
     let block = DataBlock::new(vec![
@@ -45,7 +45,7 @@ fn cell(c: &ColumnData, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{x:?}")),
         ColumnData::Bool(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Str(v) => v[r].clone().unwrap_or_else(|| "NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
     }
 }
 

@@ -13,7 +13,7 @@ fn cell(c: &Column, i: usize) -> String {
         ColumnData::Float64(v) => v[i].map_or("NULL".into(), |x| if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { x.to_string() }),
         ColumnData::Bool(v) => v[i].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Str(v) => v[i].clone().unwrap_or_else(|| "NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[i] == u8::MAX { "NULL".into() } else { dict[codes[i] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[i] == u32::MAX { "NULL".into() } else { dict[codes[i] as usize].clone() },
     }
 }
 

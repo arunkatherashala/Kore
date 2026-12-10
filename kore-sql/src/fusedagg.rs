@@ -31,7 +31,8 @@ type KeyMap = HashMap<Key, u32, BuildHasherDefault<FxHasher>>;
 
 /// One group column read as (value, is_null) pairs. `U` holds interned ids (strings, or several columns folded into
 /// one), `F` float bits with the same equality as the ordinary GROUP BY (0.0 == -0.0, one NaN).
-enum KeyPart<'a> { I(&'a [Option<i64>]), D(&'a [u8]), O(Vec<Option<i64>>), U(Vec<u32>), F(&'a [Option<f64>]) }
+/// `D` is dictionary codes and whether the dictionary is small enough (< 255 values) for the direct table.
+enum KeyPart<'a> { I(&'a [Option<i64>]), D(&'a [u32], bool), O(Vec<Option<i64>>), U(Vec<u32>), F(&'a [Option<f64>]) }
 
 impl KeyPart<'_> {
     /// (value, is_null)
@@ -39,7 +40,7 @@ impl KeyPart<'_> {
     fn get(&self, r: usize) -> (i64, bool) {
         match self {
             KeyPart::I(v) => match v[r] { Some(x) => (x, false), None => (0, true) },
-            KeyPart::D(c) => if c[r] == u8::MAX { (0, true) } else { (c[r] as i64, false) },
+            KeyPart::D(c, _) => if c[r] == u32::MAX { (0, true) } else { (c[r] as i64, false) },
             KeyPart::O(v) => match v[r] { Some(x) => (x, false), None => (0, true) },
             KeyPart::U(v) => if v[r] == u32::MAX { (0, true) } else { (v[r] as i64, false) },
             KeyPart::F(v) => match v[r] { Some(x) => (crate::executor::float_key(x) as i64, false), None => (0, true) },
@@ -698,7 +699,7 @@ fn make_parts<'a>(cols: &[&'a Column], n: usize, wide: bool, skip_str: bool) -> 
     for col in cols {
         parts.push(match &col.data {
             ColumnData::Int64(v) => KeyPart::I(v),
-            ColumnData::StrDict { codes, .. } => KeyPart::D(codes),
+            ColumnData::StrDict { codes, dict } => KeyPart::D(codes, dict.len() < 255),
             ColumnData::Float64(v) if wide => KeyPart::F(v),
             ColumnData::Str(v) if skip_str => { strs.push(v); continue }
             ColumnData::Str(v) if wide => KeyPart::U(intern_par(n, |r| v[r].as_deref())),
@@ -806,7 +807,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         && key_cols.iter().any(|c| is_str(c)) && key_cols.iter().any(|c| !is_str(c));
     let (parts, fd_strs) = make_parts(&key_cols, n, wide, fd)?;
     pr(&__t, &format!("keys interned ({} parts, fd={fd})", parts.len()));
-    let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_)));
+    let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
     let sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
         && matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v));
 
@@ -875,7 +876,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         } else {
             pr(&__t, "text keys differ within a group: full keys");
             let (parts, _) = make_parts(&key_cols, n, wide, false)?;
-            job.dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_)));
+            job.dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
             job.sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
                 && matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v));
             job.parts = parts;
@@ -1033,7 +1034,7 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
     // the same "does the fast path apply" check the ordinary path makes, on a small sample of the table
     let sample = DataBlock {
         num_rows: 64.min(src.num_rows),
-        columns: src.columns.iter().map(|c| Column { name: format!("{alias}.{}", c.name), data: c.data.take_rows(&(0..64.min(src.num_rows)).collect::<Vec<_>>()) }).collect(),
+        columns: src.columns.iter().map(|c| Column { name: format!("{alias}.{}", c.name), data: c.data.take_rows_compact(&(0..64.min(src.num_rows)).collect::<Vec<_>>()) }).collect(),
     };
     if crate::general::block_needs_general(stmt, &sample) { return None; }
     run(Request { block: src, pred: pred.as_ref(), group_cols: &group_cols, projections: &projections, key_prefix: Some(alias), having: having_hint_for(stmt) })
