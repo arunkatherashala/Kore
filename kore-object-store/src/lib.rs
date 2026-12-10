@@ -206,6 +206,9 @@ impl S3Store {
     }
 
     /// Convenience constructor matching the old raw-HTTP signature (for `from_url`).
+    /// For AWS itself, credentials and region come from the default chain
+    /// (env, `AWS_PROFILE` incl. SSO, IAM role); `region` is used only when the
+    /// chain has none.
     pub async fn from_parts(
         endpoint: &str,
         bucket: &str,
@@ -214,14 +217,55 @@ impl S3Store {
         _secret_key: &str,
     ) -> Self {
         if endpoint == "https://s3.amazonaws.com" {
-            Self::from_env(bucket).await
+            let chain = aws_config::meta::region::RegionProviderChain::default_provider()
+                .or_else(aws_config::Region::new(region.to_string()));
+            let cfg = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                .region(chain)
+                .load()
+                .await;
+            Self { client: aws_sdk_s3::Client::new(&cfg), bucket: bucket.into() }
         } else {
             Self::with_endpoint(bucket, endpoint, region).await
         }
     }
 
-    fn rt() -> tokio::runtime::Handle {
-        tokio::runtime::Handle::current()
+    /// Blocking constructor for sync callers (FFI, Python, CLI): see [`from_parts`].
+    pub fn connect(endpoint: &str, bucket: &str, region: &str) -> Self {
+        block_on_s3(Self::from_parts(endpoint, bucket, region, "", ""))
+    }
+}
+
+/// The runtime the blocking `ObjectStore` methods of [`S3Store`] run on.
+#[cfg(feature = "s3")]
+fn s3_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_name("kore-s3")
+            .enable_all()
+            .build()
+            .expect("kore-s3: cannot build tokio runtime")
+    })
+}
+
+/// Run `fut` to completion from sync code. Works with no runtime at all (FFI,
+/// Python) and from inside one (where `Handle::block_on` would panic): there
+/// the future runs on a scoped helper thread.
+#[cfg(feature = "s3")]
+pub fn block_on_s3<F>(fut: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| {
+            s.spawn(|| s3_runtime().block_on(fut))
+                .join()
+                .expect("kore-s3 helper thread panicked")
+        })
+    } else {
+        s3_runtime().block_on(fut)
     }
 }
 
@@ -231,7 +275,7 @@ impl ObjectStore for S3Store {
 
     fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         let body = aws_sdk_s3::primitives::ByteStream::from(data.to_vec());
-        Self::rt().block_on(async {
+        block_on_s3(async {
             self.client
                 .put_object()
                 .bucket(&self.bucket)
@@ -245,7 +289,7 @@ impl ObjectStore for S3Store {
     }
 
     fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
-        Self::rt().block_on(async {
+        block_on_s3(async {
             let resp = self.client
                 .get_object()
                 .bucket(&self.bucket)
@@ -263,7 +307,7 @@ impl ObjectStore for S3Store {
         if len == 0 { return Ok(Vec::new()); }
         // HTTP Range is inclusive on both ends: bytes=a-b.
         let range = format!("bytes={}-{}", start, start + len as u64 - 1);
-        Self::rt().block_on(async {
+        block_on_s3(async {
             let resp = self.client
                 .get_object()
                 .bucket(&self.bucket)
@@ -284,7 +328,7 @@ impl ObjectStore for S3Store {
     }
 
     fn object_size(&self, path: &str) -> Result<u64, KoreError> {
-        Self::rt().block_on(async {
+        block_on_s3(async {
             let resp = self.client
                 .head_object()
                 .bucket(&self.bucket)
@@ -299,7 +343,7 @@ impl ObjectStore for S3Store {
     }
 
     fn delete(&self, path: &str) -> Result<(), KoreError> {
-        Self::rt().block_on(async {
+        block_on_s3(async {
             self.client
                 .delete_object()
                 .bucket(&self.bucket)
@@ -312,23 +356,34 @@ impl ObjectStore for S3Store {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
-        Self::rt().block_on(async {
-            let resp = self.client
-                .list_objects_v2()
-                .bucket(&self.bucket)
-                .prefix(prefix)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 list: {e}")))?;
-
-            let items = resp.contents().iter().map(|obj| {
-                ObjectMeta {
-                    path: obj.key().unwrap_or("").to_string(),
-                    size_bytes: obj.size().unwrap_or(0) as usize,
-                    modified: obj.last_modified()
-                        .and_then(|t| t.secs().try_into().ok()),
+        // S3 returns at most 1,000 keys per call: follow the continuation token,
+        // otherwise a larger prefix is silently cut short.
+        block_on_s3(async {
+            let mut items = Vec::new();
+            let mut token: Option<String> = None;
+            loop {
+                let mut req = self.client
+                    .list_objects_v2()
+                    .bucket(&self.bucket)
+                    .prefix(prefix);
+                if let Some(t) = &token { req = req.continuation_token(t); }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| KoreError::InvalidArgument(format!("S3 list: {e}")))?;
+                items.extend(resp.contents().iter().map(|obj| {
+                    ObjectMeta {
+                        path: obj.key().unwrap_or("").to_string(),
+                        size_bytes: obj.size().unwrap_or(0) as usize,
+                        modified: obj.last_modified()
+                            .and_then(|t| t.secs().try_into().ok()),
+                    }
+                }));
+                match (resp.is_truncated(), resp.next_continuation_token()) {
+                    (Some(true), Some(t)) => token = Some(t.to_string()),
+                    _ => break,
                 }
-            }).collect();
+            }
             Ok(items)
         })
     }
@@ -493,8 +548,7 @@ pub fn from_url(url: &str) -> Result<Box<dyn ObjectStore>, KoreError> {
                 .unwrap_or_else(|| "us-east-1".into());
             let access = extract_param(params, "access").unwrap_or_default();
             let secret = extract_param(params, "secret").unwrap_or_default();
-            let store = tokio::runtime::Handle::current()
-                .block_on(S3Store::from_parts(&endpoint, bucket, &region, &access, &secret));
+            let store = block_on_s3(S3Store::from_parts(&endpoint, bucket, &region, &access, &secret));
             Ok(Box::new(store))
         }
 

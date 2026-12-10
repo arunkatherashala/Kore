@@ -237,3 +237,36 @@ fn qs_dictionary_gather_of_small_join_side_matches_plain_text() {
         assert_eq!(Ok(fast), old, "{q}");
     }
 }
+
+/// A one-table `SELECT *` filters the borrowed table and copies only the surviving rows (docs/PREFIX_SCAN.md);
+/// the result (names, order, values) equals the old copy-then-filter path for every shape below.
+#[test]
+fn test_star_one_table_plan_equals_copy_first() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 5_000usize;
+    let mut c = KqlContext::new();
+    let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 97 == 5 { None } else { Some(i % 1_000) }).collect();
+    let amt: Vec<Option<f64>> = (0..n).map(|i| if i % 11 == 3 { None } else { Some(i as f64 * 1.5) }).collect();
+    let d: Vec<Option<String>> = (0..n).map(|i| Some(format!("2025-12-{:02}", 1 + i % 28))).collect();
+    c.register("items", DataBlock::new(vec![Column::int64("ItemId", ids), Column::float64("Amount", amt), Column::str_col("EventDate", d)]).unwrap());
+    for q in [
+        "SELECT * FROM items WHERE ItemId = 42",
+        "SELECT * FROM items WHERE ItemId IN (1, 2, 999) ORDER BY EventDate, Amount",
+        "SELECT * FROM items AS a WHERE a.EventDate = '2025-12-05' AND a.Amount > 100",
+        "SELECT items.* FROM items WHERE ItemId IS NULL",
+        "SELECT *, Amount * 2 AS x FROM items WHERE ItemId BETWEEN 10 AND 12 ORDER BY x",
+        "SELECT * FROM items WHERE EventDate LIKE '2025-12-1%' AND ItemId < 30 ORDER BY ItemId, EventDate LIMIT 7",
+        "SELECT * FROM items WHERE ItemId = 123456",
+        "SELECT * FROM items ORDER BY Amount DESC LIMIT 3",
+        "SELECT DISTINCT * FROM items WHERE ItemId = 7",
+    ] {
+        kore_sql::testing::set_no_star_plan(false);
+        let fast = c.query(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        kore_sql::testing::set_no_star_plan(true);
+        let slow = c.query(q).unwrap_or_else(|e| panic!("{q} (oracle): {e}"));
+        kore_sql::testing::set_no_star_plan(false);
+        let names = |b: &DataBlock| b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&fast), names(&slow), "{q}");
+        assert_eq!(rows(&fast), rows(&slow), "{q}");
+    }
+}

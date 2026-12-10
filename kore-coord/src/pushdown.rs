@@ -50,6 +50,10 @@ pub struct LazyParquetTable {
     /// Arrow type each top-level column decodes to (as the reader sees it,
     /// embedded Arrow schema included); `None` if it could not be derived.
     arrow_types: Option<Vec<arrow_schema::DataType>>,
+    /// Bytes `cache_start..cache_start + cache.len()` of the object, kept from
+    /// [`LazyParquetTable::open_sized`] (empty after [`LazyParquetTable::open`]).
+    cache_start: u64,
+    cache: Vec<u8>,
 }
 
 impl LazyParquetTable {
@@ -63,6 +67,37 @@ impl LazyParquetTable {
         let meta_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
         if meta_len + 8 > file_len { return Err(err("footer length exceeds object size".into())); }
         let meta_bytes = store.get_range(key, file_len - 8 - meta_len, meta_len as usize)?;
+        Self::from_footer(store, key, file_len, tail, meta_bytes, 0, Vec::new())
+    }
+
+    /// Open when the object size is already known (e.g. from a listing): one
+    /// range request for the last `min(file_len, tail_guess)` bytes, which holds
+    /// the footer of most files (one more request when it does not). The bytes
+    /// are kept, so column chunks inside them are not fetched again; a small
+    /// file is then read with a single request in total.
+    pub fn open_sized(store: Arc<dyn ObjectStore>, key: &str, file_len: u64, tail_guess: u64) -> Result<Self, KoreError> {
+        let err = |m: String| KoreError::InvalidArgument(format!("parquet footer {key}: {m}"));
+        if file_len < 12 { return Err(err("object too small to be Parquet".into())); }
+        let guess = file_len.min(tail_guess.max(8));
+        let buf = store.get_range(key, file_len - guess, guess as usize)?;
+        let n = buf.len();
+        let tail = buf[n - 8..].to_vec();
+        if &tail[4..8] != b"PAR1" { return Err(err("missing PAR1 footer magic".into())); }
+        let meta_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
+        if meta_len + 8 > file_len { return Err(err("footer length exceeds object size".into())); }
+        let meta_bytes = if meta_len + 8 <= guess {
+            buf[n - 8 - meta_len as usize..n - 8].to_vec()
+        } else {
+            store.get_range(key, file_len - 8 - meta_len, meta_len as usize)?
+        };
+        Self::from_footer(store, key, file_len, tail, meta_bytes, file_len - guess, buf)
+    }
+
+    fn from_footer(
+        store: Arc<dyn ObjectStore>, key: &str, file_len: u64, tail: Vec<u8>, meta_bytes: Vec<u8>,
+        cache_start: u64, cache: Vec<u8>,
+    ) -> Result<Self, KoreError> {
+        let err = |m: String| KoreError::InvalidArgument(format!("parquet footer {key}: {m}"));
         let meta = ParquetMetaDataReader::decode_metadata(&meta_bytes).map_err(|e| err(e.to_string()))?;
         let columns = meta.file_metadata().schema_descr().root_schema().get_fields()
             .iter().map(|f| f.name().to_string()).collect::<Vec<String>>();
@@ -71,7 +106,7 @@ impl LazyParquetTable {
         let arrow_types = ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).ok()
             .map(|m| m.schema().fields().iter().map(|f| f.data_type().clone()).collect::<Vec<_>>())
             .filter(|v| v.len() == columns.len());
-        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types })
+        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types, cache_start, cache })
     }
 
     /// Top-level column names in file order.
@@ -94,6 +129,10 @@ impl LazyParquetTable {
             |start, len| {
                 if start == self.file_len - 8 && len == 8 { return Ok(self.tail.clone()); }
                 if start == meta_start && len == self.meta_bytes.len() { return Ok(self.meta_bytes.clone()); }
+                if start >= self.cache_start && start + len as u64 <= self.cache_start + self.cache.len() as u64 {
+                    let s = (start - self.cache_start) as usize;
+                    return Ok(self.cache[s..s + len].to_vec());
+                }
                 fetched += len as u64;
                 self.store.get_range(&self.key, start, len).map_err(|e| e.to_string())
             },
@@ -459,7 +498,7 @@ fn implicit_all_columns(q: &Query) -> Option<String> {
 /// The query's only statement when it is a plain single-table SELECT with no
 /// CTE, set operation, join, FROM subquery, VALUES, LATERAL VIEW or subquery
 /// expression.
-fn single_table_stmt(q: &Query) -> Option<&SelectStmt> {
+pub(crate) fn single_table_stmt(q: &Query) -> Option<&SelectStmt> {
     if !q.ctes.is_empty() || !q.set_ops.is_empty() { return None; }
     let s = q.body.as_ref()?;
     if !s.set_ops.is_empty() || !s.joins.is_empty() || s.from.subquery.is_some() || s.from.values.is_some()
@@ -561,6 +600,12 @@ fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats>
         _ => return None,
     };
     Some(ColStats { domain, nulls, rows })
+}
+
+/// Row groups of `t` whose statistics allow some row to make `w` TRUE.
+/// Unlike [`prune_row_groups`] the list may be empty (the whole object can be skipped).
+pub(crate) fn row_groups_may_match(t: &LazyParquetTable, w: &Expr) -> Vec<usize> {
+    (0..t.meta.num_row_groups()).filter(|&rg| may_match(w, &|c: &str| rg_col_stats(t, rg, c))).collect()
 }
 
 /// Row groups that may hold a matching row; `None` = all (no pruning).

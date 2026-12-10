@@ -139,6 +139,7 @@ pub(crate) fn no_typed_sort() -> bool { NO_TYPED_SORT.load(Ordering::Relaxed) }
 pub(crate) fn no_par_join() -> bool { kore_join::serial_join() }
 pub(crate) static NO_PLAN_SIP: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_ORDER: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_STAR_PLAN: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_LAZY_BASE: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_DEFER: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_SETS_FIRST: AtomicBool = AtomicBool::new(false);
@@ -150,6 +151,8 @@ pub(crate) static PLAN_PACKED: std::sync::atomic::AtomicUsize = std::sync::atomi
 pub fn set_no_plan_sip(on: bool) { NO_PLAN_SIP.store(on, Ordering::Relaxed); }
 /// Disable the statistics-driven comma-join order (back to lookup-first, then FROM order), for A/B tests.
 pub fn set_no_plan_order(on: bool) { NO_PLAN_ORDER.store(on, Ordering::Relaxed); }
+/// Copy the whole table for a one-table `SELECT *` before filtering (the old behaviour), for A/B tests.
+pub fn set_no_star_plan(on: bool) { NO_STAR_PLAN.store(on, Ordering::Relaxed); }
 /// Load the base table of a comma join eagerly (the old behaviour), for A/B tests.
 pub fn set_no_plan_lazy_base(on: bool) { NO_PLAN_LAZY_BASE.store(on, Ordering::Relaxed); }
 /// Gather payload columns after every join (the old behaviour) instead of once for the final rows, for A/B tests.
@@ -173,6 +176,11 @@ fn env_flag(name: &str, cell: &'static std::sync::OnceLock<bool>) -> bool {
 pub(crate) fn no_plan_sip() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_PLAN_SIP.load(Ordering::Relaxed) || env_flag("KORE_NO_PLAN_SIP", &E)
+}
+#[inline]
+pub(crate) fn no_star_plan() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_STAR_PLAN.load(Ordering::Relaxed) || env_flag("KORE_NO_STAR_PLAN", &E)
 }
 #[inline]
 pub(crate) fn no_plan_order() -> bool {
