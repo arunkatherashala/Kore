@@ -36,12 +36,18 @@ pub struct PrefixScan {
     pub prune: bool,
     /// Bytes fetched from the end of each object to get its footer in one request.
     pub tail_guess: u64,
+    /// Keep a local copy of every object of at most `cache_max_object` bytes under this directory, named by
+    /// key, size and last-modified time from the listing; a later scan reads unchanged objects from disk.
+    /// None = no cache. Only objects whose listing has a modified time are cached.
+    pub cache_dir: Option<std::path::PathBuf>,
+    pub cache_max_object: u64,
 }
 
 impl Default for PrefixScan {
     fn default() -> Self {
         // measured on 1,387 Spark files on S3 (docs/PREFIX_SCAN.md): 128 threads, 16 KiB tail were fastest
-        Self { columns: None, filter: None, threads: 128, prune: true, tail_guess: 16 * 1024 }
+        Self { columns: None, filter: None, threads: 128, prune: true, tail_guess: 16 * 1024,
+               cache_dir: None, cache_max_object: 64 << 20 }
     }
 }
 
@@ -64,6 +70,9 @@ pub struct PrefixScanReport {
     pub requests: usize,
     pub list_ms: f64,
     pub scan_ms: f64,
+    /// Objects served from the local cache / fetched whole and written to it.
+    pub cache_hits: usize,
+    pub cache_writes: usize,
 }
 
 /// Counts requests and bytes on the way to the real store.
@@ -94,6 +103,86 @@ impl ObjectStore for Counting {
     }
     fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
     fn list(&self, p: &str) -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> { self.inner.list(p) }
+}
+
+/// FNV-1a 64 of `s`: a stable file name for an object key.
+fn fnv64(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// Serves objects from a local copy when one exists for the listed (size, modified); otherwise fetches a
+/// small object whole once, writes the copy (temp file + rename) and serves from it. Larger objects and
+/// objects without a modified time go to the store as range reads.
+struct CacheStore {
+    inner: Arc<dyn ObjectStore>,
+    dir: std::path::PathBuf,
+    max: u64,
+    meta: std::collections::HashMap<String, (u64, u64)>,
+    hits: AtomicUsize,
+    writes: AtomicUsize,
+    /// whole objects already in memory during this scan
+    mem: Mutex<std::collections::HashMap<String, Arc<Vec<u8>>>>,
+}
+
+impl CacheStore {
+    fn file(&self, key: &str) -> Option<std::path::PathBuf> {
+        let (size, modified) = *self.meta.get(key)?;
+        (size <= self.max).then(|| self.dir.join(format!("{:016x}-{size}-{modified}.parquet", fnv64(key))))
+    }
+
+    fn whole(&self, key: &str) -> Result<Option<Arc<Vec<u8>>>, KoreError> {
+        let Some(path) = self.file(key) else { return Ok(None) };
+        if let Some(b) = self.mem.lock().unwrap().get(key) { return Ok(Some(b.clone())); }
+        let size = self.meta[key].0;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) if b.len() as u64 == size => { self.hits.fetch_add(1, Ordering::Relaxed); b }
+            _ => {
+                let b = self.inner.get(key)?;
+                if b.len() as u64 != size {
+                    return Err(KoreError::InvalidArgument(format!("{key}: listed {size} bytes, fetched {}", b.len())));
+                }
+                std::fs::create_dir_all(&self.dir).ok();
+                let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+                if std::fs::write(&tmp, &b).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                    self.writes.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    std::fs::remove_file(&tmp).ok();
+                }
+                b
+            }
+        };
+        let b = Arc::new(bytes);
+        self.mem.lock().unwrap().insert(key.to_string(), b.clone());
+        Ok(Some(b))
+    }
+}
+
+impl ObjectStore for CacheStore {
+    fn store_name(&self) -> &str { self.inner.store_name() }
+    fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.inner.put(p, d) }
+    fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> {
+        match self.whole(p)? { Some(b) => Ok(b.to_vec()), None => self.inner.get(p) }
+    }
+    fn get_range(&self, p: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        match self.whole(p)? {
+            Some(b) => {
+                let s = start as usize;
+                b.get(s..s + len).map(|x| x.to_vec())
+                    .ok_or_else(|| KoreError::InvalidArgument(format!("range {s}+{len} past end of {p}")))
+            }
+            None => self.inner.get_range(p, start, len),
+        }
+    }
+    fn object_size(&self, p: &str) -> Result<u64, KoreError> {
+        match self.meta.get(p) { Some((s, _)) => Ok(*s), None => self.inner.object_size(p) }
+    }
+    fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
+    fn list(&self, p: &str) -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> { self.inner.list(p) }
+}
+
+/// Drop the in-memory copy of an object once its scan is done.
+fn forget(store: &Option<Arc<CacheStore>>, key: &str) {
+    if let Some(c) = store { c.mem.lock().unwrap().remove(key); }
 }
 
 fn parse_filter(filter: &str) -> Result<Expr, KoreError> {
@@ -182,10 +271,10 @@ pub fn scan_parquet_prefix(
     store: Arc<dyn ObjectStore>, prefix: &str, opts: &PrefixScan,
 ) -> Result<(DataBlock, PrefixScanReport), KoreError> {
     let t0 = Instant::now();
-    let mut objs: Vec<(String, u64)> = store.list(prefix)?.into_iter()
+    let listed: Vec<kore_object_store::ObjectMeta> = store.list(prefix)?.into_iter()
         .filter(|o| o.path.to_ascii_lowercase().ends_with(".parquet") && o.size_bytes > 0)
-        .map(|o| (o.path, o.size_bytes as u64))
         .collect();
+    let mut objs: Vec<(String, u64)> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64)).collect();
     objs.sort();
     let list_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut rep = PrefixScanReport {
@@ -203,7 +292,16 @@ pub fn scan_parquet_prefix(
         _ => None,
     };
     let counting = Arc::new(Counting { inner: store, requests: AtomicUsize::new(0), bytes: AtomicUsize::new(0) });
-    let cstore: Arc<dyn ObjectStore> = counting.clone();
+    let cache: Option<Arc<CacheStore>> = opts.cache_dir.as_ref().map(|dir| Arc::new(CacheStore {
+        inner: counting.clone(),
+        dir: dir.clone(),
+        max: opts.cache_max_object,
+        meta: listed.iter().filter_map(|o| o.modified.map(|m| (o.path.clone(), (o.size_bytes as u64, m)))).collect(),
+        hits: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+        mem: Mutex::new(std::collections::HashMap::new()),
+    }));
+    let cstore: Arc<dyn ObjectStore> = match &cache { Some(c) => c.clone(), None => counting.clone() };
 
     let t1 = Instant::now();
     let next = AtomicUsize::new(0);
@@ -217,7 +315,9 @@ pub fn scan_parquet_prefix(
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= objs.len() { return; }
                 let (key, size) = &objs[i];
-                match scan_one(&cstore, key, *size, opts, filter.as_ref(), false) {
+                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false);
+                forget(&cache, key);
+                match r {
                     Ok(o) => results.lock().unwrap().push((i, o)),
                     Err(e) => { first_err.lock().unwrap().get_or_insert(e); return; }
                 }
@@ -259,6 +359,10 @@ pub fn scan_parquet_prefix(
     rep.requests = counting.requests.load(Ordering::Relaxed);
     rep.bytes_fetched = counting.bytes.load(Ordering::Relaxed) as u64;
     rep.scan_ms = t1.elapsed().as_secs_f64() * 1e3;
+    if let Some(c) = &cache {
+        rep.cache_hits = c.hits.load(Ordering::Relaxed);
+        rep.cache_writes = c.writes.load(Ordering::Relaxed);
+    }
     Ok((block, rep))
 }
 
@@ -385,6 +489,56 @@ mod tests {
         let bad = PrefixScan { columns: Some(vec!["Nope".into()]), ..Default::default() };
         let e = scan_parquet_prefix(Arc::new(LocalStore::new(&dir)), "", &bad).unwrap_err();
         assert!(format!("{e}").contains("column Nope not in"), "{e}");
+    }
+
+    #[test]
+    fn test_s6_cache_serves_unchanged_objects_and_refetches_changed_ones() {
+        use kore_object_store::ObjectMeta;
+        /// LocalStore plus a modified time per key (LocalStore lists none), settable by the test.
+        struct Timed { inner: LocalStore, stamp: Mutex<std::collections::HashMap<String, u64>> }
+        impl ObjectStore for Timed {
+            fn store_name(&self) -> &str { "timed" }
+            fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.inner.put(p, d) }
+            fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> { self.inner.get(p) }
+            fn get_range(&self, p: &str, s: u64, l: usize) -> Result<Vec<u8>, KoreError> { self.inner.get_range(p, s, l) }
+            fn object_size(&self, p: &str) -> Result<u64, KoreError> { self.inner.object_size(p) }
+            fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
+            fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+                let st = self.stamp.lock().unwrap();
+                Ok(self.inner.list(p)?.into_iter().map(|mut o| { o.modified = Some(*st.get(&o.path).unwrap_or(&1)); o }).collect())
+            }
+        }
+        let dir = fixture("s6");
+        let cache = std::env::temp_dir().join("kore_scan_s6_cache");
+        std::fs::remove_dir_all(&cache).ok();
+        let store = Arc::new(Timed { inner: LocalStore::new(&dir), stamp: Mutex::new(Default::default()) });
+        let o = PrefixScan { filter: Some("AccountId IN (1005, 3150)".into()), cache_dir: Some(cache.clone()), ..Default::default() };
+        let (a, r1) = scan_parquet_prefix(store.clone(), "", &o).unwrap();
+        assert_eq!((r1.cache_hits, r1.cache_writes, r1.requests), (0, 5, 5), "{r1:?}");
+        let (b, r2) = scan_parquet_prefix(store.clone(), "", &o).unwrap();
+        assert_eq!((r2.cache_hits, r2.cache_writes, r2.requests, r2.bytes_fetched), (5, 0, 0, 0), "{r2:?}");
+        assert_eq!(rows(&a), rows(&b));
+        assert_eq!(rows(&a), rows(&reference(&dir, "*", Some("AccountId IN (1005, 3150)"))));
+
+        // rewrite object 1 with other values and a newer modified time: only it is fetched again
+        use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+        let p = dir.join("part-00001.snappy.parquet");
+        let cols: Vec<(&str, ArrayRef)> = vec![
+            ("AccountId", Arc::new(Int64Array::from(vec![1005i64, 1006]))),
+            ("EndingMarketValue", Arc::new(Float64Array::from(vec![-1.0, -2.0]))),
+            ("ActivityDate", Arc::new(StringArray::from(vec!["2026-01-01", "2026-01-02"]))),
+        ];
+        let rb = RecordBatch::try_from_iter(cols).unwrap();
+        let mut w = parquet::arrow::ArrowWriter::try_new(std::fs::File::create(&p).unwrap(), rb.schema(), None).unwrap();
+        w.write(&rb).unwrap();
+        w.close().unwrap();
+        let key = LocalStore::new(&dir).list("").unwrap().into_iter().find(|m| m.path.ends_with("part-00001.snappy.parquet")).unwrap().path;
+        store.stamp.lock().unwrap().insert(key, 2);
+        let (c, r3) = scan_parquet_prefix(store, "", &o).unwrap();
+        assert_eq!((r3.cache_hits, r3.cache_writes, r3.requests), (4, 1, 1), "{r3:?}");
+        assert_eq!(rows(&c), rows(&reference(&dir, "*", Some("AccountId IN (1005, 3150)"))));
+        assert!(rows(&c).iter().any(|r| r.contains("2026-01-01")), "new data must be read");
+        std::fs::remove_dir_all(&cache).ok();
     }
 
     #[test]

@@ -66,9 +66,32 @@ query took 1.1-1.4 s. KORE has no such cache yet.
 | KORE named columns, same filter | 2.0 ms | - |
 | DuckDB `SELECT *`, same filter | 1.1 ms | 1.7 ms (same load) |
 
+## Local cache of S3 objects
+
+`PrefixScan::cache_dir` (FFI `cache_dir`, Python `load_parquet_prefix(..., cache_dir=...)`): each
+object of at most 64 MiB is fetched whole once and kept as
+`<cache_dir>/<bucket>/<fnv64(key)>-<size>-<modified>.parquet` (temp file + rename). A later scan
+reads an object from the copy only when the listing shows the same size and modified time, so a
+rewritten object is fetched again. Objects without a modified time in the listing are never cached.
+The report gives `cache_hits` / `cache_writes`; `requests` / `bytes_fetched` count only the store.
+
+Test `scan::tests::test_s6_cache_serves_unchanged_objects_and_refetches_changed_ones`: first scan 5
+writes and 5 requests; second scan 5 hits, 0 requests, 0 bytes, same rows; after one object is
+rewritten with a newer modified time, 4 hits + 1 write + 1 request, and the new values are returned.
+
+Real S3 (same prefix and 200-account filter as above, same rows/hash every run):
+
+| Run | s | requests | MB fetched |
+|---|---|---|---|
+| cold, fills the cache | 7.64 | 1,387 | 65.6 |
+| cached | 1.32 | 0 | 0 |
+| cached | 1.09 | 0 | 0 |
+| whole table (1,860,933 rows) from the cache | 1.66 | 0 | 0 |
+
+Of a cached run, 0.67-0.80 s is the S3 listing (2 pages), which is kept so changed objects are seen.
+
 ## Limits / next
 
-- Point lookups are still a full column scan (~2 ms on 1.86M rows); DuckDB ~1 ms. Sub-microsecond
-  lookups need a hash index on the key column (built once per table).
-- No cache of fetched objects between loads.
-- S3 time is request-bound (2,135 requests); the listing itself is ~0.8 s (2 pages).
+- Point lookups: see docs/KEY_INDEX.md (adaptive key index, `lookup()`).
+- The cache keeps whole objects; a cold cached scan fetches every object whole (no column ranges).
+- S3 time is request-bound (one request per small object); the listing itself is ~0.8 s (2 pages).

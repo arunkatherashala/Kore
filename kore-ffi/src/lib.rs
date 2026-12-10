@@ -367,6 +367,8 @@ pub unsafe extern "C" fn kore_session_load_parquet(
 /// NULL/"" for none; row groups and objects whose statistics rule it out are not read, and it is
 /// applied exactly. `threads <= 0` = default (128). `prune == 0` reads every row group (for comparison).
 /// `tail_guess <= 0` = default bytes read from each object's end to get its footer in one request.
+/// `cache_dir`: NULL/"" = no cache; otherwise unchanged objects (same size and modified time in the
+/// listing) are read from a local copy under `<cache_dir>/<bucket>/` on later loads.
 /// Returns a JSON report (free with kore_free_string), NULL on error (see kore_last_error()).
 #[no_mangle]
 pub unsafe extern "C" fn kore_session_load_parquet_prefix(
@@ -378,6 +380,7 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
     threads: c_int,
     prune:   c_int,
     tail_guess: i64,
+    cache_dir: *const c_char,
 ) -> *mut c_char {
     let (t, u) = match (ptr_to_str(table), ptr_to_str(url)) {
         (Some(t), Some(u)) => (t, u),
@@ -393,6 +396,11 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
         threads: if threads > 0 { threads as usize } else { kore_coord::scan::PrefixScan::default().threads },
         prune: prune != 0,
         tail_guess: if tail_guess > 0 { tail_guess as u64 } else { kore_coord::scan::PrefixScan::default().tail_guess },
+        // one sub-directory per bucket, so two buckets with the same key never share a copy
+        cache_dir: ptr_to_str(cache_dir).filter(|d| !d.trim().is_empty()).map(|d| {
+            let bucket = u.strip_prefix("s3://").and_then(|r| r.split('/').next()).unwrap_or("local");
+            std::path::Path::new(d).join(bucket)
+        }),
         ..Default::default()
     };
     let (store, prefix) = match prefix_store(u) {
@@ -408,6 +416,7 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix(
                 "rows_read": r.rows_read, "rows_out": r.rows_out,
                 "bytes_fetched": r.bytes_fetched, "requests": r.requests,
                 "list_ms": r.list_ms, "scan_ms": r.scan_ms,
+                "cache_hits": r.cache_hits, "cache_writes": r.cache_writes,
             }).to_string();
             CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
         }
@@ -519,6 +528,38 @@ pub unsafe extern "C" fn kore_session_query_columns(
                 Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
             }
         }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// Rows of `table` whose BIGINT column `key_col` equals one of `keys[0..nkeys]`, without SQL
+/// (`KqlContext::lookup`, key index; docs/KEY_INDEX.md). `columns`: comma-separated names, or NULL/""
+/// for all. Returns the same column-major JSON as kore_session_query_columns (free with
+/// kore_free_string), NULL on error (see kore_last_error()).
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_lookup(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    key_col: *const c_char,
+    keys:    *const i64,
+    nkeys:   usize,
+    columns: *const c_char,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (t, k) = match (ptr_to_str(table), ptr_to_str(key_col)) {
+        (Some(t), Some(k)) => (t, k),
+        _ => { set_error("null pointer in kore_session_lookup"); return std::ptr::null_mut(); }
+    };
+    if keys.is_null() && nkeys > 0 { set_error("null keys"); return std::ptr::null_mut(); }
+    let ks: &[i64] = if nkeys == 0 { &[] } else { std::slice::from_raw_parts(keys, nkeys) };
+    let cols: Option<Vec<&str>> = ptr_to_str(columns)
+        .map(|c| c.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    match (*sess).ctx.lookup(t, k, ks, cols.as_deref()) {
+        Ok(block) => match CString::new(block_to_columns_json(&block)) {
+            Ok(cs) => cs.into_raw(),
+            Err(_) => { set_error("result contains a NUL byte"); std::ptr::null_mut() }
+        },
         Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
     }
 }
