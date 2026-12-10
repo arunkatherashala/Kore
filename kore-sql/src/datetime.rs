@@ -49,6 +49,48 @@ pub fn valid_ymd(y: i64, m: i64, d: i64) -> bool {
 
 /// Parse `YYYY-MM-DD`, `YYYY-M-D`, optionally followed by `[ T]HH:MM[:SS[.fff]]`.
 pub fn parse(s: &str) -> Option<Dt> {
+    if !crate::testing::no_fast_ts() {
+        if let Some(r) = parse_fixed(s) { return r; }
+    }
+    parse_general(s)
+}
+
+/// `parse` for the fixed-width shapes `dddd-dd-dd` and `dddd-dd-dd[ T]dd:dd:dd[.d+]` (ASCII digits, nothing
+/// around them): the same result as the general parser (same validity checks, fraction cut / padded to 9 digits),
+/// without splitting or allocating. None = not one of these shapes; the general parser decides.
+#[inline]
+pub(crate) fn parse_fixed(s: &str) -> Option<Option<Dt>> {
+    let b = s.as_bytes();
+    let n = b.len();
+    if (n != 10 && n < 19) || b[4] != b'-' || b[7] != b'-' { return None; }
+    #[inline(always)]
+    fn dg(c: u8) -> Option<i64> { if c.is_ascii_digit() { Some((c - b'0') as i64) } else { None } }
+    let y = dg(b[0])? * 1000 + dg(b[1])? * 100 + dg(b[2])? * 10 + dg(b[3])?;
+    let m = dg(b[5])? * 10 + dg(b[6])?;
+    let d = dg(b[8])? * 10 + dg(b[9])?;
+    if n == 10 {
+        return Some(if valid_ymd(y, m, d) { Some(Dt { days: days_from_civil(y, m, d), secs: 0, nanos: 0, has_time: false }) } else { None });
+    }
+    if !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' { return None; }
+    let h = dg(b[11])? * 10 + dg(b[12])?;
+    let mi = dg(b[14])? * 10 + dg(b[15])?;
+    let sec = dg(b[17])? * 10 + dg(b[18])?;
+    let nanos = if n == 19 { 0 } else {
+        if b[19] != b'.' || n == 20 { return None; }
+        let (mut v, mut k) = (0i64, 0);
+        for &c in &b[20..] {
+            let x = dg(c)?;
+            if k < 9 { v = v * 10 + x; k += 1; }
+        }
+        while k < 9 { v *= 10; k += 1; }
+        v
+    };
+    if !valid_ymd(y, m, d) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&sec) { return Some(None); }
+    Some(Some(Dt { days: days_from_civil(y, m, d), secs: h * 3600 + mi * 60 + sec, nanos, has_time: true }))
+}
+
+/// The general parser (every accepted shape).
+pub(crate) fn parse_general(s: &str) -> Option<Dt> {
     let s = s.trim();
     let (date_part, time_part) = match s.find(|c| c == ' ' || c == 'T') {
         Some(i) => (&s[..i], Some(s[i + 1..].trim())),

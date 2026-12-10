@@ -91,4 +91,4 @@ for n, q in queries:
     if dump_dir: dump(n, q)
     v = sorted(timed(q) for _ in range(runs))
     p = lambda x: v[round((len(v) - 1) * x)]
-    print(f"{n} first={first:9.1f}ms p50={p(0.5):9.1f}ms p95={p(0.95):9.1f}ms max={v[-1]:9.1f}ms")
+    print(f"{n} first={first:9.1f}ms p50={p(0.5):9.1f}ms p95={p(0.95):9.1f}ms max={v[-1]:9.1f}ms min={v[0]:.1f}ms")

@@ -23,6 +23,7 @@ pub mod rollup;
 pub(crate) mod typedagg;
 pub(crate) mod casecol;
 pub(crate) mod aggshadow;
+pub(crate) mod ordkey;
 pub mod desugar;
 pub mod hashes;
 pub mod arrays;

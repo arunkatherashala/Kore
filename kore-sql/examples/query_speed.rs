@@ -161,9 +161,14 @@ fn main() {
         // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
         // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
         // QS_AB_AGG=1 (docs/AGG_SPEED.md): the same, with the aggregation-speed paths switched off instead.
+        // QS_AB_SYNTH=1 (docs/SYNTH_SPEED.md): the same, with the synthetic-speed paths switched off.
         let ab_agg = std::env::var_os("QS_AB_AGG").is_some();
-        let ab = ab_agg || std::env::var_os("QS_AB").is_some();
-        let switch = |off: bool| if ab_agg {
+        let ab_synth = std::env::var_os("QS_AB_SYNTH").is_some();
+        let ab = ab_agg || ab_synth || std::env::var_os("QS_AB").is_some();
+        let switch = |off: bool| if ab_synth {
+            kore_sql::testing::set_no_fast_ts(off);
+            kore_sql::testing::set_no_order_key_shadow(off);
+        } else if ab_agg {
             kore_sql::testing::set_no_typed_agg(off);
             kore_sql::testing::set_no_case_col(off);
             kore_sql::testing::set_no_window_order(off);
@@ -200,14 +205,16 @@ fn main() {
         }
         let mut cpu: Vec<f64> = diag.iter().map(|d| d.1).collect();
         cpu.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        println!("  {name} process cpu per run (all threads, 15.6 ms ticks): p50={:.1}ms max={:.1}ms; wall p50 {:.1}ms", cpu[cpu.len() / 2], cpu[cpu.len() - 1], med);
+        let mut flt: Vec<u64> = diag.iter().map(|d| d.2).collect();
+        flt.sort();
+        println!("  {name} process cpu per run (all threads, 15.6 ms ticks): p50={:.1}ms max={:.1}ms; wall p50 {:.1}ms; page faults p50={}", cpu[cpu.len() / 2], cpu[cpu.len() - 1], med, flt[flt.len() / 2]);
         let v = sorted;
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
-        println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={}", p(0.5), p(0.95), v[v.len() - 1], r.num_rows);
+        println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={} min={:.1}ms", p(0.5), p(0.95), v[v.len() - 1], r.num_rows, v[0]);
         if ab {
             old_v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let o = |q: f64| old_v[((old_v.len() as f64 - 1.0) * q).round() as usize];
-            println!("{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms", o(0.5), o(0.95), old_v[old_v.len() - 1]);
+            println!("{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms min={:.1}ms", o(0.5), o(0.95), old_v[old_v.len() - 1], old_v[0]);
         }
     }
     println!("peak_commit_mb after_load={peak_load_mb:.0} end={:.0}", peak_commit_mb());

@@ -15,6 +15,7 @@ use crate::ast_walk::{any_node, map_expr, walk_expr};
 use crate::executor::{eval_expr, execute_select, ExprVal, KqlContext};
 use crate::scalar::{cmp_vals, num, to_str};
 use crate::window::{self, cmp_keys};
+use rayon::prelude::*;
 
 type V = ExprVal;
 
@@ -1093,10 +1094,32 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             };
             let pcols: Vec<Option<&ColumnData>> = spec.partition_by.iter().map(&res_col).collect();
             let ocols: Vec<Option<&ColumnData>> = spec.order_by.iter().map(|o| res_col(&o.expr)).collect();
-            let vals = window::evaluate_cols_keep(func, spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts)?;
+            // LAG / LEAD(col, k) of a numeric column read in place: typed values, no V per row (docs/SYNTH_SPEED.md)
+            let typed_arg: Option<(&ColumnData, i64, bool)> = match func {
+                WindowFn::Lag { expr, offset, default: None } | WindowFn::Lead { expr, offset, default: None } if fast && !crate::testing::no_window_cols() => {
+                    match (expr.as_ref(), offset.as_ref()) {
+                        (Expr::Col(name), Expr::Int(off)) => crate::executor::cell_col(gb, name).map(|c| &c.data)
+                            .filter(|d| matches!(d, ColumnData::Int64(_) | ColumnData::Float64(_)))
+                            .map(|d| (d, *off, matches!(func, WindowFn::Lag { .. }))),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let typed = typed_arg.and_then(|(arg, off, lag)| window::lag_lead_typed(spec, nrows, &mut ev, &pcols, &ocols, arg, off, lag, &mut last_window_parts));
+            let col = match typed {
+                Some(data) => {
+                    crate::testing::WINDOW_COLS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Column { name: format!("__w{k}"), data }
+                }
+                None => {
+                    let vals = window::evaluate_cols_keep(func, spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts)?;
+                    vals_to_column(format!("__w{k}"), vals, None)
+                }
+            };
             gprof!("window {} done", k);
             last_window_spec = Some(spec.clone());
-            new_cols.push(vals_to_column(format!("__w{k}"), vals, None));
+            new_cols.push(col);
         }
         evaluator.check()?;
         g_block.columns.extend(new_cols);
@@ -1130,6 +1153,18 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                     col.name = it.name.clone();
                     out_cols.push(col);
                     continue;
+                }
+            }
+        }
+        // a window result column is moved as it is: re-evaluating it gives the same values, and
+        // `vals_to_column` with the column itself as hint gives back the same column (it is never StrDict)
+        if let (Expr::Col(c), false) = (e, crate::testing::no_window_cols()) {
+            if c.starts_with("__w") && windows.iter().enumerate().any(|(k, _)| *c == format!("__w{k}")) {
+                if let Some(col) = g_block.columns.iter().find(|x| &x.name == c) {
+                    if !matches!(col.data, ColumnData::StrDict { .. }) {
+                        out_cols.push(Column { name: it.name.clone(), data: col.data.clone() });
+                        continue;
+                    }
                 }
             }
         }
@@ -1214,11 +1249,31 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         Some(l) => order.into_iter().skip(start).take(l as usize).collect(),
         None => order.into_iter().skip(start).collect(),
     };
-    let result = DataBlock { columns: out_cols, num_rows: n }.select_rows(&order);
+    let result = if order.len() >= 100_000 && !windows.is_empty() && !crate::testing::no_window_cols() {
+        // one task per column and parallel row chunks: the same values as `select_rows`
+        let columns: Vec<Column> = out_cols.into_par_iter().map(|c| Column { name: c.name, data: par_take(&c.data, &order) }).collect();
+        DataBlock { columns, num_rows: order.len() }
+    } else {
+        DataBlock { columns: out_cols, num_rows: n }.select_rows(&order)
+    };
     gprof!("output gathered");
     drop(g_block);
     gprof!("intermediate freed");
     Ok(result)
+}
+
+/// `data.take_rows(idx)` with the rows gathered in parallel.
+fn par_take(data: &ColumnData, idx: &[usize]) -> ColumnData {
+    match data {
+        ColumnData::Int64(v) => ColumnData::Int64(idx.par_iter().map(|&i| v.get(i).copied().flatten()).collect()),
+        ColumnData::Float64(v) => ColumnData::Float64(idx.par_iter().map(|&i| v.get(i).copied().flatten()).collect()),
+        ColumnData::Bool(v) => ColumnData::Bool(idx.par_iter().map(|&i| v.get(i).copied().flatten()).collect()),
+        ColumnData::Str(v) => ColumnData::Str(idx.par_iter().map(|&i| v.get(i).and_then(|x| x.clone())).collect()),
+        ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
+            codes: idx.par_iter().map(|&i| codes.get(i).copied().unwrap_or(kore_core::DICT_NULL)).collect(),
+            dict: dict.clone(),
+        },
+    }
 }
 
 fn column_hint<'a>(e: &Expr, block: &'a DataBlock) -> Option<&'a ColumnData> {

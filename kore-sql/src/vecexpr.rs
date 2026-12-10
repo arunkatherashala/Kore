@@ -290,6 +290,35 @@ fn cmp_text(op: &BinOpKind, a: &str, b: &str) -> bool {
     }
 }
 
+/// `cmp_text(op, a, t)` for every row of `v`, with the date / timestamp literal `t` parsed once instead of once per
+/// row (`scalar::cmp_str` compares texts of different lengths that both parse as instants; otherwise bytes).
+fn cmp_text_lit(op: &BinOpKind, v: &[Option<String>], t: &str) -> Vec<u8> {
+    use std::cmp::Ordering::*;
+    let tb = t.as_bytes();
+    let lit = if tb.len() >= 8 && tb[4] == b'-' { crate::datetime::parse(t) } else { None };
+    let ord = |a: &str| -> std::cmp::Ordering {
+        let ab = a.as_bytes();
+        if ab.len() != tb.len() && ab.len() >= 8 && ab[4] == b'-' {
+            if let (Some(y), Some(x)) = (lit.as_ref(), crate::datetime::parse(a)) {
+                return (x.days, x.secs, x.nanos).cmp(&(y.days, y.secs, y.nanos));
+            }
+        }
+        ab.cmp(tb)
+    };
+    #[inline(always)]
+    fn run(v: &[Option<String>], f: impl Fn(std::cmp::Ordering) -> bool, ord: &dyn Fn(&str) -> std::cmp::Ordering) -> Vec<u8> {
+        v.iter().map(|x| match x { Some(a) => f(ord(a.as_str())) as u8, None => NULL }).collect()
+    }
+    match op {
+        BinOpKind::Eq => run(v, |o| o == Equal, &ord),
+        BinOpKind::Ne => run(v, |o| o != Equal, &ord),
+        BinOpKind::Lt => run(v, |o| o == Less, &ord),
+        BinOpKind::Le => run(v, |o| o != Greater, &ord),
+        BinOpKind::Gt => run(v, |o| o == Greater, &ord),
+        _ => run(v, |o| o != Less, &ord),
+    }
+}
+
 fn cmp_int(op: &BinOpKind, a: i64, b: i64) -> bool {
     match op {
         BinOpKind::Eq => a == b, BinOpKind::Ne => a != b, BinOpKind::Lt => a < b,
@@ -334,6 +363,9 @@ fn compare_const(op: &BinOpKind, l: &Val, r: &Val) -> Option<Vec<u8>> {
         }
         (Val::S(v), Val::Text(t)) => {
             let t: &str = t;
+            if !crate::testing::no_fast_ts() && matches!(op, BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge | BinOpKind::Eq | BinOpKind::Ne) {
+                return Some(cmp_text_lit(op, v, t));
+            }
             let run = |f: &dyn Fn(&str) -> bool| -> Vec<u8> { v.iter().map(|x| match x { Some(a) => f(a.as_str()) as u8, None => NULL }).collect() };
             Some(match op {
                 BinOpKind::Lt => v.iter().map(|x| match x { Some(a) => cmp_text(op, a.as_str(), t) as u8, None => NULL }).collect(),

@@ -588,3 +588,44 @@ pub(crate) static JOIN_CHAIN_HITS: std::sync::atomic::AtomicUsize = std::sync::a
 pub fn join_chain_hits() -> usize { JOIN_CHAIN_HITS.load(Ordering::Relaxed) }
 /// Typed key kernels (dictionary codes looked up once per value, keys read through row ids) off: the gathered-key kernels run.
 pub fn set_no_typed_keys(on: bool) { kore_join::typed_keys::set_no_typed_keys(on); }
+// ─── synthetic-harness speed (docs/SYNTH_SPEED.md) ───────────────────────────
+
+static NO_FAST_TS: AtomicBool = AtomicBool::new(false);
+/// Parse every date / timestamp text with the general parser, and compare a text column with a date literal through
+/// `scalar::cmp_str` per row (the old code), instead of the fixed-width parser and the literal parsed once.
+/// Also `KORE_NO_FAST_TS`.
+pub fn set_no_fast_ts(on: bool) { NO_FAST_TS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fast_ts() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FAST_TS.load(Ordering::Relaxed) || env_on("KORE_NO_FAST_TS", &ENV)
+}
+
+static NO_ORDER_KEY_SHADOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static ORDER_KEY_SHADOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Copy fixed-width text columns that a statement only sorts on (window ORDER BY / PARTITION BY, IS NULL) and sort
+/// on the text (the old code), instead of reading them as order-preserving integers from the registered table
+/// (ordkey.rs). Also `KORE_NO_ORDER_KEY_SHADOW`.
+pub fn set_no_order_key_shadow(on: bool) { NO_ORDER_KEY_SHADOW.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_order_key_shadow() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_ORDER_KEY_SHADOW.load(Ordering::Relaxed) || env_on("KORE_NO_ORDER_KEY_SHADOW", &ENV)
+}
+/// Statements whose text sort keys were replaced by integer keys so far.
+pub fn order_key_shadow_hits() -> usize { ORDER_KEY_SHADOW_HITS.load(Ordering::Relaxed) }
+
+static NO_WINDOW_COLS: AtomicBool = AtomicBool::new(false);
+pub(crate) static WINDOW_COLS_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// General path with windows, the old code: LAG / LEAD of a numeric column through one value per row, window result
+/// columns re-evaluated row by row in the projection, the output gathered on one thread. Off (default): LAG / LEAD
+/// moved as typed values, window columns moved as they are, large outputs gathered in parallel. Also
+/// `KORE_NO_WINDOW_COLS`.
+pub fn set_no_window_cols(on: bool) { NO_WINDOW_COLS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_window_cols() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_WINDOW_COLS.load(Ordering::Relaxed) || env_on("KORE_NO_WINDOW_COLS", &ENV)
+}
+/// Typed LAG / LEAD evaluations so far.
+pub fn window_cols_hits() -> usize { WINDOW_COLS_HITS.load(Ordering::Relaxed) }

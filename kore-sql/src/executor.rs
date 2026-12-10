@@ -1483,6 +1483,8 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // GROUP BY expression keys computed on the registered table, so the text they read is not copied (aggshadow.rs)
     if use_general {
         if let Some((s2, local)) = crate::aggshadow::try_shadow(stmt, ctx) { return execute_select(&s2, &local); }
+        // fixed-width text columns used only as window sort keys, read as integers from the registered table (ordkey.rs)
+        if let Some(local) = crate::ordkey::try_order_key_shadow(stmt, ctx) { return execute_select(stmt, &local); }
     }
 
     let __tf = std::time::Instant::now();
