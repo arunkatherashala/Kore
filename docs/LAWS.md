@@ -49,6 +49,90 @@ clearly marked hook in the statement path, so parallel kore-sql work
 - Report how many of the brain's 81 accepted Day6 rules hold exactly on the
   full month (many are expected not to; the count itself is a result).
 
+## Design (as built)
+
+### Law language v1 (brain codes, kore-self `live/forms.rs` at origin/day6-w3)
+
+Supported (map to exact single-row predicates; verified with SQL three-valued
+semantics, NULL never violates except `notnull`, as in kore-self `Bound::eval`):
+
+| code | law (holds on every row) |
+|---|---|
+| `notnull\|c` | c IS NOT NULL |
+| `neg\|c` | c IS NULL OR c >= 0 |
+| `thr\|c\|X` | c IS NULL OR c <= X' |
+| `dom\|c\|a;b;..` | c IS NULL OR c IN (a, b, ..) |
+| `imp\|A\|a\|B\|b` | NOT (A = a) OR B IS NULL OR B = b' |
+| `idea\|eq:C:v\|thr~D~X` | when C = v: D IS NULL OR D <= X' (also `neg~D`) |
+| `idea\|ne:C:v\|thr~D~X` | when C IS NULL OR C <> v: the body |
+| `idea\|out:C:v1;v2\|thr~D~X` | when C IS NULL OR C NOT IN (v1, v2): the body |
+
+Stored units (kore-self `live/table.rs`): the brain keeps integer columns as is,
+DOUBLE columns with at most 2 decimals as integer hundredths ("Dec2", so money
+sums are exact), timestamps as whole seconds. So X' = X on an integer column
+and X' = X / 100 (computed once as an f64) on a DOUBLE column:
+`thr|Airport_fee|200` is `Airport_fee <= 2.00`, `imp|RatecodeID|99|mta_tax|50`
+is `mta_tax = 0.50`, `thr|passenger_count|10` (BIGINT) is `passenger_count <= 10`.
+Domain, guard and premise values are category text (integers in decimal) and
+must fit the column type (integer or text), else the code is reported as not
+fitting. On the taxi month every DOUBLE column has at most 2 decimals and no
+NaN (checked with DuckDB), so the brain's Dec2 view and the engine's f64 view
+agree. A NaN counts as a violation of `neg`, `thr`, `imp`.
+
+Not supported in v1 (reported as `unsupported`, never used): `dur`, `month`,
+`order`, `speed` (two timestamp/number columns; KORE reads Parquet timestamps
+as text), `sum` and `idea|..|sum~..` (a tolerance of one cent over a sum of
+columns), `neg-with`, `neg-unless`, `sum-if`, and the sign guards `nn:` / `ng:`.
+
+### API
+
+- `KqlContext::register_laws(table, Vec<Law>)` / `register_law_codes(table,
+  &[&str])`: verifies every law on every row of the table as registered now
+  (parallel full scan), keeps only laws with 0 violating rows, replaces any
+  earlier laws of that table. Returns `LawRegistration { accepted, rejected:
+  (code, violating rows, first violating row), unsupported: (code, reason),
+  rows, content_hash, verify_ms }`.
+- `laws_of(table)` (laws usable now), `clear_laws`, `set_laws_enabled(bool)`,
+  `last_laws_used()` (audit lines of the last statement on this thread),
+  `explain_laws(sql)` (what the laws would do, without running).
+- kore-ffi: `kore_session_register_laws`, `kore_session_laws_used`,
+  `kore_session_set_laws_enabled`; Python `KoreSession.register_laws(table,
+  codes)`, `.laws_used()`, `.set_laws_enabled(on)`.
+
+### Validity (LAW-c)
+
+A table's laws are bound to the exact registered `Arc<DataBlock>` (address held
+alive by a `Weak`, the scheme `dateaccel` already uses, plus the row count).
+Re-register, INSERT, UPDATE, DELETE, MERGE, drop + register all build a new
+`Arc`, so the old laws stop applying at once; `laws_of` is then empty and no
+query uses them until `register_laws` verifies again. Re-registering identical
+content also needs a new verification (conservative). The 64-bit content hash
+is recorded for the audit line only. Clones of a context (CTEs) share the same
+table value and so keep its laws.
+
+### Uses (exact)
+
+One hook in `KqlContext::query_statement` (marked `[engine-laws]`), after the
+bind check and before the vectorized path. It acts only on a plain one-table
+SELECT (no CTE, set operation, join, subquery, view, LATERAL VIEW, PIVOT) whose
+WHERE is an AND of simple predicates `column op literal` (`= <> < <= > >=`,
+`IN` / `NOT IN` literal lists, `BETWEEN`, `IS [NOT] NULL`, literal on either
+side); anything else runs unchanged.
+
+1. Contradiction: per-column facts from the predicates plus the verified laws
+   (domains, bounds, not-null; implications and exception rules when the facts
+   prove their premise for every remaining row), closed to a fixpoint. If a
+   column admits no value, no row can match: the unchanged statement runs over
+   an empty copy of the table (same columns and types, 0 rows), so COUNT = 0,
+   SUM = NULL, GROUP BY / ORDER BY / LIMIT give what they give on no rows.
+2. Implied predicates: a conjunct that the laws and the other remaining
+   conjuncts prove true on every row (including non-NULL) is dropped.
+
+A use is made only when a law is needed (a WHERE that contradicts itself is
+left to the engine). Each use reports a greedy minimal set of the laws needed:
+`law <code> (table <t>, <rows> rows, content <hash>)` plus one action line.
+Block skipping with zone maps (optional use 3) is not done in this step.
+
 ## Results
 
 (filled in after the implementation)

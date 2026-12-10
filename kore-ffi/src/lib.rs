@@ -515,6 +515,54 @@ pub unsafe extern "C" fn kore_session_row_count(
     (*sess).ctx.get(name).map(|b| b.num_rows as i64).unwrap_or(-1)
 }
 
+// ── Proven data laws (kore-sql/src/laws/, docs/LAWS.md) ──────────────────────
+
+/// Verify brain rule codes (one per line) on every row of `table` and keep those that hold exactly.
+/// Returns JSON `{"table", "rows", "content_hash", "verify_ms", "accepted": [code], "rejected": [[code,
+/// violating_rows, first_row]], "unsupported": [[code, reason]]}`; free with kore_free_string.
+/// NULL on error (see kore_last_error()).
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_register_laws(
+    sess:  *mut KoreSession,
+    table: *const c_char,
+    codes: *const c_char,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (t, c) = match (ptr_to_str(table), ptr_to_str(codes)) {
+        (Some(t), Some(c)) => (t, c),
+        _ => { set_error("null pointer in kore_session_register_laws"); return std::ptr::null_mut(); }
+    };
+    let list: Vec<&str> = c.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    match (*sess).ctx.register_law_codes(t, &list) {
+        Ok(r) => {
+            let v = serde_json::json!({
+                "table": r.table, "rows": r.rows, "content_hash": format!("{:016x}", r.content_hash),
+                "verify_ms": r.verify_ms, "accepted": r.accepted,
+                "rejected": r.rejected.iter().map(|(c, n, f)| serde_json::json!([c, n, f])).collect::<Vec<_>>(),
+                "unsupported": r.unsupported.iter().map(|(c, w)| serde_json::json!([c, w])).collect::<Vec<_>>(),
+            });
+            CString::new(v.to_string()).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// The laws the last query on this thread used, as a JSON list of audit lines; free with kore_free_string.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_laws_used(sess: *const KoreSession) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let v = serde_json::Value::from((*sess).ctx.last_laws_used());
+    CString::new(v.to_string()).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Turn the use of laws on (`on != 0`, the default) or off. Returns 0, or -1 for a null session.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_set_laws_enabled(sess: *mut KoreSession, on: c_int) -> c_int {
+    if sess.is_null() { return -1; }
+    (*sess).ctx.set_laws_enabled(on != 0);
+    0
+}
+
 /// Free a string returned by kore_session_query.
 #[no_mangle]
 pub unsafe extern "C" fn kore_free_string(s: *mut c_char) {
@@ -902,6 +950,38 @@ mod session_ffi_tests {
         let text = CStr::from_ptr(p).to_str().unwrap().to_string();
         kore_free_string(p);
         Ok(serde_json::from_str(&text).unwrap())
+    }
+
+    #[test]
+    fn laws_register_use_and_report() {
+        unsafe {
+            let sess = kore_session_new();
+            let block = DataBlock::new(vec![
+                kore_core::Column::int64("k", (0..1000).map(|i| Some(i % 3)).collect()),
+                kore_core::Column::float64("x", (0..1000).map(|i| Some(if i % 3 == 2 { 0.0 } else { 1.5 })).collect()),
+            ]).unwrap();
+            (*sess).ctx.register("t", block);
+            let p = kore_session_register_laws(sess, cstr("t").as_ptr(), cstr("thr|x|150\nimp|k|2|x|0\nimp|k|1|x|0\ndur|a|b|4").as_ptr());
+            assert!(!p.is_null());
+            let r: serde_json::Value = serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap();
+            kore_free_string(p);
+            assert_eq!(r["accepted"], serde_json::json!(["thr|x|150", "imp|k|2|x|0"]));
+            assert_eq!(r["rejected"][0][0], "imp|k|1|x|0");
+            assert_eq!(r["rejected"][0][1], 333);
+            assert_eq!(r["unsupported"].as_array().unwrap().len(), 1);
+            let got = query_cols(sess, "SELECT COUNT(*) AS n FROM t WHERE k = 2 AND x > 0").unwrap();
+            assert_eq!(got["columns"][0][0], 0);
+            let u = kore_session_laws_used(sess);
+            let used: Vec<String> = serde_json::from_str(CStr::from_ptr(u).to_str().unwrap()).unwrap();
+            kore_free_string(u);
+            assert!(used.iter().any(|l| l.starts_with("law imp|k|2|x|0")), "{used:?}");
+            assert_eq!(kore_session_set_laws_enabled(sess, 0), 0);
+            query_cols(sess, "SELECT COUNT(*) AS n FROM t WHERE k = 2 AND x > 0").unwrap();
+            let u = kore_session_laws_used(sess);
+            assert_eq!(CStr::from_ptr(u).to_str().unwrap(), "[]");
+            kore_free_string(u);
+            kore_session_free(sess);
+        }
     }
 
     #[test]

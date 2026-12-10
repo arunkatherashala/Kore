@@ -42,6 +42,8 @@ pub struct KqlContext {
     /// Directory for spill files (default: OS temp dir).
     spill_dir:  Option<std::path::PathBuf>,
     spill_stats: Arc<SpillStats>,
+    /// [engine-laws] verified data laws per table (src/laws/, docs/LAWS.md)
+    pub(crate) laws: crate::laws::LawStore,
 }
 
 impl KqlContext {
@@ -330,21 +332,25 @@ impl KqlContext {
         let query = parse_cached(sql_trim)?;
         validate_functions(&query, self, sql_trim)?;
         if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self)?; }
+        // [engine-laws] hook: verified data laws may drop implied WHERE conjuncts, or answer a WHERE that
+        // contradicts them over an empty copy of the table (src/laws/). Unchanged when no law applies.
+        let (query, laws_ctx) = crate::laws::plan(query, self);
+        let this = laws_ctx.as_ref().unwrap_or(self);
 
         // Phase 17: try vectorized fast-path before falling into the row-loop
         // interpreter.  Returns None if the query shape isn't supported, in
         // which case we fall through to execute_query unchanged.  Gated by
         // KORE_VECTORIZED=0 for regression debugging.
-        if let Some(res) = crate::vec_path::try_vectorized(&query, self) {
+        if let Some(res) = crate::vec_path::try_vectorized(&query, this) {
             return res;
         }
 
         // Populate thread-local UDFs for eval_func access
         CURRENT_UDFS.with(|cell| {
-            *cell.borrow_mut() = self.udfs.clone();
+            *cell.borrow_mut() = this.udfs.clone();
         });
 
-        execute_query(&query, self)
+        execute_query(&query, this)
     }
 
     /// Execute a CTE query by parsing each WITH clause, executing each CTE body
@@ -822,6 +828,18 @@ impl KqlContext {
         self.tables.iter().chain(self.mut_tables.iter())
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, b)| b.as_ref())
+    }
+
+    // [engine-laws] accessors for src/laws/: the registered Arc that `get` resolves (in `tables`?, key, value),
+    // and putting another value under that same key.
+    pub(crate) fn laws_table_entry(&self, name: &str) -> Option<(bool, &String, &Arc<DataBlock>)> {
+        if let Some((k, b)) = self.tables.get_key_value(name) { return Some((true, k, b)); }
+        if let Some((k, b)) = self.mut_tables.get_key_value(name) { return Some((false, k, b)); }
+        self.tables.iter().map(|(k, b)| (true, k, b)).chain(self.mut_tables.iter().map(|(k, b)| (false, k, b)))
+            .find(|(_, k, _)| k.eq_ignore_ascii_case(name))
+    }
+    pub(crate) fn laws_swap_table(&mut self, in_tables: bool, key: &str, block: Arc<DataBlock>) {
+        if in_tables { self.tables.insert(key.to_string(), block); } else { self.mut_tables.insert(key.to_string(), block); }
     }
 
     pub fn table_names(&self) -> Vec<String> {

@@ -43,6 +43,8 @@ pub mod maps;
 pub mod hof;
 pub(crate) mod bind;
 pub(crate) mod spill_ops;
+/// [engine-laws] proven data laws (docs/LAWS.md)
+pub mod laws;
 
 pub use ast::*;
 pub use executor::{KqlContext, ExprVal, execute, execute_query};
