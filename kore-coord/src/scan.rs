@@ -294,7 +294,7 @@ impl ProbeStats {
 
 fn scan_one(
     store: &Arc<dyn ObjectStore>, key: &str, size: u64, opts: &PrefixScan,
-    filter: Option<&(String, Expr, HashSet<String>)>, force_read: bool, ps: &ProbeStats,
+    filter: Option<&(String, Expr, HashSet<String>)>, force_read: bool, ps: &ProbeStats, only: Option<&[usize]>,
 ) -> Result<FileOut, KoreError> {
     let mut t = LazyParquetTable::open_sized(store.clone(), key, size, opts.tail_guess)?;
     let n = t.metadata().num_row_groups();
@@ -302,6 +302,7 @@ fn scan_one(
         Some((_, w, _)) if opts.prune => row_groups_may_match(&t, w),
         _ => (0..n).collect(),
     };
+    if let Some(o) = only { keep.retain(|g| o.contains(g)); }
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
     if keep.is_empty() {
         return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
@@ -361,12 +362,9 @@ fn hive_values(key: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Scan every `.parquet` object under each of `prefixes` as one table: the prefixes are listed in parallel and
-/// all their objects share one work queue (no pause between prefixes). Rows come in prefix order, then key order.
-pub fn scan_parquet_prefixes(
-    store: Arc<dyn ObjectStore>, prefixes: &[String], opts: &PrefixScan,
-) -> Result<(DataBlock, PrefixScanReport), KoreError> {
-    let t0 = Instant::now();
+/// Every `.parquet` object (size > 0) under each prefix: prefixes listed in parallel, duplicates dropped,
+/// prefix order then key order.
+pub(crate) fn list_prefixes(store: &Arc<dyn ObjectStore>, prefixes: &[String]) -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> {
     let lists: Vec<Result<Vec<kore_object_store::ObjectMeta>, KoreError>> = std::thread::scope(|s| {
         let hs: Vec<_> = prefixes.iter().map(|p| { let st = store.clone(); s.spawn(move || st.list(p)) }).collect();
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(KoreError::InvalidArgument("list thread panicked".into())))).collect()
@@ -381,20 +379,39 @@ pub fn scan_parquet_prefixes(
         part.sort_by(|a, b| a.path.cmp(&b.path));
         listed.extend(part);
     }
-    let objs: Vec<(String, u64)> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64)).collect();
-    let prefix = prefixes.join(", ");
-    let list_ms = t0.elapsed().as_secs_f64() * 1e3;
-    let mut rep = PrefixScanReport {
-        objects: objs.len(),
-        objects_bytes: objs.iter().map(|o| o.1).sum(),
-        prefixes: prefixes.len(),
-        list_ms,
-        ..Default::default()
-    };
-    if objs.is_empty() {
-        return Err(KoreError::InvalidArgument(format!("no .parquet objects under {prefix}")));
-    }
+    Ok(listed)
+}
 
+/// Scan every `.parquet` object under each of `prefixes` as one table: the prefixes are listed in parallel and
+/// all their objects share one work queue (no pause between prefixes). Rows come in prefix order, then key order.
+pub fn scan_parquet_prefixes(
+    store: Arc<dyn ObjectStore>, prefixes: &[String], opts: &PrefixScan,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    let t0 = Instant::now();
+    let listed = list_prefixes(&store, prefixes)?;
+    if listed.is_empty() {
+        return Err(KoreError::InvalidArgument(format!("no .parquet objects under {}", prefixes.join(", "))));
+    }
+    let work: Vec<Work> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64, None)).collect();
+    let rep = PrefixScanReport { prefixes: prefixes.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
+    scan_objects(store, &listed, work, opts, rep)
+}
+
+/// One object to scan: key, size, and the row groups to consider (`None` = all).
+pub(crate) type Work = (String, u64, Option<Vec<usize>>);
+
+/// Scan `work` as one table (shared queue, `opts.threads` workers). `listed` gives the modified times for the
+/// cache. `rep` arrives with the listing numbers filled in.
+pub(crate) fn scan_objects(
+    store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, opts: &PrefixScan,
+    mut rep: PrefixScanReport,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    let objs = work;
+    rep.objects = objs.len();
+    rep.objects_bytes = objs.iter().map(|o| o.1).sum();
+    if objs.is_empty() {
+        return Err(KoreError::InvalidArgument("no object to scan".into()));
+    }
     let filter = match &opts.filter {
         Some(f) if !f.trim().is_empty() => Some((f.clone(), parse_filter(f)?, sql_words(f))),
         _ => None,
@@ -416,15 +433,15 @@ pub fn scan_parquet_prefixes(
     let probe_stats = ProbeStats::default();
     let results: Mutex<Vec<(usize, FileOut)>> = Mutex::new(Vec::with_capacity(objs.len()));
     let first_err: Mutex<Option<KoreError>> = Mutex::new(None);
-    let threads = opts.threads.clamp(1, 256).min(objs.len());
+    let threads = opts.threads.clamp(1, 1024).min(objs.len());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
                 if first_err.lock().map(|e| e.is_some()).unwrap_or(true) { return; }
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= objs.len() { return; }
-                let (key, size) = &objs[i];
-                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false, &probe_stats);
+                let (key, size, only) = &objs[i];
+                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false, &probe_stats, only.as_deref());
                 forget(&cache, key);
                 match r {
                     Ok(o) => results.lock().unwrap().push((i, o)),
@@ -451,7 +468,7 @@ pub fn scan_parquet_prefixes(
     if blocks.is_empty() {
         // every object was skipped: read one row group of the first object so the
         // empty result still has the right columns
-        let o = scan_one(&cstore, &objs[0].0, objs[0].1, opts, filter.as_ref(), true, &probe_stats)?;
+        let o = scan_one(&cstore, &objs[0].0, objs[0].1, opts, filter.as_ref(), true, &probe_stats, None)?;
         rep.rows_read += o.rows_read;
         blocks.push((0, o.block.ok_or_else(|| KoreError::InvalidArgument(format!("{} has no row groups", objs[0].0)))?));
     }

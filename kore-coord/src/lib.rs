@@ -13,6 +13,7 @@ mod analyze;
 pub mod cloud;
 pub mod pushdown;
 pub mod scan;
+pub mod fileindex;
 pub mod stats_prune;
 pub mod dag;
 mod exec;

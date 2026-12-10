@@ -241,7 +241,8 @@ fn s3_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
+            .worker_threads(std::env::var("KORE_S3_WORKERS").ok().and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(4)))
             .thread_name("kore-s3")
             .enable_all()
             .build()
@@ -270,10 +271,8 @@ where
 }
 
 #[cfg(feature = "s3")]
-impl ObjectStore for S3Store {
-    fn store_name(&self) -> &str { "s3" }
-
-    fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
+impl S3Store {
+    fn put_once(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         let body = aws_sdk_s3::primitives::ByteStream::from(data.to_vec());
         block_on_s3(async {
             self.client
@@ -283,12 +282,12 @@ impl ObjectStore for S3Store {
                 .body(body)
                 .send()
                 .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 put: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 put: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             Ok(())
         })
     }
 
-    fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
+    fn get_once(&self, path: &str) -> Result<Vec<u8>, KoreError> {
         block_on_s3(async {
             let resp = self.client
                 .get_object()
@@ -296,14 +295,14 @@ impl ObjectStore for S3Store {
                 .key(path)
                 .send()
                 .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 get: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 get: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             let bytes = resp.body.collect().await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             Ok(bytes.into_bytes().to_vec())
         })
     }
 
-    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+    fn get_range_once(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
         if len == 0 { return Ok(Vec::new()); }
         // HTTP Range is inclusive on both ends: bytes=a-b.
         let range = format!("bytes={}-{}", start, start + len as u64 - 1);
@@ -315,9 +314,9 @@ impl ObjectStore for S3Store {
                 .range(range)
                 .send()
                 .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 range get: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 range get: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             let bytes = resp.body.collect().await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             let v = bytes.into_bytes().to_vec();
             if v.len() != len {
                 return Err(KoreError::InvalidArgument(format!(
@@ -327,7 +326,7 @@ impl ObjectStore for S3Store {
         })
     }
 
-    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+    fn object_size_once(&self, path: &str) -> Result<u64, KoreError> {
         block_on_s3(async {
             let resp = self.client
                 .head_object()
@@ -335,14 +334,14 @@ impl ObjectStore for S3Store {
                 .key(path)
                 .send()
                 .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 head: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 head: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             resp.content_length()
                 .and_then(|n| u64::try_from(n).ok())
                 .ok_or_else(|| KoreError::InvalidArgument(format!("S3 head: no content length for {path}")))
         })
     }
 
-    fn delete(&self, path: &str) -> Result<(), KoreError> {
+    fn delete_once(&self, path: &str) -> Result<(), KoreError> {
         block_on_s3(async {
             self.client
                 .delete_object()
@@ -350,12 +349,12 @@ impl ObjectStore for S3Store {
                 .key(path)
                 .send()
                 .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 delete: {e}")))?;
+                .map_err(|e| KoreError::InvalidArgument(format!("S3 delete: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
             Ok(())
         })
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+    fn list_once(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
         // S3 returns at most 1,000 keys per call: follow the continuation token,
         // otherwise a larger prefix is silently cut short.
         block_on_s3(async {
@@ -370,7 +369,7 @@ impl ObjectStore for S3Store {
                 let resp = req
                     .send()
                     .await
-                    .map_err(|e| KoreError::InvalidArgument(format!("S3 list: {e}")))?;
+                    .map_err(|e| KoreError::InvalidArgument(format!("S3 list: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
                 items.extend(resp.contents().iter().map(|obj| {
                     ObjectMeta {
                         path: obj.key().unwrap_or("").to_string(),
@@ -389,6 +388,32 @@ impl ObjectStore for S3Store {
     }
 }
 
+/// Run `f` again (up to 4 more times, 50-400 ms apart) when it fails: over a long scan, S3 drops some
+/// connections and throttles some requests ("streaming error", "slow down"), which a retry fixes.
+#[cfg(feature = "s3")]
+fn with_retry<T>(mut f: impl FnMut() -> Result<T, KoreError>) -> Result<T, KoreError> {
+    let mut wait = 50u64;
+    for _ in 0..4 {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(_) => { std::thread::sleep(std::time::Duration::from_millis(wait)); wait *= 2; }
+        }
+    }
+    f()
+}
+
+#[cfg(feature = "s3")]
+impl ObjectStore for S3Store {
+    fn store_name(&self) -> &str { "s3" }
+    fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> { with_retry(|| self.put_once(path, data)) }
+    fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> { with_retry(|| self.get_once(path)) }
+    fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        with_retry(|| self.get_range_once(path, start, len))
+    }
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> { with_retry(|| self.object_size_once(path)) }
+    fn delete(&self, path: &str) -> Result<(), KoreError> { with_retry(|| self.delete_once(path)) }
+    fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> { with_retry(|| self.list_once(prefix)) }
+}
 // ─── S3-compatible store (raw-HTTP stub, no SDK) ─────────────────────────────
 
 #[cfg(not(feature = "s3"))]

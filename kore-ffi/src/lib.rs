@@ -472,6 +472,100 @@ fn cache_subdir(url: &str) -> String {
     if b.is_empty() || b.chars().all(|c| c == '.') { "local".into() } else { b }
 }
 
+/// Build a key-to-file index (kore-coord `fileindex`, docs/FILE_INDEX.md): read only the integer column
+/// `key_col` of every `.parquet` object under `url` (one URL per line, as for
+/// kore_session_load_parquet_prefix) and write which objects / row groups hold each key to `index_path`.
+/// `threads <= 0` = 128. Returns a JSON report (free with kore_free_string), NULL on error.
+#[no_mangle]
+pub unsafe extern "C" fn kore_build_file_index(
+    url: *const c_char, key_col: *const c_char, index_path: *const c_char, threads: c_int,
+) -> *mut c_char {
+    let (u, k, p) = match (ptr_to_str(url), ptr_to_str(key_col), ptr_to_str(index_path)) {
+        (Some(u), Some(k), Some(p)) => (u, k, p),
+        _ => { set_error("null pointer in kore_build_file_index"); return std::ptr::null_mut(); }
+    };
+    let urls: Vec<&str> = u.lines().map(str::trim).filter(|x| !x.is_empty()).collect();
+    let (store, prefixes) = match prefix_stores(&urls) { Ok(x) => x, Err(e) => { set_error(e); return std::ptr::null_mut(); } };
+    let threads = if threads > 0 { threads as usize } else { 128 };
+    match kore_coord::fileindex::build_file_index(store, &prefixes, k, threads, kore_coord::scan::PrefixScan::default().tail_guess) {
+        Ok((mut idx, r)) => {
+            idx.source = source_of(&urls);
+            if let Err(e) = idx.save(std::path::Path::new(p)) { set_error(format!("{e}")); return std::ptr::null_mut(); }
+            let json = serde_json::json!({
+                "objects": r.objects, "postings": r.postings, "distinct_keys": r.distinct_keys, "rows_read": r.rows_read,
+                "bytes_fetched": r.bytes_fetched, "requests": r.requests, "retried": r.retried, "list_ms": r.list_ms, "build_ms": r.build_ms,
+            }).to_string();
+            CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// The store root the prefixes of `urls` are relative to: `s3://bucket`, or the shared parent directory.
+fn source_of(urls: &[&str]) -> String {
+    match urls.first() {
+        Some(u) if u.starts_with("s3://") => format!("s3://{}", u[5..].split('/').next().unwrap_or("")),
+        Some(u) if urls.len() == 1 => u.to_string(),
+        Some(u) => std::path::Path::new(u.trim_end_matches(['/', '\\'])).parent().map(|p| p.display().to_string()).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+/// Load the rows whose key (the index's key column) is one of `keys[0..nkeys]`, reading only the objects and
+/// row groups the index at `index_path` points at. `verify != 0`: list the prefixes again and also scan objects
+/// that are new or changed since the index was built (exact result); `verify == 0` trusts the index.
+/// `columns`, `filter`, `threads`, `flags` as for kore_session_load_parquet_prefix. Returns a JSON report.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_with_file_index(
+    sess:  *mut KoreSession,
+    table: *const c_char,
+    index_path: *const c_char,
+    keys:  *const i64,
+    nkeys: usize,
+    columns: *const c_char,
+    filter:  *const c_char,
+    threads: c_int,
+    verify:  c_int,
+    flags:   c_int,
+) -> *mut c_char {
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (t, p) = match (ptr_to_str(table), ptr_to_str(index_path)) {
+        (Some(t), Some(p)) => (t, p),
+        _ => { set_error("null pointer in kore_session_load_with_file_index"); return std::ptr::null_mut(); }
+    };
+    if keys.is_null() && nkeys > 0 { set_error("null keys"); return std::ptr::null_mut(); }
+    let ks: &[i64] = if nkeys == 0 { &[] } else { std::slice::from_raw_parts(keys, nkeys) };
+    let idx = match kore_coord::fileindex::FileIndex::load(std::path::Path::new(p)) {
+        Ok(i) => i,
+        Err(e) => { set_error(format!("{e}")); return std::ptr::null_mut(); }
+    };
+    let (store, _) = match prefix_store(&idx.source) { Ok(x) => x, Err(e) => { set_error(e); return std::ptr::null_mut(); } };
+    let opts = kore_coord::scan::PrefixScan {
+        columns: ptr_to_str(columns)
+            .map(|c| c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty()),
+        filter: ptr_to_str(filter).map(str::to_string).filter(|f| !f.trim().is_empty()),
+        threads: if threads > 0 { threads as usize } else { kore_coord::scan::PrefixScan::default().threads },
+        hive_partitions: flags & 1 != 0,
+        probe: flags & 2 == 0,
+        ..Default::default()
+    };
+    match kore_coord::fileindex::scan_with_file_index(store, &idx, ks, &opts, verify != 0) {
+        Ok((block, r)) => {
+            (*sess).ctx.register(t, block);
+            let s = &r.scan;
+            let json = serde_json::json!({
+                "objects_from_index": r.objects_from_index, "objects_changed": r.objects_changed,
+                "objects_gone": r.objects_gone, "verified": r.verified,
+                "objects": s.objects, "objects_skipped": s.objects_skipped, "rows_read": s.rows_read, "rows_out": s.rows_out,
+                "bytes_fetched": s.bytes_fetched, "requests": s.requests, "list_ms": s.list_ms, "scan_ms": s.scan_ms,
+            }).to_string();
+            CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
 /// One store and the key prefixes for several URLs (one per line): every `s3://` URL must name the same
 /// bucket; local directories must share one parent directory.
 fn prefix_stores(urls: &[&str]) -> Result<(std::sync::Arc<dyn kore_object_store::ObjectStore>, Vec<String>), String> {

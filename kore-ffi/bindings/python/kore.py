@@ -180,6 +180,11 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_register_laws",  ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]),
         ("kore_session_laws_used",      ctypes.c_void_p, [ctypes.c_void_p]),
         ("kore_session_set_laws_enabled", ctypes.c_int,  [ctypes.c_void_p, ctypes.c_int]),
+        ("kore_build_file_index", ctypes.c_void_p,
+         [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]),
+        ("kore_session_load_with_file_index", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
+          ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]),
     ]
     for name, restype, argtypes in _opt:
         fn = getattr(lib, name, None)
@@ -562,6 +567,39 @@ class KoreSession:
             raw_ptr = self._need("kore_session_load_parquet_prefix")(*args)
         if not raw_ptr:
             raise KoreError(_last_error_text(self._lib), context=f"load_parquet_prefix table={table!r} url={url!r}")
+        try:
+            data = ctypes.string_at(raw_ptr)
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+        return json.loads(data)
+
+    def build_file_index(self, url: Union[str, List[str]], key_col: str, index_path: str, *, threads: int = 0) -> dict:
+        """Read only the integer column ``key_col`` of every ``.parquet`` object under ``url`` (a prefix, a local
+        directory, or a list of them) and save which objects / row groups hold each key to ``index_path``.
+        Returns the build report. Use :meth:`load_with_file_index` to query it."""
+        urls = [url] if isinstance(url, str) else list(url)
+        urls = [u if u.startswith("s3://") else str(Path(u).resolve()) for u in urls]
+        raw_ptr = self._need("kore_build_file_index")(
+            "\n".join(urls).encode(), key_col.encode(), str(Path(index_path).resolve()).encode(), int(threads))
+        return self._json_or_raise(raw_ptr, f"build_file_index key_col={key_col!r}")
+
+    def load_with_file_index(self, table: str, index_path: str, keys: List[int], *, columns: Optional[List[str]] = None,
+                             where: Optional[str] = None, threads: int = 0, verify: bool = True,
+                             hive_partitions: bool = False, probe: bool = True) -> dict:
+        """Load the rows whose key (the index's key column) is in ``keys``, reading only the objects the index
+        points at. ``verify=True`` lists the prefixes again and also scans new or changed objects, so the result
+        equals a full scan; ``verify=False`` trusts the index (fastest, for data that no longer changes)."""
+        arr = (ctypes.c_int64 * len(keys))(*[int(k) for k in keys])
+        cols = ",".join(columns) if columns else None
+        raw_ptr = self._need("kore_session_load_with_file_index")(
+            self._live(), table.encode(), str(Path(index_path).resolve()).encode(), arr, len(keys),
+            cols.encode() if cols else None, where.encode("utf-8") if where else None,
+            int(threads), 1 if verify else 0, (1 if hive_partitions else 0) | (0 if probe else 2))
+        return self._json_or_raise(raw_ptr, f"load_with_file_index table={table!r}")
+
+    def _json_or_raise(self, raw_ptr, context: str) -> dict:
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=context)
         try:
             data = ctypes.string_at(raw_ptr)
         finally:
