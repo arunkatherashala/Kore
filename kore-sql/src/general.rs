@@ -855,7 +855,6 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             crate::executor::fast_project_expr(e, &input, format!("__gkm{k}")).or_else(|| {
                 // a searched CASE with constant results (docs/AGG_SPEED.md)
                 let c = crate::casecol::case_column(e, &input)?;
-                crate::testing::CASE_COL_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Some(Column { name: format!("__gkm{k}"), data: c })
             })
         }).collect();

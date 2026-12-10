@@ -39,6 +39,7 @@ pub(crate) fn case_column(e: &Expr, block: &DataBlock) -> Option<ColumnData> {
         if m.len() != n { return None; }
         for (p, t) in pick.iter_mut().zip(m) { if t { *p = b as u32; } }
     }
+    crate::testing::CASE_COL_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let result_of = |b: usize| -> &Expr { if b < nb { &branches[b].1 } else { else_val.as_deref().unwrap_or(&Expr::Null) } };
     Some(match ty {
         T::S => {

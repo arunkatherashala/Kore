@@ -185,3 +185,29 @@ fn window_order_from_partitions_matches_resort() {
     run(&ctx(5000), "SELECT id, LAG(xf) OVER (PARTITION BY kd ORDER BY ts, id) AS w FROM t");
     assert!(kore_sql::testing::window_order_hits() > before, "the partition order was not used");
 }
+
+#[test]
+fn expression_keys_on_registered_table_match_copy_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_agg_shadow(on);
+    for n in [100usize, 5000, 70_000] {
+        let c = ctx(n);
+        for q in [
+            "SELECT SUBSTR(ts, 1, 4) AS yr, kd, SUM(xf) AS s, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), kd ORDER BY yr NULLS FIRST, kd NULLS FIRST",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, kd, SUM(xf) AS s, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), kd",
+            "SELECT SUBSTR(t.ts, 6, 2) AS m, COUNT(DISTINCT ks) AS d, AVG(xi) AS a FROM t GROUP BY SUBSTR(t.ts, 6, 2) ORDER BY 1",
+            "SELECT x.ki, SUBSTR(x.ts, 1, 7) AS ym, MIN(x.xf) AS m FROM t x WHERE x.xi > 0 GROUP BY x.ki, SUBSTR(x.ts, 1, 7) ORDER BY 2, 1",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4) HAVING COUNT(*) > 3 ORDER BY yr DESC",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, MAX(ts) AS mx FROM t GROUP BY SUBSTR(ts, 1, 4) ORDER BY 1",
+            "SELECT SUBSTR(ts, 1, 4), COUNT(*) FROM t GROUP BY SUBSTR(ts, 1, 4) ORDER BY 1",
+            "SELECT CASE WHEN ks = 'a' THEN 'A' WHEN ks IS NULL THEN 'N' ELSE 'O' END AS k, SUM(xi) AS s FROM t GROUP BY CASE WHEN ks = 'a' THEN 'A' WHEN ks IS NULL THEN 'N' ELSE 'O' END ORDER BY 1",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, SUBSTR(ts, 6, 2) AS mo, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), SUBSTR(ts, 6, 2) ORDER BY yr, mo",
+        ] {
+            let (a, b) = both(&c, q, &off);
+            assert_eq!(a, b, "{q} n={n}");
+        }
+    }
+    let before = kore_sql::testing::agg_shadow_hits();
+    run(&ctx(5000), "SELECT SUBSTR(ts, 1, 4) AS yr, COUNT(*) FROM t GROUP BY SUBSTR(ts, 1, 4)");
+    assert!(kore_sql::testing::agg_shadow_hits() > before, "the registered-table key path was not used");
+}

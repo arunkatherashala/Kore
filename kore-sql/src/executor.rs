@@ -1462,6 +1462,11 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         }
     }
 
+    // GROUP BY expression keys computed on the registered table, so the text they read is not copied (aggshadow.rs)
+    if use_general {
+        if let Some((s2, local)) = crate::aggshadow::try_shadow(stmt, ctx) { return execute_select(&s2, &local); }
+    }
+
     let __tf = std::time::Instant::now();
     // 1. Resolve FROM table (or execute FROM subquery / VALUES / __dual__)
     let base_name   = &stmt.from.name;

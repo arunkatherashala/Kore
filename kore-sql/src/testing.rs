@@ -553,3 +553,16 @@ pub(crate) fn no_window_order() -> bool {
 }
 /// Window outputs ordered from the window's own partitions so far.
 pub fn window_order_hits() -> usize { WINDOW_ORDER_HITS.load(Ordering::Relaxed) }
+
+pub(crate) static NO_AGG_SHADOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static AGG_SHADOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Copy the columns a GROUP BY expression key reads and compute the key on the copy (the old code) instead of
+/// computing it on the registered table first (aggshadow.rs). Also `KORE_NO_AGG_SHADOW`.
+pub fn set_no_agg_shadow(on: bool) { NO_AGG_SHADOW.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_agg_shadow() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_AGG_SHADOW.load(Ordering::Relaxed) || env_on("KORE_NO_AGG_SHADOW", &ENV)
+}
+/// Statements whose expression keys were computed on the registered table so far.
+pub fn agg_shadow_hits() -> usize { AGG_SHADOW_HITS.load(Ordering::Relaxed) }
