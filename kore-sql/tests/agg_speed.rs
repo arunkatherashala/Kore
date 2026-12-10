@@ -144,3 +144,44 @@ fn case_key_column_matches_row_path() {
     run(&ctx(5000), "SELECT CASE WHEN ks = 'a' THEN 'A' ELSE 'B' END AS k, COUNT(*) FROM t GROUP BY 1");
     assert!(kore_sql::testing::case_col_hits() > before, "the CASE column was not used");
 }
+
+#[test]
+fn window_order_from_partitions_matches_resort() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_window_order(on);
+    for n in [1usize, 50, 5000, 70_000] {
+        let c = ctx(n);
+        for (part, ord) in [("kd", "ts, id"), ("ks", "xf DESC, id"), ("ki", "id"), ("ki, ks", "ts NULLS FIRST"), ("kf", "id"),
+                            ("kb", "id"), ("ks", ""), ("SUBSTR(ts, 1, 4)", "id"), ("kd, ki", "xi, id")] {
+            let ob = if ord.is_empty() { String::new() } else { format!(" ORDER BY {ord}") };
+            for item in [format!("LAG(xf) OVER (PARTITION BY {part}{ob})"), format!("ROW_NUMBER() OVER (PARTITION BY {part}{ob})"),
+                         format!("SUM(xi) OVER (PARTITION BY {part}{ob})")] {
+                let q = format!("SELECT id, {part}, {item} AS w FROM t");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                // two windows: the output follows the last one
+                let q = format!("SELECT id, ROW_NUMBER() OVER (PARTITION BY ki ORDER BY id DESC) AS r0, {item} AS w FROM t WHERE xi > -200");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                // aggregated over the window output (q6 shape): floats summed in the window order
+                let q = format!("SELECT {part}, COUNT(w) AS c, SUM(xf - w) AS s, MAX(w) AS m FROM (SELECT {part}, xf, {item} AS w FROM t) z GROUP BY {part} ORDER BY 1");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+            }
+        }
+        let q = "SELECT id, ks, ROW_NUMBER() OVER (PARTITION BY ks ORDER BY id) AS r FROM t QUALIFY r <= 2";
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q} n={n}");
+    }
+    // text partition keys that are different strings but equal instants: not separable, the rows are sorted instead
+    let mut c = KqlContext::new();
+    c.register("d", DataBlock::new(vec![
+        Column::str_col("k", vec![Some("2021-01-01".into()), Some("2021-01-01 00:00:00".into()), Some("2021-01-01".into()), Some("2021-01-01 00:00:00".into())]),
+        Column::int64("v", vec![Some(4), Some(3), Some(2), Some(1)]),
+    ]).unwrap());
+    let (a, b) = both(&c, "SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS r FROM d", &off);
+    assert_eq!(a, b);
+    let before = kore_sql::testing::window_order_hits();
+    run(&ctx(5000), "SELECT id, LAG(xf) OVER (PARTITION BY kd ORDER BY ts, id) AS w FROM t");
+    assert!(kore_sql::testing::window_order_hits() > before, "the partition order was not used");
+}

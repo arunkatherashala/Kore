@@ -1058,6 +1058,8 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     // ── windows ──
     let mut windows: Vec<Expr> = Vec::new();
     let mut last_window_spec: Option<crate::ast::WindowSpec> = None;
+    // partitions of the last window, rows in window order (window::order_from_parts)
+    let mut last_window_parts: Option<Vec<Vec<usize>>> = None;
     {
         let mut collect = |e: &Expr| {
             walk_expr(e, false, &mut |x| { if matches!(x, Expr::Window { .. }) && !windows.contains(x) { windows.push(x.clone()); } });
@@ -1092,7 +1094,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             };
             let pcols: Vec<Option<&ColumnData>> = spec.partition_by.iter().map(&res_col).collect();
             let ocols: Vec<Option<&ColumnData>> = spec.order_by.iter().map(|o| res_col(&o.expr)).collect();
-            let vals = window::evaluate_cols(func, spec, nrows, &mut ev, &pcols, &ocols)?;
+            let vals = window::evaluate_cols_keep(func, spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts)?;
             gprof!("window {} done", k);
             last_window_spec = Some(spec.clone());
             new_cols.push(vals_to_column(format!("__w{k}"), vals, None));
@@ -1170,6 +1172,19 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut order: Vec<usize> = (0..n).collect();
     if !stmt.order_by.is_empty() {
         window::sort_rows(&mut order, &keys, &stmt.order_by);
+    } else if let Some(o) = last_window_spec.as_ref().zip(last_window_parts.as_ref()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|(spec, parts)| {
+        // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
+        // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
+        let items: Vec<OrderByItem> = spec.partition_by.iter()
+            .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
+        let pkeys: Vec<window::KeyIn> = items.iter().map(|it| match &it.expr {
+            Expr::Col(name) => crate::executor::cell_col(&g_block, name).map(|c| window::KeyIn::Col(&c.data)),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        window::order_from_parts(parts, &pkeys, &items, items.len(), n)
+    }) {
+        crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        order = o;
     } else if let Some(spec) = &last_window_spec {
         // no outer ORDER BY: rows come out in the order of the last window (partition keys, then its ORDER BY),
         // as they leave a window operator in Spark, instead of in input order

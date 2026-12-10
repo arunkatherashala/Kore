@@ -540,3 +540,16 @@ pub(crate) fn no_case_col() -> bool {
 }
 /// CASE keys computed as a column so far.
 pub fn case_col_hits() -> usize { CASE_COL_HITS.load(Ordering::Relaxed) }
+
+pub(crate) static NO_WINDOW_ORDER: AtomicBool = AtomicBool::new(false);
+pub(crate) static WINDOW_ORDER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A window query without an outer ORDER BY sorts all its rows again by the window's keys (the old code) instead of
+/// concatenating the window's already sorted partitions. Also `KORE_NO_WINDOW_ORDER`.
+pub fn set_no_window_order(on: bool) { NO_WINDOW_ORDER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_window_order() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_WINDOW_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_WINDOW_ORDER", &ENV)
+}
+/// Window outputs ordered from the window's own partitions so far.
+pub fn window_order_hits() -> usize { WINDOW_ORDER_HITS.load(Ordering::Relaxed) }
