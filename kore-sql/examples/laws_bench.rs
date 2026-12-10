@@ -8,7 +8,7 @@
 //!    `explain_laws` call (parse + law analysis, an upper bound of the hook's cost). Results go to OUT/<id>.tsv for
 //!    scripts/laws/duck_compare.py.
 //!
-//! usage: cargo run --release -p kore-sql --example laws_bench -- TAXI.parquet CODES.txt QUERIES.tsv OUT_DIR [RUNS]
+//! usage: cargo run --release -p kore-sql --example laws_bench -- TAXI.parquet CODES.tsv QUERIES.tsv OUT_DIR [RUNS]
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::KqlContext;
 use std::time::Instant;

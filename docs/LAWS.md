@@ -135,4 +135,163 @@ Block skipping with zone maps (optional use 3) is not done in this step.
 
 ## Results
 
-(filled in after the implementation)
+Run 2026-12-10 on this machine (8 rayon threads; DuckDB 1.4.3 with 8 threads;
+both engines on in-memory tables). The machine was busy and the medians swing a
+lot. The min is the steadier number. The brain's 81 codes are in
+`scripts/laws/d6_codes.tsv`, one per line. To reproduce:
+
+```
+cargo run --release -p kore-sql --example laws_bench -- TAXI.parquet scripts/laws/d6_codes.tsv scripts/laws/queries.tsv OUT 15 > OUT.log
+python -I scripts/laws/brain_rules_duckdb.py TAXI.parquet scripts/laws/d6_codes.tsv > OUT.brain.txt
+python -I scripts/laws/duck_compare.py TAXI.parquet scripts/laws/queries.tsv OUT 15 OUT.log OUT.brain.txt
+```
+
+### The brain's 81 Day6 rules on the full taxi month (2,964,624 rows)
+
+- DuckDB checked all 81 codes with the brain's semantics, independently of
+  KORE (`brain_rules_duckdb.py`). **34 of 81 hold exactly** (0 violating rows).
+  47 have at least one violating row.
+- KORE `register_law_codes`: 66 codes use supported forms. **33 were
+  accepted** (they hold exactly), **33 rejected**, and 15 are unsupported
+  (`dur` 1, `month` 2, `order` 1, `speed` 1, `neg-with` 8, `idea|..|sum` 2).
+  KORE gets 33 where DuckDB gets 34 because one exact rule,
+  `neg-with|tolls_amount|fare_amount`, is an unsupported form.
+- For all 66 supported codes, KORE's violating-row count is the same as
+  DuckDB's (0 differ).
+- Accepted: `dom|store_and_fwd_flag|N;Y`; `idea|eq:VendorID:1|thr~RatecodeID~100`,
+  `idea|eq:VendorID:1|thr~extra~2000`, `idea|eq:passenger_count:2|thr~extra~2000`,
+  `idea|out:PULocationID:265|thr~VendorID~2`; `neg` on DOLocationID,
+  PULocationID, RatecodeID, VendorID, passenger_count, payment_type,
+  trip_distance; `notnull` on 14 columns; `thr` on Airport_fee (200),
+  DOLocationID (500), PULocationID (500), congestion_surcharge (500),
+  improvement_surcharge (100), passenger_count (10), payment_type (5).
+- Rejected examples (violating rows): `imp|payment_type|2|tip_amount|0` 128,
+  `thr|tip_amount|10000` 26, `thr|total_amount|50000` 62, `dom|VendorID|1;2`
+  260, `dom|payment_type|1;2;3;4` 140,162, `notnull` on 5 columns with 140,162
+  NULLs each, `idea|out:RatecodeID:3;4;5|thr~tolls_amount~1000` 3,782.
+- Registration cost (81 codes, every row, plus the content hash): 1,527 ms on
+  the taxi month (earlier runs took 1,893 ms and 2,983 ms). 9 laws on the
+  2,000,000-row synthetic table took 119 ms. Loading the taxi Parquet file is
+  not part of registration and took 5,647 ms.
+
+### LAW-a same answers: PASS
+
+- 28 queries (`scripts/laws/queries.tsv`): 19 on taxi, 9 synthetic; 14
+  contradictions, 5 with dropped conjuncts, 9 with no law use. Laws on gave the
+  same result as laws off on every query, and DuckDB gave the same result as
+  KORE on every query (0 mismatches). Every query got the law use it was
+  expected to get.
+- `kore-sql/tests/laws.rs`: 35 queries on the synthetic table. Laws on gave the
+  same result as laws off, and each query got its expected law use. This
+  includes shapes the laws do not apply to: OR, an arithmetic conjunct, a WHERE
+  that contradicts itself, UNION ALL, a subquery, IS NULL on a nullable column,
+  and `fee = 0` without a not-null fact.
+- `imp|payment_type|2|tip_amount|0` (the example in the request) does not hold
+  on the month: 128 rows have payment_type 2 and a tip. So `payment_type = 2
+  AND tip_amount > 0` (t_n4) is left alone and returns its 128 rows.
+
+### LAW-b exact only: PASS
+
+`law_b_one_violation_rejects` plants 11 single-row violations that cover every
+supported form:
+- a NULL in a not-null column;
+- a value outside a domain;
+- 100.01 over a 100.00 threshold;
+- a NaN;
+- -1 under `neg`;
+- 7 over `thr|cnt|6`;
+- 0.01 where an implication requires 0;
+- both kinds of exception guard, including a NULL guard value.
+
+Each time, exactly the broken laws were rejected with 1 violating row and the
+rest were accepted. A planted `flag = C` also breaks the exception rule on
+`flag`, and both laws were rejected. No query used a rejected law. On every
+planted table, laws on gave the same results as laws off for all 35 queries.
+Codes that do not fit (wrong type, missing column, unsupported form) are
+reported and not used (`law_b_unsupported_and_mismatched`).
+
+### LAW-c invalidation: PASS
+
+`law_c_change_invalidates` changes the table six ways: re-register with
+different content, re-register with the same content, INSERT (append), drop +
+register, UPDATE and DELETE. After each, `laws_of` is empty, and a query the
+old laws would have answered scans the table and finds the new row. After
+`register_law_codes` runs again, the laws are used again. A context clone keeps
+the laws because it holds the same table value.
+
+### LAW-d no regressions: PASS
+
+`cargo test --offline --release -p kore-sql -p kore-coord -p kore-io
+-p kore-core -p kore-parquet -p kore-ffi --no-fail-fast`: 50 test binaries,
+533 passed, 0 failed, 11 ignored. This count includes the new laws tests. The
+Python binding smoke test (`scripts/laws/py_smoke.py` against the built
+kore_ffi.dll) passed.
+
+### Numbers
+
+Times are in ms: after a warm-up, 15 runs alternating laws on and laws off,
+shown as min / median. "Laws off" means the same tables in a context with no
+laws. DuckDB runs the same SQL on its own in-memory tables.
+
+| query | law use | on | off | DuckDB |
+|---|---|---|---|---|
+| t_c1 `Airport_fee > 2` | thr | 0.10 / 0.17 | 5.89 / 9.40 | 0.90 / 1.04 |
+| t_c2 `VendorID = 1 AND extra > 20` | idea eq | 0.14 / 0.20 | 9.26 / 18.73 | 0.81 / 1.05 |
+| t_c3 `payment_type > 5` GROUP BY | thr | 0.08 / 0.14 | 4.42 / 6.29 | 0.61 / 1.11 |
+| t_c4 `store_and_fwd_flag = 'X'` | dom | 0.09 / 0.15 | 2.95 / 5.67 | 6.84 / 11.07 |
+| t_c5 `trip_distance < 0` | neg | 0.11 / 0.18 | 3.58 / 11.40 | 0.91 / 1.17 |
+| t_c6 `PULocationID > 500` | thr | 0.16 / 0.28 | 9.70 / 20.99 | 0.57 / 1.08 |
+| t_c7 `passenger_count = 2 AND extra > 20` GROUP BY | idea eq | 0.14 / 0.26 | 9.45 / 15.84 | 0.75 / 1.26 |
+| t_c8 `improvement_surcharge > 1` ORDER BY LIMIT | thr | 0.11 / 0.19 | 3.28 / 9.16 | 1.61 / 2.06 |
+| t_c9 `PULocationID <> 265 AND VendorID > 2` | idea out | 0.12 / 0.20 | 9.37 / 15.79 | 1.43 / 1.75 |
+| t_d1 3 conjuncts, 2 dropped | neg, thr, notnull | 5.60 / 14.69 | 9.63 / 15.03 | 5.02 / 7.99 |
+| t_d2 3 conjuncts, 2 dropped, GROUP BY | thr, neg, notnull | 6.57 / 9.29 | 8.48 / 13.69 | 5.26 / 6.84 |
+| t_d3 3 conjuncts, 1 dropped | idea eq, notnull | 7.33 / 17.27 | 11.37 / 23.43 | 3.40 / 4.67 |
+| s_c1..s_c5 (synthetic, 2M rows) | contradiction | 0.04-0.07 / 0.09-0.17 | 3.77-6.88 / 7.10-21.14 | 0.65-9.89 / 0.83-17.18 |
+| s_d1 | dropped | 3.43 / 5.37 | 4.55 / 5.70 | 4.32 / 6.67 |
+| s_d2 | dropped | 4.35 / 18.04 | 6.11 / 15.47 | 3.81 / 10.32 |
+
+**Non-applicable queries.** These have laws registered on the table, but no
+law applies. They are compared with the context that has no laws (min ms, on /
+off):
+
+| query | on | off |
+|---|---|---|
+| t_n1 | 5.42 | 5.50 |
+| t_n2 | 8.26 | 11.24 |
+| t_n3 | 2.94 | 2.95 |
+| t_n4 | 4.77 | 4.73 |
+| t_n5 | 9.55 | 9.51 |
+| t_n6 | 2.99 | 3.23 |
+| t_n7 | 1.86 | 1.88 |
+| s_n1 | 5.33 | 7.93 |
+| s_n2 | 9.15 | 9.58 |
+
+The differences are within noise; no slowdown was seen. One `explain_laws`
+call (a fresh parse plus the whole law analysis) bounds what the hook adds. It
+took 34-85 us on the non-applicable queries and 61-211 us on the
+law-applicable ones.
+
+What the numbers show:
+- A contradiction answers in about 0.1 ms. With laws off the same query scans
+  for 3-10 ms. DuckDB takes 0.6-1.6 ms, because its own min/max zone maps skip
+  most of the data for range predicates. On the text-domain case t_c4, DuckDB
+  takes 6.8 ms.
+- Dropping implied conjuncts saved 1-4 ms at the min on these queries. The
+  medians overlap because of the noise.
+- On the queries that must scan (t_d*, t_n*), DuckDB is still faster than
+  KORE.
+
+### Limits
+
+- Laws are used only on plain one-table SELECTs whose WHERE is an AND of
+  `column op literal` predicates. Joins, subqueries, CTEs, views, OR,
+  expressions and functions in WHERE are left as they are, with no law use.
+- Integer constants beyond 2^53 are not reasoned about, though laws using them
+  are still verified.
+- Laws live in memory only. They are lost with the context and must be
+  re-verified after any change; there is no incremental re-check on append.
+- `last_laws_used` is per thread: it reports the last statement on that thread.
+- 15 of the 81 brain codes use forms that v1 does not support: two-column
+  timestamp rules, sums with a cent tolerance, and `neg-with`.
+- This step does no block skipping with zone maps or Parquet stats.
