@@ -6521,7 +6521,11 @@ fn sort_block_nulls(block: DataBlock, col: &str, desc: bool, nulls_first: Option
             ColumnData::Str(v) => v.iter().any(|x| x.is_none()),
             ColumnData::StrDict { codes, .. } => codes.iter().any(|&c| c == u32::MAX),
         };
-        if has_nulls && (nulls_first.is_some() || !matches!(col_data.data, ColumnData::Int64(_))) {
+        // NaN keys too: the core sort compares doubles with `partial_cmp`, which leaves NaN unordered
+        // (docs/BRAIN_NEEDS.md; old behaviour behind `testing::set_old_float_order`)
+        let has_nan = !crate::testing::old_float_order()
+            && matches!(&col_data.data, ColumnData::Float64(v) if v.iter().any(|x| matches!(x, Some(f) if f.is_nan())));
+        if (has_nulls && (nulls_first.is_some() || !matches!(col_data.data, ColumnData::Int64(_)))) || has_nan {
             let nulls_first = nulls_first.unwrap_or(!desc);
             let n = block.num_rows;
             let is_null = |i: usize| -> bool {
@@ -6536,7 +6540,7 @@ fn sort_block_nulls(block: DataBlock, col: &str, desc: bool, nulls_first: Option
             let cmp_cells = |a: usize, b: usize| -> std::cmp::Ordering {
                 match &col_data.data {
                     ColumnData::Int64(v) => v[a].cmp(&v[b]),
-                    ColumnData::Float64(v) => v[a].unwrap_or(0.0).total_cmp(&v[b].unwrap_or(0.0)),
+                    ColumnData::Float64(v) => crate::aggs::order_cmp_f64(v[a].unwrap_or(0.0), v[b].unwrap_or(0.0)),
                     ColumnData::Bool(v) => v[a].cmp(&v[b]),
                     ColumnData::Str(v) => v[a].cmp(&v[b]),
                     ColumnData::StrDict { codes, dict } => dict[codes[a] as usize].cmp(&dict[codes[b] as usize]),
@@ -6591,10 +6595,13 @@ fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: 
         let (k, nulls) = match &block.columns[ci].data {
             ColumnData::Int64(v) => { let n = v.iter().any(|x| x.is_none()); (K::I(v), n) }
             ColumnData::Float64(v) => {
-                if v.iter().any(|x| matches!(x, Some(f) if f.is_nan())) { return None; }
+                // NaN keys: the full sort before the -0.0 / NaN fix (docs/BRAIN_NEEDS.md); now `order_cmp_f64`
+                // orders them here as everywhere else
+                let old = crate::testing::old_float_order();
+                if old && v.iter().any(|x| matches!(x, Some(f) if f.is_nan())) { return None; }
                 let n = v.iter().any(|x| x.is_none());
-                // the NULL-aware sort compares floats with total_cmp, the plain one with partial_cmp
-                (K::F(v, n), n)
+                // old: the NULL-aware sort compared floats with total_cmp, the plain one with partial_cmp
+                (K::F(v, n || !old), n)
             }
             ColumnData::Str(v) => { let n = v.iter().any(|x| x.is_none()); (K::S(v), n) }
             ColumnData::Bool(v) if allow_nulls => { let n = v.iter().any(|x| x.is_none()); (K::B(v), n) }
@@ -6625,7 +6632,7 @@ fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: 
             }
             let o = match kc {
                 K::I(v) => v[a].cmp(&v[b]),
-                K::F(v, total) => if *total { v[a].unwrap_or(0.0).total_cmp(&v[b].unwrap_or(0.0)) } else { v[a].partial_cmp(&v[b]).unwrap_or(Ordering::Equal) },
+                K::F(v, total) => if *total { crate::aggs::order_cmp_f64(v[a].unwrap_or(0.0), v[b].unwrap_or(0.0)) } else { v[a].partial_cmp(&v[b]).unwrap_or(Ordering::Equal) },
                 K::S(v) => v[a].as_deref().cmp(&v[b].as_deref()),
                 K::B(v) => v[a].cmp(&v[b]),
                 K::D(c, d) => d[c[a] as usize].cmp(&d[c[b] as usize]),

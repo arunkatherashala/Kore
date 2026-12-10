@@ -56,6 +56,26 @@ pub fn total_cmp(a: &V, b: &V) -> Ordering {
     })
 }
 
+/// ORDER BY order of two doubles, as SQL / DuckDB compare them: -0.0 = 0.0 (a tie, so a stable sort keeps input
+/// order and the next key decides), NaN = NaN, NaN after every number (docs/BRAIN_NEEDS.md). With
+/// `testing::set_old_float_order` it is `f64::total_cmp` again (-0.0 before 0.0).
+#[inline]
+pub fn order_cmp_f64(a: f64, b: f64) -> Ordering {
+    if crate::testing::old_float_order() { return a.total_cmp(&b); }
+    match a.partial_cmp(&b) {
+        Some(o) => o,
+        None => a.is_nan().cmp(&b.is_nan()),
+    }
+}
+
+/// `total_cmp` for ORDER BY keys: two doubles compare with `order_cmp_f64`, everything else as `total_cmp`.
+/// (MIN / MAX keep `total_cmp`.)
+#[inline]
+pub fn order_cmp(a: &V, b: &V) -> Ordering {
+    if let (V::Float(x), V::Float(y)) = (a, b) { return order_cmp_f64(*x, *y); }
+    total_cmp(a, b)
+}
+
 pub fn percentile_interp(sorted: &[f64], p: f64) -> Option<f64> {
     if sorted.is_empty() || !(0.0..=1.0).contains(&p) { return None; }
     let pos = (sorted.len() - 1) as f64 * p;

@@ -67,7 +67,8 @@ fn key_at(data: &ColumnData, row: usize) -> Key {
 fn cmp_key(a: &Key, b: &Key, desc: bool) -> Ordering {
     let o = match (a, b) {
         (Key::I(x), Key::I(y)) => x.cmp(y),
-        (Key::F(x), Key::F(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        // NaN after every number, -0.0 = 0.0 (docs/BRAIN_NEEDS.md); old: NaN unordered
+        (Key::F(x), Key::F(y)) => if crate::testing::old_float_order() { x.partial_cmp(y).unwrap_or(Ordering::Equal) } else { crate::aggs::order_cmp_f64(*x, *y) },
         (Key::B(x), Key::B(y)) => x.cmp(y),
         (Key::S(x), Key::S(y)) => x.cmp(y),
         _ => Ordering::Equal,

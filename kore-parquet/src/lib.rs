@@ -565,6 +565,77 @@ where
     Ok((DataBlock { columns: out, num_rows: total }, stats))
 }
 
+// ── Capped, batch-wise reading (brain: World M3 / live tables; additive, `read` is unchanged) ──
+// From the brain's a8774cdc (docs/BRAIN_NEEDS.md). Same signatures, so the brain's call sites compile unchanged.
+
+/// Row count and (column name, Arrow type as `{:?}`) list of a Parquet file, from its footer only (no data read).
+pub fn meta(path: impl AsRef<Path>) -> Result<(i64, Vec<(String, String)>), ParquetError> {
+    let file = File::open(path.as_ref())?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let rows = builder.metadata().file_metadata().num_rows();
+    let fields = builder.schema().fields().iter().map(|f| (f.name().clone(), format!("{:?}", f.data_type()))).collect();
+    Ok((rows, fields))
+}
+
+/// Read a Parquet file batch by batch (at most `batch` rows each), handing every batch to `f` as a DataBlock,
+/// and stop with an error before decoding past `max_rows` rows (the footer's row count is checked first).
+/// Unlike `read`, timestamp columns are kept: they become Int64 in the column's own unit (see `meta` for the
+/// unit). Text is always plain `ColumnData::Str` (never a dictionary column), Int32 / Int64 become Int64,
+/// Float32 / Float64 Float64; any other type is refused. Returns the number of rows read.
+pub fn read_batches(path: impl AsRef<Path>, max_rows: usize, batch: usize, mut f: impl FnMut(DataBlock) -> Result<(), String>) -> Result<usize, String> {
+    let file = File::open(path.as_ref()).map_err(|e| format!("open: {e}"))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| format!("parquet: {e}"))?;
+    let rows = builder.metadata().file_metadata().num_rows();
+    if rows < 0 || rows as u64 > max_rows as u64 {
+        return Err(format!("the file says {rows} rows; at most {max_rows} may be read"));
+    }
+    let schema = builder.schema().clone();
+    let reader = builder.with_batch_size(batch.max(1)).build().map_err(|e| format!("parquet: {e}"))?;
+    let mut seen = 0usize;
+    for b in reader {
+        let b = b.map_err(|e| format!("arrow: {e}"))?;
+        seen += b.num_rows();
+        if seen > max_rows {
+            return Err(format!("more than {max_rows} rows decoded"));
+        }
+        let n = b.num_rows();
+        let mut columns = Vec::with_capacity(schema.fields().len());
+        for (ci, field) in schema.fields().iter().enumerate() {
+            let data = match field.data_type() {
+                ArrowType::Timestamp(unit, _) => {
+                    use arrow_schema::TimeUnit;
+                    let one = std::slice::from_ref(&b);
+                    ColumnData::Int64(match unit {
+                        TimeUnit::Second      => prim_values::<TimestampSecondType, _>(one, ci, n, |v| v),
+                        TimeUnit::Millisecond => prim_values::<TimestampMillisecondType, _>(one, ci, n, |v| v),
+                        TimeUnit::Microsecond => prim_values::<TimestampMicrosecondType, _>(one, ci, n, |v| v),
+                        TimeUnit::Nanosecond  => prim_values::<TimestampNanosecondType, _>(one, ci, n, |v| v),
+                    })
+                }
+                ArrowType::Utf8 | ArrowType::LargeUtf8 => {
+                    // plain text, as the brain's reader gave it (master's `build_kore_column` may build a
+                    // dictionary column for 65,536+ rows, which the brain's callers refuse)
+                    let arr = b.column(ci);
+                    let mut out: Vec<Option<String>> = Vec::with_capacity(n);
+                    if let Some(a) = arr.as_any().downcast_ref::<StringArray>() {
+                        for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); }
+                    } else if let Some(a) = arr.as_any().downcast_ref::<LargeStringArray>() {
+                        for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); }
+                    } else {
+                        return Err(format!("column {} has an unexpected text array type", field.name()));
+                    }
+                    ColumnData::Str(out)
+                }
+                ArrowType::Int64 | ArrowType::Int32 | ArrowType::Float64 | ArrowType::Float32 => build_kore_column(std::slice::from_ref(&b), ci, field.data_type(), n),
+                t => return Err(format!("column {} has an unsupported type {t:?}", field.name())),
+            };
+            columns.push(Column { name: field.name().clone(), data });
+        }
+        f(DataBlock { columns, num_rows: n })?;
+    }
+    Ok(seen)
+}
+
 
 pub struct ParquetWriter;
 

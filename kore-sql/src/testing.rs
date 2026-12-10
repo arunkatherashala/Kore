@@ -637,3 +637,12 @@ pub(crate) fn no_window_cols() -> bool {
 }
 /// Typed LAG / LEAD evaluations so far.
 pub fn window_cols_hits() -> usize { WINDOW_COLS_HITS.load(Ordering::Relaxed) }
+
+static OLD_FLOAT_ORDER: AtomicBool = AtomicBool::new(false);
+/// ORDER BY compares doubles the old way (docs/BRAIN_NEEDS.md): `f64::total_cmp` (-0.0 before 0.0) in the NULL-aware
+/// sort, the top-N / full permutation and the window / general-path sorts, NaN keys kept off the top-N path, and NaN
+/// unordered (`partial_cmp`, equal to everything) in the external sort and the NULL-free single-key sort; A/B oracle.
+/// Default (off): SQL / DuckDB order, -0.0 = 0.0 (a tie), NaN = NaN after every number.
+pub fn set_old_float_order(on: bool) { OLD_FLOAT_ORDER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn old_float_order() -> bool { OLD_FLOAT_ORDER.load(Ordering::Relaxed) }

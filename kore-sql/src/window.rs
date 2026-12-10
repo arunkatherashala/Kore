@@ -25,7 +25,7 @@ pub fn cmp_keys(a: &V, b: &V, item: &OrderByItem) -> Ordering {
         (true, false) => if nulls_first { Ordering::Less } else { Ordering::Greater },
         (false, true) => if nulls_first { Ordering::Greater } else { Ordering::Less },
         (false, false) => {
-            let o = aggs::total_cmp(a, b);
+            let o = aggs::order_cmp(a, b);
             if item.desc { o.reverse() } else { o }
         }
     }
@@ -528,9 +528,9 @@ impl<'a> KCol<'a> {
                 (Some(x), Some(y)) => x.cmp(&y),
             },
             KData::Int(v) => v[a].cmp(&v[b]),
-            KData::Flt(v) => v[a].total_cmp(&v[b]),
+            KData::Flt(v) => aggs::order_cmp_f64(v[a], v[b]),
             KData::Txt(v) => crate::scalar::cmp_str(v[a], v[b]),
-            KData::Gen(v) => aggs::total_cmp(&v[a], &v[b]),
+            KData::Gen(v) => aggs::order_cmp(&v[a], &v[b]),
         };
         if self.desc { o.reverse() } else { o }
     }
