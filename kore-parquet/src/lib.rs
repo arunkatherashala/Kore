@@ -416,9 +416,25 @@ impl parquet::file::reader::ChunkReader for SparseChunkReader {
 ///   given.
 pub fn read_ranged<F>(
     file_len: u64,
+    fetch: F,
+    columns: Option<&[&str]>,
+    row_groups: Option<&[usize]>,
+) -> Result<(DataBlock, RangedReadStats), ParquetError>
+where
+    F: FnMut(u64, usize) -> Result<Vec<u8>, String>,
+{
+    read_ranged_rows(file_len, fetch, columns, row_groups, None)
+}
+
+/// [`read_ranged`] that decodes only `rows`: ascending, distinct row numbers counted over the chosen row groups
+/// in the order given (row 0 = first row of the first chosen group). The column chunks are still fetched whole,
+/// but values of other rows are skipped instead of decoded and converted. `None` = every row.
+pub fn read_ranged_rows<F>(
+    file_len: u64,
     mut fetch: F,
     columns: Option<&[&str]>,
     row_groups: Option<&[usize]>,
+    rows: Option<&[usize]>,
 ) -> Result<(DataBlock, RangedReadStats), ParquetError>
 where
     F: FnMut(u64, usize) -> Result<Vec<u8>, String>,
@@ -511,11 +527,26 @@ where
     let sparse = SparseChunkReader { len: file_len, segments };
 
     let mask = ProjectionMask::roots(&schema_descr, roots.iter().copied());
-    let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(sparse, arrow_meta)
+    let mut builder = ParquetRecordBatchReaderBuilder::new_with_metadata(sparse, arrow_meta)
         .with_projection(mask)
         .with_row_groups(rgs.clone())
-        .with_batch_size(131_072)
-        .build()?;
+        .with_batch_size(131_072);
+    if let Some(rows) = rows {
+        let total_rows: usize = rgs.iter().map(|&g| pq_meta.row_group(g).num_rows() as usize).sum();
+        if rows.windows(2).any(|w| w[0] >= w[1]) || rows.last().is_some_and(|&r| r >= total_rows) {
+            return Err(range_err(format!("range read: rows must be ascending, distinct and < {total_rows}")));
+        }
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for &r in rows {
+            match ranges.last_mut() {
+                Some(last) if last.end == r => last.end = r + 1,
+                _ => ranges.push(r..r + 1),
+            }
+        }
+        let sel = parquet::arrow::arrow_reader::RowSelection::from_consecutive_ranges(ranges.into_iter(), total_rows);
+        builder = builder.with_row_selection(sel);
+    }
+    let reader = builder.build()?;
     let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
     stats.row_groups_read = rgs.len();
     stats.columns_read = roots.len();
@@ -988,6 +1019,24 @@ mod tests {
         // Unknown column / row group are errors, not silent.
         assert!(read_ranged(bytes.len() as u64, fetch, Some(&["nope"]), None).is_err());
         assert!(read_ranged(bytes.len() as u64, fetch, None, Some(&[99])).is_err());
+    }
+
+    #[test]
+    fn test_read_ranged_rows_decodes_only_selected_rows() {
+        let bytes = multi_rg_bytes();
+        let full = ParquetReader::from_bytes(bytes.clone()).read().unwrap();
+        let fetch = |s: u64, l: usize| Ok(bytes[s as usize..s as usize + l].to_vec());
+        // rows across row-group boundaries, a run, single rows, first and last
+        let rows = [0usize, 5, 6, 7, 13, 19];
+        let (got, _) = read_ranged_rows(bytes.len() as u64, fetch, None, None, Some(&rows)).unwrap();
+        assert_same(&full.select_rows(&rows), &got);
+        // counted over the chosen row groups only: groups 1 and 3 hold file rows 6..12 and 18..20
+        let (g2, _) = read_ranged_rows(bytes.len() as u64, fetch, Some(&["tag"]), Some(&[1, 3]), Some(&[0, 5, 6])).unwrap();
+        assert_eq!(g2.columns[0].data, full.select_rows(&[6, 11, 18]).columns[2].data);
+        let (none, _) = read_ranged_rows(bytes.len() as u64, fetch, None, None, Some(&[])).unwrap();
+        assert_eq!(none.num_rows, 0);
+        assert!(read_ranged_rows(bytes.len() as u64, fetch, None, None, Some(&[3, 3])).is_err());
+        assert!(read_ranged_rows(bytes.len() as u64, fetch, None, None, Some(&[999])).is_err());
     }
 
     // ── Type fidelity: bool / timestamp / date (docs/TYPES_FIX.md, T3) ──

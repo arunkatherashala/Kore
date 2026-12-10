@@ -85,6 +85,34 @@ store with listed modified times): first scan 5 writes and 5 requests; second sc
 requests, 0 bytes, same rows; after one object is rewritten with a newer modified time, 4 hits +
 1 write + 1 request, and the new values are returned.
 
+## Probe, row selection and one queue for many prefixes
+
+- **Probe:** when the filter has AND-parts on integer columns only (e.g. `ItemId IN (..)`), those columns
+  are decoded first. An object where no row passes is skipped; otherwise the other columns are decoded **only
+  for the passing rows** (`kore_parquet::read_ranged_rows`, Parquet row selection). Until 64 objects have been
+  probed, or while at least half of the objects are rejected, the probe has its own read; otherwise all needed
+  chunks are fetched once (`LazyParquetTable::prefetch`, chunks closer than 8 KiB merged) and both reads are
+  served from memory, so no byte is fetched twice. `probe=False` switches it off.
+- **Several prefixes:** `scan_parquet_prefixes` lists them in parallel and puts every object in one work queue.
+  `hive_partitions=True` adds a text column per `name=value` directory.
+- Tests: `scan::tests` S7 (probe on = probe off = full load; objects skipped as expected; a text-only filter is
+  not probed), S8 (two prefixes, one queue, Hive column values per row), `kore-parquet`
+  `test_read_ranged_rows_decodes_only_selected_rows`.
+
+Numbers (same 600-object partition, 35 ids, every object holds matching rows; fresh process each, 3 runs, same
+770 rows / hash for every engine):
+
+| Engine | local files | S3 |
+|---|---|---|
+| KORE before | 1.2-1.5 s | 12.6-20 s |
+| KORE with probe + row selection | **0.31-0.36 s** | 14-17 s (160 MB) |
+| DuckDB 1.4.3 | 0.52-0.66 s | 94-126 s |
+| Spark 4.2 local | 16 s start + 9.7 s first, 1.5-2.0 s warm | (no S3 jars) |
+
+One queue over 168 prefixes (238,701 small objects, 6 ids, cold S3): **415.7 s**, down from 1,839 s prefix by
+prefix. 238,551 objects returned no row (189,831 rejected by the probe), 350,202 requests, 3.9 GB (mostly the
+16 KiB tail read of each object, which holds the whole object for most). Same 2,274 rows as the per-prefix run.
+
 ## Limits / next
 
 - Point lookups: see docs/KEY_INDEX.md (adaptive key index, `lookup()` / `lookup_text()`).

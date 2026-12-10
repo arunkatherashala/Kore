@@ -50,10 +50,9 @@ pub struct LazyParquetTable {
     /// Arrow type each top-level column decodes to (as the reader sees it,
     /// embedded Arrow schema included); `None` if it could not be derived.
     arrow_types: Option<Vec<arrow_schema::DataType>>,
-    /// Bytes `cache_start..cache_start + cache.len()` of the object, kept from
-    /// [`LazyParquetTable::open_sized`] (empty after [`LazyParquetTable::open`]).
-    cache_start: u64,
-    cache: Vec<u8>,
+    /// Byte ranges of the object already fetched, `(start, bytes)`: the tail read of
+    /// [`LazyParquetTable::open_sized`] and the spans of [`LazyParquetTable::prefetch`].
+    cache: Vec<(u64, Vec<u8>)>,
 }
 
 impl LazyParquetTable {
@@ -67,7 +66,7 @@ impl LazyParquetTable {
         let meta_len = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
         if meta_len + 8 > file_len { return Err(err("footer length exceeds object size".into())); }
         let meta_bytes = store.get_range(key, file_len - 8 - meta_len, meta_len as usize)?;
-        Self::from_footer(store, key, file_len, tail, meta_bytes, 0, Vec::new())
+        Self::from_footer(store, key, file_len, tail, meta_bytes, Vec::new())
     }
 
     /// Open when the object size is already known (e.g. from a listing): one
@@ -90,12 +89,12 @@ impl LazyParquetTable {
         } else {
             store.get_range(key, file_len - 8 - meta_len, meta_len as usize)?
         };
-        Self::from_footer(store, key, file_len, tail, meta_bytes, file_len - guess, buf)
+        Self::from_footer(store, key, file_len, tail, meta_bytes, vec![(file_len - guess, buf)])
     }
 
     fn from_footer(
         store: Arc<dyn ObjectStore>, key: &str, file_len: u64, tail: Vec<u8>, meta_bytes: Vec<u8>,
-        cache_start: u64, cache: Vec<u8>,
+        cache: Vec<(u64, Vec<u8>)>,
     ) -> Result<Self, KoreError> {
         let err = |m: String| KoreError::InvalidArgument(format!("parquet footer {key}: {m}"));
         let meta = ParquetMetaDataReader::decode_metadata(&meta_bytes).map_err(|e| err(e.to_string()))?;
@@ -106,7 +105,7 @@ impl LazyParquetTable {
         let arrow_types = ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).ok()
             .map(|m| m.schema().fields().iter().map(|f| f.data_type().clone()).collect::<Vec<_>>())
             .filter(|v| v.len() == columns.len());
-        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types, cache_start, cache })
+        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types, cache })
     }
 
     /// Top-level column names in file order.
@@ -117,31 +116,74 @@ impl LazyParquetTable {
 
     pub fn metadata(&self) -> &ParquetMetaData { &self.meta }
 
+    /// Arrow type each top-level column decodes to, in file order (`None` if it could not be derived).
+    pub fn arrow_types(&self) -> Option<&[arrow_schema::DataType]> { self.arrow_types.as_deref() }
+
     /// Read `columns` (`None` = all) of `row_groups` (`None` = all). The footer
     /// is served from the cache, so the store sees only column-chunk ranges.
     /// Returns the block and the bytes fetched from the store.
     pub fn read(&self, columns: Option<&[String]>, row_groups: Option<&[usize]>) -> Result<(DataBlock, u64), KoreError> {
+        self.read_rows(columns, row_groups, None)
+    }
+
+    /// [`read`](Self::read) decoding only `rows` (ascending, counted over the chosen row groups in order).
+    pub fn read_rows(&self, columns: Option<&[String]>, row_groups: Option<&[usize]>, rows: Option<&[usize]>) -> Result<(DataBlock, u64), KoreError> {
         let meta_start = self.file_len - self.footer_len();
         let mut fetched = 0u64;
         let names: Option<Vec<&str>> = columns.map(|c| c.iter().map(|s| s.as_str()).collect());
-        let (block, _st) = kore_parquet::read_ranged(
+        let (block, _st) = kore_parquet::read_ranged_rows(
             self.file_len,
             |start, len| {
                 if start == self.file_len - 8 && len == 8 { return Ok(self.tail.clone()); }
                 if start == meta_start && len == self.meta_bytes.len() { return Ok(self.meta_bytes.clone()); }
-                if start >= self.cache_start && start + len as u64 <= self.cache_start + self.cache.len() as u64 {
-                    let s = (start - self.cache_start) as usize;
-                    return Ok(self.cache[s..s + len].to_vec());
+                if let Some((cs, b)) = self.cache.iter().find(|(cs, b)| start >= *cs && start + len as u64 <= cs + b.len() as u64) {
+                    let s = (start - cs) as usize;
+                    return Ok(b[s..s + len].to_vec());
                 }
                 fetched += len as u64;
                 self.store.get_range(&self.key, start, len).map_err(|e| e.to_string())
             },
             names.as_deref(),
             row_groups,
+            rows,
         ).map_err(|e| KoreError::InvalidArgument(format!("parquet range read {}: {e}", self.key)))?;
         Ok((block, fetched))
     }
 
+    /// Fetch the column chunks of `columns` in `row_groups` (`None` = all) and keep them, so later reads of those
+    /// chunks are served from memory. Chunks closer than 8 KiB are fetched together (one request instead of two);
+    /// chunks already held are not fetched again.
+    pub fn prefetch(&mut self, columns: &[String], row_groups: Option<&[usize]>) -> Result<(), KoreError> {
+        const GAP: u64 = 8 * 1024;
+        let sd = self.meta.file_metadata().schema_descr_ptr();
+        let roots: Vec<usize> = columns.iter().filter_map(|c| self.columns.iter().position(|n| n == c)).collect();
+        let rgs: Vec<usize> = row_groups.map(|r| r.to_vec()).unwrap_or_else(|| (0..self.meta.num_row_groups()).collect());
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for &rg in &rgs {
+            let m = self.meta.row_group(rg);
+            for leaf in 0..sd.num_columns() {
+                if roots.contains(&sd.get_column_root_idx(leaf)) {
+                    let (s, l) = m.column(leaf).byte_range();
+                    if s + l <= self.file_len && !self.cache.iter().any(|(cs, b)| s >= *cs && s + l <= cs + b.len() as u64) {
+                        ranges.push((s, s + l));
+                    }
+                }
+            }
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (s, e) in ranges {
+            match merged.last_mut() {
+                Some(last) if s <= last.1 + GAP => { if e > last.1 { last.1 = e; } }
+                _ => merged.push((s, e)),
+            }
+        }
+        for (s, e) in merged {
+            let b = self.store.get_range(&self.key, s, (e - s) as usize)?;
+            self.cache.push((s, b));
+        }
+        Ok(())
+    }
     /// Index of the column whose chunks are smallest (used when a query names
     /// no column at all, e.g. `SELECT COUNT(*) FROM t`).
     fn cheapest_column(&self) -> usize {

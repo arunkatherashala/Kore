@@ -7,9 +7,13 @@
 //! 2. row groups whose min/max / null-count statistics prove that no row can
 //!    make the filter TRUE are skipped ([`crate::stats_prune`]); an object with
 //!    no row group left is not read at all;
-//! 3. only the needed columns of the kept row groups are fetched;
-//! 4. the filter is applied exactly with the SQL engine, so the result equals
+//! 3. if the filter has AND-parts on integer columns only (e.g. `ItemId IN (..)`), those columns are read
+//!    first; an object where no row passes them is skipped without reading the other columns;
+//! 4. only the needed columns of the kept row groups are fetched;
+//! 5. the filter is applied exactly (vectorised evaluator, else the SQL engine), so the result equals
 //!    `SELECT <columns> FROM <all objects> WHERE <filter>`.
+//!
+//! Several prefixes can be scanned as one table with one shared work queue ([`scan_parquet_prefixes`]).
 //!
 //! Every error names the object; an object is never skipped because of an
 //! error.
@@ -41,13 +45,18 @@ pub struct PrefixScan {
     /// None = no cache. Only objects whose listing has a modified time are cached.
     pub cache_dir: Option<std::path::PathBuf>,
     pub cache_max_object: u64,
+    /// Read the integer columns of the filter first and skip an object when no row passes them.
+    pub probe: bool,
+    /// Add a text column for every `name=value` directory in an object's key (`LoadDate=2026-01-05/part-0.parquet`
+    /// gives column `LoadDate`). Added after the filter, so the filter cannot use them.
+    pub hive_partitions: bool,
 }
 
 impl Default for PrefixScan {
     fn default() -> Self {
         // measured on 1,387 Spark files on S3 (docs/PREFIX_SCAN.md): 128 threads, 16 KiB tail were fastest
         Self { columns: None, filter: None, threads: 128, prune: true, tail_guess: 16 * 1024,
-               cache_dir: None, cache_max_object: 64 << 20 }
+               cache_dir: None, cache_max_object: 64 << 20, probe: true, hive_partitions: false }
     }
 }
 
@@ -57,8 +66,12 @@ pub struct PrefixScanReport {
     /// Parquet objects under the prefix (other keys, e.g. `_SUCCESS`, are ignored).
     pub objects: usize,
     pub objects_bytes: u64,
-    /// Objects with no row group left after pruning (only their footer was read).
+    /// Objects that returned no row: no row group left after pruning, or none passed the probe.
     pub objects_skipped: usize,
+    /// Of `objects_skipped`, those rejected by the integer-column probe (only those columns were read).
+    pub objects_probe_skipped: usize,
+    /// Prefixes listed.
+    pub prefixes: usize,
     pub row_groups: usize,
     pub row_groups_read: usize,
     /// Rows decoded from the kept row groups, before the exact filter.
@@ -219,13 +232,71 @@ struct FileOut {
     row_groups: usize,
     row_groups_read: usize,
     rows_read: usize,
+    /// No row passed the integer-column probe: only the probe columns were read.
+    probe_skipped: bool,
+}
+
+/// The AND-parts of `w` that read only integer columns of `t` (e.g. `ItemId IN (..)`), with those columns.
+/// Reading just these columns first decides cheaply whether an object holds any matching row.
+/// None = no such part, or it would read every column anyway.
+fn probe_plan(t: &LazyParquetTable, w: &Expr, read_cols: &[String]) -> Option<(Vec<String>, Expr)> {
+    use arrow_schema::DataType as A;
+    let types = t.arrow_types()?;
+    let is_int = |d: &A| matches!(d, A::Int8 | A::Int16 | A::Int32 | A::Int64 | A::UInt8 | A::UInt16 | A::UInt32);
+    let mut conj = Vec::new();
+    kore_sql::rewrite::split_conjuncts(w, &mut conj);
+    let (mut cols, mut keep): (Vec<String>, Vec<Expr>) = (Vec::new(), Vec::new());
+    for c in conj {
+        let mut refs = Vec::new();
+        if !kore_sql::rewrite::referenced_cols(&c, &mut refs) || refs.is_empty() { continue; }
+        let mine: Option<Vec<String>> = refs.iter().map(|r| {
+            let bare = r.rsplit('.').next().unwrap_or(r);
+            let i = t.columns().iter().position(|n| n == bare)?;
+            is_int(types.get(i)?).then(|| t.columns()[i].clone())
+        }).collect();
+        if let Some(m) = mine {
+            for x in m { if !cols.contains(&x) { cols.push(x); } }
+            keep.push(c);
+        }
+    }
+    if keep.is_empty() || cols.len() >= read_cols.len() { return None; }
+    Some((cols, kore_sql::rewrite::and_all(keep)?))
+}
+
+/// Rows of `block` that make `w` TRUE: the engine's vectorised evaluator, else a SQL query (same semantics).
+fn apply_filter(block: DataBlock, text: &str, w: &Expr, key: &str) -> Result<DataBlock, KoreError> {
+    if let Some(ix) = kore_sql::vecexpr::filter_idx(w, &block) {
+        return Ok(if ix.len() == block.num_rows { block } else { block.select_rows(&ix) });
+    }
+    let mut ctx = KqlContext::new();
+    ctx.register("t", block);
+    let mut b = kore_sql::query(&format!("SELECT * FROM t WHERE {text}"), &ctx)
+        .map_err(|e| KoreError::InvalidArgument(format!("filter on {key}: {e}")))?;
+    // `SELECT * FROM t` labels columns `t.<name>`; give back the object's own names
+    for c in &mut b.columns {
+        if let Some(n) = c.name.strip_prefix("t.") { c.name = n.to_string(); }
+    }
+    Ok(b)
+}
+
+/// Shared by the workers of one scan: how often the probe rejected a whole object.
+#[derive(Default)]
+struct ProbeStats { tries: AtomicUsize, skips: AtomicUsize }
+
+impl ProbeStats {
+    /// Probe with its own read (cheap when objects are often rejected) until 64 objects show that most objects
+    /// match; then fetch every needed chunk at once and probe from memory (no byte is fetched twice).
+    fn separate(&self) -> bool {
+        let t = self.tries.load(Ordering::Relaxed);
+        t < 64 || self.skips.load(Ordering::Relaxed) * 2 >= t
+    }
 }
 
 fn scan_one(
     store: &Arc<dyn ObjectStore>, key: &str, size: u64, opts: &PrefixScan,
-    filter: Option<&(String, Expr, HashSet<String>)>, force_read: bool,
+    filter: Option<&(String, Expr, HashSet<String>)>, force_read: bool, ps: &ProbeStats,
 ) -> Result<FileOut, KoreError> {
-    let t = LazyParquetTable::open_sized(store.clone(), key, size, opts.tail_guess)?;
+    let mut t = LazyParquetTable::open_sized(store.clone(), key, size, opts.tail_guess)?;
     let n = t.metadata().num_row_groups();
     let mut keep: Vec<usize> = match filter {
         Some((_, w, _)) if opts.prune => row_groups_may_match(&t, w),
@@ -233,7 +304,7 @@ fn scan_one(
     };
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
     if keep.is_empty() {
-        return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0 });
+        return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
     }
     let out_cols = match &opts.columns {
         Some(c) => resolve(c, t.columns(), key)?,
@@ -247,39 +318,76 @@ fn scan_one(
             }
         }
     }
-    let (block, _) = t.read(Some(&read_cols), if keep.len() == n { None } else { Some(&keep) })?;
-    let rows_read = block.num_rows;
-    let block = match filter {
-        Some((text, _, _)) => {
-            let mut ctx = KqlContext::new();
-            ctx.register("t", block);
-            let mut b = kore_sql::query(&format!("SELECT * FROM t WHERE {text}"), &ctx)
-                .map_err(|e| KoreError::InvalidArgument(format!("filter on {key}: {e}")))?;
-            // `SELECT * FROM t` labels columns `t.<name>`; give back the object's own names
-            for c in &mut b.columns {
-                if let Some(n) = c.name.strip_prefix("t.") { c.name = n.to_string(); }
+    let rgs = if keep.len() == n { None } else { Some(&keep[..]) };
+    // probe: decode the filter's integer columns, then the other columns only for the rows that pass them
+    let mut sel: Option<Vec<usize>> = None;
+    let mut probed_rows = 0usize;
+    if let (Some((_, w, _)), true, false) = (filter, opts.probe, force_read) {
+        if let Some((pcols, pred)) = probe_plan(&t, w, &read_cols) {
+            if !ps.separate() { t.prefetch(&read_cols, rgs)?; }
+            let (pb, _) = t.read(Some(&pcols), rgs)?;
+            if let Some(ix) = kore_sql::vecexpr::filter_idx(&pred, &pb) {
+                ps.tries.fetch_add(1, Ordering::Relaxed);
+                if ix.is_empty() {
+                    ps.skips.fetch_add(1, Ordering::Relaxed);
+                    return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
+                }
+                probed_rows = pb.num_rows;
+                if ix.len() < pb.num_rows { sel = Some(ix); }
             }
-            b
         }
+    }
+    let (block, _) = t.read_rows(Some(&read_cols), rgs, sel.as_deref())?;
+    let rows_read = probed_rows.max(block.num_rows);
+    let block = match filter {
+        Some((text, w, _)) => apply_filter(block, text, w, key)?,
         None => block,
     };
-    Ok(FileOut { block: Some(project(block, &out_cols)), row_groups: n, row_groups_read: keep.len(), rows_read })
+    Ok(FileOut { block: Some(project(block, &out_cols)), row_groups: n, row_groups_read: keep.len(), rows_read, probe_skipped: false })
 }
 
 /// Scan every `.parquet` object under `prefix` of `store`.
 pub fn scan_parquet_prefix(
     store: Arc<dyn ObjectStore>, prefix: &str, opts: &PrefixScan,
 ) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    scan_parquet_prefixes(store, &[prefix.to_string()], opts)
+}
+
+/// `name=value` directories of `key`, outermost first.
+fn hive_values(key: &str) -> Vec<(String, String)> {
+    let parts: Vec<&str> = key.split(['/', '\\']).collect();
+    parts[..parts.len().saturating_sub(1)].iter()
+        .filter_map(|p| p.split_once('=').filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())))
+        .collect()
+}
+
+/// Scan every `.parquet` object under each of `prefixes` as one table: the prefixes are listed in parallel and
+/// all their objects share one work queue (no pause between prefixes). Rows come in prefix order, then key order.
+pub fn scan_parquet_prefixes(
+    store: Arc<dyn ObjectStore>, prefixes: &[String], opts: &PrefixScan,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
     let t0 = Instant::now();
-    let listed: Vec<kore_object_store::ObjectMeta> = store.list(prefix)?.into_iter()
-        .filter(|o| o.path.to_ascii_lowercase().ends_with(".parquet") && o.size_bytes > 0)
-        .collect();
-    let mut objs: Vec<(String, u64)> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64)).collect();
-    objs.sort();
+    let lists: Vec<Result<Vec<kore_object_store::ObjectMeta>, KoreError>> = std::thread::scope(|s| {
+        let hs: Vec<_> = prefixes.iter().map(|p| { let st = store.clone(); s.spawn(move || st.list(p)) }).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(KoreError::InvalidArgument("list thread panicked".into())))).collect()
+    });
+    let mut listed: Vec<kore_object_store::ObjectMeta> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for l in lists {
+        let mut part: Vec<kore_object_store::ObjectMeta> = l?.into_iter()
+            .filter(|o| o.path.to_ascii_lowercase().ends_with(".parquet") && o.size_bytes > 0)
+            .filter(|o| seen.insert(o.path.clone()))
+            .collect();
+        part.sort_by(|a, b| a.path.cmp(&b.path));
+        listed.extend(part);
+    }
+    let objs: Vec<(String, u64)> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64)).collect();
+    let prefix = prefixes.join(", ");
     let list_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut rep = PrefixScanReport {
         objects: objs.len(),
         objects_bytes: objs.iter().map(|o| o.1).sum(),
+        prefixes: prefixes.len(),
         list_ms,
         ..Default::default()
     };
@@ -305,6 +413,7 @@ pub fn scan_parquet_prefix(
 
     let t1 = Instant::now();
     let next = AtomicUsize::new(0);
+    let probe_stats = ProbeStats::default();
     let results: Mutex<Vec<(usize, FileOut)>> = Mutex::new(Vec::with_capacity(objs.len()));
     let first_err: Mutex<Option<KoreError>> = Mutex::new(None);
     let threads = opts.threads.clamp(1, 256).min(objs.len());
@@ -315,7 +424,7 @@ pub fn scan_parquet_prefix(
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= objs.len() { return; }
                 let (key, size) = &objs[i];
-                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false);
+                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false, &probe_stats);
                 forget(&cache, key);
                 match r {
                     Ok(o) => results.lock().unwrap().push((i, o)),
@@ -329,30 +438,47 @@ pub fn scan_parquet_prefix(
     results.sort_by_key(|r| r.0);
 
     let mut blocks = Vec::new();
-    for (_, o) in results {
+    for (i, o) in results {
         rep.row_groups += o.row_groups;
         rep.row_groups_read += o.row_groups_read;
         rep.rows_read += o.rows_read;
+        if o.probe_skipped { rep.objects_probe_skipped += 1; }
         match o.block {
-            Some(b) => blocks.push(b),
+            Some(b) => blocks.push((i, b)),
             None => rep.objects_skipped += 1,
         }
     }
     if blocks.is_empty() {
         // every object was skipped: read one row group of the first object so the
         // empty result still has the right columns
-        let o = scan_one(&cstore, &objs[0].0, objs[0].1, opts, filter.as_ref(), true)?;
+        let o = scan_one(&cstore, &objs[0].0, objs[0].1, opts, filter.as_ref(), true, &probe_stats)?;
         rep.rows_read += o.rows_read;
-        blocks.push(o.block.ok_or_else(|| KoreError::InvalidArgument(format!("{} has no row groups", objs[0].0)))?);
+        blocks.push((0, o.block.ok_or_else(|| KoreError::InvalidArgument(format!("{} has no row groups", objs[0].0)))?));
     }
-    let names: Vec<String> = blocks[0].columns.iter().map(|c| c.name.clone()).collect();
-    let blocks = blocks.into_iter().enumerate().map(|(i, b)| {
+    let names: Vec<String> = blocks[0].1.columns.iter().map(|c| c.name.clone()).collect();
+    let hive_names: Vec<String> = if opts.hive_partitions {
+        hive_values(&objs[blocks[0].0].0).into_iter().map(|(k, _)| k)
+            .filter(|k| !names.iter().any(|n| n.eq_ignore_ascii_case(k))).collect()
+    } else { Vec::new() };
+    let first_i = blocks[0].0;
+    let blocks = blocks.into_iter().map(|(i, b)| {
         let have: Vec<String> = b.columns.iter().map(|c| c.name.clone()).collect();
         if have.len() != names.len() || !names.iter().all(|n| have.iter().any(|h| h.eq_ignore_ascii_case(n))) {
             return Err(KoreError::SchemaMismatch(format!(
-                "object #{i} has columns {have:?}, the first object has {names:?}")));
+                "{} has columns {have:?}, {} has {names:?}", objs[i].0, objs[first_i].0)));
         }
-        Ok(project(b, &names))
+        let mut b = project(b, &names);
+        if !hive_names.is_empty() {
+            let vals = hive_values(&objs[i].0);
+            for h in &hive_names {
+                let v = vals.iter().find(|(k, _)| k == h).map(|(_, v)| v.clone());
+                if v.is_none() {
+                    return Err(KoreError::SchemaMismatch(format!("{} has no {h}= directory", objs[i].0)));
+                }
+                b.columns.push(Column { name: h.clone(), data: kore_core::ColumnData::Str(vec![v; b.num_rows]) });
+            }
+        }
+        Ok(b)
     }).collect::<Result<Vec<_>, _>>()?;
     let block = DataBlock::concat(blocks)?;
     rep.rows_out = block.num_rows;
@@ -539,6 +665,58 @@ mod tests {
         assert_eq!(rows(&c), rows(&reference(&dir, "*", Some("ItemId IN (1005, 3150)"))));
         assert!(rows(&c).iter().any(|r| r.contains("2026-01-01")), "new data must be read");
         std::fs::remove_dir_all(&cache).ok();
+    }
+
+    #[test]
+    fn test_s7_probe_skips_objects_on_integer_columns_and_equals_no_probe() {
+        let dir = fixture("s7");
+        for f in [
+            "ItemId IN (1005, 3150) AND EventDate >= '2025-12-01'",
+            "ItemId = 2042 AND Amount > 0",
+            "ItemId > 4150 AND EventDate LIKE '2025-12-0%'",
+            "EventDate = '2025-12-03'",
+        ] {
+            let on = PrefixScan { filter: Some(f.into()), prune: false, ..Default::default() };
+            let off = PrefixScan { probe: false, ..on.clone() };
+            let (a, ra) = scan(&dir, &on);
+            let (b, rb) = scan(&dir, &off);
+            let want = reference(&dir, "*", Some(f));
+            assert_eq!(rows(&a), rows(&want), "probe on: {f}");
+            assert_eq!(rows(&b), rows(&want), "probe off: {f}");
+            assert_eq!(rb.objects_probe_skipped, 0, "{f}");
+            if f.starts_with("ItemId IN") { assert_eq!(ra.objects_probe_skipped, 3, "{f}: {ra:?}"); }
+            if f.starts_with("EventDate") { assert_eq!(ra.objects_probe_skipped, 0, "text-only filter is not probed: {f}"); }
+        }
+    }
+
+    #[test]
+    fn test_s8_several_prefixes_one_queue_with_hive_columns() {
+        let src = fixture("s8src");
+        let base = std::env::temp_dir().join("kore_scan_s8");
+        std::fs::remove_dir_all(&base).ok();
+        for (d, files) in [("LoadDate=2026-01-02", [0usize, 1]), ("LoadDate=2026-01-05", [3, 4])] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+            for k in files {
+                let n = format!("part-{k:05}.snappy.parquet");
+                std::fs::copy(src.join(&n), base.join(d).join(&n)).unwrap();
+            }
+        }
+        let o = PrefixScan { filter: Some("ItemId IN (5, 1005, 3005, 4005)".into()), hive_partitions: true, ..Default::default() };
+        let (b, r) = scan_parquet_prefixes(Arc::new(LocalStore::new(&base)),
+            &["LoadDate=2026-01-02".into(), "LoadDate=2026-01-05".into()], &o).unwrap();
+        assert_eq!((r.prefixes, r.objects, b.num_rows), (2, 4, 4), "{r:?}");
+        assert_eq!(names(&b), vec!["ItemId", "Amount", "EventDate", "LoadDate"]);
+        let got: Vec<(i64, String)> = (0..b.num_rows).map(|i| {
+            let ColumnData::Int64(ids) = &b.columns[0].data else { panic!() };
+            let ColumnData::Str(d) = &b.columns[3].data else { panic!() };
+            (ids[i].unwrap(), d[i].clone().unwrap())
+        }).collect();
+        assert_eq!(got, vec![(5, "2026-01-02".into()), (1005, "2026-01-02".into()), (3005, "2026-01-05".into()), (4005, "2026-01-05".into())]);
+        // without the flag the columns are the files' own
+        let (c, _) = scan_parquet_prefixes(Arc::new(LocalStore::new(&base)),
+            &["LoadDate=2026-01-02".into(), "LoadDate=2026-01-05".into()], &PrefixScan { hive_partitions: false, ..o }).unwrap();
+        assert_eq!(names(&c), vec!["ItemId", "Amount", "EventDate"]);
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

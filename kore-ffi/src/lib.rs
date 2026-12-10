@@ -399,9 +399,30 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_cached(
     tail_guess: i64,
     cache_dir: *const c_char,
 ) -> *mut c_char {
+    kore_session_load_parquet_prefix_ex(sess, table, url, columns, filter, threads, prune, tail_guess, cache_dir, 0)
+}
+
+/// kore_session_load_parquet_prefix_cached plus several prefixes and scan flags (docs/PREFIX_SCAN.md).
+/// `url` may hold several URLs, one per line: they are scanned as one table with one work queue
+/// (`s3://` URLs must share one bucket; local directories must share one parent).
+/// `flags`: bit 0 = add a text column per `name=value` directory (Hive partitions); bit 1 = no probe
+/// (do not read the filter's integer columns first). `flags == 0` is what the other two functions use.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_parquet_prefix_ex(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    url:     *const c_char,
+    columns: *const c_char,
+    filter:  *const c_char,
+    threads: c_int,
+    prune:   c_int,
+    tail_guess: i64,
+    cache_dir: *const c_char,
+    flags:   c_int,
+) -> *mut c_char {
     let (t, u) = match (ptr_to_str(table), ptr_to_str(url)) {
         (Some(t), Some(u)) => (t, u),
-        _ => { set_error("null pointer in kore_session_load_parquet_prefix_cached"); return std::ptr::null_mut(); }
+        _ => { set_error("null pointer in kore_session_load_parquet_prefix_ex"); return std::ptr::null_mut(); }
     };
     if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
     let cols: Option<Vec<String>> = ptr_to_str(columns)
@@ -417,13 +438,16 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_cached(
         cache_dir: ptr_to_str(cache_dir).filter(|d| !d.trim().is_empty()).map(|d| {
             std::path::Path::new(d).join(cache_subdir(u))
         }),
+        hive_partitions: flags & 1 != 0,
+        probe: flags & 2 == 0,
         ..Default::default()
     };
-    let (store, prefix) = match prefix_store(u) {
+    let urls: Vec<&str> = u.lines().map(str::trim).filter(|x| !x.is_empty()).collect();
+    let (store, prefixes) = match prefix_stores(&urls) {
         Ok(x) => x,
         Err(e) => { set_error(e); return std::ptr::null_mut(); }
     };
-    match kore_coord::scan::scan_parquet_prefix(store, &prefix, &opts) {
+    match kore_coord::scan::scan_parquet_prefixes(store, &prefixes, &opts) {
         Ok((block, r)) => {
             (*sess).ctx.register(t, block);
             let json = serde_json::json!({
@@ -431,6 +455,7 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_cached(
                 "row_groups": r.row_groups, "row_groups_read": r.row_groups_read,
                 "rows_read": r.rows_read, "rows_out": r.rows_out,
                 "bytes_fetched": r.bytes_fetched, "requests": r.requests,
+                "objects_probe_skipped": r.objects_probe_skipped, "prefixes": r.prefixes,
                 "list_ms": r.list_ms, "scan_ms": r.scan_ms,
                 "cache_hits": r.cache_hits, "cache_writes": r.cache_writes,
             }).to_string();
@@ -445,6 +470,34 @@ fn cache_subdir(url: &str) -> String {
     let b: String = url.strip_prefix("s3://").and_then(|r| r.split('/').next()).unwrap_or("")
         .chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
     if b.is_empty() || b.chars().all(|c| c == '.') { "local".into() } else { b }
+}
+
+/// One store and the key prefixes for several URLs (one per line): every `s3://` URL must name the same
+/// bucket; local directories must share one parent directory.
+fn prefix_stores(urls: &[&str]) -> Result<(std::sync::Arc<dyn kore_object_store::ObjectStore>, Vec<String>), String> {
+    match urls {
+        [] => Err("no URL given".into()),
+        [one] => prefix_store(one).map(|(s, p)| (s, vec![p])),
+        _ if urls.iter().all(|u| u.starts_with("s3://")) => {
+            let bucket = |u: &str| u[5..].split('/').next().unwrap_or("").to_string();
+            let b0 = bucket(urls[0]);
+            if let Some(u) = urls.iter().find(|u| bucket(u) != b0) { return Err(format!("all URLs must use bucket {b0}: {u}")); }
+            let (store, _) = prefix_store(urls[0])?;
+            Ok((store, urls.iter().map(|u| u[5 + b0.len()..].trim_start_matches('/').to_string()).collect()))
+        }
+        _ if urls.iter().all(|u| !u.starts_with("s3://")) => {
+            let paths: Vec<std::path::PathBuf> = urls.iter().map(|u| std::path::PathBuf::from(u.trim_end_matches(['/', '\\']))).collect();
+            let parent = paths[0].parent().ok_or("a local directory needs a parent")?.to_path_buf();
+            let mut names = Vec::new();
+            for p in &paths {
+                if !p.is_dir() { return Err(format!("not a directory: {}", p.display())); }
+                if p.parent() != Some(parent.as_path()) { return Err(format!("local directories must share one parent: {}", p.display())); }
+                names.push(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+            }
+            Ok((std::sync::Arc::new(kore_object_store::LocalStore::new(parent)), names))
+        }
+        _ => Err("mix of s3:// and local URLs".into()),
+    }
 }
 
 /// The store and key prefix for a `kore_session_load_parquet_prefix` URL.

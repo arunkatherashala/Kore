@@ -168,6 +168,9 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_load_parquet_prefix_cached", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
           ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_char_p]),
+        ("kore_session_load_parquet_prefix_ex", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+          ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_char_p, ctypes.c_int]),
         ("kore_session_lookup", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
           ctypes.c_char_p]),
@@ -520,14 +523,16 @@ class KoreSession:
         """Load a native .kore file as a named table."""
         self._load("kore_session_load_kore", table, path)
 
-    def load_parquet_prefix(self, table: str, url: str, *, columns: Optional[List[str]] = None,
+    def load_parquet_prefix(self, table: str, url: Union[str, List[str]], *, columns: Optional[List[str]] = None,
                             where: Optional[str] = None, threads: int = 0, prune: bool = True,
-                            tail_guess: int = 0, cache_dir: Optional[str] = None) -> dict:
+                            tail_guess: int = 0, cache_dir: Optional[str] = None,
+                            hive_partitions: bool = False, probe: bool = True) -> dict:
         """Load every ``.parquet`` object under ``url`` as one table and return the scan report.
 
         ``url`` is ``s3://bucket/prefix`` (the DLL must be built with ``--features s3``;
         credentials and region come from the AWS default chain, e.g. ``AWS_PROFILE``) or a
-        local directory. ``where`` is a SQL boolean expression: row groups and whole objects
+        local directory, or a list of them (same bucket / same parent directory) scanned as one
+        table with one work queue. ``where`` is a SQL boolean expression: row groups and whole objects
         whose min/max statistics rule it out are not fetched, and it is applied exactly.
         Only ``columns`` (plus the columns ``where`` names) are fetched. ``threads`` and
         ``tail_guess`` 0 = defaults (128 threads, 16 KiB). ``tail_guess`` bytes are read from each
@@ -536,14 +541,21 @@ class KoreSession:
         every object whose listing has a modified time under ``cache_dir/<bucket>/`` and read
         unchanged ones (same size and modified time) from it on later loads. Use a temp/cache
         directory, never a repository.
+        ``hive_partitions``: add a text column per ``name=value`` directory (e.g. ``EventDate``).
+        ``probe``: read the integer columns of ``where`` first and skip objects with no match.
         """
-        if not url.startswith("s3://"):
-            url = str(Path(url).resolve())
+        urls = [url] if isinstance(url, str) else list(url)
+        urls = [u if u.startswith("s3://") else str(Path(u).resolve()) for u in urls]
+        url = "\n".join(urls)
         cols = ",".join(columns) if columns else None
         args = [self._live(), table.encode(), url.encode(),
                 cols.encode() if cols else None, where.encode("utf-8") if where else None,
                 int(threads), 1 if prune else 0, int(tail_guess)]
-        if cache_dir:
+        flags = (1 if hive_partitions else 0) | (0 if probe else 2)
+        if flags or len(urls) > 1:
+            raw_ptr = self._need("kore_session_load_parquet_prefix_ex")(
+                *args, str(Path(cache_dir).resolve()).encode() if cache_dir else None, flags)
+        elif cache_dir:
             raw_ptr = self._need("kore_session_load_parquet_prefix_cached")(
                 *args, str(Path(cache_dir).resolve()).encode())
         else:
