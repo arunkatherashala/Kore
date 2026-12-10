@@ -79,7 +79,7 @@ impl ColZone {
                 }
             }
             ColumnData::StrDict { codes, dict } => {
-                z.null_count = codes.iter().filter(|&&c| c == u8::MAX).count();
+                z.null_count = codes.iter().filter(|&&c| c == u32::MAX).count();
                 let mn = dict.iter().min().cloned();
                 let mx = dict.iter().max().cloned();
                 z.min_str = mn;

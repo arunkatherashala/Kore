@@ -28,7 +28,9 @@ pub const VERSION: u16       = 2;   // v2: native StrDict + f64 dict + NaN senti
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum DType { I64 = 1, F64 = 2, Bool = 3, Str = 4, StrDict = 5 }
+/// `StrDict` is the original u8-code dictionary block; `StrDictWide` (docs/TEXT_STORAGE.md) holds larger
+/// dictionaries with u16 or u32 codes and is only written when the original block cannot hold the column.
+pub enum DType { I64 = 1, F64 = 2, Bool = 3, Str = 4, StrDict = 5, StrDictWide = 6 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -40,6 +42,7 @@ impl TryFrom<u8> for DType {
         match v {
             1 => Ok(DType::I64), 2 => Ok(DType::F64),
             3 => Ok(DType::Bool), 4 => Ok(DType::Str), 5 => Ok(DType::StrDict),
+            6 => Ok(DType::StrDictWide),
             _ => Err(KoreError::InvalidArgument(format!("unknown dtype {v}"))),
         }
     }

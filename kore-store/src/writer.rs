@@ -54,32 +54,27 @@ impl KoreWriter {
         w.write_all(&num_cols.to_le_bytes())?;
         w.write_all(&num_rows.to_le_bytes())?;
 
+        // ── Column encoding (before the schema: the encoding decides a text column's dtype) ──
+        // Use parallel encoding for massive write speedup on multi-core systems.
+        use rayon::prelude::*;
+        let encoded: Vec<(DType, (Compression, Vec<u8>))> = block.columns.par_iter()
+            .map(|col| {
+                let (dtype, comp, data) = encode_column(&col.data);
+                (dtype, try_lz4(comp, data))
+            })
+            .collect();
+        let dtypes: Vec<DType> = encoded.iter().map(|(d, _)| *d).collect();
+
         // ── Schema ────────────────────────────────────────────────────────
-        for col in &block.columns {
+        for (ci, col) in block.columns.iter().enumerate() {
             let name_bytes = col.name.as_bytes();
             w.write_all(&(name_bytes.len() as u16).to_le_bytes())?;
             w.write_all(name_bytes)?;
-            let dtype: u8 = match &col.data {
-                ColumnData::Int64(_)       => DType::I64     as u8,
-                ColumnData::Float64(_)     => DType::F64     as u8,
-                ColumnData::Bool(_)        => DType::Bool    as u8,
-                ColumnData::Str(_)         => DType::Str     as u8,
-                ColumnData::StrDict { .. } => DType::StrDict as u8,
-            };
-            w.write_all(&[dtype])?;
+            w.write_all(&[dtypes[ci] as u8])?;
         }
 
         // ── Column data ───────────────────────────────────────────────────
-        // Use parallel encoding for massive write speedup on multi-core systems.
-        use rayon::prelude::*;
-        let encoded_cols: Vec<(Compression, Vec<u8>)> = block.columns.par_iter()
-            .map(|col| {
-                let (comp, data) = encode_column(&col.data);
-                try_lz4(comp, data)
-            })
-            .collect();
-
-        for (final_comp, final_data) in encoded_cols {
+        for (_, (final_comp, final_data)) in encoded {
             w.write_all(&[final_comp as u8])?;
             w.write_all(&(final_data.len() as u64).to_le_bytes())?;
             w.write_all(&final_data)?;
@@ -202,7 +197,7 @@ fn format_cell(data: &ColumnData, row: usize) -> String {
         ColumnData::Bool(values) => values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string()),
         ColumnData::Str(values) => values.get(row).and_then(|v| v.as_ref()).cloned().unwrap_or_else(|| "NULL".to_string()),
         ColumnData::StrDict { codes, dict } => match codes.get(row).copied() {
-            Some(code) if code != u8::MAX => dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string()),
+            Some(code) if code != u32::MAX => dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string()),
             _ => "NULL".to_string(),
         },
     }
@@ -217,7 +212,60 @@ fn escape_csv_cell(value: &str) -> String {
     }
 }
 
-fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
+/// Encoded column: (dtype written in the schema, compression, bytes).
+fn encode_column(data: &ColumnData) -> (DType, Compression, Vec<u8>) {
+    let dtype = match data {
+        ColumnData::Str(v) => return encode_str(v),
+        ColumnData::StrDict { codes, dict } => return encode_dict(codes, dict),
+        ColumnData::Int64(_) => DType::I64,
+        ColumnData::Float64(_) => DType::F64,
+        ColumnData::Bool(_) => DType::Bool,
+    };
+    let (c, b) = encode_fixed(data);
+    (dtype, c, b)
+}
+
+/// Dictionary column: the original u8 block when it fits (byte-identical to before), else the wide block.
+fn encode_dict(codes: &[u32], dict: &[String]) -> (DType, Compression, Vec<u8>) {
+    if compress::strdict_fits_v1(dict) {
+        (DType::StrDict, Compression::Raw, compress::encode_strdict(codes, dict))
+    } else {
+        (DType::StrDictWide, Compression::Raw, compress::encode_strdict_wide(codes, dict))
+    }
+}
+
+/// Plain text column. With more than 1000 rows and at most 254 distinct values it is written as a dictionary
+/// block, declared StrDict, so it reads back as a dictionary column with the same values. (Before
+/// docs/TEXT_STORAGE.md that block was declared Str and read back empty; the reader now recovers such files.)
+fn encode_str(v: &[Option<String>]) -> (DType, Compression, Vec<u8>) {
+    if v.len() > 1000 {
+        let mut dict = Vec::new();
+        let mut codes: Vec<u32> = Vec::with_capacity(v.len());
+        let mut map = std::collections::HashMap::new();
+        let mut ok = true;
+        for opt_s in v {
+            if let Some(s) = opt_s {
+                if let Some(&code) = map.get(s.as_str()) {
+                    codes.push(code);
+                } else {
+                    if dict.len() >= 254 { ok = false; break; }
+                    let code = dict.len() as u32;
+                    map.insert(s.as_str(), code);
+                    dict.push(s.clone());
+                    codes.push(code);
+                }
+            } else {
+                codes.push(kore_core::DICT_NULL);
+            }
+        }
+        if ok && compress::strdict_fits_v1(&dict) {
+            return (DType::StrDict, Compression::Raw, compress::encode_strdict(&codes, &dict));
+        }
+    }
+    (DType::Str, Compression::Raw, compress::encode_strs(v))
+}
+
+fn encode_fixed(data: &ColumnData) -> (Compression, Vec<u8>) {
     match data {
         ColumnData::Int64(v) => {
             let is_sorted = v.windows(2).all(|w| match (w[0], w[1]) {
@@ -240,38 +288,7 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
             }
         }
         ColumnData::Bool(v)    => (Compression::Raw, compress::raw_encode_bool(v)),
-        ColumnData::Str(v)     => {
-            // Auto-detect dictionary opportunity for strings.
-            // If < 255 unique strings and n > 1000, dictionary is 10x faster/smaller.
-            if v.len() > 1000 {
-                let mut dict = Vec::new();
-                let mut codes = Vec::with_capacity(v.len());
-                let mut map = std::collections::HashMap::new();
-                let mut ok = true;
-                for opt_s in v {
-                    if let Some(s) = opt_s {
-                        if let Some(&code) = map.get(s.as_str()) {
-                            codes.push(code);
-                        } else {
-                            if dict.len() >= 254 { ok = false; break; }
-                            let code = dict.len() as u8;
-                            map.insert(s.as_str(), code);
-                            dict.push(s.clone());
-                            codes.push(code);
-                        }
-                    } else {
-                        codes.push(u8::MAX);
-                    }
-                }
-                if ok {
-                    return (Compression::Raw, compress::encode_strdict(&codes, &dict));
-                }
-            }
-            (Compression::Raw, compress::encode_strs(v))
-        },
-        // StrDict: store codes directly (1 byte/row) + tiny dict — no string explosion.
-        ColumnData::StrDict { codes, dict } => {
-            (Compression::Raw, compress::encode_strdict(codes, dict))
-        }
+        // text columns are encoded by encode_str / encode_dict
+        _ => (Compression::Raw, Vec::new()),
     }
 }

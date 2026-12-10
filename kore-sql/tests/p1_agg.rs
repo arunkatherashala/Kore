@@ -31,7 +31,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -74,7 +74,7 @@ fn fact(n: usize, seed: u64, sorted_nulls: bool) -> DataBlock {
     let fl: Vec<Option<f64>> = (0..n).map(|_| if r.below(15) == 0 { None } else { Some(flv[r.below(flv.len())]) }).collect();
     let s: Vec<Option<String>> = (0..n).map(|_| if r.below(25) == 0 { None } else { Some(format!("v{}", r.below(50))) }).collect();
     let s2: Vec<Option<String>> = (0..n).map(|_| Some(format!("x{}-long-text-{}", r.below((n / 6).max(1)), r.below(2)))).collect();
-    let dg: Vec<u8> = (0..n).map(|_| { let x = r.below(4); if x == 3 { u8::MAX } else { x as u8 } }).collect();
+    let dg: Vec<u32> = (0..n).map(|_| { let x = r.below(4); if x == 3 { u32::MAX } else { x as u32 } }).collect();
     let i2: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(8) as i64)).collect();
     let v: Vec<Option<i64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(1000) as i64 - 300) }).collect();
     let w: Vec<Option<f64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(100_000) as f64 / 100.0) }).collect();

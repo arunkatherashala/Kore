@@ -26,7 +26,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }

@@ -547,9 +547,9 @@ fn load_csv_into(ctx: &mut KqlContext, table_name: &str, path: &str) -> Result<(
     let mut f64_cols:  Vec<Vec<Option<f64>>>    = (0..nc).map(|i| if col_types[i]==CT::Float64 { Vec::with_capacity(cap) } else { vec![] }).collect();
     let mut str_cols:  Vec<Vec<Option<String>>> = (0..nc).map(|i| if col_types[i]==CT::Str     { Vec::with_capacity(cap) } else { vec![] }).collect();
     // StrDict state per column
-    let mut sd_codes:  Vec<Vec<u8>>             = (0..nc).map(|i| if col_types[i]==CT::StrDict { Vec::with_capacity(cap) } else { vec![] }).collect();
+    let mut sd_codes:  Vec<Vec<u32>>            = (0..nc).map(|i| if col_types[i]==CT::StrDict { Vec::with_capacity(cap) } else { vec![] }).collect();
     let mut sd_dict:   Vec<Vec<String>>         = vec![vec![]; nc];
-    let mut sd_map:    Vec<HashMap<String, u8>> = vec![HashMap::new(); nc];
+    let mut sd_map:    Vec<HashMap<String, u32>> = vec![HashMap::new(); nc];
 
     let mut line2 = String::new();
     let mut nr = 0usize;
@@ -569,11 +569,11 @@ fn load_csv_into(ctx: &mut KqlContext, table_name: &str, path: &str) -> Result<(
                 CT::Str     => str_cols[i].push(if v.is_empty() { None } else { Some(v.to_string()) }),
                 CT::StrDict => {
                     if v.is_empty() {
-                        sd_codes[i].push(u8::MAX);
+                        sd_codes[i].push(u32::MAX);
                     } else if let Some(&code) = sd_map[i].get(v) {
                         sd_codes[i].push(code);
                     } else if sd_dict[i].len() < 255 {
-                        let code = sd_dict[i].len() as u8;
+                        let code = sd_dict[i].len() as u32;
                         sd_map[i].insert(v.to_string(), code);
                         sd_dict[i].push(v.to_string());
                         sd_codes[i].push(code);
@@ -581,7 +581,7 @@ fn load_csv_into(ctx: &mut KqlContext, table_name: &str, path: &str) -> Result<(
                         // more distinct values than the sample suggested: this column is plain text after all.
                         // Rebuild what was read so far as strings and carry on in Str mode (never reuse a code).
                         let mut all: Vec<Option<String>> = sd_codes[i].iter()
-                            .map(|&c| if c == u8::MAX { None } else { Some(sd_dict[i][c as usize].clone()) })
+                            .map(|&c| if c == u32::MAX { None } else { Some(sd_dict[i][c as usize].clone()) })
                             .collect();
                         all.push(Some(v.to_string()));
                         str_cols[i] = all;
@@ -668,8 +668,8 @@ fn write_cell(out: &mut Vec<u8>, data: &ColumnData, r: usize) {
         ColumnData::Bool(v) => match v.get(r) { Some(Some(true)) => out.extend_from_slice(b"true"), Some(Some(false)) => out.extend_from_slice(b"false"), _ => out.extend_from_slice(b"null") },
         ColumnData::Str(v) => match v.get(r) { Some(Some(s)) => write_json_str(out, s), _ => out.extend_from_slice(b"null") },
         ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(r).copied().unwrap_or(u8::MAX);
-            match if c == u8::MAX { None } else { dict.get(c as usize) } { Some(s) => write_json_str(out, s), None => out.extend_from_slice(b"null") }
+            let c = codes.get(r).copied().unwrap_or(u32::MAX);
+            match if c == u32::MAX { None } else { dict.get(c as usize) } { Some(s) => write_json_str(out, s), None => out.extend_from_slice(b"null") }
         }
     }
 }
@@ -759,7 +759,7 @@ mod json_tests {
                     "</script>", "\u{2028}\u{2029}", "a'b"];
         let sv: Vec<Option<String>> = (0..n).map(|i| if i % 9 == 0 { None } else { Some(strs[i % strs.len()].to_string()) }).collect();
         let dict: Vec<String> = strs.iter().map(|s| s.to_string()).collect();
-        let codes: Vec<u8> = (0..n).map(|i| if i % 7 == 0 { u8::MAX } else { (i % strs.len()) as u8 }).collect();
+        let codes: Vec<u32> = (0..n).map(|i| if i % 7 == 0 { u32::MAX } else { (i % strs.len()) as u32 }).collect();
         let iv: Vec<Option<i64>> = (0..n).map(|i| match i % 6 { 0 => None, 1 => Some(i64::MIN), 2 => Some(i64::MAX), 3 => Some(0), 4 => Some(-(i as i64)), _ => Some(i as i64) }).collect();
         let bv: Vec<Option<bool>> = (0..n).map(|i| match i % 3 { 0 => None, 1 => Some(true), _ => Some(false) }).collect();
         let block = DataBlock::new(vec![

@@ -216,22 +216,33 @@ pub fn dict_decode_f64(data: &[u8], n: usize) -> Vec<Option<f64>> {
 }
 
 // ── Native StrDict encoding ────────────────────────────────────────────────────
-// Format: [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8]
-// 0xFF = null code (same as in-memory representation).
-pub fn encode_strdict(codes: &[u8], dict: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
+// dtype StrDict (5), the original encoding, still written when it fits (at most 254 values, entries below
+// 64 KiB), so such files stay byte-identical and readable by older readers:
+//   [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8]   (0xFF = null)
+// dtype StrDictWide (6), for larger dictionaries (docs/TEXT_STORAGE.md):
+//   [code_width:u8 (2 or 4)] [dict_count:u32] [entry_len:u32 + entry_bytes]... [codes: n * code_width LE]
+//   null = all-ones code (0xFFFF / 0xFFFF_FFFF)
+
+/// True when the column fits the original u8 StrDict block.
+pub fn strdict_fits_v1(dict: &[String]) -> bool {
+    dict.len() <= 254 && dict.iter().all(|e| e.len() <= u16::MAX as usize)
+}
+
+/// Original block (dtype StrDict). Caller checks `strdict_fits_v1`.
+pub fn encode_strdict(codes: &[u32], dict: &[String]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + dict.iter().map(|e| e.len() + 2).sum::<usize>() + codes.len());
     out.extend_from_slice(&(dict.len() as u16).to_le_bytes());
     for entry in dict {
         let b = entry.as_bytes();
         out.extend_from_slice(&(b.len() as u16).to_le_bytes());
         out.extend_from_slice(b);
     }
-    out.extend_from_slice(codes);
+    out.extend(codes.iter().map(|&c| if c == u32::MAX { u8::MAX } else { c as u8 }));
     out
 }
 
-pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
-    if data.len() < 2 { return (vec![u8::MAX; n], vec![]); }
+pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u32>, Vec<String>) {
+    if data.len() < 2 { return (vec![u32::MAX; n], vec![]); }
     let dict_len = u16::from_le_bytes(data[0..2].try_into().unwrap()) as usize;
     let mut dict = Vec::with_capacity(dict_len);
     let mut i = 2;
@@ -241,6 +252,48 @@ pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
         if i + elen > data.len() { break; }
         dict.push(String::from_utf8_lossy(&data[i..i+elen]).into_owned()); i += elen;
     }
-    let codes = data[i..].iter().take(n).copied().collect();
+    let codes = data[i..].iter().take(n).map(|&c| if c == u8::MAX { u32::MAX } else { c as u32 }).collect();
+    (codes, dict)
+}
+
+/// Wide block (dtype StrDictWide): u16 codes when the dictionary has fewer than 65,535 values, else u32.
+pub fn encode_strdict_wide(codes: &[u32], dict: &[String]) -> Vec<u8> {
+    let width: usize = if dict.len() < u16::MAX as usize { 2 } else { 4 };
+    let mut out = Vec::with_capacity(5 + dict.iter().map(|e| e.len() + 4).sum::<usize>() + codes.len() * width);
+    out.push(width as u8);
+    out.extend_from_slice(&(dict.len() as u32).to_le_bytes());
+    for entry in dict {
+        let b = entry.as_bytes();
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+    }
+    if width == 2 {
+        for &c in codes { out.extend_from_slice(&(if c == u32::MAX { u16::MAX } else { c as u16 }).to_le_bytes()); }
+    } else {
+        for &c in codes { out.extend_from_slice(&c.to_le_bytes()); }
+    }
+    out
+}
+
+pub fn decode_strdict_wide(data: &[u8], n: usize) -> (Vec<u32>, Vec<String>) {
+    if data.len() < 5 { return (vec![u32::MAX; n], vec![]); }
+    let width = data[0] as usize;
+    let dict_len = u32::from_le_bytes(data[1..5].try_into().unwrap()) as usize;
+    let mut dict = Vec::with_capacity(dict_len.min(data.len()));
+    let mut i = 5;
+    for _ in 0..dict_len {
+        if i + 4 > data.len() { break; }
+        let elen = u32::from_le_bytes(data[i..i+4].try_into().unwrap()) as usize; i += 4;
+        if i + elen > data.len() { break; }
+        dict.push(String::from_utf8_lossy(&data[i..i+elen]).into_owned()); i += elen;
+    }
+    let body = &data[i.min(data.len())..];
+    let mut codes: Vec<u32> = match width {
+        2 => body.chunks_exact(2).take(n).map(|b| { let c = u16::from_le_bytes([b[0], b[1]]); if c == u16::MAX { u32::MAX } else { c as u32 } }).collect(),
+        _ => body.chunks_exact(4).take(n).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+    };
+    // a code outside the dictionary (damaged block) reads as NULL, never as an out-of-range index
+    for c in codes.iter_mut() { if *c != u32::MAX && *c as usize >= dict.len() { *c = u32::MAX; } }
+    codes.resize(n, u32::MAX);
     (codes, dict)
 }

@@ -31,7 +31,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -254,7 +254,7 @@ fn topn_table(seed: u64, n: usize) -> KqlContext {
     let f: Vec<Option<f64>> = (0..n).map(|_| if r.below(9) == 0 { None } else { Some([0.0, -0.0, 1.5, -2.5, 7.0][r.below(5)]) }).collect();
     let s: Vec<Option<String>> = (0..n).map(|_| if r.below(9) == 0 { None } else { Some(format!("s{}\u{e9}", r.below(12))) }).collect();
     let b: Vec<Option<bool>> = (0..n).map(|_| if r.below(7) == 0 { None } else { Some(r.below(2) == 0) }).collect();
-    let dg: Vec<u8> = (0..n).map(|_| { let x = r.below(4); if x == 3 { u8::MAX } else { x as u8 } }).collect();
+    let dg: Vec<u32> = (0..n).map(|_| { let x = r.below(4); if x == 3 { u32::MAX } else { x as u32 } }).collect();
     let nn: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(5) as i64)).collect();
     let id: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
     let mut ctx = KqlContext::new();

@@ -79,9 +79,9 @@ fn make_table(r: &mut Rng, n: usize, ka: usize, uniq: bool, with_id: bool, null_
     let strs: Vec<Option<String>> = (0..n).map(|_| { let v = r.pick(&STRS).to_string(); onull(r, null_pct, v) }).collect();
     if dict {
         let mut d: Vec<String> = Vec::new();
-        let codes: Vec<u8> = strs.iter().map(|x| match x {
-            None => u8::MAX,
-            Some(t) => match d.iter().position(|y| y == t) { Some(i) => i as u8, None => { d.push(t.clone()); (d.len() - 1) as u8 } },
+        let codes: Vec<u32> = strs.iter().map(|x| match x {
+            None => u32::MAX,
+            Some(t) => match d.iter().position(|y| y == t) { Some(i) => i as u32, None => { d.push(t.clone()); (d.len() - 1) as u32 } },
         }).collect();
         cols.push(Column::str_dict("s", codes, d));
     } else {
@@ -111,7 +111,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(num).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v[r].map(|x| (x as i32).to_string()).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
     }
 }
 
@@ -120,7 +120,7 @@ fn csv_cell(c: &Column, r: usize) -> String {
     if s == "NULL" && !matches!(&c.data, ColumnData::Str(_) | ColumnData::StrDict { .. }) { return "\\N".into(); }
     match &c.data {
         ColumnData::Str(v) if v[r].is_none() => "\\N".into(),
-        ColumnData::StrDict { codes, .. } if codes[r] == u8::MAX => "\\N".into(),
+        ColumnData::StrDict { codes, .. } if codes[r] == u32::MAX => "\\N".into(),
         _ => if s.is_empty() { "\\E".into() } else { s },
     }
 }
@@ -790,7 +790,7 @@ fn repro() {
                 let v: Vec<Option<String>> = rows.iter().map(|r| match r[i] { NULLT => None, EMPTYT => Some(String::new()), x => Some(x.to_string()) }).collect();
                 if std::env::var("FUZZ_DICT").is_ok() {
                     let mut d: Vec<String> = Vec::new();
-                    let codes: Vec<u8> = v.iter().map(|x| match x { None => u8::MAX, Some(t) => match d.iter().position(|y| y == t) { Some(i) => i as u8, None => { d.push(t.clone()); (d.len() - 1) as u8 } } }).collect();
+                    let codes: Vec<u32> = v.iter().map(|x| match x { None => u32::MAX, Some(t) => match d.iter().position(|y| y == t) { Some(i) => i as u32, None => { d.push(t.clone()); (d.len() - 1) as u32 } } }).collect();
                     Column::str_dict("s", codes, d)
                 } else { Column::str_col("s", v) }
             }

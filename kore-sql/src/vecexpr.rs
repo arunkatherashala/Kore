@@ -13,6 +13,21 @@ use crate::ast::*;
 const FALSE: u8 = 0;
 const TRUE: u8 = 1;
 const NULL: u8 = 2;
+
+/// Result per row of a dictionary column window: `f` runs at most once per distinct code met in the window.
+/// (A dictionary can be larger than the window since codes are u32, so a full per-entry table would cost more
+/// than the rows themselves; see docs/TEXT_STORAGE.md.)
+fn dict_map(codes: &[u32], dict: &[String], f: impl Fn(&str) -> u8) -> Vec<u8> {
+    const UNSET: u8 = u8::MAX;
+    let mut memo = vec![UNSET; dict.len()];
+    codes.iter().map(|&c| {
+        if c == u32::MAX { return NULL; }
+        match memo.get_mut(c as usize) {
+            None => NULL,
+            Some(m) => { if *m == UNSET { *m = f(&dict[c as usize]); } *m }
+        }
+    }).collect()
+}
 const CHUNK: usize = 65_536;
 
 fn find_col<'a>(block: &'a DataBlock, name: &str) -> Option<&'a ColumnData> {
@@ -49,7 +64,7 @@ enum Val<'a> {
     NumI(i64),
     Owned(Vec<Option<f64>>),
     S(&'a [Option<String>]),
-    D(&'a [u8], &'a [String]),
+    D(&'a [u32], &'a [String]),
     Text(&'a str),
     /// SUBSTR(text operand, literal start, literal length) as a borrowed slice (no per-row String)
     Sub(Box<Val<'a>>, usize, Option<usize>),
@@ -71,7 +86,7 @@ impl Val<'_> {
     fn text(&self, i: usize) -> Option<&str> {
         match self {
             Val::S(v) => v[i].as_deref(),
-            Val::D(codes, dict) => if codes[i] == u8::MAX { None } else { dict.get(codes[i] as usize).map(|s| s.as_str()) },
+            Val::D(codes, dict) => if codes[i] == u32::MAX { None } else { dict.get(codes[i] as usize).map(|s| s.as_str()) },
             Val::Text(t) => Some(t),
             Val::Sub(inner, start, len) => inner.text(i).map(|s| sub_slice(s, *start, *len)),
             _ => None,
@@ -331,10 +346,9 @@ fn compare_const(op: &BinOpKind, l: &Val, r: &Val) -> Option<Vec<u8>> {
             })
         }
         (Val::D(codes, dict), Val::Text(t)) => {
-            // decide once per dictionary entry
-            let table: Vec<u8> = dict.iter().map(|s| cmp_text(op, s, t) as u8).collect();
+            // decide once per distinct code of the window
             if !matches!(op, BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge | BinOpKind::Eq | BinOpKind::Ne) { return None; }
-            Some(codes.iter().map(|&c| if c == u8::MAX { NULL } else { table.get(c as usize).copied().unwrap_or(NULL) }).collect())
+            Some(dict_map(codes, dict, |s| cmp_text(op, s, t) as u8))
         }
         _ => None,
     }
@@ -529,9 +543,8 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                 None => crate::executor::like_match(s, p),
             };
             let out: Vec<u8> = if let Val::D(codes, dict) = &v {
-                // dictionary column: decide once per distinct value
-                let table: Vec<u8> = dict.iter().map(|s| if matches(s) { TRUE } else { FALSE }).collect();
-                codes.iter().map(|&c| if c == u8::MAX { NULL } else { table.get(c as usize).copied().unwrap_or(NULL) }).collect()
+                // dictionary column: decide once per distinct value of the window
+                dict_map(codes, dict, |s| if matches(s) { TRUE } else { FALSE })
             } else {
                 (0..n).map(|i| match v.text(i) {
                     None => NULL,
@@ -548,7 +561,7 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                 ColumnData::Float64(v) => v[w.lo..w.hi].iter().map(|c| pick(c.is_none())).collect(),
                 ColumnData::Bool(v) => v[w.lo..w.hi].iter().map(|c| pick(c.is_none())).collect(),
                 ColumnData::Str(v) => v[w.lo..w.hi].iter().map(|c| pick(c.is_none())).collect(),
-                ColumnData::StrDict { codes, .. } => codes[w.lo..w.hi].iter().map(|&c| pick(c == u8::MAX)).collect(),
+                ColumnData::StrDict { codes, .. } => codes[w.lo..w.hi].iter().map(|&c| pick(c == u32::MAX)).collect(),
             })
         }
         _ => None,

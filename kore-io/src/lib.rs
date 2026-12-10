@@ -104,11 +104,13 @@ pub struct CsvReader {
     has_header:  bool,
     sample_rows: usize,   // rows to sample for type inference
     strict:      bool,
+    dict_pct:    usize,   // dictionary rule: distinct values at most this percent of the rows
 }
 
 impl CsvReader {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), delimiter: b',', has_header: true, sample_rows: 1000, strict: false }
+        Self { path: path.into(), delimiter: b',', has_header: true, sample_rows: 1000, strict: false,
+               dict_pct: kore_core::dict::DICT_MAX_PERCENT }
     }
 
     pub fn delimiter(mut self, d: u8) -> Self { self.delimiter = d; self }
@@ -117,6 +119,10 @@ impl CsvReader {
     /// quotes) is an error. Default (false): short rows are padded with NULL,
     /// extra fields are dropped, and the rows are counted in `CsvReport`.
     pub fn strict(mut self, on: bool) -> Self { self.strict = on; self }
+    /// Dictionary rule for text columns (docs/TEXT_STORAGE.md): a text column of at least 65,536 rows is
+    /// stored as `StrDict` when its distinct values are at most `pct` percent of its rows. Default 50;
+    /// 0 keeps every text column plain `Str`.
+    pub fn dict_max_percent(mut self, pct: usize) -> Self { self.dict_pct = pct; self }
 
     pub fn read(&self) -> Result<DataBlock, IoError> {
         self.read_with_report().map(|(b, _)| b)
@@ -198,7 +204,7 @@ impl CsvReader {
         // Build typed columns, one column per task.
         let sample_n = self.sample_rows.min(n_rows);
         let built: Vec<Result<ColumnData, IoError>> = cols.into_par_iter()
-            .map(|c| c.build(sample_n))
+            .map(|c| c.build(sample_n, self.dict_pct))
             .collect();
         let mut columns: Vec<Column> = Vec::with_capacity(n_cols);
         for (name, data) in headers.into_iter().zip(built) {
@@ -208,13 +214,6 @@ impl CsvReader {
     }
 }
 
-/// Text columns with at most this many distinct values (and at least
-/// `DICT_MIN_ROWS` rows) are built as `ColumnData::StrDict` (u8 codes;
-/// 255 is NULL, so 254 values at most).
-const DICT_MAX_VALUES: usize = 254;
-/// Dictionary encoding only pays off on larger columns; small tables keep
-/// plain `Str` as before.
-const DICT_MIN_ROWS: usize = 65_536;
 
 /// Append one record's fields to the column buffers: a short record is
 /// padded with empty (NULL) fields, extra fields are dropped.
@@ -296,39 +295,18 @@ impl<'a> ColText<'a> {
         Some(out)
     }
 
-    /// Text column; dictionary-encoded when it is large and low-cardinality.
-    fn text(&self) -> ColumnData {
+    /// Text column; dictionary-encoded (u32 codes) when it has at least 65,536 rows and its distinct
+    /// values are at most `dict_pct` percent of the rows (`kore_core::dict`, docs/TEXT_STORAGE.md).
+    fn text(&self, dict_pct: usize) -> ColumnData {
         let n = self.len();
-        if n >= DICT_MIN_ROWS {
-            if let Some(d) = self.try_dict() { return d; }
+        let max = kore_core::dict::dict_max_distinct_pct(n, dict_pct);
+        if let Some(d) = kore_core::dict::dict_encode(n, max, |i| { let v = self.get(i); if v.is_empty() { None } else { Some(v) } }) {
+            return d;
         }
         ColumnData::Str((0..n).map(|i| {
             let v = self.get(i);
             if v.is_empty() { None } else { Some(v.to_string()) }
         }).collect())
-    }
-
-    fn try_dict(&self) -> Option<ColumnData> {
-        let mut index: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
-        let mut dict: Vec<String> = Vec::new();
-        let mut codes = Vec::with_capacity(self.len());
-        for i in 0..self.len() {
-            let v = self.get(i);
-            if v.is_empty() { codes.push(u8::MAX); continue; }
-            let code = match index.get(v) {
-                Some(&c) => c,
-                None => {
-                    if dict.len() >= DICT_MAX_VALUES { return None; }
-                    let c = dict.len() as u8;
-                    index.insert(v, c);
-                    dict.push(v.to_string());
-                    c
-                }
-            };
-            codes.push(code);
-        }
-        if dict.is_empty() { return None; } // all NULL: keep plain Str
-        Some(ColumnData::StrDict { codes, dict })
     }
 }
 
@@ -336,7 +314,7 @@ impl ColBuf {
     /// Build the typed column. Type rule (unchanged): infer from the first
     /// `sample_n` rows; a non-text type must then hold for the whole column,
     /// otherwise the type is re-inferred over the whole column.
-    fn build(self, sample_n: usize) -> Result<ColumnData, IoError> {
+    fn build(self, sample_n: usize, dict_pct: usize) -> Result<ColumnData, IoError> {
         let s = std::str::from_utf8(&self.bytes).map_err(|_| IoError::Io(io::Error::new(
             io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")))?;
         let t = ColText { s, ends: &self.ends };
@@ -353,7 +331,7 @@ impl ColBuf {
             InferredType::Int64 => ColumnData::Int64((0..n).map(|i| t.get(i).parse::<i64>().ok()).collect()),
             InferredType::Float64 => ColumnData::Float64((0..n).map(|i| t.get(i).parse::<f64>().ok()).collect()),
             InferredType::Bool => ColumnData::Bool((0..n).map(|i| parse_bool(t.get(i))).collect()),
-            InferredType::Str => t.text(),
+            InferredType::Str => t.text(dict_pct),
         })
     }
 }
@@ -557,8 +535,8 @@ impl CsvWriter {
                         .map(|s| if s.contains(',') { format!("\"{s}\"") } else { s.to_string() })
                         .unwrap_or_default(),
                     ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(i).copied().unwrap_or(u8::MAX);
-                        if c == u8::MAX { String::new() } else {
+                        let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                        if c == u32::MAX { String::new() } else {
                             let s = dict.get(c as usize).map(|s| s.as_str()).unwrap_or("");
                             if s.contains(',') { format!("\"{}\"", s) } else { s.to_string() }
                         }
@@ -670,8 +648,8 @@ impl NdJsonWriter {
                         ColumnData::Bool(v)    => v.get(i).and_then(|x| *x).map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null),
                         ColumnData::Str(v)     => v.get(i).and_then(|x| x.as_deref()).map(|s| serde_json::Value::String(s.to_string())).unwrap_or(serde_json::Value::Null),
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(i).copied().unwrap_or(u8::MAX);
-                            if c == u8::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
+                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
                         }
                     };
                     (c.name.clone(), val)

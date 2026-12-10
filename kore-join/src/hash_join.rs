@@ -521,7 +521,7 @@ fn gather(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
         ColumnData::Bool(v) => ColumnData::Bool(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
         ColumnData::Str(v) => ColumnData::Str(gather_with(idx, |i| if i == NONE { None } else { v[i as usize].clone() })),
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
-            codes: gather_with(idx, |i| if i == NONE { u8::MAX } else { codes[i as usize] }),
+            codes: gather_with(idx, |i| if i == NONE { u32::MAX } else { codes[i as usize] }),
             dict: dict.clone(),
         },
     }
@@ -610,8 +610,8 @@ fn bulk_copy(src: &kore_core::ColumnData, idxs: &[Option<usize>]) -> kore_core::
             ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| x.clone()))).collect()),
         ColumnData::StrDict { codes, dict } =>
             ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| {
-                let c = codes.get(r).copied().unwrap_or(u8::MAX);
-                if c == u8::MAX { None } else { dict.get(c as usize).cloned() }
+                let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
             })).collect()),
     }
 }
@@ -762,7 +762,7 @@ mod tests {
         let mut r = Rng(3);
         let ints: Vec<Option<i64>> = (0..1000).map(|i| if i % 5 == 0 { None } else { Some(i) }).collect();
         let strs: Vec<Option<String>> = (0..1000).map(|i| if i % 7 == 0 { None } else { Some(format!("s{i}")) }).collect();
-        let codes: Vec<u8> = (0..1000).map(|i| if i % 9 == 0 { u8::MAX } else { (i % 5) as u8 }).collect();
+        let codes: Vec<u32> = (0..1000).map(|i| if i % 9 == 0 { u32::MAX } else { (i % 5) as u32 }).collect();
         let idx: Vec<u32> = (0..n).map(|_| if r.below(10) == 0 { u32::MAX } else { r.below(1000) as u32 }).collect();
         let cols = vec![
             ColumnData::Int64(ints),
@@ -774,7 +774,7 @@ mod tests {
             let ser: ColumnData = match c {
                 ColumnData::Int64(v) => ColumnData::Int64(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize] }).collect()),
                 ColumnData::Str(v) => ColumnData::Str(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize].clone() }).collect()),
-                ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: idx.iter().map(|&i| if i == u32::MAX { u8::MAX } else { codes[i as usize] }).collect(), dict: dict.clone() },
+                ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: idx.iter().map(|&i| if i == u32::MAX { u32::MAX } else { codes[i as usize] }).collect(), dict: dict.clone() },
                 _ => unreachable!(),
             };
             assert_eq!(par, ser);

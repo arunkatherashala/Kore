@@ -27,7 +27,7 @@ fn table(n: usize) -> KqlContext {
     let ival: Vec<Option<i64>> = (0..n).map(|_| if r.below(30) == 0 { None } else { Some(r.below(1000) as i64 - 500) }).collect();
     let date: Vec<Option<String>> = (0..n).map(|_| Some(format!("199{}-{:02}-{:02}", 2 + r.below(7), 1 + r.below(12), 1 + r.below(28)))).collect();
     let mode: Vec<Option<String>> = (0..n).map(|_| Some(modes[r.below(5)].to_string())).collect();
-    let flag_codes: Vec<u8> = (0..n).map(|_| r.below(3) as u8).collect();
+    let flag_codes: Vec<u32> = (0..n).map(|_| r.below(3) as u32).collect();
     let skey: Vec<Option<String>> = (0..n).map(|_| Some(format!("k{}", r.below(n / 8)))).collect();
     let mut c = KqlContext::new();
     c.register("t", DataBlock::new(vec![
@@ -43,7 +43,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.4e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }

@@ -2502,18 +2502,18 @@ const SMALL_DICT_ROWS: usize = 4096;
 fn small_dict(col: &ColumnData) -> Option<ColumnData> {
     let ColumnData::Str(v) = col else { return None };
     if v.len() > SMALL_DICT_ROWS || crate::testing::no_small_dict() { return None; }
-    let mut map: HashMap<&str, u8> = HashMap::new();
+    let mut map: HashMap<&str, u32> = HashMap::new();
     let mut dict: Vec<String> = Vec::new();
-    let mut codes: Vec<u8> = Vec::with_capacity(v.len());
+    let mut codes: Vec<u32> = Vec::with_capacity(v.len());
     for x in v {
         match x {
-            None => codes.push(u8::MAX),
+            None => codes.push(u32::MAX),
             Some(s) => {
                 let c = match map.get(s.as_str()) {
                     Some(&c) => c,
                     None => {
                         if dict.len() >= 250 { return None; }
-                        let c = dict.len() as u8;
+                        let c = dict.len() as u32;
                         map.insert(s.as_str(), c);
                         dict.push(s.clone());
                         c
@@ -3180,7 +3180,7 @@ fn est_filtered_rows(src: &DataBlock, alias: &str, conjuncts: &[Expr], sets: &Si
         num_rows: pos.len(),
         columns: src.columns.iter().filter(|c| names.contains(&c.name)).map(|c| Column {
             name: c.name.clone(),
-            data: if stride == 1 { c.data.clone() } else { c.data.take_rows(&pos) },
+            data: if stride == 1 { c.data.clone() } else { c.data.take_rows_compact(&pos) },
         }).collect(),
     };
     let mut alive: Vec<usize> = match &pred {
@@ -3446,7 +3446,7 @@ fn add_composite_key(block: &mut DataBlock, cols: &[String], name: &str) {
             ColumnData::Bool(v)    => fold(&mut h, v, par, |x| x.map_or(2, |b| b as u64)),
             ColumnData::Str(v)     => fold(&mut h, v, par, |x| x.as_deref().map_or(u64::MAX, fnv)),
             ColumnData::StrDict { codes, dict } => fold(&mut h, codes, par, |&code| {
-                match dict.get(code as usize).filter(|_| code != u8::MAX) { Some(t) => fnv(t), None => u64::MAX }
+                match dict.get(code as usize).filter(|_| code != u32::MAX) { Some(t) => fnv(t), None => u64::MAX }
             }),
         }
     }
@@ -3637,7 +3637,7 @@ fn jcell(d: &ColumnData, r: usize) -> Option<JCell<'_>> {
         ColumnData::Float64(v) => v[r].map(JCell::F),
         ColumnData::Bool(v) => v[r].map(JCell::B),
         ColumnData::Str(v) => v[r].as_deref().map(JCell::S),
-        ColumnData::StrDict { codes, dict } => { let c = codes[r]; if c == u8::MAX { None } else { dict.get(c as usize).map(|s| JCell::S(s.as_str())) } }
+        ColumnData::StrDict { codes, dict } => { let c = codes[r]; if c == u32::MAX { None } else { dict.get(c as usize).map(|s| JCell::S(s.as_str())) } }
     }
 }
 
@@ -5695,7 +5695,7 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                         ColumnData::Float64(v) => v.iter().map(|x| x.is_none()).collect(),
                         ColumnData::Bool(v)    => v.iter().map(|x| x.is_none()).collect(),
                         ColumnData::Str(v)     => v.iter().map(|x| x.is_none()).collect(),
-                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c == u8::MAX).collect(),
+                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c == u32::MAX).collect(),
                     };
                 }
             }
@@ -5709,7 +5709,7 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                         ColumnData::Float64(v) => v.iter().map(|x| x.is_some()).collect(),
                         ColumnData::Bool(v)    => v.iter().map(|x| x.is_some()).collect(),
                         ColumnData::Str(v)     => v.iter().map(|x| x.is_some()).collect(),
-                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c != u8::MAX).collect(),
+                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c != u32::MAX).collect(),
                     };
                 }
             }
@@ -6190,8 +6190,8 @@ fn get_cell(block: &DataBlock, col_name: &str, row: usize) -> ExprVal {    // Tr
             ColumnData::Bool(v)    => v.get(row).and_then(|x| x.as_ref()).map(|&b| ExprVal::Bool(b)).unwrap_or(ExprVal::Null),
             ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_ref()).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null),
             ColumnData::StrDict { codes, dict } => {
-                let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                if c == u8::MAX { ExprVal::Null } else { dict.get(c as usize).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null) }
+                let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                if c == u32::MAX { ExprVal::Null } else { dict.get(c as usize).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null) }
             }
         }
     }
@@ -6365,7 +6365,7 @@ fn sort_block_nulls(block: DataBlock, col: &str, desc: bool, nulls_first: Option
             ColumnData::Float64(v) => v.iter().any(|x| x.is_none()),
             ColumnData::Bool(v) => v.iter().any(|x| x.is_none()),
             ColumnData::Str(v) => v.iter().any(|x| x.is_none()),
-            ColumnData::StrDict { codes, .. } => codes.iter().any(|&c| c == u8::MAX),
+            ColumnData::StrDict { codes, .. } => codes.iter().any(|&c| c == u32::MAX),
         };
         if has_nulls && (nulls_first.is_some() || !matches!(col_data.data, ColumnData::Int64(_))) {
             let nulls_first = nulls_first.unwrap_or(!desc);
@@ -6376,7 +6376,7 @@ fn sort_block_nulls(block: DataBlock, col: &str, desc: bool, nulls_first: Option
                     ColumnData::Float64(v) => v[i].is_none(),
                     ColumnData::Bool(v) => v[i].is_none(),
                     ColumnData::Str(v) => v[i].is_none(),
-                    ColumnData::StrDict { codes, .. } => codes[i] == u8::MAX,
+                    ColumnData::StrDict { codes, .. } => codes[i] == u32::MAX,
                 }
             };
             let cmp_cells = |a: usize, b: usize| -> std::cmp::Ordering {
@@ -6429,7 +6429,7 @@ fn top_n_indices(block: &DataBlock, keys: &[(usize, bool)], k: usize) -> Option<
 fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: usize, allow_nulls: bool) -> Option<Vec<usize>> {
     use rayon::prelude::*;
     use std::cmp::Ordering;
-    enum K<'a> { I(&'a [Option<i64>]), F(&'a [Option<f64>], bool), S(&'a [Option<String>]), B(&'a [Option<bool>]), D(&'a [u8], &'a [String]) }
+    enum K<'a> { I(&'a [Option<i64>]), F(&'a [Option<f64>], bool), S(&'a [Option<String>]), B(&'a [Option<bool>]), D(&'a [u32], &'a [String]) }
     // (key, descending, nulls first, column has NULLs)
     let mut cols: Vec<(K, bool, bool, bool)> = Vec::new();
     for &(ci, desc, nf) in keys {
@@ -6444,8 +6444,8 @@ fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: 
             }
             ColumnData::Str(v) => { let n = v.iter().any(|x| x.is_none()); (K::S(v), n) }
             ColumnData::Bool(v) if allow_nulls => { let n = v.iter().any(|x| x.is_none()); (K::B(v), n) }
-            ColumnData::StrDict { codes, dict } if codes.iter().all(|&c| c == u8::MAX || (c as usize) < dict.len()) => {
-                let n = codes.iter().any(|&c| c == u8::MAX);
+            ColumnData::StrDict { codes, dict } if codes.iter().all(|&c| c == u32::MAX || (c as usize) < dict.len()) => {
+                let n = codes.iter().any(|&c| c == u32::MAX);
                 (K::D(codes, dict), n)
             }
             _ => return None,
@@ -6461,7 +6461,7 @@ fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: 
                     K::F(v, _) => (v[a].is_none(), v[b].is_none()),
                     K::S(v) => (v[a].is_none(), v[b].is_none()),
                     K::B(v) => (v[a].is_none(), v[b].is_none()),
-                    K::D(c, _) => (c[a] == u8::MAX, c[b] == u8::MAX),
+                    K::D(c, _) => (c[a] == u32::MAX, c[b] == u32::MAX),
                 };
                 if an || bn {
                     if an && bn { continue; }
@@ -6594,7 +6594,7 @@ fn nested_loop_join(left: &DataBlock, right: &DataBlock, on_expr: &Expr, join_ty
             ColumnData::Str(v) => ColumnData::Str(left_matches.iter().map(|&i| if i == usize::MAX { None } else { v[i].clone() }).collect()),
             ColumnData::Bool(v) => ColumnData::Bool(left_matches.iter().map(|&i| if i == usize::MAX { None } else { v[i] }).collect()),
             ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
-                codes: left_matches.iter().map(|&i| if i == usize::MAX { u8::MAX } else { codes[i] }).collect(),
+                codes: left_matches.iter().map(|&i| if i == usize::MAX { u32::MAX } else { codes[i] }).collect(),
                 dict: dict.clone(),
             },
         };
@@ -6607,7 +6607,7 @@ fn nested_loop_join(left: &DataBlock, right: &DataBlock, on_expr: &Expr, join_ty
             ColumnData::Str(v) => ColumnData::Str(right_matches.iter().map(|&i| if i == usize::MAX { None } else { v[i].clone() }).collect()),
             ColumnData::Bool(v) => ColumnData::Bool(right_matches.iter().map(|&i| if i == usize::MAX { None } else { v[i] }).collect()),
             ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
-                codes: right_matches.iter().map(|&i| if i == usize::MAX { u8::MAX } else { codes[i] }).collect(),
+                codes: right_matches.iter().map(|&i| if i == usize::MAX { u32::MAX } else { codes[i] }).collect(),
                 dict: dict.clone(),
             },
         };
@@ -6625,7 +6625,7 @@ fn merge_single_row(left: &DataBlock, li: usize, right: &DataBlock, ri: usize) -
             ColumnData::Float64(v) => ColumnData::Float64(vec![v[li]]),
             ColumnData::Str(v) => ColumnData::Str(vec![v[li].clone()]),
             ColumnData::Bool(v) => ColumnData::Bool(vec![v[li]]),
-            ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: vec![codes[li]], dict: dict.clone() },
+            ColumnData::StrDict { .. } => ColumnData::Str(vec![col.data.get_str(li).map(str::to_string)]), // one row: no dictionary copy
         };
         columns.push(Column { name: col.name.clone(), data });
     }
@@ -6635,7 +6635,7 @@ fn merge_single_row(left: &DataBlock, li: usize, right: &DataBlock, ri: usize) -
             ColumnData::Float64(v) => ColumnData::Float64(vec![v[ri]]),
             ColumnData::Str(v) => ColumnData::Str(vec![v[ri].clone()]),
             ColumnData::Bool(v) => ColumnData::Bool(vec![v[ri]]),
-            ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: vec![codes[ri]], dict: dict.clone() },
+            ColumnData::StrDict { .. } => ColumnData::Str(vec![col.data.get_str(ri).map(str::to_string)]), // one row: no dictionary copy
         };
         columns.push(Column { name: col.name.clone(), data });
     }
@@ -6674,7 +6674,7 @@ fn deduplicate(block: DataBlock) -> DataBlock {
             ColumnData::Str(v) => hashes.par_iter_mut().zip(v.par_iter()).for_each(|(h, x)| match x { Some(t) => mix(h, fnv64(t.as_bytes()) ^ (t.len() as u64).rotate_left(40), 5), None => mix(h, 0, 0) }),
             ColumnData::StrDict { codes, dict } => {
                 let dh: Vec<u64> = dict.iter().map(|t| fnv64(t.as_bytes()) ^ (t.len() as u64).rotate_left(40)).collect();
-                hashes.par_iter_mut().zip(codes.par_iter()).for_each(|(h, &c)| if c == u8::MAX { mix(h, 0, 0) } else { mix(h, dh.get(c as usize).copied().unwrap_or(0), 5) })
+                hashes.par_iter_mut().zip(codes.par_iter()).for_each(|(h, &c)| if c == u32::MAX { mix(h, 0, 0) } else { mix(h, dh.get(c as usize).copied().unwrap_or(0), 5) })
             }
         }
     }
@@ -6946,7 +6946,6 @@ fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) -> Option<Col
                 Expr::QualCol(t, c) => find_col(block, &format!("{t}.{c}"))?,
                 _ => return None,
             };
-            let ColumnData::Str(v) = &col.data else { return None };
             // negative starts count from the end of the string: leave those to the general evaluator
             let Expr::Int(start) = &args[1] else { return None };
             if *start < 1 { return None; }
@@ -6956,6 +6955,11 @@ fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) -> Option<Col
                 Some(Expr::Int(l)) => Some((*l).max(0) as usize),
                 _ => return None,
             };
+            // dictionary column: once per dictionary entry (docs/TEXT_STORAGE.md)
+            if let ColumnData::StrDict { codes, dict } = &col.data {
+                return Some(Column { name, data: kore_core::dict::dict_map_text(codes, dict, |s| substr_slice(s, start, len).to_string()) });
+            }
+            let ColumnData::Str(v) = &col.data else { return None };
             // few distinct results (the year of a date): a code per row instead of a String per row
             if !crate::testing::no_substr_dict() {
                 if let Some(c) = substr_dict(v, start, len) { return Some(Column { name, data: c }); }
@@ -7000,22 +7004,22 @@ fn substr_dict_at(v: &[Option<String>], idx: Option<&[usize]>, start: usize, len
     const CH: usize = 1 << 15;
     let total = idx.map_or(v.len(), |ix| ix.len());
     if total < 1024 { return None; }
-    let chunks: Option<Vec<(Vec<u8>, Vec<&str>)>> = (0..total.div_ceil(CH)).into_par_iter().map(|ci| {
+    let chunks: Option<Vec<(Vec<u32>, Vec<&str>)>> = (0..total.div_ceil(CH)).into_par_iter().map(|ci| {
         let (lo, hi) = (ci * CH, ((ci + 1) * CH).min(total));
-        let mut ids: HashMap<&str, u8, BuildHasherDefault<FxHasher>> = HashMap::default();
+        let mut ids: HashMap<&str, u32, BuildHasherDefault<FxHasher>> = HashMap::default();
         let mut dict: Vec<&str> = Vec::new();
-        let mut codes: Vec<u8> = Vec::with_capacity(hi - lo);
+        let mut codes: Vec<u32> = Vec::with_capacity(hi - lo);
         for i in lo..hi {
             let s = &v[idx.map_or(i, |ix| ix[i])];
             match s {
-                None => codes.push(u8::MAX),
+                None => codes.push(u32::MAX),
                 Some(s) => {
                     let t = substr_slice(s, start, len);
                     let code = match ids.get(t) {
                         Some(&k) => k,
                         None => {
-                            if dict.len() >= u8::MAX as usize - 1 { return None; }
-                            let k = dict.len() as u8;
+                            if dict.len() >= 254 { return None; }
+                            let k = dict.len() as u32;
                             ids.insert(t, k);
                             dict.push(t);
                             k
@@ -7028,17 +7032,17 @@ fn substr_dict_at(v: &[Option<String>], idx: Option<&[usize]>, start: usize, len
         Some((codes, dict))
     }).collect();
     let chunks = chunks?;
-    let mut global: HashMap<&str, u8, BuildHasherDefault<FxHasher>> = HashMap::default();
+    let mut global: HashMap<&str, u32, BuildHasherDefault<FxHasher>> = HashMap::default();
     let mut dict: Vec<String> = Vec::new();
-    let mut codes: Vec<u8> = Vec::with_capacity(total);
+    let mut codes: Vec<u32> = Vec::with_capacity(total);
     for (cc, cd) in &chunks {
-        let mut remap: Vec<u8> = Vec::with_capacity(cd.len());
+        let mut remap: Vec<u32> = Vec::with_capacity(cd.len());
         for t in cd {
             let k = match global.get(t) {
                 Some(&k) => k,
                 None => {
-                    if dict.len() >= u8::MAX as usize - 1 { return None; }
-                    let k = dict.len() as u8;
+                    if dict.len() >= 254 { return None; }
+                    let k = dict.len() as u32;
                     global.insert(t, k);
                     dict.push((*t).to_string());
                     k
@@ -7046,7 +7050,7 @@ fn substr_dict_at(v: &[Option<String>], idx: Option<&[usize]>, start: usize, len
             };
             remap.push(k);
         }
-        codes.extend(cc.iter().map(|&c| if c == u8::MAX { u8::MAX } else { remap[c as usize] }));
+        codes.extend(cc.iter().map(|&c| if c == u32::MAX { u32::MAX } else { remap[c as usize] }));
     }
     crate::testing::SUBSTR_DICT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Some(ColumnData::StrDict { codes, dict })
@@ -7266,7 +7270,7 @@ pub(crate) fn is_null_at(c: &Column, r: usize) -> bool {
         ColumnData::Float64(v) => v.get(r).map_or(true, |x| x.is_none()),
         ColumnData::Bool(v)    => v.get(r).map_or(true, |x| x.is_none()),
         ColumnData::Str(v)     => v.get(r).map_or(true, |x| x.is_none()),
-        ColumnData::StrDict { codes, .. } => codes.get(r).map_or(true, |&c| c == u8::MAX),
+        ColumnData::StrDict { codes, .. } => codes.get(r).map_or(true, |&c| c == u32::MAX),
     }
 }
 
@@ -7501,8 +7505,8 @@ fn grp_row_key(block: &DataBlock, group_cols: &[String], gcols: &[&Column], fall
                 ColumnData::Bool(v)    => match v.get(row).and_then(|x| *x) { Some(b) => (b as u64, false), None => (0, true) },
                 ColumnData::Str(v)     => match v.get(row).and_then(|x| x.as_deref()) { Some(t) => (fnv64(t.as_bytes()), false), None => (0, true) },
                 ColumnData::StrDict { codes, dict } => {
-                    let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                    if c == u8::MAX { (0, true) } else { (fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b"")), false) }
+                    let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                    if c == u32::MAX { (0, true) } else { (fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b"")), false) }
                 }
             };
             mix(i, v, null);
