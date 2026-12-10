@@ -58,7 +58,7 @@ whole file, so bytes stay the same. The id column is not clustered across files,
 cannot skip objects here.
 
 DuckDB keeps fetched bytes in memory: in one long-lived process its second run of the same
-query took 1.1-1.4 s. KORE has no such cache yet.
+query took 1.1-1.4 s. KORE now has an optional on-disk object cache (next section).
 
 ## In memory, 1.86M rows, one id (p50, same process; same private dataset, not reproducible here)
 
@@ -68,9 +68,25 @@ query took 1.1-1.4 s. KORE has no such cache yet.
 | KORE named columns, same filter | 2.0 ms | - |
 | DuckDB `SELECT *`, same filter | 1.1 ms | 1.7 ms (same load) |
 
+## Local cache of S3 objects (optional, off by default)
+
+`PrefixScan::cache_dir` (FFI `kore_session_load_parquet_prefix_cached`, Python
+`load_parquet_prefix(..., cache_dir=...)`; the plain FFI call and the default keep no cache):
+each object of at most 64 MiB whose listing has a modified time is fetched whole once and kept as
+`<cache_dir>/<bucket>/<fnv64(key)>-<size>-<modified>.parquet` (temp file + rename). A later scan
+reads an object from the copy only when the listing shows the same size and modified time, so a
+rewritten object is fetched again. Objects without a modified time in the listing are never
+cached. The report gives `cache_hits` / `cache_writes`; `requests` / `bytes_fetched` count only
+the store. Put `cache_dir` under a temp/cache directory, never inside a repository. Details and
+limits: docs/KEY_INDEX.md.
+
+Test `scan::tests::test_s6_cache_serves_unchanged_objects_and_refetches_changed_ones` (local
+store with listed modified times): first scan 5 writes and 5 requests; second scan 5 hits, 0
+requests, 0 bytes, same rows; after one object is rewritten with a newer modified time, 4 hits +
+1 write + 1 request, and the new values are returned.
+
 ## Limits / next
 
-- Point lookups are still a full column scan (~2 ms on 1.86M rows); DuckDB ~1 ms. Sub-microsecond
-  lookups need a hash index on the key column (built once per table).
-- No cache of fetched objects between loads.
-- S3 time is request-bound (2,135 requests); the listing itself is ~0.8 s (2 pages).
+- Point lookups: see docs/KEY_INDEX.md (adaptive key index, `lookup()` / `lookup_text()`).
+- The cache keeps whole objects; a cold cached scan fetches every object whole (no column ranges).
+- S3 time is request-bound (one request per small object); the listing itself is ~0.8 s (2 pages).

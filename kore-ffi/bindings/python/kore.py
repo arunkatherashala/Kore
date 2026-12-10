@@ -165,6 +165,15 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_load_parquet_prefix", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
           ctypes.c_int, ctypes.c_int, ctypes.c_int64]),
+        ("kore_session_load_parquet_prefix_cached", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+          ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_char_p]),
+        ("kore_session_lookup", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
+          ctypes.c_char_p]),
+        ("kore_session_lookup_text", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t,
+          ctypes.c_char_p]),
         ("kore_session_register_laws",  ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]),
         ("kore_session_laws_used",      ctypes.c_void_p, [ctypes.c_void_p]),
         ("kore_session_set_laws_enabled", ctypes.c_int,  [ctypes.c_void_p, ctypes.c_int]),
@@ -513,7 +522,7 @@ class KoreSession:
 
     def load_parquet_prefix(self, table: str, url: str, *, columns: Optional[List[str]] = None,
                             where: Optional[str] = None, threads: int = 0, prune: bool = True,
-                            tail_guess: int = 0) -> dict:
+                            tail_guess: int = 0, cache_dir: Optional[str] = None) -> dict:
         """Load every ``.parquet`` object under ``url`` as one table and return the scan report.
 
         ``url`` is ``s3://bucket/prefix`` (the DLL must be built with ``--features s3``;
@@ -523,15 +532,22 @@ class KoreSession:
         Only ``columns`` (plus the columns ``where`` names) are fetched. ``threads`` and
         ``tail_guess`` 0 = defaults (128 threads, 16 KiB). ``tail_guess`` bytes are read from each
         object's end to get its footer in one request; a smaller value fetches less when
-        ``where`` skips many objects.
+        ``where`` skips many objects. ``cache_dir`` (default None = no cache): keep a local copy of
+        every object whose listing has a modified time under ``cache_dir/<bucket>/`` and read
+        unchanged ones (same size and modified time) from it on later loads. Use a temp/cache
+        directory, never a repository.
         """
         if not url.startswith("s3://"):
             url = str(Path(url).resolve())
         cols = ",".join(columns) if columns else None
-        raw_ptr = self._need("kore_session_load_parquet_prefix")(
-            self._live(), table.encode(), url.encode(),
-            cols.encode() if cols else None, where.encode("utf-8") if where else None,
-            int(threads), 1 if prune else 0, int(tail_guess))
+        args = [self._live(), table.encode(), url.encode(),
+                cols.encode() if cols else None, where.encode("utf-8") if where else None,
+                int(threads), 1 if prune else 0, int(tail_guess)]
+        if cache_dir:
+            raw_ptr = self._need("kore_session_load_parquet_prefix_cached")(
+                *args, str(Path(cache_dir).resolve()).encode())
+        else:
+            raw_ptr = self._need("kore_session_load_parquet_prefix")(*args)
         if not raw_ptr:
             raise KoreError(_last_error_text(self._lib), context=f"load_parquet_prefix table={table!r} url={url!r}")
         try:
@@ -586,6 +602,38 @@ class KoreSession:
         raw_ptr = fn(self._live(), sql.encode("utf-8"))
         if not raw_ptr:
             raise KoreError(_last_error_text(self._lib), sql=sql)
+        try:
+            data = ctypes.string_at(raw_ptr)
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+        obj = json.loads(data)
+        return KoreResult(obj["names"], obj["types"], obj["columns"], int(obj["num_rows"]))
+
+    def lookup(self, table: str, key_col: str, keys: List, columns: Optional[List[str]] = None) -> KoreResult:
+        """Rows of *table* whose *key_col* is one of *keys*, without SQL (key index, docs/KEY_INDEX.md).
+
+        Same rows and order as ``SELECT <columns> FROM table WHERE key_col IN (keys)``. *keys* are
+        ints (BIGINT column) or str / None (text column; None matches no row, as in SQL).
+        """
+        cols = ",".join(columns) if columns else None
+        if keys and all(k is None or isinstance(k, str) for k in keys) and any(isinstance(k, str) for k in keys):
+            fn = self._need("kore_session_lookup_text")
+            arr = (ctypes.c_char_p * len(keys))(*[None if k is None else k.encode("utf-8") for k in keys])
+        else:
+            fn = self._need("kore_session_lookup")
+            arr = (ctypes.c_int64 * len(keys))(*[int(k) for k in keys if k is not None])
+            keys = [k for k in keys if k is not None]
+        raw_ptr = fn(self._live(), table.encode(), key_col.encode(), arr, len(keys), cols.encode() if cols else None)
+        if not raw_ptr and not keys:
+            # no keys: the key type is unknown, so a text key column is retried as text
+            err = _last_error_text(self._lib)
+            if "not BIGINT" not in err:
+                raise KoreError(err, context=f"lookup {table}.{key_col}")
+            raw_ptr = self._need("kore_session_lookup_text")(
+                self._live(), table.encode(), key_col.encode(), (ctypes.c_char_p * 0)(), 0,
+                cols.encode() if cols else None)
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=f"lookup {table}.{key_col}")
         try:
             data = ctypes.string_at(raw_ptr)
         finally:

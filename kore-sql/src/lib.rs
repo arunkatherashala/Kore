@@ -33,6 +33,7 @@ pub mod testing;
 pub(crate) mod sipset;
 pub(crate) mod semicte;
 pub(crate) mod dateaccel;
+pub mod keyindex;
 pub mod vecexpr;
 pub(crate) mod exprkey;
 pub mod fusedagg;

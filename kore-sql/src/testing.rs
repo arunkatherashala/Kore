@@ -140,6 +140,7 @@ pub(crate) fn no_par_join() -> bool { kore_join::serial_join() }
 pub(crate) static NO_PLAN_SIP: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_ORDER: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_STAR_PLAN: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_KEY_INDEX: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_LAZY_BASE: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_DEFER: AtomicBool = AtomicBool::new(false);
 pub(crate) static NO_PLAN_SETS_FIRST: AtomicBool = AtomicBool::new(false);
@@ -153,6 +154,8 @@ pub fn set_no_plan_sip(on: bool) { NO_PLAN_SIP.store(on, Ordering::Relaxed); }
 pub fn set_no_plan_order(on: bool) { NO_PLAN_ORDER.store(on, Ordering::Relaxed); }
 /// Copy the whole table for a one-table `SELECT *` before filtering (the old behaviour), for A/B tests.
 pub fn set_no_star_plan(on: bool) { NO_STAR_PLAN.store(on, Ordering::Relaxed); }
+/// Always scan for `col = int` / `col IN (ints)` instead of using the adaptive key index (keyindex.rs), for A/B tests.
+pub fn set_no_key_index(on: bool) { NO_KEY_INDEX.store(on, Ordering::Relaxed); }
 /// Load the base table of a comma join eagerly (the old behaviour), for A/B tests.
 pub fn set_no_plan_lazy_base(on: bool) { NO_PLAN_LAZY_BASE.store(on, Ordering::Relaxed); }
 /// Gather payload columns after every join (the old behaviour) instead of once for the final rows, for A/B tests.
@@ -176,6 +179,11 @@ fn env_flag(name: &str, cell: &'static std::sync::OnceLock<bool>) -> bool {
 pub(crate) fn no_plan_sip() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_PLAN_SIP.load(Ordering::Relaxed) || env_flag("KORE_NO_PLAN_SIP", &E)
+}
+#[inline]
+pub(crate) fn no_key_index() -> bool {
+    static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_KEY_INDEX.load(Ordering::Relaxed) || env_flag("KORE_NO_KEY_INDEX", &E)
 }
 #[inline]
 pub(crate) fn no_star_plan() -> bool {

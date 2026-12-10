@@ -3002,7 +3002,7 @@ fn load_table_sets<'a>(
                 }).collect();
                 if cols.len() == sets.len() { sets_done = true; crate::vecexpr::filter_idx_sets(p, src, &cols) } else { crate::vecexpr::filter_idx(p, src) }
             }
-            Some(p) => crate::vecexpr::filter_idx(p, src),
+            Some(p) => crate::keyindex::filter_idx(p, src).or_else(|| crate::vecexpr::filter_idx(p, src)),
             None => None,
         };
         if sets_done && idx.is_some() { crate::testing::PLAN_SIP_SETS.fetch_add(sets.len(), std::sync::atomic::Ordering::Relaxed); }
