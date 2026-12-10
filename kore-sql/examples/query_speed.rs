@@ -1,5 +1,5 @@
 //! Query-speed harness (docs/QUERY_SPEED.md). Loads one CSV into a session once, builds
-//! small dimension tables from it with SQL, then runs 7 queries: a warm-up, then RUNS timed
+//! small dimension tables from it with SQL, then runs the queries: a warm-up, then RUNS timed
 //! runs each, and prints p50/p95/max per query. With DUMP_DIR it writes every result as
 //! `qN.tsv` for `scripts/query_speed/compare.py`.
 //!
@@ -19,8 +19,9 @@ pub const DIMS: [(&str, &str); 3] = [
 
 /// Extras: q2n is the SQL P0 latency shape (numbers in IN against the text column `code_x`; DuckDB runs it
 /// with `TRY_CAST(code_x AS DOUBLE)`, see duck.py). q4b is LIKE on a plain (non-dictionary) text column,
-/// since `name` loads as StrDict.
-pub const QUERIES: [(&str, &str); 13] = [
+/// since `name` loads as StrDict. q12 (docs/AGG_SPEED.md) is the TPC-H Q1 shape: a filter, two text keys, sums of
+/// arithmetic, averages and COUNT(*).
+pub const QUERIES: [(&str, &str); 14] = [
     ("q1", "SELECT COUNT(*) AS n FROM t"),
     ("q2", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN ('100', '150', '200', '250', '300', '350', '400', '450', '500', '999') GROUP BY category ORDER BY category NULLS FIRST"),
     ("q2n", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN (100, 150, 200, 250, 300, 350, 400, 450, 500, 999) GROUP BY category ORDER BY category NULLS FIRST"),
@@ -36,6 +37,7 @@ pub const QUERIES: [(&str, &str); 13] = [
     ("q9", "SELECT COUNT(*) AS n, SUM(t.qty) AS q FROM t LEFT JOIN dim_city d ON t.city = d.city WHERE d.city IS NULL"),
     ("q10", "SELECT t.id, t.name, t.city, d.city_band, c.cat_group FROM t JOIN dim_city d ON t.city = d.city LEFT JOIN dim_cat c ON t.category = c.category WHERE t.qty > 4950 AND t.id IS NOT NULL ORDER BY t.id"),
     ("q11", "SELECT t.region, COUNT(*) AS n, SUM(t.qty) AS q FROM t WHERE t.category IN (SELECT category FROM dim_cat WHERE cat_group = 'staples') GROUP BY t.region ORDER BY 1 NULLS FIRST"),
+    ("q12", "SELECT category, status, SUM(qty) AS sq, SUM(amount) AS sa, SUM(amount * (1 - rate)) AS sd, SUM(amount * (1 - rate) * (1 + rate)) AS sc, AVG(qty) AS aq, AVG(amount) AS aa, AVG(rate) AS ar, COUNT(*) AS n FROM t WHERE ts_created <= '2022-06-30' GROUP BY category, status ORDER BY category NULLS FIRST, status NULLS FIRST"),
 ];
 
 fn cell(c: &ColumnData, i: usize) -> String {
@@ -158,17 +160,26 @@ fn main() {
         let mut diag: Vec<(f64, f64, u64, f64, f64)> = Vec::with_capacity(runs); // wall, cpu, faults, ws, avail
         // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
         // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
-        let ab = std::env::var_os("QS_AB").is_some();
+        // QS_AB_AGG=1 (docs/AGG_SPEED.md): the same, with the aggregation-speed paths switched off instead.
+        let ab_agg = std::env::var_os("QS_AB_AGG").is_some();
+        let ab = ab_agg || std::env::var_os("QS_AB").is_some();
+        let switch = |off: bool| if ab_agg {
+            kore_sql::testing::set_no_typed_agg(off);
+            kore_sql::testing::set_no_case_col(off);
+            kore_sql::testing::set_no_window_order(off);
+            kore_sql::testing::set_no_agg_shadow(off);
+        } else {
+            kore_sql::testing::set_no_join_chain(off);
+            kore_sql::testing::set_no_typed_keys(off);
+        };
         let mut old_v: Vec<f64> = Vec::new();
         for _ in 0..runs {
             if ab {
-                kore_sql::testing::set_no_join_chain(true);
-                kore_sql::testing::set_no_typed_keys(true);
+                switch(true);
                 let t = Instant::now();
                 std::hint::black_box(ctx.query(sql).unwrap());
                 old_v.push(t.elapsed().as_secs_f64() * 1e3);
-                kore_sql::testing::set_no_join_chain(false);
-                kore_sql::testing::set_no_typed_keys(false);
+                switch(false);
             }
             let s0 = proc_stats();
             let t = Instant::now();

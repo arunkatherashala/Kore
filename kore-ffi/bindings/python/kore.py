@@ -165,6 +165,9 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_load_parquet_prefix", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
           ctypes.c_int, ctypes.c_int, ctypes.c_int64]),
+        ("kore_session_register_laws",  ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]),
+        ("kore_session_laws_used",      ctypes.c_void_p, [ctypes.c_void_p]),
+        ("kore_session_set_laws_enabled", ctypes.c_int,  [ctypes.c_void_p, ctypes.c_int]),
     ]
     for name, restype, argtypes in _opt:
         fn = getattr(lib, name, None)
@@ -619,6 +622,33 @@ class KoreSession:
         finally:
             self._lib.kore_free_string(raw_ptr)
         return json.loads(data)
+
+    # -- Proven data laws (docs/LAWS.md) ---------------------------------------
+
+    def _take_json(self, raw_ptr, context: str):
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=context)
+        try:
+            return json.loads(ctypes.string_at(raw_ptr))
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+
+    def register_laws(self, table: str, codes: List[str]) -> dict:
+        """Verify brain rule codes on every row of *table*; keep those that hold exactly.
+
+        Returns {"accepted": [...], "rejected": [[code, violating_rows, first_row]], "unsupported": [[code, why]],
+        "rows", "content_hash", "verify_ms"}. Any later change to the table drops the laws until registered again.
+        """
+        raw = self._need("kore_session_register_laws")(self._live(), table.encode(), "\n".join(codes).encode())
+        return self._take_json(raw, f"register_laws table={table!r}")
+
+    def laws_used(self) -> List[str]:
+        """Audit lines of the laws the last query used (empty: none)."""
+        return self._take_json(self._need("kore_session_laws_used")(self._live()), "laws_used")
+
+    def set_laws_enabled(self, on: bool) -> None:
+        """Use verified laws in queries (default) or not."""
+        self._need("kore_session_set_laws_enabled")(self._live(), 1 if on else 0)
 
     # -- Metadata --------------------------------------------------------------
 

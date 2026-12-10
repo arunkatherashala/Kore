@@ -633,6 +633,43 @@ fn cell_value(d: &ColumnData, r: usize) -> V {
     }
 }
 
+/// Argument of a typed aggregate: none (`COUNT(*)`, `COUNT(<literal>)`), an input column, or a computed column.
+enum TArg { Star, Input(usize), Own(usize) }
+
+/// The typed grouping plan (typedagg.rs) for one grouping set over column keys, or None (the old code runs).
+/// Returns the computed argument columns and, per aggregate, its kind and argument.
+#[allow(clippy::too_many_arguments)]
+fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_list: &[Expr], input: &DataBlock, n_in: usize, shared: bool,
+                  direct: &dyn Fn(&Expr) -> Option<usize>, exact_cols: &dyn Fn(&Expr) -> bool) -> Option<(Vec<Column>, Vec<(crate::typedagg::Kind, TArg)>)> {
+    use crate::typedagg::{covers, kind_of, Kind};
+    if !shared || crate::testing::no_typed_agg() || n_in == 0 || n_in >= u32::MAX as usize || spec.sets.len() != 1 || spec.exprs.is_empty() { return None; }
+    if spec.sets[0].len() != spec.exprs.len() || spec.sets[0].iter().enumerate().any(|(i, &k)| i != k) { return None; }
+    if !key_srcs.iter().all(|k| matches!(k, crate::rollup::KeySrc::Col(_))) { return None; }
+    let mut own: Vec<Column> = Vec::new();
+    let mut plan = Vec::with_capacity(aggs_list.len());
+    for a in aggs_list {
+        let (kind, arg) = kind_of(a)?;
+        let targ = match arg {
+            None => TArg::Star,
+            // COUNT of a non-NULL constant counts every row
+            Some(Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)) if kind == Kind::Count => TArg::Star,
+            Some(e) => match direct(&e) {
+                Some(ci) => TArg::Input(ci),
+                None if exact_cols(&e) => {
+                    let c = crate::executor::fast_project_expr(&e, input, format!("__tagg{}", own.len()))?;
+                    own.push(c);
+                    TArg::Own(own.len() - 1)
+                }
+                None => return None,
+            },
+        };
+        let col = match &targ { TArg::Star => None, TArg::Input(ci) => Some(&input.columns[*ci].data), TArg::Own(j) => Some(&own[*j].data) };
+        if col.map_or(false, |c| c.len() != n_in) || !covers(kind, col) { return None; }
+        plan.push((kind, targ));
+    }
+    Some((own, plan))
+}
+
 pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
     let __tg = std::time::Instant::now();
     macro_rules! gprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  general: {}", __tg.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
@@ -815,7 +852,11 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         };
         let mat_keys: Vec<Option<Column>> = spec.exprs.iter().enumerate().map(|(k, e)| {
             if !shared || crate::testing::no_expr_keys() || direct(e).is_some() || n_in < 4096 || !exact_cols(e) { return None; }
-            crate::executor::fast_project_expr(e, &input, format!("__gkm{k}"))
+            crate::executor::fast_project_expr(e, &input, format!("__gkm{k}")).or_else(|| {
+                // a searched CASE with constant results (docs/AGG_SPEED.md)
+                let c = crate::casecol::case_column(e, &input)?;
+                Some(Column { name: format!("__gkm{k}"), data: c })
+            })
         }).collect();
         let key_vals: Vec<Vec<V>> = spec.exprs.iter().enumerate().map(|(k, e)| {
             if shared && (direct(e).is_some() || mat_keys[k].is_some()) { Vec::new() } else { evaluator.eval_all(e, &input, n_in) }
@@ -829,8 +870,10 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let typed_keys: Option<Vec<usize>> = if crate::testing::no_typed_groups() || spec.sets.len() != 1 || spec.sets[0].is_empty() || spec.exprs.is_empty() { None } else {
             spec.exprs.iter().map(|e| direct(e)).collect()
         };
+        // typed grouping (typedagg.rs): every key a column, every aggregate a covered one over a typed column
+        let typed_plan = typed_agg_plan(&spec, &key_srcs, &aggs_list, &input, n_in, shared, &direct, &exact_cols);
         let mut agg_inputs = Vec::with_capacity(aggs_list.len());
-        for a in &aggs_list {
+        for a in aggs_list.iter().filter(|_| typed_plan.is_none()) {
             let mut ev = |e: &Expr, r: usize| evaluator.eval(e, &input, r);
             let col_of = |x: &Expr| -> Option<Vec<V>> { if shared { direct(x).map(|ci| column_values(&input.columns[ci])) } else { None } };
             agg_inputs.push(aggs::prepare_cols(a, n_in, &mut ev, &col_of).ok_or_else(|| err("bad aggregate"))?);
@@ -843,7 +886,26 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let mut out_keys: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_flags: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_aggs: Vec<Vec<V>> = vec![Vec::new(); aggs_list.len()];
-        if let Some(t) = &typed_keys {
+        if let Some((arg_cols, plan)) = &typed_plan {
+            let keys: Vec<&ColumnData> = key_srcs.iter().map(|k| match k { crate::rollup::KeySrc::Col(c) => &c.data, _ => unreachable!() }).collect();
+            let (gid, ng) = crate::typedagg::group_ids(&keys, n_in);
+            gprof!("typed group ids: {}", ng);
+            let aggs: Vec<crate::typedagg::TAgg> = plan.iter().map(|(kind, a)| crate::typedagg::TAgg { kind: *kind, col: match a {
+                TArg::Star => None,
+                TArg::Input(ci) => Some(&input.columns[*ci].data),
+                TArg::Own(j) => Some(&arg_cols[*j].data),
+            } }).collect();
+            // the old code this replaces: typed_groups (no merge step) when every key is a plain column, else rollup
+            let vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none());
+            let rep = crate::typedagg::first_rows(&gid, ng);
+            for k in 0..nk {
+                out_keys[k] = rep.iter().map(|&r| key_srcs[k].value_at(r)).collect();
+                out_flags[k] = vec![V::Int(0); ng];
+            }
+            out_aggs = vals;
+            crate::testing::TYPED_AGG_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            gprof!("typed aggregates done");
+        } else if let Some(t) = &typed_keys {
             let cols: Vec<&ColumnData> = spec.sets[0].iter().map(|&k| &input.columns[t[k]].data).collect();
             let groups = typed_groups(&cols, n_in);
             gprof!("groups built: {}", groups.len());
@@ -995,6 +1057,8 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     // ── windows ──
     let mut windows: Vec<Expr> = Vec::new();
     let mut last_window_spec: Option<crate::ast::WindowSpec> = None;
+    // partitions of the last window, rows in window order (window::order_from_parts)
+    let mut last_window_parts: Option<Vec<Vec<usize>>> = None;
     {
         let mut collect = |e: &Expr| {
             walk_expr(e, false, &mut |x| { if matches!(x, Expr::Window { .. }) && !windows.contains(x) { windows.push(x.clone()); } });
@@ -1029,7 +1093,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             };
             let pcols: Vec<Option<&ColumnData>> = spec.partition_by.iter().map(&res_col).collect();
             let ocols: Vec<Option<&ColumnData>> = spec.order_by.iter().map(|o| res_col(&o.expr)).collect();
-            let vals = window::evaluate_cols(func, spec, nrows, &mut ev, &pcols, &ocols)?;
+            let vals = window::evaluate_cols_keep(func, spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts)?;
             gprof!("window {} done", k);
             last_window_spec = Some(spec.clone());
             new_cols.push(vals_to_column(format!("__w{k}"), vals, None));
@@ -1107,6 +1171,19 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut order: Vec<usize> = (0..n).collect();
     if !stmt.order_by.is_empty() {
         window::sort_rows(&mut order, &keys, &stmt.order_by);
+    } else if let Some(o) = last_window_spec.as_ref().zip(last_window_parts.as_ref()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|(spec, parts)| {
+        // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
+        // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
+        let items: Vec<OrderByItem> = spec.partition_by.iter()
+            .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
+        let pkeys: Vec<window::KeyIn> = items.iter().map(|it| match &it.expr {
+            Expr::Col(name) => crate::executor::cell_col(&g_block, name).map(|c| window::KeyIn::Col(&c.data)),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        window::order_from_parts(parts, &pkeys, &items, items.len(), n)
+    }) {
+        crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        order = o;
     } else if let Some(spec) = &last_window_spec {
         // no outer ORDER BY: rows come out in the order of the last window (partition keys, then its ORDER BY),
         // as they leave a window operator in Spark, instead of in input order
@@ -1138,6 +1215,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         None => order.into_iter().skip(start).collect(),
     };
     let result = DataBlock { columns: out_cols, num_rows: n }.select_rows(&order);
+    gprof!("output gathered");
+    drop(g_block);
+    gprof!("intermediate freed");
     Ok(result)
 }
 

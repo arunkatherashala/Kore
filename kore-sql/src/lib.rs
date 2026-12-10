@@ -20,6 +20,9 @@ pub mod ast_walk;
 pub mod general;
 pub mod aggs;
 pub mod rollup;
+pub(crate) mod typedagg;
+pub(crate) mod casecol;
+pub(crate) mod aggshadow;
 pub mod desugar;
 pub mod hashes;
 pub mod arrays;
@@ -43,6 +46,8 @@ pub mod maps;
 pub mod hof;
 pub(crate) mod bind;
 pub(crate) mod spill_ops;
+/// [engine-laws] proven data laws (docs/LAWS.md)
+pub mod laws;
 pub(crate) mod joinchain;
 
 pub use ast::*;

@@ -1,0 +1,29 @@
+# id	table	expect	sql   (expect: c = contradiction, d = dropped conjunct(s), - = no law use)
+t_c1	taxi	c	SELECT COUNT(*) AS n, SUM(total_amount) AS s FROM taxi WHERE Airport_fee > 2
+t_c2	taxi	c	SELECT COUNT(*) AS n, SUM(fare_amount) AS s, AVG(tip_amount) AS a FROM taxi WHERE VendorID = 1 AND extra > 20
+t_c3	taxi	c	SELECT payment_type, COUNT(*) AS n FROM taxi WHERE payment_type > 5 GROUP BY payment_type
+t_c4	taxi	c	SELECT COUNT(*) AS n FROM taxi WHERE store_and_fwd_flag = 'X'
+t_c5	taxi	c	SELECT COUNT(*) AS n, SUM(total_amount) AS s FROM taxi WHERE trip_distance < 0
+t_c6	taxi	c	SELECT COUNT(*) AS n, MAX(fare_amount) AS m FROM taxi WHERE PULocationID > 500
+t_c7	taxi	c	SELECT VendorID, COUNT(*) AS n, SUM(total_amount) AS s FROM taxi WHERE passenger_count = 2 AND extra > 20 GROUP BY VendorID
+t_c8	taxi	c	SELECT VendorID, fare_amount FROM taxi WHERE improvement_surcharge > 1 ORDER BY fare_amount LIMIT 10
+t_c9	taxi	c	SELECT COUNT(*) AS n FROM taxi WHERE PULocationID <> 265 AND VendorID > 2
+t_d1	taxi	d	SELECT COUNT(*) AS n, SUM(total_amount) AS s FROM taxi WHERE fare_amount > 50 AND trip_distance >= 0 AND improvement_surcharge <= 1
+t_d2	taxi	d	SELECT payment_type, COUNT(*) AS n FROM taxi WHERE PULocationID <= 500 AND DOLocationID >= 0 AND tip_amount > 10 GROUP BY payment_type ORDER BY payment_type
+t_d3	taxi	d	SELECT COUNT(*) AS n, SUM(fare_amount) AS s FROM taxi WHERE VendorID = 1 AND extra <= 20 AND congestion_surcharge <= 5
+t_n1	taxi	-	SELECT COUNT(*) AS n, SUM(total_amount) AS s FROM taxi WHERE fare_amount > 50
+t_n2	taxi	-	SELECT payment_type, COUNT(*) AS n, AVG(tip_amount) AS a FROM taxi WHERE trip_distance > 5 GROUP BY payment_type ORDER BY payment_type
+t_n3	taxi	-	SELECT COUNT(*) AS n FROM taxi WHERE tip_amount > 100
+t_n4	taxi	-	SELECT COUNT(*) AS n, SUM(tip_amount) AS s FROM taxi WHERE payment_type = 2 AND tip_amount > 0
+t_n5	taxi	-	SELECT VendorID, COUNT(*) AS n FROM taxi GROUP BY VendorID ORDER BY VendorID
+t_n6	taxi	-	SELECT COUNT(*) AS n FROM taxi WHERE RatecodeID = 99 AND mta_tax <> 0.5
+t_n7	taxi	-	SELECT COUNT(*) AS n FROM taxi WHERE total_amount > 500
+s_c1	syn	c	SELECT COUNT(*) AS n, SUM(amt) AS s, MIN(fee) AS mf FROM syn WHERE k = 2 AND fee > 0
+s_c2	syn	c	SELECT k, COUNT(*) AS n FROM syn WHERE k = 1 AND amt > 50 GROUP BY k
+s_c3	syn	c	SELECT COUNT(*) AS n FROM syn WHERE flag = 'A' AND fee > 1.5
+s_c4	syn	c	SELECT COUNT(*) AS n, SUM(fee) AS s FROM syn WHERE flag IS NULL AND fee > 2
+s_c5	syn	c	SELECT COUNT(*) AS n FROM syn WHERE cnt > 6
+s_d1	syn	d	SELECT COUNT(*) AS n, SUM(amt) AS s FROM syn WHERE k = 1 AND amt <= 60 AND amt > 10
+s_d2	syn	d	SELECT COUNT(*) AS n FROM syn WHERE k = 2 AND fee = 0 AND fee IS NOT NULL
+s_n1	syn	-	SELECT COUNT(*) AS n, SUM(amt) AS s FROM syn WHERE amt > 20
+s_n2	syn	-	SELECT k, COUNT(*) AS n, SUM(fee) AS s FROM syn WHERE fee > 1 GROUP BY k ORDER BY k
