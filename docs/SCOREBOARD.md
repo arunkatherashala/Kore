@@ -91,7 +91,7 @@ First quiet run, same commit, 2026-12-10 08:49 (the block above is the second, 0
 
 ## Read this before quoting a number
 
-- **The machine was busy.** Two other agents were building and testing kore-sql in other worktrees at the same time.
+- **(2026-12-09 run on 7b1a95ee, kept for history; the 2026-12-10 runs above were on a quiet machine.) The machine was busy.** Two other agents were building and testing kore-sql in other worktrees at the same time.
   8.1 GB of the 31.7 GB RAM was free at the start. Both engines' numbers are inflated, and KORE's more than DuckDB's.
   KORE's min-to-median spread is wide (Q3 312 vs 689 ms, Q10 913 vs 1463, Q21 637 vs 1204), and in some rows the
   separately timed fetch path is faster than the query-only median (Q3, Q8, Q10). Both are signs of CPU contention,
