@@ -507,3 +507,24 @@ pub(crate) static NO_UNION_PUSH: AtomicBool = AtomicBool::new(false);
 pub fn set_no_union_push(on: bool) { NO_UNION_PUSH.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_union_push() -> bool { NO_UNION_PUSH.load(Ordering::Relaxed) }
+
+// ── docs/AGG_SPEED.md ──
+
+/// `KORE_<NAME>` set in the environment also turns a switch on (A/B timing of whole runs).
+fn env_on(name: &'static str, cell: &'static std::sync::OnceLock<bool>) -> bool {
+    *cell.get_or_init(|| std::env::var_os(name).is_some())
+}
+
+pub(crate) static NO_TYPED_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static TYPED_AGG_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// General-path GROUP BY with Values per row and row lists per group (the old code) instead of typed group ids and
+/// typed accumulators (typedagg.rs). Also `KORE_NO_TYPED_AGG`.
+pub fn set_no_typed_agg(on: bool) { NO_TYPED_AGG.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_typed_agg() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_TYPED_AGG.load(Ordering::Relaxed) || env_on("KORE_NO_TYPED_AGG", &ENV)
+}
+/// Aggregations the typed general path served so far.
+pub fn typed_agg_hits() -> usize { TYPED_AGG_HITS.load(Ordering::Relaxed) }
+

@@ -633,6 +633,43 @@ fn cell_value(d: &ColumnData, r: usize) -> V {
     }
 }
 
+/// Argument of a typed aggregate: none (`COUNT(*)`, `COUNT(<literal>)`), an input column, or a computed column.
+enum TArg { Star, Input(usize), Own(usize) }
+
+/// The typed grouping plan (typedagg.rs) for one grouping set over column keys, or None (the old code runs).
+/// Returns the computed argument columns and, per aggregate, its kind and argument.
+#[allow(clippy::too_many_arguments)]
+fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_list: &[Expr], input: &DataBlock, n_in: usize, shared: bool,
+                  direct: &dyn Fn(&Expr) -> Option<usize>, exact_cols: &dyn Fn(&Expr) -> bool) -> Option<(Vec<Column>, Vec<(crate::typedagg::Kind, TArg)>)> {
+    use crate::typedagg::{covers, kind_of, Kind};
+    if !shared || crate::testing::no_typed_agg() || n_in == 0 || n_in >= u32::MAX as usize || spec.sets.len() != 1 || spec.exprs.is_empty() { return None; }
+    if spec.sets[0].len() != spec.exprs.len() || spec.sets[0].iter().enumerate().any(|(i, &k)| i != k) { return None; }
+    if !key_srcs.iter().all(|k| matches!(k, crate::rollup::KeySrc::Col(_))) { return None; }
+    let mut own: Vec<Column> = Vec::new();
+    let mut plan = Vec::with_capacity(aggs_list.len());
+    for a in aggs_list {
+        let (kind, arg) = kind_of(a)?;
+        let targ = match arg {
+            None => TArg::Star,
+            // COUNT of a non-NULL constant counts every row
+            Some(Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)) if kind == Kind::Count => TArg::Star,
+            Some(e) => match direct(&e) {
+                Some(ci) => TArg::Input(ci),
+                None if exact_cols(&e) => {
+                    let c = crate::executor::fast_project_expr(&e, input, format!("__tagg{}", own.len()))?;
+                    own.push(c);
+                    TArg::Own(own.len() - 1)
+                }
+                None => return None,
+            },
+        };
+        let col = match &targ { TArg::Star => None, TArg::Input(ci) => Some(&input.columns[*ci].data), TArg::Own(j) => Some(&own[*j].data) };
+        if col.map_or(false, |c| c.len() != n_in) || !covers(kind, col) { return None; }
+        plan.push((kind, targ));
+    }
+    Some((own, plan))
+}
+
 pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
     let __tg = std::time::Instant::now();
     macro_rules! gprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  general: {}", __tg.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
@@ -829,8 +866,10 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let typed_keys: Option<Vec<usize>> = if crate::testing::no_typed_groups() || spec.sets.len() != 1 || spec.sets[0].is_empty() || spec.exprs.is_empty() { None } else {
             spec.exprs.iter().map(|e| direct(e)).collect()
         };
+        // typed grouping (typedagg.rs): every key a column, every aggregate a covered one over a typed column
+        let typed_plan = typed_agg_plan(&spec, &key_srcs, &aggs_list, &input, n_in, shared, &direct, &exact_cols);
         let mut agg_inputs = Vec::with_capacity(aggs_list.len());
-        for a in &aggs_list {
+        for a in aggs_list.iter().filter(|_| typed_plan.is_none()) {
             let mut ev = |e: &Expr, r: usize| evaluator.eval(e, &input, r);
             let col_of = |x: &Expr| -> Option<Vec<V>> { if shared { direct(x).map(|ci| column_values(&input.columns[ci])) } else { None } };
             agg_inputs.push(aggs::prepare_cols(a, n_in, &mut ev, &col_of).ok_or_else(|| err("bad aggregate"))?);
@@ -843,7 +882,26 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let mut out_keys: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_flags: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_aggs: Vec<Vec<V>> = vec![Vec::new(); aggs_list.len()];
-        if let Some(t) = &typed_keys {
+        if let Some((arg_cols, plan)) = &typed_plan {
+            let keys: Vec<&ColumnData> = key_srcs.iter().map(|k| match k { crate::rollup::KeySrc::Col(c) => &c.data, _ => unreachable!() }).collect();
+            let (gid, ng) = crate::typedagg::group_ids(&keys, n_in);
+            gprof!("typed group ids: {}", ng);
+            let aggs: Vec<crate::typedagg::TAgg> = plan.iter().map(|(kind, a)| crate::typedagg::TAgg { kind: *kind, col: match a {
+                TArg::Star => None,
+                TArg::Input(ci) => Some(&input.columns[*ci].data),
+                TArg::Own(j) => Some(&arg_cols[*j].data),
+            } }).collect();
+            // the old code this replaces: typed_groups (no merge step) when every key is a plain column, else rollup
+            let vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none());
+            let rep = crate::typedagg::first_rows(&gid, ng);
+            for k in 0..nk {
+                out_keys[k] = rep.iter().map(|&r| key_srcs[k].value_at(r)).collect();
+                out_flags[k] = vec![V::Int(0); ng];
+            }
+            out_aggs = vals;
+            crate::testing::TYPED_AGG_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            gprof!("typed aggregates done");
+        } else if let Some(t) = &typed_keys {
             let cols: Vec<&ColumnData> = spec.sets[0].iter().map(|&k| &input.columns[t[k]].data).collect();
             let groups = typed_groups(&cols, n_in);
             gprof!("groups built: {}", groups.len());
