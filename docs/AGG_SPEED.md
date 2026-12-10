@@ -73,6 +73,9 @@ Every new path has its own tests comparing it with the old path (kept, behind an
 | 63613bcf | searched CASE GROUP BY keys with constant results computed as one column (conditions column-at-a-time, text results as a dictionary column) | `set_no_case_col` / `KORE_NO_CASE_COL` |
 | ffbece62 | a window query without an outer ORDER BY: output order from the window's already sorted partitions (partitions sorted by key, concatenated) instead of a second sort of all rows | `set_no_window_order` / `KORE_NO_WINDOW_ORDER` |
 | f058614c | GROUP BY expression keys (SUBSTR, DOUBLE arithmetic, CASE) computed on the registered table; the statement runs on a stand-in table with the key column, so the text column the key read is never copied | `set_no_agg_shadow` / `KORE_NO_AGG_SHADOW` |
+| agg-v3 | typed path also for statements without GROUP BY (one group; zero input rows keep the old path, which returns one row of NULLs), for MIN / MAX over text and dictionary columns (`scalar::cmp_str`, the first of equal values stays, as in `aggs::total_cmp`), and for aggregate arguments that are a searched CASE with constant results (`casecol`); COUNT(DISTINCT) of one group counts the value codes without a second hash set | `set_no_typed_agg` / `KORE_NO_TYPED_AGG` |
+| agg-v3 | a boolean column as a condition (`WHERE flag`, `NOT flag`, `CASE WHEN flag`) in the column-at-a-time evaluator (TRUE / FALSE / NULL, as the row evaluator) | `set_no_vecexpr` / `KORE_NO_VECEXPR` |
+| agg-v3 | DISTINCT in the old path (`aggs::aggregate`) hashes a borrowed key with the equality of `key_of` instead of building a text key per row | (none: same answers, checked against the typed path) |
 
 Every old path is kept and reachable through its switch. Shapes the new code does not cover fall back to it: several
 grouping sets, FILTER / statistical / ordered aggregates, SUM / AVG over text, keys that are row-evaluated
@@ -153,8 +156,10 @@ final session a sequential before/after would mostly measure the load.
   - q6: the window sort on text keys, LAG through one Value per row, and copying `ts_created` into the general path
     and freeing it;
   - q7: the joins.
-- The typed path needs a single grouping set, column keys, and COUNT / COUNT(DISTINCT) / SUM / AVG / MIN / MAX over
-  typed columns. Everything else runs the old code.
+- The typed path needs a single grouping set, column keys (or none), and COUNT / COUNT(DISTINCT) / SUM / AVG / MIN / MAX
+  over typed columns (MIN / MAX also over text). Everything else runs the old code.
+- A GROUP BY with HAVING still builds every group and filters afterwards (the HAVING is lifted to an outer
+  statement): 22M groups to keep 15K cost about 13 s of the 29 s in the 22.4M-row check below.
 - Accumulation is serial, in row order, per aggregate (different aggregates run in parallel). This keeps the results
   bit-identical. Parallel partial aggregation would change the float summation order and was not done.
 - The CASE column skips DOUBLE comparisons because of the NaN difference under Findings.

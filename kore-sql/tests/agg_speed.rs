@@ -211,3 +211,60 @@ fn expression_keys_on_registered_table_match_copy_path() {
     run(&ctx(5000), "SELECT SUBSTR(ts, 1, 4) AS yr, COUNT(*) FROM t GROUP BY SUBSTR(ts, 1, 4)");
     assert!(kore_sql::testing::agg_shadow_hits() > before, "the registered-table key path was not used");
 }
+
+/// Text MIN / MAX (plain and dictionary columns; `2021-01-01` and `2021-01-01 00:00:00` compare equal, so the first
+/// one seen must stay), `SUM(CASE WHEN <boolean column> ..)` and statements without GROUP BY now take the typed
+/// path; the answer is the old path's.
+#[test]
+fn typed_text_minmax_bool_case_and_no_group_by_match_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_typed_agg(on);
+    let aggs = "MIN(ks) AS a, MAX(ks) AS b, MIN(kd) AS c, MAX(kd) AS d, MIN(ts) AS e, MAX(ts) AS f, MIN(DISTINCT ks) AS g, \
+        COUNT(DISTINCT ks) AS h, COUNT(DISTINCT kd) AS i, SUM(CASE WHEN kb THEN 1 ELSE 0 END) AS j, \
+        SUM(CASE WHEN NOT kb THEN 2 ELSE 0 END) AS k, COUNT(*) AS n";
+    for n in [1usize, 37, 5000, 120_000] {
+        let c = ctx(n);
+        for force in [true, false] {
+            kore_sql::testing::set_force_general(force);
+            for q in [format!("SELECT {aggs} FROM t"), format!("SELECT ki, {aggs} FROM t GROUP BY ki"),
+                      format!("SELECT kd, kb, {aggs} FROM t GROUP BY kd, kb"), format!("SELECT {aggs} FROM t WHERE xi > 0")] {
+                let hits = kore_sql::testing::typed_agg_hits();
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n} force={force}");
+                // zero input rows (n = 1 with the WHERE) keep the old path, which returns the one row of NULLs
+                if force && n > 1 { assert!(kore_sql::testing::typed_agg_hits() > hits, "typed path not taken: {q} n={n}"); }
+            }
+        }
+        kore_sql::testing::set_force_general(false);
+    }
+    // hand-checked: the first of two equal text values stays
+    let mut c = KqlContext::new();
+    c.register("w", DataBlock::new(vec![Column::str_col("d", vec![
+        Some("2021-01-01 00:00:00".into()), None, Some("2021-01-01".into()), Some("2020-12-31".into())])]).unwrap());
+    kore_sql::testing::set_force_general(true);
+    assert_eq!(run(&c, "SELECT MIN(d) AS a, MAX(d) AS b, COUNT(DISTINCT d) AS n FROM w"),
+               ["a|b|n", "s:Some(\"2020-12-31\")|s:Some(\"2021-01-01 00:00:00\")|i:Some(3)"]);
+    kore_sql::testing::set_force_general(false);
+}
+
+/// A boolean column as a condition (`WHERE flag`, `NOT flag`, inside AND / OR / CASE) in the column-at-a-time
+/// evaluator: NULL is not TRUE, and NOT NULL stays NULL. Same rows as the row evaluator.
+#[test]
+fn boolean_column_condition_vectorized_matches_row_evaluator() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_vecexpr(on);
+    for n in [1usize, 37, 5000, 120_000] {
+        let c = ctx(n);
+        for q in ["SELECT id FROM t WHERE kb", "SELECT id FROM t WHERE NOT kb", "SELECT id FROM t WHERE kb OR ki > 0",
+                  "SELECT id FROM t WHERE NOT kb AND ks IS NOT NULL", "SELECT COUNT(*) AS n FROM t WHERE NOT (kb AND xi > 0)",
+                  "SELECT ki, COUNT(*) AS n, SUM(xf) AS s FROM t WHERE NOT kb GROUP BY ki ORDER BY ki NULLS FIRST"] {
+            let (a, b) = both(&c, q, &off);
+            assert_eq!(a, b, "{q} n={n}");
+        }
+    }
+    // hand-checked: kb is NULL on rows where i % 19 == 3, TRUE where i % 3 == 0
+    let c = ctx(57);
+    let want = |f: &dyn Fn(usize) -> bool| (0..57).filter(|&i| i % 19 != 3 && f(i)).count();
+    assert_eq!(run(&c, "SELECT COUNT(*) AS n FROM t WHERE kb"), ["n".to_string(), format!("i:Some({})", want(&|i| i % 3 == 0))]);
+    assert_eq!(run(&c, "SELECT COUNT(*) AS n FROM t WHERE NOT kb"), ["n".to_string(), format!("i:Some({})", want(&|i| i % 3 != 0))]);
+}

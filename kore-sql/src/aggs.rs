@@ -44,6 +44,25 @@ pub fn row_key(vals: &[V]) -> String {
     s
 }
 
+/// Borrowed DISTINCT key with the same equality as `key_of` (integral floats equal ints, NaN equals NaN),
+/// so DISTINCT does not build a text key per row.
+#[derive(PartialEq, Eq, Hash)]
+enum DKey<'a> { Null, Int(i64), Float(u64), NaN, Str(&'a str), Bool(bool) }
+
+fn dkey(v: &V) -> DKey<'_> {
+    match v {
+        V::Null => DKey::Null,
+        V::Int(i) => DKey::Int(*i),
+        V::Float(f) if f.is_nan() => DKey::NaN,
+        V::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => DKey::Int(*f as i64),
+        V::Float(f) => DKey::Float(f.to_bits()),
+        V::Str(s) => DKey::Str(s),
+        V::Bool(b) => DKey::Bool(*b),
+    }
+}
+
+type DSet<K> = std::collections::HashSet<K, kore_core::dict::StrBuildHasher>;
+
 /// Ordering used by MIN / MAX / sorting for non-NULL values; NaN sorts above all numbers.
 pub fn total_cmp(a: &V, b: &V) -> Ordering {
     if let (V::Float(x), V::Float(y)) = (a, b) {
@@ -88,8 +107,13 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         // COUNT(a, b): rows where every argument is non-NULL
         let live = rows.iter().copied().filter(|&r| (0..nargs).all(|k| !matches!(arg(k, r), V::Null)));
         return Ok(V::Int(if inp.distinct {
-            let mut seen = std::collections::HashSet::new();
-            live.filter(|&r| { let vals: Vec<V> = (0..nargs).map(|k| arg(k, r).clone()).collect(); seen.insert(row_key(&vals)) }).count() as i64
+            if nargs == 1 {
+                let mut seen: DSet<DKey> = DSet::default();
+                live.filter(|&r| seen.insert(dkey(arg(0, r)))).count() as i64
+            } else {
+                let mut seen: DSet<Vec<DKey>> = DSet::default();
+                live.filter(|&r| seen.insert((0..nargs).map(|k| dkey(arg(k, r))).collect())).count() as i64
+            }
         } else { live.count() as i64 }));
     }
     if nargs == 0 {
@@ -99,8 +123,8 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
     // rows with a non-NULL first argument, DISTINCT applied on it
     let mut live: Vec<usize> = rows.iter().copied().filter(|&r| !matches!(arg(0, r), V::Null)).collect();
     if inp.distinct {
-        let mut seen = std::collections::HashSet::new();
-        live.retain(|&r| seen.insert(row_key(&[arg(0, r).clone()])));
+        let mut seen: DSet<DKey> = DSet::default();
+        live.retain(|&r| seen.insert(dkey(arg(0, r))));
     }
     let floats = |live: &[usize]| -> Vec<f64> { live.iter().filter_map(|&r| num(arg(0, r))).collect() };
 

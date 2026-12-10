@@ -221,6 +221,7 @@ impl S3Store {
                 .or_else(aws_config::Region::new(region.to_string()));
             let cfg = aws_config::defaults(aws_config::BehaviorVersion::latest())
                 .region(chain)
+                .timeout_config(scan_timeouts())
                 .load()
                 .await;
             Self { client: aws_sdk_s3::Client::new(&cfg), bucket: bucket.into() }
@@ -388,12 +389,21 @@ impl S3Store {
     }
 }
 
-/// Run `f` again (up to 4 more times, 50-400 ms apart) when it fails: over a long scan, S3 drops some
-/// connections and throttles some requests ("streaming error", "slow down"), which a retry fixes.
+/// Connect timeout of the blocking constructor: the SDK default (3.1 s) fails over slow links when a long scan
+/// opens many connections at once. `KORE_S3_CONNECT_TIMEOUT_MS` overrides the 10 s default.
+#[cfg(feature = "s3")]
+fn scan_timeouts() -> aws_config::timeout::TimeoutConfig {
+    let ms = std::env::var("KORE_S3_CONNECT_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000u64);
+    aws_config::timeout::TimeoutConfig::builder().connect_timeout(std::time::Duration::from_millis(ms)).build()
+}
+
+/// Run `f` again (up to 5 more times, 100 ms to 3.2 s apart, about 6 s in all) when it fails: over a long scan,
+/// S3 drops some connections, throttles some requests ("streaming error", "slow down") and a slow link times out
+/// some connects, which a later retry fixes.
 #[cfg(feature = "s3")]
 fn with_retry<T>(mut f: impl FnMut() -> Result<T, KoreError>) -> Result<T, KoreError> {
-    let mut wait = 50u64;
-    for _ in 0..4 {
+    let mut wait = 100u64;
+    for _ in 0..5 {
         match f() {
             Ok(v) => return Ok(v),
             Err(_) => { std::thread::sleep(std::time::Duration::from_millis(wait)); wait *= 2; }
