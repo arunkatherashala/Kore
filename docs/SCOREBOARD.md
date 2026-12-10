@@ -26,61 +26,68 @@ How it measures (see the docstring of `scripts/scoreboard/run.py`):
 - The 9-query synthetic harness (`kore-sql/examples/query_speed.rs` vs `scripts/query_speed/duck.py`, checked with
   `compare.py`) runs with the same thread count.
 
-Commit: the run below is **7b1a95ee** (master-kore-engine after the wider dictionary text storage change, merged
-fast-forward into `engine-bench-tpch`). c00d6217 was not measured: the merge happened before any timed run.
+Commit: the run below is **a5d8b66f** (master-kore-engine after laws and prefix-scan), measured on a quiet machine.
 
 <!-- scoreboard:begin -->
 
-Run 2026-12-09 22:43 | commit `7b1a95ee` (branch `engine-bench-tpch`) | 8 logical CPUs (Intel64 Family 6 Model 189 Stepping 1, GenuineIntel), RAM 31.7 GB (8.1 GB free at start) | Windows-11-10.0.26100-SP0
+Run 2026-12-10 08:53 | commit `a5d8b66f` (branch `engine-prefix-scan`) | 8 logical CPUs (Intel64 Family 6 Model 189 Stepping 1, GenuineIntel), RAM 31.7 GB (11.8 GB free at start) | Windows-11-10.0.26100-SP0
 
-TPC-H-shaped data (gen_data.py, not dbgen), SF 1.0, Parquet into memory in both engines. Threads: 8 (KORE rayon 8, DuckDB 8). kore (this commit) vs duckdb 1.4.3. Load: KORE 9.68 s, DuckDB 5.17 s. Per query 1 warm-up + 5 timed runs; query-only time (no transfer to Python); `fetch` = median of the full path including rows into Python. ratio = KORE median / DuckDB median (> 1: KORE slower).
+TPC-H-shaped data (gen_data.py, not dbgen), SF 1.0, Parquet into memory in both engines. Threads: 8 (KORE rayon 8, DuckDB 8). kore (this commit) vs duckdb 1.4.3. Load: KORE 4.04 s, DuckDB 1.71 s. Per query 1 warm-up + 5 timed runs; query-only time (no transfer to Python); `fetch` = median of the full path including rows into Python. ratio = KORE median / DuckDB median (> 1: KORE slower).
 
 | query | KORE min | KORE med | DuckDB min | DuckDB med | ratio | KORE fetch | DuckDB fetch | answer |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| Q1 | 121 | 163 | 134 | 149 | 1.10 | 172 | 171 | ok |
-| Q2 | 79.6 | 117 | 23.5 | 67.0 | 1.75 | 89.9 | 44.6 | ok |
-| Q3 | 312 | 689 | 94.6 | 98.8 | 6.97 | 517 | 72.5 | ok |
-| Q4 | 226 | 255 | 125 | 139 | 1.84 | 246 | 167 | ok |
-| Q5 | 210 | 322 | 56.7 | 67.9 | 4.74 | 265 | 59.3 | ok |
-| Q6 | 120 | 145 | 21.4 | 45.8 | 3.16 | 122 | 33.7 | ok |
-| Q7 | 225 | 281 | 96.4 | 99.4 | 2.83 | 359 | 94.1 | ok |
-| Q8 | 169 | 213 | 45.4 | 49.8 | 4.27 | 110 | 60.5 | ok |
-| Q9 | 1799 | 1877 | 158 | 169 | 11.09 | 4001 | 153 | ok |
-| Q10 | 913 | 1463 | 90.8 | 152 | 9.60 | 587 | 138 | ok |
-| Q11 | 49.8 | 59.7 | 9.8 | 11.5 | 5.20 | 111 | 11.2 | ok |
-| Q12 | 303 | 389 | 181 | 200 | 1.95 | 330 | 203 | ok |
-| Q13 | 127 | 225 | 118 | 161 | 1.40 | 313 | 151 | ok |
-| Q14 | 119 | 239 | 87.0 | 91.4 | 2.62 | 244 | 108 | ok |
-| Q15 | 102 | 129 | 93.3 | 108 | 1.19 | 134 | 123 | ok |
-| Q16 | 178 | 234 | 42.1 | 104 | 2.25 | 288 | 113 | ok |
-| Q17 | 118 | 230 | 28.5 | 97.0 | 2.37 | 168 | 76.2 | ok |
-| Q18 | 302 | 529 | 217 | 299 | 1.77 | 456 | 296 | ok |
-| Q19 | 92.6 | 114 | 230 | 254 | 0.45 | 112 | 241 | ok |
-| Q20 | 82.2 | 133 | 109 | 128 | 1.04 | 186 | 122 | ok |
-| Q21 | 637 | 1204 | 367 | 426 | 2.82 | 802 | 543 | ok |
-| Q22 | 148 | 167 | 31.4 | 35.1 | 4.75 | 230 | 76.0 | ok |
+| Q1 | 46.9 | 48.7 | 68.6 | 71.4 | 0.68 | 43.9 | 84.4 | ok |
+| Q2 | 12.2 | 12.5 | 20.0 | 22.2 | 0.56 | 13.2 | 21.4 | ok |
+| Q3 | 48.3 | 49.4 | 48.0 | 50.0 | 0.99 | 64.6 | 43.5 | ok |
+| Q4 | 34.5 | 35.3 | 68.1 | 69.3 | 0.51 | 40.6 | 70.4 | ok |
+| Q5 | 30.9 | 31.6 | 32.9 | 36.8 | 0.86 | 31.6 | 33.5 | ok |
+| Q6 | 19.5 | 19.9 | 19.4 | 21.1 | 0.94 | 18.8 | 19.5 | ok |
+| Q7 | 23.3 | 24.2 | 43.7 | 47.0 | 0.52 | 24.4 | 45.9 | ok |
+| Q8 | 21.2 | 21.9 | 35.2 | 38.0 | 0.58 | 22.3 | 38.0 | ok |
+| Q9 | 116 | 124 | 112 | 113 | 1.10 | 121 | 121 | ok |
+| Q10 | 53.6 | 58.3 | 69.3 | 73.4 | 0.79 | 54.0 | 78.2 | ok |
+| Q11 | 11.6 | 13.4 | 9.5 | 10.4 | 1.29 | 13.0 | 10.6 | ok |
+| Q12 | 61.4 | 67.1 | 70.8 | 79.6 | 0.84 | 67.2 | 72.2 | ok |
+| Q13 | 20.5 | 21.8 | 79.3 | 81.2 | 0.27 | 23.9 | 88.1 | ok |
+| Q14 | 20.0 | 21.8 | 38.4 | 39.5 | 0.55 | 22.2 | 44.0 | ok |
+| Q15 | 23.9 | 25.4 | 27.4 | 32.4 | 0.78 | 24.0 | 27.9 | ok |
+| Q16 | 35.4 | 36.4 | 37.4 | 40.2 | 0.91 | 46.7 | 56.5 | ok |
+| Q17 | 8.0 | 8.6 | 27.2 | 28.1 | 0.31 | 8.5 | 26.8 | ok |
+| Q18 | 43.1 | 45.5 | 122 | 128 | 0.35 | 46.0 | 120 | ok |
+| Q19 | 21.9 | 22.5 | 77.9 | 83.9 | 0.27 | 24.2 | 79.8 | ok |
+| Q20 | 9.6 | 10.6 | 43.4 | 46.4 | 0.23 | 11.0 | 48.4 | ok |
+| Q21 | 86.3 | 89.1 | 170 | 176 | 0.51 | 92.4 | 172 | ok |
+| Q22 | 19.1 | 20.9 | 30.4 | 34.0 | 0.62 | 21.0 | 28.5 | ok |
 
-Answers equal: 22/22. Geometric mean of medians over the 22 queries with equal answers: KORE 271.9 ms, DuckDB 105.0 ms, ratio 2.59. KORE faster on 1 of 22.
+Answers equal: 22/22. Geometric mean of medians over the 22 queries with equal answers: KORE 29.2 ms, DuckDB 49.4 ms, ratio 0.59. KORE faster on 20 of 22.
 
-Worst ratios: Q9 11.09x, Q10 9.60x, Q3 6.97x, Q11 5.20x, Q22 4.75x.
+Worst ratios: Q11 1.29x, Q9 1.10x, Q3 0.99x, Q6 0.94x, Q16 0.91x.
 
 Synthetic harness (query_speed.rs vs duck.py, 550,000 x 25 synth.csv, first run + 30 timed runs, query-only; threads KORE 8 / DuckDB 8; ms):
 
 | query | KORE first | KORE p50 | KORE p95 | DuckDB first | DuckDB p50 | DuckDB p95 | ratio p50 | answer |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| q1 | 14.9 | 2.3 | 61.5 | 1.0 | 1.0 | 3.5 | 2.30 | ok |
-| q2 | 77.9 | 53.4 | 110 | 16.3 | 22.0 | 63.1 | 2.43 | ok |
-| q2n | 51.1 | 31.2 | 76.1 | 21.2 | 17.6 | 124 | 1.77 | ok |
-| q3 | 237 | 132 | 196 | 13.9 | 16.2 | 55.3 | 8.17 | ok |
-| q4 | 21.1 | 1.3 | 5.1 | 5.7 | 6.2 | 60.1 | 0.21 | ok |
-| q4b | 11.4 | 10.1 | 70.4 | 8.7 | 10.7 | 70.4 | 0.94 | ok |
-| q5 | 177 | 128 | 235 | 49.9 | 56.5 | 136 | 2.26 | ok |
-| q6 | 537 | 512 | 1308 | 336 | 296 | 433 | 1.73 | ok |
-| q7 | 660 | 521 | 701 | 23.1 | 37.8 | 65.4 | 13.79 | ok |
+| q1 | 0.9 | 0.4 | 0.7 | 1.0 | 0.6 | 1.1 | 0.67 | ok |
+| q2 | 9.6 | 9.6 | 11.0 | 16.5 | 16.8 | 22.0 | 0.57 | ok |
+| q2n | 3.0 | 2.9 | 4.1 | 21.3 | 19.0 | 21.7 | 0.15 | ok |
+| q3 | 18.4 | 18.7 | 21.6 | 14.6 | 12.6 | 14.1 | 1.48 | ok |
+| q4 | 0.7 | 0.5 | 0.8 | 5.3 | 5.6 | 6.7 | 0.09 | ok |
+| q4b | 3.4 | 4.1 | 7.3 | 10.3 | 8.7 | 10.1 | 0.47 | ok |
+| q5 | 36.4 | 30.5 | 33.9 | 27.9 | 30.5 | 42.7 | 1.00 | ok |
+| q6 | 185 | 176 | 194 | 143 | 103 | 118 | 1.70 | ok |
+| q7 | 12.3 | 13.5 | 15.5 | 20.5 | 21.8 | 23.8 | 0.62 | ok |
+| q8 | 41.9 | 41.2 | 42.7 | 29.6 | 32.1 | 39.1 | 1.28 | ok |
+| q9 | 7.6 | 7.0 | 8.3 | 9.5 | 10.4 | 13.2 | 0.67 | ok |
+| q10 | 3.1 | 3.1 | 3.9 | 14.1 | 15.4 | 20.2 | 0.20 | ok |
+| q11 | 7.5 | 9.7 | 10.9 | 17.6 | 16.2 | 17.6 | 0.60 | ok |
+| q12 | 138 | 105 | 122 | 19.4 | 17.3 | 21.7 | 6.07 | ok |
 
-Synthetic geometric mean of p50: KORE 39.4 ms, DuckDB 18.6 ms. compare.py: ALL EQUAL
+Synthetic geometric mean of p50: KORE 9.1 ms, DuckDB 14.0 ms. compare.py: ALL EQUAL
 
 <!-- scoreboard:end -->
+
+First quiet run, same commit, 2026-12-10 08:49 (the block above is the second, 08:53): TPC-H geomean KORE 36.1 ms, DuckDB 54.0 ms, ratio 0.67, KORE faster on 18 of 22, answers 22/22; synthetic geomean p50 KORE 23.3 ms, DuckDB 15.3 ms (that run had large KORE p95 spikes: q6 2057 ms, q8 707 ms, q12 1084 ms). The earlier 2026-12-09 run on commit 7b1a95ee (geomean 271.9 vs 105.0) was taken while the machine was heavily loaded by other builds. Limits: one machine, one DuckDB version, TPC-H-shaped data from gen_data.py (not dbgen), so this is not an official TPC-H result. Consistently slow: synthetic q12 (6.1x and 18.7x), q6 (1.7x and 9.1x); TPC-H Q11 (1.29x and 1.87x).
+
 
 ## Read this before quoting a number
 
