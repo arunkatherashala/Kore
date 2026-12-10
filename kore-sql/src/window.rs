@@ -443,7 +443,7 @@ fn col_codes(c: &ColumnData) -> (Vec<u32>, usize) {
             // one lookup per dictionary entry (entries may repeat a string: the lookup is by text)
             let mut per: Vec<u32> = vec![u32::MAX; dict.len()];
             for &k in codes {
-                let id = if k == u8::MAX || (k as usize) >= dict.len() { code!(K::Null) } else {
+                let id = if k == u32::MAX || (k as usize) >= dict.len() { code!(K::Null) } else {
                     if per[k as usize] == u32::MAX { per[k as usize] = code!(K::S(dict[k as usize].as_str())); }
                     per[k as usize]
                 };
@@ -499,8 +499,8 @@ impl<'a> KCol<'a> {
             ColumnData::Float64(v) => (KData::Flt(v.iter().map(|x| x.unwrap_or(0.0)).collect()), v.iter().map(|x| x.is_none()).collect()),
             ColumnData::Str(v) => (KData::Txt(v.iter().map(|x| x.as_deref().unwrap_or("")).collect()), v.iter().map(|x| x.is_none()).collect()),
             ColumnData::StrDict { codes, dict } => (
-                KData::Txt(codes.iter().map(|&k| if k == u8::MAX { "" } else { dict.get(k as usize).map_or("", |s| s.as_str()) }).collect()),
-                codes.iter().map(|&k| k == u8::MAX || dict.get(k as usize).is_none()).collect(),
+                KData::Txt(codes.iter().map(|&k| if k == u32::MAX { "" } else { dict.get(k as usize).map_or("", |s| s.as_str()) }).collect()),
+                codes.iter().map(|&k| k == u32::MAX || dict.get(k as usize).is_none()).collect(),
             ),
             ColumnData::Bool(_) => return None,
         };

@@ -328,8 +328,8 @@ pub fn vectorized_group_by(
                         h
                     }
                     ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                        let s = if c == u8::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
+                        let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                        let s = if c == u32::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
                         let mut h: u64 = 14695981039346656037;
                         for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
                         h
@@ -385,8 +385,8 @@ pub fn vectorized_group_by(
                         ColumnData::Bool(v)    => v.get(first).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
                         ColumnData::Str(v)     => v.get(first).and_then(|x| x.clone()).unwrap_or_default(),
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(first).copied().unwrap_or(u8::MAX);
-                            if c == u8::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
+                            let c = codes.get(first).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
                         }
                     }
                 };
@@ -427,8 +427,8 @@ fn fnv1a_column_value(col: &Column, row: usize) -> u64 {
             h
         }
         ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(row).copied().unwrap_or(u8::MAX);
-            let s = if c == u8::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
+            let c = codes.get(row).copied().unwrap_or(u32::MAX);
+            let s = if c == u32::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
             let mut h = FNV_OFFSET;
             for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(FNV_PRIME); }
             h
@@ -679,10 +679,10 @@ fn compare_column_values(col_a: &Column, row_a: usize, col_b: &Column, row_b: us
             }
         }
         (ColumnData::StrDict { codes: ca, dict: da }, ColumnData::StrDict { codes: cb, dict: db }) => {
-            let a_code = ca.get(row_a).copied().unwrap_or(u8::MAX);
-            let b_code = cb.get(row_b).copied().unwrap_or(u8::MAX);
-            let a_s = if a_code == u8::MAX { None } else { da.get(a_code as usize).map(|s| s.as_str()) };
-            let b_s = if b_code == u8::MAX { None } else { db.get(b_code as usize).map(|s| s.as_str()) };
+            let a_code = ca.get(row_a).copied().unwrap_or(u32::MAX);
+            let b_code = cb.get(row_b).copied().unwrap_or(u32::MAX);
+            let a_s = if a_code == u32::MAX { None } else { da.get(a_code as usize).map(|s| s.as_str()) };
+            let b_s = if b_code == u32::MAX { None } else { db.get(b_code as usize).map(|s| s.as_str()) };
             match (a_s, b_s) {
                 (Some(x), Some(y)) => x.cmp(y),
                 (None, None) => std::cmp::Ordering::Equal,

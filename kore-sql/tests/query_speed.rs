@@ -17,7 +17,7 @@ fn rows(b: &DataBlock) -> Vec<String> {
         ColumnData::Float64(v) => format!("f:{:?}", v[i].map(f64::to_bits)),
         ColumnData::Bool(v) => format!("b:{:?}", v[i]),
         ColumnData::Str(v) => format!("s:{:?}", v[i]),
-        ColumnData::StrDict { codes, dict } => format!("s:{:?}", if codes[i] == u8::MAX { None } else { Some(dict[codes[i] as usize].clone()) }),
+        ColumnData::StrDict { codes, dict } => format!("s:{:?}", if codes[i] == u32::MAX { None } else { Some(dict[codes[i] as usize].clone()) }),
     }).collect::<Vec<_>>().join("|")).collect()
 }
 
@@ -26,9 +26,9 @@ fn codes_ctx(n: usize) -> KqlContext {
     let base = [Some("100"), Some("0100"), Some("100.0"), Some("XO"), None, Some(" 7"), Some("7"), Some("1e2"), Some("2.5"), Some(""), Some("abc"), Some("-3")];
     let vals: Vec<Option<&str>> = (0..n).map(|i| base[i % base.len()]).collect();
     let mut dict: Vec<String> = Vec::new();
-    let codes: Vec<u8> = vals.iter().map(|v| match v {
-        None => u8::MAX,
-        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u8, None => { dict.push(x.to_string()); (dict.len() - 1) as u8 } },
+    let codes: Vec<u32> = vals.iter().map(|v| match v {
+        None => u32::MAX,
+        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u32, None => { dict.push(x.to_string()); (dict.len() - 1) as u32 } },
     }).collect();
     let mut c = KqlContext::new();
     let ids: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
@@ -79,9 +79,9 @@ fn join_ctx(n: usize) -> KqlContext {
     let keys = ["a", "b", "c", "d", "e", "zz"];
     let fk: Vec<Option<&str>> = (0..n).map(|i| if i % 7 == 3 { None } else { Some(keys[(i * 5 + i / 3) % keys.len()]) }).collect();
     let mut dict: Vec<String> = Vec::new();
-    let codes: Vec<u8> = fk.iter().map(|v| match v {
-        None => u8::MAX,
-        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u8, None => { dict.push(x.to_string()); (dict.len() - 1) as u8 } },
+    let codes: Vec<u32> = fk.iter().map(|v| match v {
+        None => u32::MAX,
+        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u32, None => { dict.push(x.to_string()); (dict.len() - 1) as u32 } },
     }).collect();
     let mut c = KqlContext::new();
     c.register("f", DataBlock::new(vec![

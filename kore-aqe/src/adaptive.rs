@@ -85,8 +85,8 @@ fn secondary_hash(data: &ColumnData, row: usize) -> u64 {
         ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref())
             .map(|s| s.as_bytes().to_vec()).unwrap_or_default(),
         ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(row).copied().unwrap_or(u8::MAX);
-            if c == u8::MAX { vec![] } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default() }
+            let c = codes.get(row).copied().unwrap_or(u32::MAX);
+            if c == u32::MAX { vec![] } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default() }
         }
     };
     for b in bytes {

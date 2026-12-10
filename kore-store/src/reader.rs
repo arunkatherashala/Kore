@@ -180,7 +180,18 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
             _                   => compress::raw_decode_f64(raw, n),
         }),
         DType::Bool    => ColumnData::Bool(compress::raw_decode_bool(raw, n)),
-        DType::Str     => ColumnData::Str(compress::decode_strs(raw)),
+        DType::Str     => {
+            let v = compress::decode_strs(raw);
+            // Files written before docs/TEXT_STORAGE.md could hold a dictionary block under the Str dtype
+            // (a plain text column of more than 1000 rows with at most 254 values); read those as text.
+            if v.len() != n && n > 1000 {
+                let (codes, dict) = compress::decode_strdict(raw, n);
+                if codes.len() == n && codes.iter().all(|&c| c == kore_core::DICT_NULL || (c as usize) < dict.len()) {
+                    return Ok(ColumnData::Str(ColumnData::StrDict { codes, dict }.dict_to_str_vec()));
+                }
+            }
+            ColumnData::Str(v)
+        }
         DType::StrDict => {
             let (codes, dict) = compress::decode_strdict(raw, n);
             ColumnData::StrDict { codes, dict }
@@ -247,6 +258,111 @@ mod tests {
         let back  = KoreReader::read_file(&path).unwrap();
         assert_eq!(back.num_rows, orig.num_rows);
         std::fs::remove_file(path).ok();
+    }
+
+    /// File bytes in the layout written before docs/TEXT_STORAGE.md: header, one column, one Raw block.
+    fn old_file(name: &str, dtype: u8, rows: u64, block: &[u8]) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend_from_slice(b"KORE");
+        f.extend_from_slice(&2u16.to_le_bytes());
+        f.extend_from_slice(&1u32.to_le_bytes());
+        f.extend_from_slice(&rows.to_le_bytes());
+        f.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        f.extend_from_slice(name.as_bytes());
+        f.push(dtype);
+        f.push(0); // Compression::Raw
+        f.extend_from_slice(&(block.len() as u64).to_le_bytes());
+        f.extend_from_slice(block);
+        f
+    }
+
+    /// The original StrDict block (u16 dict count, u16 entry lengths, one u8 code per row, 0xFF = NULL).
+    fn old_strdict_block(dict: &[&str], codes: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(dict.len() as u16).to_le_bytes());
+        for e in dict { b.extend_from_slice(&(e.len() as u16).to_le_bytes()); b.extend_from_slice(e.as_bytes()); }
+        b.extend_from_slice(codes);
+        b
+    }
+
+    #[test]
+    fn reads_old_u8_strdict_block() {
+        let f = old_file("c", 5, 5, &old_strdict_block(&["red", "green"], &[1, 0, 0xFF, 1, 0]));
+        let b = KoreReader::from_bytes(&f).unwrap();
+        let ColumnData::StrDict { codes, dict } = &b.columns[0].data else { panic!("expected StrDict") };
+        assert_eq!(dict, &vec!["red".to_string(), "green".to_string()]);
+        assert_eq!(codes, &vec![1, 0, kore_core::DICT_NULL, 1, 0]);
+        let v: Vec<Option<&str>> = (0..5).map(|i| b.columns[0].data.get_str(i)).collect();
+        assert_eq!(v, vec![Some("green"), Some("red"), None, Some("green"), Some("red")]);
+    }
+
+    #[test]
+    fn small_dictionary_still_written_in_old_encoding() {
+        // the writer keeps the original block for dictionaries of at most 254 values: same bytes as before
+        let blk = DataBlock {
+            num_rows: 5,
+            columns: vec![Column::str_dict("c", vec![1, 0, kore_core::DICT_NULL, 1, 0], vec!["red".into(), "green".into()])],
+        };
+        let want = old_file("c", 5, 5, &old_strdict_block(&["red", "green"], &[1, 0, 0xFF, 1, 0]));
+        let got = KoreWriter::to_bytes(&blk);
+        assert_eq!(&got[..want.len()], &want[..]);
+    }
+
+    #[test]
+    fn wide_dictionary_written_as_plain_text() {
+        // no new on-disk dtype (docs/TEXT_MEM.md): a dictionary of more than 254 values is written in the
+        // existing plain text encoding, byte for byte what the same column as plain Str gives, and reads
+        // back as plain Str with the same values
+        for distinct in [255usize, 300, 5_000, 70_000] {
+            let n = distinct * 2 + 17;
+            let dict: Vec<String> = (0..distinct).map(|i| format!("id-{i:07}")).collect();
+            let codes: Vec<u32> = (0..n).map(|i| if i % 13 == 5 { kore_core::DICT_NULL } else { ((i * 7919) % distinct) as u32 }).collect();
+            let dcol = ColumnData::StrDict { codes: codes.clone(), dict: dict.clone() };
+            let plain = dcol.dict_to_str_vec();
+            let blk = DataBlock { num_rows: n, columns: vec![Column::str_dict("k", codes, dict)] };
+            let bytes = KoreWriter::to_bytes(&blk);
+            let pblk = DataBlock { num_rows: n, columns: vec![Column::str_col("k", plain.clone())] };
+            // the binary part (header, schema, column blocks) is identical; only the human-readable trailer
+            // after it names the in-memory type (str_dict vs str), as it did before
+            let binary = |b: &[u8]| -> Vec<u8> {
+                let m = b"\nKORE-READABLE-BEGIN\n";
+                let p = b.windows(m.len()).position(|w| w == m).expect("readable trailer");
+                b[..p].to_vec()
+            };
+            assert_eq!(binary(&bytes), binary(&KoreWriter::to_bytes(&pblk)), "distinct {distinct}");
+            // schema dtype byte (after magic 4, version 2, cols 4, rows 8, name len 2, name 1) is Str = 4
+            assert_eq!(bytes[21], DType::Str as u8);
+            let back = KoreReader::from_bytes(&bytes).unwrap();
+            assert_eq!(back.columns[0].data, ColumnData::Str(plain), "distinct {distinct}");
+        }
+    }
+
+    #[test]
+    fn unknown_dtype_6_still_rejected() {
+        // dtype 6 is not part of the format in this engine
+        let f = old_file("c", 6, 1, &[0u8; 8]);
+        assert!(KoreReader::from_bytes(&f).is_err());
+    }
+
+    #[test]
+    fn reads_old_str_column_holding_a_dictionary_block() {
+        // before docs/TEXT_STORAGE.md a Str column of more than 1000 rows with at most 254 values was written
+        // as a dictionary block under the Str dtype; such files read back as the right text now
+        let n = 1500usize;
+        let codes: Vec<u8> = (0..n).map(|i| if i % 10 == 0 { 0xFF } else { (i % 3) as u8 }).collect();
+        let f = old_file("s", 4, n as u64, &old_strdict_block(&["a", "bb", "ccc"], &codes));
+        let b = KoreReader::from_bytes(&f).unwrap();
+        let ColumnData::Str(v) = &b.columns[0].data else { panic!("expected Str") };
+        assert_eq!(v.len(), n);
+        for i in 0..n {
+            let want = if i % 10 == 0 { None } else { Some(["a", "bb", "ccc"][i % 3].to_string()) };
+            assert_eq!(v[i], want);
+        }
+        // and the writer now declares such a block as a dictionary: same values back
+        let plain: Vec<Option<String>> = v.clone();
+        let blk = DataBlock { num_rows: n, columns: vec![Column::str_col("s", plain.clone())] };
+        let back = KoreReader::from_bytes(&KoreWriter::to_bytes(&blk)).unwrap();
+        assert_eq!(back.columns[0].data.dict_to_str_vec(), plain);
     }
 }
 

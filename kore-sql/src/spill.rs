@@ -58,7 +58,7 @@ pub fn estimate_bytes(b: &DataBlock) -> usize {
                 .map(|s| std::mem::size_of::<Option<String>>() + s.as_ref().map_or(0, |s| s.len()))
                 .sum::<usize>(),
             ColumnData::StrDict { codes, dict } =>
-                codes.len() + dict.iter().map(|s| s.len() + 24).sum::<usize>(),
+                codes.len() * 4 + dict.iter().map(|s| s.len() + 24).sum::<usize>(),
         };
     }
     total
@@ -215,7 +215,7 @@ pub fn encode_block(out: &mut Vec<u8>, blk: &DataBlock) {
                 put_u64(out, codes.len() as u64);
                 put_u32(out, dict.len() as u32);
                 for s in dict { put_str(out, s); }
-                out.extend_from_slice(codes);
+                for &k in codes { out.extend_from_slice(&k.to_le_bytes()); }
             }
         }
     }
@@ -277,7 +277,8 @@ pub fn decode_block(buf: &[u8]) -> Result<DataBlock, KoreError> {
                 let nd = c.u32()? as usize;
                 let mut dict = Vec::with_capacity(nd);
                 for _ in 0..nd { dict.push(c.string()?); }
-                let codes = c.take(n)?.to_vec();
+                // u32 codes, little-endian (spill files are transient: no older layout to read)
+                let codes = c.take(n * 4)?.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
                 ColumnData::StrDict { codes, dict }
             }
             t => return Err(KoreError::InvalidArgument(format!("bad spill column tag {t}"))),
@@ -300,7 +301,7 @@ mod tests {
                 Column { name: "f".into(), data: ColumnData::Float64(vec![Some(f64::NAN), None, Some(-0.0)]) },
                 Column { name: "b".into(), data: ColumnData::Bool(vec![Some(true), None, Some(false)]) },
                 Column { name: "s".into(), data: ColumnData::Str(vec![Some("".into()), None, Some("h\u{e9}llo".into())]) },
-                Column { name: "d".into(), data: ColumnData::StrDict { codes: vec![0, u8::MAX, 1], dict: vec!["a".into(), "b".into()] } },
+                Column { name: "d".into(), data: ColumnData::StrDict { codes: vec![0, u32::MAX, 1], dict: vec!["a".into(), "b".into()] } },
             ],
         };
         let mut buf = Vec::new();

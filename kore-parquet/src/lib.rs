@@ -234,7 +234,22 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
         ArrowType::Int32   => { let mut out: Vec<Option<i64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Int32Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i) as i64) }); } } ColumnData::Int64(out) }
         ArrowType::Float64 => { let mut out: Vec<Option<f64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Float64Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Float64(out) }
         ArrowType::Float32 => { let mut out: Vec<Option<f64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Float32Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i) as f64) }); } } ColumnData::Float64(out) }
-        ArrowType::Utf8 | ArrowType::LargeUtf8 => { let mut out: Vec<Option<String>> = Vec::with_capacity(total); for b in batches { let arr = b.column(ci); if let Some(a) = arr.as_any().downcast_ref::<StringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } else if let Some(a) = arr.as_any().downcast_ref::<LargeStringArray>() { for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); } } } ColumnData::Str(out) }
+        ArrowType::Utf8 | ArrowType::LargeUtf8 => {
+            // borrowed text first; a column of at least 65,536 rows with distinct values at most 50% of the
+            // rows becomes a dictionary column (kore_core::dict, docs/TEXT_STORAGE.md), else plain Str
+            let mut refs: Vec<Option<&str>> = Vec::with_capacity(total);
+            for b in batches {
+                let arr = b.column(ci);
+                if let Some(a) = arr.as_any().downcast_ref::<StringArray>() {
+                    for i in 0..a.len() { refs.push(if a.is_null(i) { None } else { Some(a.value(i)) }); }
+                } else if let Some(a) = arr.as_any().downcast_ref::<LargeStringArray>() {
+                    for i in 0..a.len() { refs.push(if a.is_null(i) { None } else { Some(a.value(i)) }); }
+                }
+            }
+            let max = kore_core::dict::dict_max_distinct(refs.len());
+            if let Some(d) = kore_core::dict::dict_encode(refs.len(), max, |i| refs[i]) { return d; }
+            ColumnData::Str(refs.iter().map(|x| x.map(|s| s.to_string())).collect())
+        }
         ArrowType::Boolean => { let mut out: Vec<Option<bool>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<BooleanArray>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Bool(out) }
         ArrowType::Int16  => ColumnData::Int64(prim_values::<Int16Type, _>(batches, ci, total, |v| v as i64)),
         ArrowType::Int8   => ColumnData::Int64(prim_values::<Int8Type, _>(batches, ci, total, |v| v as i64)),
@@ -578,10 +593,12 @@ impl ParquetWriter {
                             w.write_batch(&vals, Some(&defs), None)?;
                         }
                         ColumnData::StrDict { codes, dict } => {
-                            let vals: Vec<ByteArray> = codes.iter()
-                                .map(|&c| ByteArray::from(dict[c as usize].as_bytes()))
+                            // NULL code: no value, definition level 0 (it used to index the dictionary)
+                            let get = |c: u32| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize) };
+                            let vals: Vec<ByteArray> = codes.iter().filter_map(|&c| get(c))
+                                .map(|s| ByteArray::from(s.as_bytes()))
                                 .collect();
-                            let defs: Vec<i16> = vec![1; codes.len()];
+                            let defs: Vec<i16> = codes.iter().map(|&c| get(c).is_some() as i16).collect();
                             w.write_batch(&vals, Some(&defs), None)?;
                         }
                         _ => {}
@@ -1165,5 +1182,28 @@ mod tests {
         let ColumnData::Str(c0) = &rg0.columns[0].data else { panic!() };
         let decoded: Vec<i64> = c0.iter().flatten().map(|t| micros_ref(t)).collect();
         assert_eq!(decoded, vals);
+    }
+
+    /// docs/TEXT_STORAGE.md: a text column with more than 254 distinct values (and NULLs) is written from a
+    /// dictionary column and read back as a dictionary column with the same values; a near-unique text
+    /// column and a short one stay plain Str.
+    #[test]
+    fn test_text_storage_wide_dictionary_roundtrip() {
+        let n = 90_000usize;
+        let dict: Vec<String> = (0..5000).map(|i| format!("acct{i:05}")).collect();
+        let codes: Vec<u32> = (0..n).map(|i| if i % 37 == 3 { kore_core::DICT_NULL } else { ((i * 7919) % 5000) as u32 }).collect();
+        let uniq: Vec<Option<String>> = (0..n).map(|i| Some(format!("u{i}"))).collect();
+        let block = DataBlock::new(vec![
+            Column::str_dict("k", codes.clone(), dict.clone()),
+            Column::str_col("u", uniq.clone()),
+        ]).unwrap();
+        let want_k = ColumnData::StrDict { codes, dict }.dict_to_str_vec();
+        let p = std::env::temp_dir().join("kore_pq_text_storage.parquet");
+        ParquetWriter::write_file(&block, &p).expect("write");
+        let b2 = ParquetReader::new(&p).read().expect("read");
+        std::fs::remove_file(&p).ok();
+        assert!(matches!(&b2.columns[0].data, ColumnData::StrDict { dict, .. } if dict.len() == 5000));
+        assert_eq!(b2.columns[0].data.dict_to_str_vec(), want_k);
+        assert_eq!(b2.columns[1].data, ColumnData::Str(uniq));
     }
 }

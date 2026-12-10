@@ -164,7 +164,7 @@ fn batch_null(block: &DataBlock, idx: usize, want_null: bool) -> Vec<bool> {
             (ColumnData::Float64(v), r) => v.get(r).copied().flatten().is_none(),
             (ColumnData::Bool(v),    r) => v.get(r).copied().flatten().is_none(),
             (ColumnData::Str(v),     r) => v.get(r).and_then(|x| x.as_ref()).is_none(),
-            (ColumnData::StrDict { codes, .. }, r) => codes.get(r).copied().unwrap_or(u8::MAX) == u8::MAX,
+            (ColumnData::StrDict { codes, .. }, r) => codes.get(r).copied().unwrap_or(u32::MAX) == u32::MAX,
         }).unwrap_or(true);
         is_null == want_null
     }).collect()
@@ -627,7 +627,7 @@ fn take_rows_nullable(data: &ColumnData, indices: impl Iterator<Item = Option<us
             indices.map(|opt| opt.and_then(|i| v.get(i).and_then(|x| x.clone()))).collect()
         ),
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
-            codes: indices.map(|opt| opt.and_then(|i| codes.get(i).copied()).unwrap_or(u8::MAX)).collect(),
+            codes: indices.map(|opt| opt.and_then(|i| codes.get(i).copied()).unwrap_or(u32::MAX)).collect(),
             dict: dict.clone(),
         },
     }

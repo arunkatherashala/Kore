@@ -57,9 +57,9 @@ fn dict_twin(c: &KqlContext) -> KqlContext {
         let cols: Vec<Column> = b.columns.iter().map(|col| match &col.data {
             ColumnData::Str(v) => {
                 let mut dict: Vec<String> = Vec::new();
-                let codes: Vec<u8> = v.iter().map(|x| match x {
-                    None => u8::MAX,
-                    Some(t) => match dict.iter().position(|d| d == t) { Some(i) => i as u8, None => { dict.push(t.clone()); (dict.len() - 1) as u8 } },
+                let codes: Vec<u32> = v.iter().map(|x| match x {
+                    None => u32::MAX,
+                    Some(t) => match dict.iter().position(|d| d == t) { Some(i) => i as u32, None => { dict.push(t.clone()); (dict.len() - 1) as u32 } },
                 }).collect();
                 Column::str_dict(&col.name, codes, dict)
             }
@@ -389,7 +389,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(num).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
     }
 }
 
@@ -419,7 +419,7 @@ fn dump_tables(c: &KqlContext, dir: &str) {
             let cells: Vec<String> = b.columns.iter().map(|col| {
                 let is_null = match &col.data {
                     ColumnData::Int64(v) => v[r].is_none(), ColumnData::Float64(v) => v[r].is_none(), ColumnData::Bool(v) => v[r].is_none(),
-                    ColumnData::Str(v) => v[r].is_none(), ColumnData::StrDict { codes, .. } => codes[r] == u8::MAX,
+                    ColumnData::Str(v) => v[r].is_none(), ColumnData::StrDict { codes, .. } => codes[r] == u32::MAX,
                 };
                 if is_null { return NULL_TOKEN.to_string(); }
                 let t = match &col.data { ColumnData::Float64(v) => format!("{}", v[r].unwrap()), _ => cell(col, r) };
