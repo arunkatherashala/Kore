@@ -11,11 +11,20 @@ pub enum ColumnData {
     Float64(Vec<Option<f64>>),
     Bool(Vec<Option<bool>>),
     Str(Vec<Option<String>>),
-    /// Dictionary-encoded strings: codes[row] = index into dict (u8::MAX = NULL).
-    /// Zero heap-pointer chasing in hot loops — 24× less memory than Vec<Option<String>>.
-    /// Use Column::str_dict() to create. Maximum 254 distinct non-NULL values.
-    StrDict { codes: Vec<u8>, dict: Vec<String> },
+    /// Dictionary-encoded strings: codes[row] = index into dict (`DICT_NULL` = u32::MAX = NULL).
+    /// No heap pointer per row: 4 bytes per row instead of a 24-byte `Option<String>` plus its heap block.
+    /// Use Column::str_dict() to create. At most `DICT_MAX_LEN` distinct non-NULL values
+    /// (docs/TEXT_STORAGE.md; the codes were u8 with at most 254 values before).
+    StrDict { codes: Vec<u32>, dict: Vec<String> },
 }
+
+/// NULL code of a `ColumnData::StrDict` column.
+pub const DICT_NULL: u32 = u32::MAX;
+/// Largest dictionary a `StrDict` column may have (every code below `DICT_NULL` is usable).
+pub const DICT_MAX_LEN: usize = u32::MAX as usize;
+/// `append_value` keeps a dictionary column only up to this many values (its lookup is a linear
+/// search); a new value past it turns the column into plain `Str`, as before.
+const DICT_APPEND_MAX: usize = 255;
 
 impl ColumnData {
     pub fn len(&self) -> usize {
@@ -47,7 +56,7 @@ impl ColumnData {
             Self::Str(v) => v.get(row).and_then(|x| x.as_deref()),
             Self::StrDict { codes, dict } => {
                 let c = *codes.get(row)?;
-                if c == u8::MAX { None } else { dict.get(c as usize).map(|s| s.as_str()) }
+                if c == DICT_NULL { None } else { dict.get(c as usize).map(|s| s.as_str()) }
             }
             _ => None,
         }
@@ -60,9 +69,18 @@ impl ColumnData {
             Self::Bool(v)    => v.get(idx).and_then(|x| x.as_ref()).map(|&x| Value::Bool(x)).unwrap_or(Value::Null),
             Self::Str(v)     => v.get(idx).and_then(|x| x.as_ref()).map(|x| Value::Str(x.clone())).unwrap_or(Value::Null),
             Self::StrDict { codes, dict } => {
-                let c = codes.get(idx).copied().unwrap_or(u8::MAX);
-                if c == u8::MAX { Value::Null } else { dict.get(c as usize).map(|s| Value::Str(s.clone())).unwrap_or(Value::Null) }
+                let c = codes.get(idx).copied().unwrap_or(DICT_NULL);
+                if c == DICT_NULL { Value::Null } else { dict.get(c as usize).map(|s| Value::Str(s.clone())).unwrap_or(Value::Null) }
             }
+        }
+    }
+
+    /// Plain text values of a dictionary column (empty for other kinds).
+    pub fn dict_to_str_vec(&self) -> Vec<Option<String>> {
+        match self {
+            Self::StrDict { codes, dict } => codes.iter().map(|&c| if c == DICT_NULL { None } else { dict.get(c as usize).cloned() }).collect(),
+            Self::Str(v) => v.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -87,16 +105,49 @@ impl ColumnData {
             (Self::Bool(v),    Value::Null)     => { v.push(None); Ok(()) }
             (Self::Str(v),     Value::Str(s))   => { v.push(Some(s.clone())); Ok(()) }
             (Self::Str(v),     Value::Null)     => { v.push(None); Ok(()) }
-            (Self::StrDict { codes, dict }, Value::Str(s)) => {
-                let code = dict.iter().position(|d| d == s)
-                    .unwrap_or_else(|| { dict.push(s.clone()); dict.len() - 1 }) as u8;
-                codes.push(code); Ok(())
+            (this @ Self::StrDict { .. }, Value::Str(s)) => {
+                // a value past DICT_APPEND_MAX turns the column into plain text (the lookup below is linear)
+                let known = match &*this { Self::StrDict { dict, .. } => dict.iter().position(|d| d == s), _ => None };
+                match known {
+                    Some(code) => { if let Self::StrDict { codes, .. } = this { codes.push(code as u32); } }
+                    None => {
+                        let full = matches!(&*this, Self::StrDict { dict, .. } if dict.len() >= DICT_APPEND_MAX);
+                        if full {
+                            let mut v = this.dict_to_str_vec();
+                            v.push(Some(s.clone()));
+                            *this = Self::Str(v);
+                        } else if let Self::StrDict { codes, dict } = this {
+                            dict.push(s.clone());
+                            codes.push((dict.len() - 1) as u32);
+                        }
+                    }
+                }
+                Ok(())
             }
-            (Self::StrDict { codes, .. }, Value::Null) => { codes.push(u8::MAX); Ok(()) }
+            (Self::StrDict { codes, .. }, Value::Null) => { codes.push(DICT_NULL); Ok(()) }
             (col, val) => Err(KoreError::TypeMismatch {
                 expected: col.dtype().to_string(),
                 got: val.type_name().to_string(),
             }),
+        }
+    }
+
+    /// `take_rows` for a few rows of a column (samples): a dictionary column keeps only the entries those rows
+    /// use, so a sample of a wide dictionary does not copy the whole dictionary. Same values as `take_rows`;
+    /// the codes are not comparable with the source column's codes.
+    pub fn take_rows_compact(&self, indices: &[usize]) -> Self {
+        match self {
+            Self::StrDict { codes, dict } if indices.len() < dict.len() => {
+                let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+                let mut nd: Vec<String> = Vec::new();
+                let nc = indices.iter().map(|&i| {
+                    let c = codes.get(i).copied().unwrap_or(DICT_NULL);
+                    if c == DICT_NULL || c as usize >= dict.len() { return DICT_NULL; }
+                    *map.entry(c).or_insert_with(|| { nd.push(dict[c as usize].clone()); (nd.len() - 1) as u32 })
+                }).collect();
+                Self::StrDict { codes: nc, dict: nd }
+            }
+            _ => self.take_rows(indices),
         }
     }
 
@@ -108,7 +159,7 @@ impl ColumnData {
             Self::Bool(v)    => Self::Bool(indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
             Self::Str(v)     => Self::Str(indices.iter().map(|&i| v.get(i).and_then(|x| x.clone())).collect()),
             Self::StrDict { codes, dict } => Self::StrDict {
-                codes: indices.iter().map(|&i| codes.get(i).copied().unwrap_or(u8::MAX)).collect(),
+                codes: indices.iter().map(|&i| codes.get(i).copied().unwrap_or(DICT_NULL)).collect(),
                 dict: dict.clone(),
             },
         }
@@ -123,17 +174,21 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Str(String),
+    Array(Vec<Value>),
+    Map(Vec<(Value, Value)>),
     Null,
 }
 
 impl Value {
     pub fn type_name(&self) -> &'static str {
         match self {
-            Value::Int(_)   => "Int64",
-            Value::Float(_) => "Float64",
-            Value::Bool(_)  => "Bool",
-            Value::Str(_)   => "Str",
-            Value::Null     => "Null",
+            Value::Int(_)     => "Int64",
+            Value::Float(_)   => "Float64",
+            Value::Bool(_)    => "Bool",
+            Value::Str(_)     => "Str",
+            Value::Array(_)   => "Array",
+            Value::Map(_)     => "Map",
+            Value::Null       => "Null",
         }
     }
 
@@ -162,6 +217,8 @@ impl From<&Value> for JoinKey {
             Value::Int(i)  => JoinKey::Int(*i),
             Value::Bool(b) => JoinKey::Bool(*b),
             Value::Str(s)  => JoinKey::Str(s.clone()),
+            Value::Array(a) => JoinKey::Str(format!("{:?}", a)),
+            Value::Map(m)   => JoinKey::Str(format!("{:?}", m)),
             _              => JoinKey::Null,
         }
     }
@@ -223,8 +280,8 @@ impl Column {
         Self { name: name.into(), data: ColumnData::Bool(data) }
     }
     /// Create a dictionary-encoded string column.
-    /// `codes[row]` is an index into `dict`; u8::MAX = NULL.
-    pub fn str_dict(name: &str, codes: Vec<u8>, dict: Vec<String>) -> Self {
+    /// `codes[row]` is an index into `dict`; DICT_NULL = NULL.
+    pub fn str_dict(name: &str, codes: Vec<u32>, dict: Vec<String>) -> Self {
         Self { name: name.into(), data: ColumnData::StrDict { codes, dict } }
     }
 }
@@ -290,7 +347,7 @@ impl DataBlock {
         // Cache-friendly Schwartzian transform: co-locate key+index so the
         // sort comparator accesses a single contiguous (key, idx) array instead
         // of two separate arrays with scattered random accesses.
-        // Parallel sort: use Rayon par_sort_unstable_by for 8× speedup on 6M+ rows
+        // Parallel sort: use Rayon par_sort_by for 8× speedup on 6M+ rows
         let indices: Vec<usize> = match data {
             ColumnData::Float64(v) => {
                 let mut pairs: Vec<(f64, usize)> = v.par_iter()
@@ -298,9 +355,9 @@ impl DataBlock {
                     .map(|(i, opt)| (opt.unwrap_or(f64::MAX), i))
                     .collect();
                 if ascending {
-                    pairs.par_sort_unstable_by(|(a,_),(b,_)| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+                    pairs.par_sort_by(|(a,_),(b,_)| a.partial_cmp(b).unwrap_or(Ordering::Equal));
                 } else {
-                    pairs.par_sort_unstable_by(|(a,_),(b,_)| b.partial_cmp(a).unwrap_or(Ordering::Equal));
+                    pairs.par_sort_by(|(a,_),(b,_)| b.partial_cmp(a).unwrap_or(Ordering::Equal));
                 }
                 pairs.into_iter().map(|(_,i)| i).collect()
             }
@@ -310,9 +367,9 @@ impl DataBlock {
                     .map(|(i, opt)| (opt.unwrap_or(i64::MIN), i))
                     .collect();
                 if ascending {
-                    pairs.par_sort_unstable_by_key(|&(k,_)| k);
+                    pairs.par_sort_by_key(|&(k,_)| k);
                 } else {
-                    pairs.par_sort_unstable_by(|(a,_),(b,_)| b.cmp(a));
+                    pairs.par_sort_by(|(a,_),(b,_)| b.cmp(a));
                 }
                 pairs.into_iter().map(|(_,i)| i).collect()
             }
@@ -321,13 +378,13 @@ impl DataBlock {
                     .enumerate()
                     .map(|(i, opt)| (opt.map_or(0, |b| b as u8), i))
                     .collect();
-                if ascending { pairs.sort_unstable_by_key(|&(k,_)| k); }
-                else          { pairs.sort_unstable_by(|(a,_),(b,_)| b.cmp(a)); }
+                if ascending { pairs.sort_by_key(|&(k,_)| k); }
+                else          { pairs.sort_by(|(a,_),(b,_)| b.cmp(a)); }
                 pairs.into_iter().map(|(_,i)| i).collect()
             }
             ColumnData::Str(v) => {
                 let mut indices: Vec<usize> = (0..self.num_rows).collect();
-                indices.sort_unstable_by(|&a, &b| {
+                indices.par_sort_by(|&a, &b| {
                     let sa = v[a].as_deref().unwrap_or("");
                     let sb = v[b].as_deref().unwrap_or("");
                     if ascending { sa.cmp(sb) } else { sb.cmp(sa) }
@@ -336,10 +393,10 @@ impl DataBlock {
             }
             ColumnData::StrDict { codes, dict } => {
                 let mut indices: Vec<usize> = (0..self.num_rows).collect();
-                indices.sort_unstable_by(|&a, &b| {
+                indices.par_sort_by(|&a, &b| {
                     let ca = codes[a]; let cb = codes[b];
-                    let sa = if ca == u8::MAX { "" } else { dict.get(ca as usize).map(|s| s.as_str()).unwrap_or("") };
-                    let sb = if cb == u8::MAX { "" } else { dict.get(cb as usize).map(|s| s.as_str()).unwrap_or("") };
+                    let sa = if ca == DICT_NULL { "" } else { dict.get(ca as usize).map(|s| s.as_str()).unwrap_or("") };
+                    let sb = if cb == DICT_NULL { "" } else { dict.get(cb as usize).map(|s| s.as_str()).unwrap_or("") };
                     if ascending { sa.cmp(sb) } else { sb.cmp(sa) }
                 });
                 indices
@@ -360,18 +417,15 @@ impl DataBlock {
                 DataType::Int64   => ColumnData::Int64(vec![]),
                 DataType::Float64 => ColumnData::Float64(vec![]),
                 DataType::Bool    => ColumnData::Bool(vec![]),
-                DataType::Str     => {
-                    // Check if first block has StrDict — preserve variant
-                    let first_col = blocks[0].columns.iter().find(|(c)| c.data.dtype() == DataType::Str);
-                    if let Some(c) = first_col {
-                        if let ColumnData::StrDict { dict, .. } = &c.data {
-                            return ColumnData::StrDict { codes: vec![], dict: dict.clone() };
-                        }
-                    }
-                    ColumnData::Str(vec![])
-                }
+                DataType::Str     => ColumnData::Str(vec![]),
             })
             .collect();
+        // a dictionary column of the first block stays a dictionary column (its own dictionary, column by column)
+        for (i, c) in blocks[0].columns.iter().enumerate() {
+            if let ColumnData::StrDict { dict, .. } = &c.data {
+                acc[i] = ColumnData::StrDict { codes: vec![], dict: dict.clone() };
+            }
+        }
         let mut total = 0usize;
         for block in &blocks {
             if block.columns.len() != schema.len() {
@@ -380,6 +434,15 @@ impl DataBlock {
                 ));
             }
             for (i, col) in block.columns.iter().enumerate() {
+                // a dictionary meeting plain text (a join output gathers dictionary columns as text) falls back to plain
+                // text; two different dictionaries are merged (u32 codes, docs/TEXT_STORAGE.md)
+                let to_text = match (&acc[i], &col.data) {
+                    (ColumnData::StrDict { .. }, ColumnData::Str(_)) => true,
+                    (ColumnData::StrDict { dict: dd, .. }, ColumnData::StrDict { dict: sd, .. }) if dd != sd =>
+                        dd.len() + sd.len() > DICT_MAX_LEN,
+                    _ => false,
+                };
+                if to_text { acc[i] = ColumnData::Str(acc[i].dict_to_str_vec()); }
                 match (&mut acc[i], &col.data) {
                     (ColumnData::Int64(d),   ColumnData::Int64(s))   => d.extend_from_slice(s),
                     (ColumnData::Float64(d), ColumnData::Float64(s)) => d.extend_from_slice(s),
@@ -390,22 +453,32 @@ impl DataBlock {
                         if dd == sd {
                             dc.extend_from_slice(sc);
                         } else {
-                            // Remap codes to shared dict
-                            let base = dd.len();
-                            for s in sd.iter() {
-                                if !dd.contains(s) { dd.push(s.clone()); }
-                            }
-                            for &c in sc.iter() {
-                                let new_code = if c == u8::MAX { u8::MAX } else {
-                                    sd.get(c as usize).and_then(|s| dd.iter().position(|d| d == s)).unwrap_or(0) as u8
-                                };
-                                dc.push(new_code);
-                            }
+                            // Remap codes to the shared dict (hash lookups: dictionaries can be large)
+                            let (remap, fresh): (Vec<u32>, Vec<String>) = {
+                                let index: std::collections::HashMap<&str, u32> =
+                                    dd.iter().enumerate().map(|(k, s)| (s.as_str(), k as u32)).collect();
+                                let mut added: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+                                let mut fresh = Vec::new();
+                                let remap = sd.iter().map(|s| match index.get(s.as_str()).or_else(|| added.get(s.as_str())) {
+                                    Some(&k) => k,
+                                    None => {
+                                        let k = (dd.len() + fresh.len()) as u32;
+                                        added.insert(s.as_str(), k);
+                                        fresh.push(s.clone());
+                                        k
+                                    }
+                                }).collect();
+                                (remap, fresh)
+                            };
+                            dd.extend(fresh);
+                            dc.extend(sc.iter().map(|&c| if c == DICT_NULL { DICT_NULL } else {
+                                remap.get(c as usize).copied().unwrap_or(DICT_NULL)
+                            }));
                         }
                     }
                     // StrDict with Str: convert StrDict to Str and extend
                     (ColumnData::Str(d), ColumnData::StrDict { codes, dict }) => {
-                        d.extend(codes.iter().map(|&c| if c == u8::MAX { None } else { dict.get(c as usize).cloned() }));
+                        d.extend(codes.iter().map(|&c| if c == DICT_NULL { None } else { dict.get(c as usize).cloned() }));
                     }
                     _ => return Err(KoreError::TypeMismatch {
                         expected: schema[i].1.to_string(),
@@ -442,6 +515,7 @@ impl DataBlock {
     }
 }
 
+#[allow(dead_code)]
 fn compare_values(a: &Value, b: &Value) -> Ordering {
     match (a, b) {
         (Value::Int(x),   Value::Int(y))   => x.cmp(y),

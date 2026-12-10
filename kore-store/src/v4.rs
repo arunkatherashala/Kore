@@ -491,6 +491,8 @@ pub fn write(block: &DataBlock, opts: &CompactOptions) -> Result<Vec<u8>, KoreEr
 
 fn write_impl(block: &DataBlock, opts: &CompactOptions, search: Search) -> Result<Vec<u8>, KoreError> {
     use rayon::prelude::*;
+    let storable = crate::compress::storable(block);
+    let block: &DataBlock = &storable;
     for col in &block.columns {
         if col.data.len() != block.num_rows {
             return Err(bad(format!("column '{}' has {} values, block has {} rows", col.name, col.data.len(), block.num_rows)));

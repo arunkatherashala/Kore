@@ -153,6 +153,8 @@ pub fn write(block: &DataBlock, opts: &RuleOptions) -> Result<Vec<u8>, KoreError
 /// description, rule payload bytes)`. For measurements (the exception-rate sweep); not used by `write`.
 #[doc(hidden)]
 pub fn cross_candidates(block: &DataBlock, opts: &RuleOptions) -> Vec<(String, String, usize)> {
+    let storable = crate::compress::storable(block);
+    let block: &DataBlock = &storable;
     let o = &opts.compact;
     let lv = Levels { large: o.zstd_level, small: o.small_zstd_level };
     let cols: Vec<&ColumnData> = block.columns.iter().map(|c| &c.data).collect();
@@ -166,6 +168,8 @@ pub fn cross_candidates(block: &DataBlock, opts: &RuleOptions) -> Vec<(String, S
 /// `write` plus, per column, the version-4 size and the rule that won (description, payload bytes).
 pub fn write_explained(block: &DataBlock, opts: &RuleOptions) -> Result<(Vec<u8>, Vec<ColumnChoice>), KoreError> {
     use rayon::prelude::*;
+    let storable = crate::compress::storable(block);
+    let block: &DataBlock = &storable;
     let o = &opts.compact;
     for col in &block.columns {
         if col.data.len() != block.num_rows {

@@ -47,7 +47,7 @@ fn assert_same(a: &DataBlock, b: &DataBlock) {
 fn as_strs(c: &ColumnData) -> Option<Vec<Option<String>>> {
     match c {
         ColumnData::Str(v) => Some(v.clone()),
-        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == u8::MAX { None } else { Some(dict[k as usize].clone()) }).collect()),
+        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) }).collect()),
         _ => None,
     }
 }
@@ -156,7 +156,7 @@ fn every_valid_transform_and_stage_round_trips() {
         (ColumnData::Bool(bools()), vec![Transform::Plain, Transform::Auto]),
         (ColumnData::Str(strs()), vec![Transform::Plain, Transform::Dict, Transform::Auto]),
         (ColumnData::Str(hexes(300, true)), vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto]),
-        (ColumnData::StrDict { codes: (0..100).map(|k| if k % 4 == 0 { u8::MAX } else { (k % 3) as u8 }).collect(),
+        (ColumnData::StrDict { codes: (0..100).map(|k| if k % 4 == 0 { kore_core::DICT_NULL } else { (k % 3) as u32 }).collect(),
                                dict: vec!["a".into(), "bb".into(), "".into()] }, vec![Transform::Plain, Transform::Auto]),
         (ColumnData::Int64(vec![]), vec![Transform::Plain, Transform::Delta, Transform::Auto]),
         (ColumnData::Str(vec![None, None, None]), vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto]),

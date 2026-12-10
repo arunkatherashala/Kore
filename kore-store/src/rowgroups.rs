@@ -77,13 +77,15 @@ fn column_stats(col: &Column) -> (Stat, u64) {
         }
         ColumnData::Bool(v) => (Stat::None, v.iter().filter(|x| x.is_none()).count() as u64),
         ColumnData::Str(v) => (Stat::None, v.iter().filter(|x| x.is_none()).count() as u64),
-        ColumnData::StrDict { codes, .. } => (Stat::None, codes.iter().filter(|&&c| c == u8::MAX).count() as u64),
+        ColumnData::StrDict { codes, .. } => (Stat::None, codes.iter().filter(|&&c| c == kore_core::DICT_NULL).count() as u64),
     }
 }
 
 /// Split `block` into groups of at most `group_rows` rows and encode the container.
 pub fn write(block: &DataBlock, group_rows: usize) -> Result<Vec<u8>, KoreError> {
     if group_rows == 0 { return Err(bad("group_rows must be positive")); }
+    let storable = crate::compress::storable(block);
+    let block: &DataBlock = &storable;
     let n = block.num_rows;
     let ranges: Vec<(usize, usize)> = if n == 0 { vec![(0, 0)] }
         else { (0..n).step_by(group_rows).map(|s| (s, (s + group_rows).min(n))).collect() };
@@ -249,7 +251,7 @@ pub fn read(data: &[u8], columns: Option<&[&str]>, range: Option<&Range>) -> Res
 }
 
 /// Concatenate groups. Unlike `DataBlock::concat` this tolerates a column being dictionary-encoded in
-/// one group and plain in another, and never lets a merged dictionary outgrow its 8-bit codes.
+/// one group and plain in another, and never merges two different dictionaries (it falls back to text).
 fn concat(mut parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
     if parts.len() == 1 { return Ok(parts.pop().unwrap()); }
     if movable(&parts) { return Ok(concat_moving(parts)); }
@@ -321,7 +323,7 @@ fn concat_values(parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
                         match &p.columns[ci].data {
                             ColumnData::Str(v) => out.extend(v.iter().cloned()),
                             ColumnData::StrDict { codes, dict } => out.extend(codes.iter()
-                                .map(|&c| if c == u8::MAX { None } else { dict.get(c as usize).cloned() })),
+                                .map(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).cloned() })),
                             _ => return Err(bad("row groups disagree on a column type")),
                         }
                     }
@@ -397,7 +399,7 @@ mod tests {
             Column::float64("f", (0..50).map(|x| Some(x as f64 * 0.5 + k as f64)).collect()),
             Column::bool_col("b", (0..50).map(|x| if x % 5 == 0 { None } else { Some(x % 2 == 0) }).collect()),
             Column { name: "s".into(), data: if dict {
-                ColumnData::StrDict { codes: (0..50).map(|x| if x % 9 == 0 { u8::MAX } else { (x % 3) as u8 }).collect(), dict: vec!["a".into(), "b".into(), "c".into()] }
+                ColumnData::StrDict { codes: (0..50).map(|x| if x % 9 == 0 { kore_core::DICT_NULL } else { (x % 3) as u32 }).collect(), dict: vec!["a".into(), "b".into(), "c".into()] }
             } else { ColumnData::Str((0..50).map(|x| Some(format!("{k}-{x}"))).collect()) } },
         ]).unwrap();
         for groups in [vec![mk(1, false), mk(2, false), mk(3, false)], vec![mk(1, true), mk(2, true)]] {

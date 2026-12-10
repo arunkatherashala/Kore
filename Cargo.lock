@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "kore-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rayon",
  "serde",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "kore_fileformat"
-version = "1.8.16"
+version = "1.8.21"
 
 [[package]]
 name = "libc"

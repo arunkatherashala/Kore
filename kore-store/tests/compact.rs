@@ -15,7 +15,7 @@ fn fixture(name: &str) -> Vec<u8> {
 fn strs(c: &ColumnData) -> Vec<Option<String>> {
     match c {
         ColumnData::Str(v) => v.clone(),
-        ColumnData::StrDict { codes, dict } => codes.iter().map(|&k| if k == u8::MAX { None } else { Some(dict[k as usize].clone()) }).collect(),
+        ColumnData::StrDict { codes, dict } => codes.iter().map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) }).collect(),
         _ => panic!("not a string column"),
     }
 }
