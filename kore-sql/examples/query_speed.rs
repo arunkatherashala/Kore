@@ -20,7 +20,7 @@ pub const DIMS: [(&str, &str); 3] = [
 /// Extras: q2n is the SQL P0 latency shape (numbers in IN against the text column `code_x`; DuckDB runs it
 /// with `TRY_CAST(code_x AS DOUBLE)`, see duck.py). q4b is LIKE on a plain (non-dictionary) text column,
 /// since `name` loads as StrDict.
-pub const QUERIES: [(&str, &str); 9] = [
+pub const QUERIES: [(&str, &str); 13] = [
     ("q1", "SELECT COUNT(*) AS n FROM t"),
     ("q2", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN ('100', '150', '200', '250', '300', '350', '400', '450', '500', '999') GROUP BY category ORDER BY category NULLS FIRST"),
     ("q2n", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN (100, 150, 200, 250, 300, 350, 400, 450, 500, 999) GROUP BY category ORDER BY category NULLS FIRST"),
@@ -30,6 +30,12 @@ pub const QUERIES: [(&str, &str); 9] = [
     ("q5", "SELECT x.region, CASE WHEN y.status IS NULL THEN 'missing' WHEN y.status = 'open' THEN 'open' ELSE 'other' END AS st, COUNT(*) AS n, SUM(x.qty) AS q FROM (SELECT id, region, qty FROM t WHERE qty > 2500) x LEFT JOIN (SELECT id, status FROM t WHERE units < 50) y ON x.id = y.id GROUP BY 1, 2 ORDER BY 1 NULLS FIRST, 2"),
     ("q6", "SELECT code_state, COUNT(prev_amt) AS n_prev, SUM(amount - prev_amt) AS s_diff, MAX(prev_amt) AS mx FROM (SELECT code_state, amount, LAG(amount) OVER (PARTITION BY code_state ORDER BY ts_created, id) AS prev_amt FROM t WHERE ts_created IS NOT NULL AND id IS NOT NULL) w GROUP BY code_state ORDER BY code_state NULLS FIRST"),
     ("q7", "SELECT c.cat_group, d.city_band, COUNT(*) AS n, SUM(t.qty) AS q, COUNT(c.cat_group) AS nc FROM t LEFT JOIN dim_cat c ON t.category = c.category LEFT JOIN dim_city d ON t.city = d.city GROUP BY c.cat_group, d.city_band ORDER BY 1 NULLS FIRST, 2 NULLS FIRST"),
+    // join extras (docs/JOIN_SPEED.md): BIGINT self-join + text-key dimension, anti-shaped LEFT JOIN,
+    // text output gather through two joins, IN-subquery semi join
+    ("q8", "SELECT r.manager, COUNT(*) AS n, SUM(a.qty) AS q FROM t a JOIN t b ON a.id = b.id JOIN dim_region r ON b.region = r.region GROUP BY r.manager ORDER BY 1"),
+    ("q9", "SELECT COUNT(*) AS n, SUM(t.qty) AS q FROM t LEFT JOIN dim_city d ON t.city = d.city WHERE d.city IS NULL"),
+    ("q10", "SELECT t.id, t.name, t.city, d.city_band, c.cat_group FROM t JOIN dim_city d ON t.city = d.city LEFT JOIN dim_cat c ON t.category = c.category WHERE t.qty > 4950 AND t.id IS NOT NULL ORDER BY t.id"),
+    ("q11", "SELECT t.region, COUNT(*) AS n, SUM(t.qty) AS q FROM t WHERE t.category IN (SELECT category FROM dim_cat WHERE cat_group = 'staples') GROUP BY t.region ORDER BY 1 NULLS FIRST"),
 ];
 
 fn cell(c: &ColumnData, i: usize) -> String {
