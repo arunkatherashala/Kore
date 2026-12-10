@@ -52,17 +52,22 @@ fn check(c: &KqlContext, sql: &str, want: &[&str]) {
     assert_eq!(got, want.iter().map(|x| x.to_string()).collect::<Vec<_>>(), "{sql}");
 }
 
-/// The stored names the bug comes from. The fix does not change any result's column names.
+/// The stored names the bug comes from. The fix does not change the names a query over base tables
+/// returns; a query over a registered result now names its columns with the alias it reads them under.
 #[test]
-fn pf_result_names_unchanged() {
+fn pf_result_names() {
     let c = ctx();
     assert_eq!(names(&c.query("SELECT region, m FROM d GROUP BY region, m").unwrap()), ["d.region", "d.m"]);
     assert_eq!(names(&c.query("SELECT region, SUM(m) AS total FROM d GROUP BY region").unwrap()), ["d.region", "total"]);
     assert_eq!(names(&c.query("SELECT region AS region, m AS m FROM d GROUP BY region, m").unwrap()), ["region", "m"]);
     assert_eq!(names(&c.query("SELECT a.id, a.region, b.region, b.m FROM t a JOIN d b ON a.region = b.region").unwrap()),
         ["a.id", "a.region", "b.region", "b.m"]);
-    assert_eq!(names(&c.query("SELECT * FROM d2").unwrap()), ["d.region", "d.m"]);
-    assert_eq!(names(&c.query("SELECT c.region, c.m FROM d2 c").unwrap()), ["d.region", "d.m"]);
+    // before the fix: `d.region`, `d.m` (and `c.region` was not found)
+    assert_eq!(names(&c.query("SELECT * FROM d2").unwrap()), ["d2.region", "d2.m"]);
+    assert_eq!(names(&c.query("SELECT c.region, c.m FROM d2 c").unwrap()), ["c.region", "c.m"]);
+    // a stored join result keeps the two qualified names it cannot tell apart
+    assert_eq!(names(&c.query("SELECT * FROM j").unwrap()), ["j.id", "a.region", "b.region", "j.m"]);
+    check(&c, "SELECT q.id, a.region, b.region FROM j q WHERE q.id = 2", &["2,west,west"]);
 }
 
 #[test]
@@ -79,7 +84,7 @@ fn pf1_group_by_result_joined() {
 #[test]
 fn pf1_count_of_qualified_column() {
     let c = ctx();
-    check(&c, "SELECT a.region, COUNT(c.region) FROM t a LEFT JOIN d2 c ON a.region = c.region GROUP BY a.region ORDER BY a.region",
+    check(&c, "SELECT a.region, COUNT(c.region) FROM t a LEFT JOIN d2 c ON a.region = c.region GROUP BY a.region ORDER BY a.region NULLS LAST",
         &["east,2", "north,0", "west,1", "NULL,0"]);
     check(&c, "SELECT a.id, COUNT(c.m) FROM t a LEFT JOIN d2 c ON a.region = c.region GROUP BY a.id ORDER BY a.id",
         &["1,1", "2,1", "3,1", "4,0", "5,0"]);
@@ -146,4 +151,16 @@ fn pf3_ambiguous_name_is_an_error() {
             Err(e) => assert!(e.to_string().to_lowercase().contains("ambiguous"), "{sql}: {e}"),
         }
     }
+}
+
+/// CREATE TABLE AS and a view over a GROUP BY, read under an alias.
+#[test]
+fn pf1_ctas_and_view() {
+    let mut c = ctx();
+    c.execute_dml("CREATE TABLE d5 AS SELECT region, m FROM d GROUP BY region, m").unwrap();
+    check(&c, "SELECT a.id, c.m FROM t a JOIN d5 c ON a.region = c.region ORDER BY a.id", &["1,1", "2,2", "3,1"]);
+    check(&c, "SELECT a.id, COUNT(c.region) FROM t a LEFT JOIN d5 c ON a.region = c.region GROUP BY a.id ORDER BY a.id",
+        &["1,1", "2,1", "3,1", "4,0", "5,0"]);
+    c.execute_dml("CREATE VIEW v5 AS SELECT region, m FROM d GROUP BY region, m").unwrap();
+    check(&c, "SELECT a.id, c.m FROM t a JOIN v5 c ON a.region = c.region ORDER BY a.id", &["1,1", "2,2", "3,1"]);
 }
