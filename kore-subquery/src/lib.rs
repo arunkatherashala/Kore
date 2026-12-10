@@ -59,8 +59,8 @@ pub fn eval_subquery(
                     kore_core::ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone())?,
                     kore_core::ColumnData::Bool(v)    => v.get(r).and_then(|x| *x)?.to_string(),
                     kore_core::ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(r).copied().unwrap_or(u8::MAX);
-                        if c == u8::MAX { return None; }
+                        let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                        if c == u32::MAX { return None; }
                         dict.get(c as usize)?.clone()
                     }
                 })

@@ -28,7 +28,7 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(num).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v[r].map(|x| (x as i32).to_string()).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
     }
 }
 
@@ -77,8 +77,8 @@ fn ctx_of(d: &Data) -> KqlContext {
     let dict = |v: &[Option<String>], name: &str| {
         let mut dict: Vec<String> = Vec::new();
         let codes = v.iter().map(|x| match x {
-            None => u8::MAX,
-            Some(t) => match dict.iter().position(|y| y == t) { Some(p) => p as u8, None => { dict.push(t.clone()); (dict.len() - 1) as u8 } },
+            None => u32::MAX,
+            Some(t) => match dict.iter().position(|y| y == t) { Some(p) => p as u32, None => { dict.push(t.clone()); (dict.len() - 1) as u32 } },
         }).collect();
         Column::str_dict(name, codes, dict)
     };

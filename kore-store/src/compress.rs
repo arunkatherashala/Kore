@@ -131,6 +131,27 @@ pub fn encode_strs(vals: &[Option<String>]) -> Vec<u8> {
     out
 }
 
+/// A dictionary column written in the plain text encoding above (dtype Str): the same bytes as
+/// `encode_strs` of the expanded column, built from the codes without one String per row. Used for
+/// dictionaries the StrDict block cannot hold (more than 254 values); they read back as plain text.
+/// A code outside the dictionary is written as NULL, like `get_str` reads it.
+pub fn encode_strdict_as_strs(codes: &[u32], dict: &[String]) -> Vec<u8> {
+    let at = |c: u32| -> Option<&[u8]> { if c == u32::MAX { None } else { dict.get(c as usize).map(|s| s.as_bytes()) } };
+    let n = codes.len();
+    let bytes: usize = codes.iter().map(|&c| at(c).map_or(0, |b| b.len())).sum();
+    let mut out = Vec::with_capacity(4 + n + (n + 1) * 4 + bytes);
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend(codes.iter().map(|&c| if at(c).is_none() { 1u8 } else { 0u8 }));
+    let mut offset = 0u32;
+    for &c in codes {
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += at(c).map_or(0, |b| b.len()) as u32;
+    }
+    out.extend_from_slice(&offset.to_le_bytes()); // sentinel
+    for &c in codes { if let Some(b) = at(c) { out.extend_from_slice(b); } }
+    out
+}
+
 pub fn decode_strs(data: &[u8]) -> Vec<Option<String>> {
     if data.len() < 4 { return vec![]; }
     let n = u32::from_le_bytes(data[0..4].try_into().unwrap()) as usize;
@@ -216,22 +237,32 @@ pub fn dict_decode_f64(data: &[u8], n: usize) -> Vec<Option<f64>> {
 }
 
 // ── Native StrDict encoding ────────────────────────────────────────────────────
-// Format: [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8]
-// 0xFF = null code (same as in-memory representation).
-pub fn encode_strdict(codes: &[u8], dict: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
+// dtype StrDict (5), unchanged on disk; written when it fits (at most 254 values, entries below 64 KiB):
+//   [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8]   (0xFF = null)
+// In memory the codes are u32 (kore_core::DICT_NULL = u32::MAX); they are narrowed / widened here.
+// A larger dictionary is written as plain text (dtype Str, `encode_strdict_as_strs`): no new on-disk
+// dtype in this engine (docs/TEXT_MEM.md).
+
+/// True when the column fits the original u8 StrDict block.
+pub fn strdict_fits_v1(dict: &[String]) -> bool {
+    dict.len() <= 254 && dict.iter().all(|e| e.len() <= u16::MAX as usize)
+}
+
+/// Original block (dtype StrDict). Caller checks `strdict_fits_v1`.
+pub fn encode_strdict(codes: &[u32], dict: &[String]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + dict.iter().map(|e| e.len() + 2).sum::<usize>() + codes.len());
     out.extend_from_slice(&(dict.len() as u16).to_le_bytes());
     for entry in dict {
         let b = entry.as_bytes();
         out.extend_from_slice(&(b.len() as u16).to_le_bytes());
         out.extend_from_slice(b);
     }
-    out.extend_from_slice(codes);
+    out.extend(codes.iter().map(|&c| if c == u32::MAX { u8::MAX } else { c as u8 }));
     out
 }
 
-pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
-    if data.len() < 2 { return (vec![u8::MAX; n], vec![]); }
+pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u32>, Vec<String>) {
+    if data.len() < 2 { return (vec![u32::MAX; n], vec![]); }
     let dict_len = u16::from_le_bytes(data[0..2].try_into().unwrap()) as usize;
     let mut dict = Vec::with_capacity(dict_len);
     let mut i = 2;
@@ -241,6 +272,7 @@ pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
         if i + elen > data.len() { break; }
         dict.push(String::from_utf8_lossy(&data[i..i+elen]).into_owned()); i += elen;
     }
-    let codes = data[i..].iter().take(n).copied().collect();
+    let codes = data[i..].iter().take(n).map(|&c| if c == u8::MAX { u32::MAX } else { c as u32 }).collect();
     (codes, dict)
 }
+

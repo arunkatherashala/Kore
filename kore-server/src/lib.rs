@@ -358,7 +358,7 @@ fn column_value_to_text(col: &ColumnData, row: usize) -> Option<Vec<u8>> {
         ColumnData::Str(v) => v.get(row)?.as_ref().map(|s| s.as_bytes().to_vec()),
         ColumnData::StrDict { codes, dict } => {
             let c = *codes.get(row)?;
-            if c == u8::MAX { None } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()) }
+            if c == u32::MAX { None } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()) }
         }
     }
 }
@@ -723,7 +723,7 @@ mod tests {
     fn test_data_row_str_dict() {
         let block = DataBlock::new(vec![
             Column::str_dict("city",
-                vec![0, u8::MAX, 1],
+                vec![0, u32::MAX, 1],
                 vec!["NYC".to_string(), "LA".to_string()]),
         ]).unwrap();
 

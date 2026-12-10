@@ -68,9 +68,8 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
             let sub = |s: &str| crate::vecexpr::sub_slice(s, start, len).to_string();
             match lookup(block, &args[0])? {
                 ColumnData::Str(v) => Some(V::S(ColumnData::Str(v.iter().map(|s| s.as_deref().map(sub)).collect()))),
-                ColumnData::StrDict { codes, dict } => Some(V::S(ColumnData::Str(codes.iter().map(|&c| {
-                    if c == u8::MAX { None } else { dict.get(c as usize).map(|s| sub(s)) }
-                }).collect()))),
+                // once per dictionary entry (docs/TEXT_STORAGE.md)
+                ColumnData::StrDict { codes, dict } => Some(V::S(kore_core::dict::dict_map_text(codes, dict, sub))),
                 _ => None,
             }
         }

@@ -120,9 +120,9 @@ fn csv_p0_c4_identical_to_old_reader_generated() {
     let big = CsvReader::from_bytes(generated(120_000, 11).as_bytes()).unwrap();
     let col = |n: &str| &big.columns.iter().find(|c| c.name == n).unwrap().data;
     assert!(matches!(col("cat"), ColumnData::StrDict { dict, .. } if dict.len() == 5));
-    assert!(matches!(col("city"), ColumnData::Str(_)), "400 distinct values is above the dictionary limit");
+    assert!(matches!(col("city"), ColumnData::StrDict { dict, .. } if dict.len() == 400), "400 distinct values: a dictionary since docs/TEXT_STORAGE.md (above the old u8 limit)");
     assert!(matches!(col("code"), ColumnData::Str(_)));
-    assert!(matches!(col("late"), ColumnData::Str(_)));
+    assert!(matches!(col("late"), ColumnData::StrDict { dict, .. } if dict.len() > 254), "about 1,000 distinct values: a dictionary since docs/TEXT_STORAGE.md");
     assert!(matches!(col("empty"), ColumnData::Str(v) if v.iter().all(|x| x.is_none())));
 }
 

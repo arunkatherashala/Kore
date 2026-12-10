@@ -208,8 +208,8 @@ fn build_partitions(
                             h
                         }
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(i).copied().unwrap_or(u8::MAX);
-                            let s = if c == u8::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
+                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                            let s = if c == u32::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
                             let mut h: u64 = 14695981039346656037;
                             for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
                             h
@@ -255,8 +255,8 @@ fn partition_key(block: &DataBlock, cols: &[String], row: usize) -> String {
                 ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
                 ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref()).unwrap_or("").to_string(),
                 ColumnData::StrDict { codes, dict } => {
-                    let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                    if c == u8::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
+                    let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                    if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
                 }
             })
             .unwrap_or_default()
@@ -322,10 +322,10 @@ fn sort_indices(block: &DataBlock, indices: &mut Vec<usize>, order_by: &[WinOrde
                         sa.cmp(sb)
                     }
                     ColumnData::StrDict { codes, dict } => {
-                        let ca = codes.get(a).copied().unwrap_or(u8::MAX);
-                        let cb = codes.get(b).copied().unwrap_or(u8::MAX);
-                        let sa = if ca == u8::MAX { "" } else { dict.get(ca as usize).map(|s| s.as_str()).unwrap_or("") };
-                        let sb = if cb == u8::MAX { "" } else { dict.get(cb as usize).map(|s| s.as_str()).unwrap_or("") };
+                        let ca = codes.get(a).copied().unwrap_or(u32::MAX);
+                        let cb = codes.get(b).copied().unwrap_or(u32::MAX);
+                        let sa = if ca == u32::MAX { "" } else { dict.get(ca as usize).map(|s| s.as_str()).unwrap_or("") };
+                        let sb = if cb == u32::MAX { "" } else { dict.get(cb as usize).map(|s| s.as_str()).unwrap_or("") };
                         sa.cmp(sb)
                     }
                     ColumnData::Bool(v) => {

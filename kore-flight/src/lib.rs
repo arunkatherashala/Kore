@@ -149,7 +149,7 @@ pub fn datablock_to_arrow(block: &DataBlock) -> ArrowBatch {
                 let mut validity = Vec::with_capacity(codes.len());
                 let mut values = Vec::with_capacity(codes.len());
                 for &c in codes {
-                    if c == u8::MAX {
+                    if c == u32::MAX {
                         validity.push(false);
                         values.push(String::new());
                     } else {
@@ -801,7 +801,7 @@ mod tests {
             columns: vec![Column {
                 name: "city".into(),
                 data: ColumnData::StrDict {
-                    codes: vec![0, 1, u8::MAX],
+                    codes: vec![0, 1, u32::MAX],
                     dict: vec!["NYC".into(), "LA".into()],
                 },
             }],

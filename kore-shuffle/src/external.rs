@@ -335,7 +335,7 @@ fn extract_sort_keys(block: &DataBlock, col_name: &str) -> Result<Vec<SortKey>, 
         ColumnData::Bool(v) => v.iter().map(|x| SortKey::Int(x.map(|b| b as i64))).collect(),
         ColumnData::StrDict { codes, dict } => {
             codes.iter().map(|&c| {
-                if c == u8::MAX {
+                if c == u32::MAX {
                     SortKey::Str(None)
                 } else {
                     SortKey::Str(dict.get(c as usize).cloned())
@@ -392,8 +392,8 @@ fn build_merged_block(
                 let vals: Vec<Option<String>> = order.iter().map(|&(src, row)| {
                     sources[src].column(col_name).and_then(|c| {
                         if let ColumnData::StrDict { codes, dict } = &c.data {
-                            let code = codes.get(row).copied().unwrap_or(u8::MAX);
-                            if code == u8::MAX { None } else { dict.get(code as usize).cloned() }
+                            let code = codes.get(row).copied().unwrap_or(u32::MAX);
+                            if code == u32::MAX { None } else { dict.get(code as usize).cloned() }
                         } else { None }
                     })
                 }).collect();

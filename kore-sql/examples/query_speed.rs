@@ -39,7 +39,7 @@ fn cell(c: &ColumnData, i: usize) -> String {
         ColumnData::Bool(v) => v[i].map(|x| x.to_string()),
         ColumnData::Str(v) => v[i].clone(),
         ColumnData::StrDict { codes, dict } => {
-            if codes[i] == u8::MAX { None } else { Some(dict[codes[i] as usize].clone()) }
+            if codes[i] == u32::MAX { None } else { Some(dict[codes[i] as usize].clone()) }
         }
     }
     .unwrap_or_else(|| "\\N".to_string())
@@ -95,6 +95,24 @@ fn proc_stats() -> (f64, u64, f64, f64) {
 #[cfg(not(windows))]
 fn proc_stats() -> (f64, u64, f64, f64) { (0.0, 0, 0.0, 0.0) }
 
+/// Process peak commit in MB (Windows `PeakPagefileUsage`); 0 elsewhere.
+#[cfg(windows)]
+fn peak_commit_mb() -> f64 {
+    #[repr(C)]
+    struct Pmc { cb: u32, faults: u32, peak_ws: usize, ws: usize, qpp: usize, qp: usize,
+                 qpnp: usize, qnp: usize, pagefile: usize, peak_pagefile: usize }
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(h: isize, p: *mut Pmc, cb: u32) -> i32;
+    }
+    let mut p = Pmc { cb: std::mem::size_of::<Pmc>() as u32, faults: 0, peak_ws: 0, ws: 0, qpp: 0,
+                      qp: 0, qpnp: 0, qnp: 0, pagefile: 0, peak_pagefile: 0 };
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb); }
+    p.peak_pagefile as f64 / 1048576.0
+}
+#[cfg(not(windows))]
+fn peak_commit_mb() -> f64 { 0.0 }
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = args.get(1).expect("usage: query_speed FILE.csv [RUNS] [DUMP_DIR] [ONLY]");
@@ -107,6 +125,7 @@ fn main() {
     let block = kore_io::CsvReader::from_bytes(&bytes).unwrap();
     let load_ms = t0.elapsed().as_secs_f64() * 1e3;
     drop(bytes);
+    let peak_load_mb = peak_commit_mb();
     println!("file={path} rows={} load_ms={load_ms:.1} runs={runs} threads={} (set RAYON_NUM_THREADS to change)", block.num_rows, rayon::current_num_threads());
     println!("types: {}", block.columns.iter().map(|c| format!("{}:{}", c.name, match &c.data {
         ColumnData::StrDict { .. } => "dict", d => tag(d) })).collect::<Vec<_>>().join(" "));
@@ -156,4 +175,5 @@ fn main() {
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
         println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={}", p(0.5), p(0.95), v[v.len() - 1], r.num_rows);
     }
+    println!("peak_commit_mb after_load={peak_load_mb:.0} end={:.0}", peak_commit_mb());
 }

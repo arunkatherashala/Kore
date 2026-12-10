@@ -1,6 +1,7 @@
 pub mod error;
 pub mod types;
 pub mod traits;
+pub mod dict;
 
 pub use error::KoreError;
 pub use types::*;
@@ -415,7 +416,7 @@ mod tests {
     fn str_dict_column_get_value() {
         let col = Column::str_dict(
             "category",
-            vec![0, 1, u8::MAX, 0],
+            vec![0, 1, DICT_NULL, 0],
             vec!["cat".into(), "dog".into()],
         );
         assert_eq!(col.data.get_value(0), Value::Str("cat".into()));
@@ -428,12 +429,39 @@ mod tests {
     fn str_dict_column_get_str() {
         let col = Column::str_dict(
             "cat",
-            vec![0, 1, u8::MAX],
+            vec![0, 1, DICT_NULL],
             vec!["alpha".into(), "beta".into()],
         );
         assert_eq!(col.data.get_str(0), Some("alpha"));
         assert_eq!(col.data.get_str(1), Some("beta"));
         assert_eq!(col.data.get_str(2), None);
+    }
+
+    #[test]
+    fn str_dict_wide_codes_and_concat_merge() {
+        // more than 254 values: u32 codes (docs/TEXT_STORAGE.md)
+        let d1: Vec<String> = (0..5000).map(|i| format!("a{i}")).collect();
+        let d2: Vec<String> = (2500..9000).map(|i| format!("a{i}")).collect();
+        let c1: Vec<u32> = (0..20_000u32).map(|i| if i % 11 == 0 { DICT_NULL } else { i % 5000 }).collect();
+        let c2: Vec<u32> = (0..13_000u32).map(|i| if i % 7 == 0 { DICT_NULL } else { i % 6500 }).collect();
+        let b1 = DataBlock::new(vec![Column::str_dict("k", c1.clone(), d1.clone())]).unwrap();
+        let b2 = DataBlock::new(vec![Column::str_dict("k", c2.clone(), d2.clone())]).unwrap();
+        let m = DataBlock::concat(vec![b1, b2]).unwrap();
+        let ColumnData::StrDict { dict, .. } = &m.columns[0].data else { panic!("merged dictionaries stay a dictionary") };
+        assert_eq!(dict.len(), 9000);
+        let want = |c: u32, d: &[String]| if c == DICT_NULL { None } else { Some(d[c as usize].clone()) };
+        for (i, &c) in c1.iter().enumerate() { assert_eq!(m.columns[0].data.get_str(i).map(|s| s.to_string()), want(c, &d1)); }
+        for (i, &c) in c2.iter().enumerate() { assert_eq!(m.columns[0].data.get_str(20_000 + i).map(|s| s.to_string()), want(c, &d2)); }
+        // sort by a wide dictionary column orders by text
+        let s = m.sort_by("k", true).unwrap();
+        let v: Vec<&str> = (0..s.num_rows).map(|i| s.columns[0].data.get_str(i).unwrap_or("")).collect();
+        assert!(v.windows(2).all(|w| w[0] <= w[1]));
+        // a compact sample keeps only the used entries, same values
+        let idx: Vec<usize> = (0..64).map(|i| i * 311).collect();
+        let a = m.columns[0].data.take_rows_compact(&idx);
+        let b = m.columns[0].data.take_rows(&idx);
+        assert_eq!(a.dict_to_str_vec(), b.dict_to_str_vec());
+        assert!(matches!(&a, ColumnData::StrDict { dict, .. } if dict.len() <= 64));
     }
 
     // ─── JoinKey ────────────────────────────────────────────────────────────────
