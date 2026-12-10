@@ -139,6 +139,8 @@ pub(crate) fn covers(kind: Kind, col: Option<&ColumnData>) -> bool {
         (Kind::Count, _) => true,
         (Kind::CountDistinct, Some(_)) => true,
         (Kind::Sum | Kind::Avg | Kind::Min | Kind::Max, Some(ColumnData::Int64(_) | ColumnData::Float64(_))) => true,
+        // text MIN / MAX: same comparison as `aggs::total_cmp` of two strings (`scalar::cmp_str`)
+        (Kind::Min | Kind::Max, Some(ColumnData::Str(_) | ColumnData::StrDict { .. })) => true,
         _ => false,
     }
 }
@@ -176,7 +178,12 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
         Kind::CountDistinct => {
             let d = a.col.expect("COUNT(DISTINCT) has an argument");
             // value codes with the equality of `aggs::row_key` on one value; NULL never counts
-            let (vc, _) = codes(d);
+            let (vc, cnt) = codes(d);
+            if ng == 1 {
+                // one group: the distinct values are the codes, less the NULL code if there is one
+                let has_null = (0..n).any(|r| null_at(d, r));
+                return vec![V::Int((cnt - usize::from(has_null)) as i64)];
+            }
             let mut seen: HashSet<u64, BuildHasherDefault<WordHasher>> = HashSet::default();
             let mut c = vec![0i64; ng];
             for r in 0..n {
@@ -238,11 +245,36 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
                     }
                     b.into_iter().map(|x| x.map_or(V::Null, V::Float)).collect()
                 }
+                Some(ColumnData::Str(v)) => {
+                    // the first of values that compare equal stays (`cmp_str` treats a date and its midnight as equal)
+                    let mut b: Vec<Option<&str>> = vec![None; ng];
+                    for r in 0..n {
+                        let Some(x) = v[r].as_deref() else { continue };
+                        let g = &mut b[gid[r] as usize];
+                        *g = Some(match *g { None => x, Some(y) => if better(min, crate::scalar::cmp_str(x, y)) { x } else { y } });
+                    }
+                    b.into_iter().map(|x| x.map_or(V::Null, |s| V::Str(s.to_string()))).collect()
+                }
+                Some(ColumnData::StrDict { codes, dict }) => {
+                    // compare dictionary entries; one code compares equal to itself without looking at the text
+                    let mut b: Vec<u32> = vec![u32::MAX; ng];
+                    for r in 0..n {
+                        let c = codes[r];
+                        if c as usize >= dict.len() { continue; }
+                        let g = &mut b[gid[r] as usize];
+                        if *g == u32::MAX || (*g != c && better(min, crate::scalar::cmp_str(&dict[c as usize], &dict[*g as usize]))) { *g = c; }
+                    }
+                    b.into_iter().map(|c| if c == u32::MAX { V::Null } else { V::Str(dict[c as usize].clone()) }).collect()
+                }
                 _ => unreachable!("covers() checked the type"),
             }
         }
     }
 }
+
+/// Does a value that compares `o` to the current best replace it (strictly smaller for MIN, larger for MAX)?
+#[inline]
+fn better(min: bool, o: std::cmp::Ordering) -> bool { (min && o.is_lt()) || (!min && o.is_gt()) }
 
 /// First row of every group (groups in id order = order of first appearance).
 pub(crate) fn first_rows(gid: &[u32], ng: usize) -> Vec<usize> {

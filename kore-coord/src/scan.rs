@@ -497,7 +497,7 @@ pub(crate) fn scan_objects(
         }
         Ok(b)
     }).collect::<Result<Vec<_>, _>>()?;
-    let block = DataBlock::concat(blocks)?;
+    let block = text_dicts(DataBlock::concat(blocks)?);
     rep.rows_out = block.num_rows;
     rep.requests = counting.requests.load(Ordering::Relaxed);
     rep.bytes_fetched = counting.bytes.load(Ordering::Relaxed) as u64;
@@ -507,6 +507,23 @@ pub(crate) fn scan_objects(
         rep.cache_writes = c.writes.load(Ordering::Relaxed);
     }
     Ok((block, rep))
+}
+
+/// Objects are read one by one, so a text column of many small objects arrives as plain text (each object is
+/// below the dictionary threshold) or as a mix that `concat` turns into plain text. Apply the reader's
+/// dictionary rule (kore_core::dict, docs/TEXT_STORAGE.md) to the whole column once.
+fn text_dicts(mut block: DataBlock) -> DataBlock {
+    std::thread::scope(|s| {
+        for c in block.columns.iter_mut() {
+            s.spawn(move || {
+                if let kore_core::ColumnData::Str(v) = &c.data {
+                    let max = kore_core::dict::dict_max_distinct(v.len());
+                    if let Some(d) = kore_core::dict::dict_encode(v.len(), max, |i| v[i].as_deref()) { c.data = d; }
+                }
+            });
+        }
+    });
+    block
 }
 
 #[cfg(test)]
@@ -748,4 +765,40 @@ mod tests {
         assert!(r2.requests >= 10, "{r2:?}");
         assert_eq!(rows(&a), rows(&reference(&dir, "*", None)));
     }
-}
+    /// Many objects, each below the dictionary threshold: text and date columns with few distinct values come back
+    /// as one dictionary column over the whole table (docs/TEXT_STORAGE.md), near-unique text as plain text, and
+    /// every row has the same values as the objects read one by one.
+    #[test]
+    fn test_s9_small_objects_give_dictionary_columns() {
+        use arrow_array::{ArrayRef, Date32Array, Int64Array, RecordBatch, StringArray};
+        let dir = std::env::temp_dir().join("kore_scan_s9");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        for k in 0..40i64 {
+            let ids: Int64Array = (0..2000).map(|i| Some(k * 2000 + i)).collect();
+            let day: Date32Array = (0..2000).map(|i| if i % 31 == 7 { None } else { Some(20_000 + ((k + i) % 28) as i32) }).collect();
+            let code: StringArray = (0..2000).map(|i| Some(format!("C{}", (k * 3 + i) % 12))).collect();
+            let tag: StringArray = (0..2000).map(|i| Some(format!("T{k}_{i}"))).collect();
+            let cols: Vec<(&str, ArrayRef)> = vec![("ItemId", Arc::new(ids)), ("EventDate", Arc::new(day)), ("Code", Arc::new(code)), ("Tag", Arc::new(tag))];
+            let b = RecordBatch::try_from_iter(cols).unwrap();
+            let f = std::fs::File::create(dir.join(format!("part-{k:05}.parquet"))).unwrap();
+            let mut w = parquet::arrow::ArrowWriter::try_new(f, b.schema(), None).unwrap();
+            w.write(&b).unwrap();
+            w.close().unwrap();
+        }
+        let (b, _) = scan(&dir, &PrefixScan { threads: 4, ..Default::default() });
+        assert_eq!(b.num_rows, 80_000);
+        let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
+        assert!(matches!(col("EventDate"), ColumnData::StrDict { dict, .. } if dict.len() == 28), "{:?}", col("EventDate").dtype());
+        assert!(matches!(col("Code"), ColumnData::StrDict { dict, .. } if dict.len() == 12));
+        assert!(matches!(col("Tag"), ColumnData::Str(_)));
+        let text = |b: &DataBlock| -> Vec<String> {
+            let mut v: Vec<String> = (0..b.num_rows).map(|r| b.columns.iter().map(|c| match &c.data {
+                ColumnData::Int64(x) => format!("{:?}", x[r]),
+                other => format!("{:?}", other.get_str(r)),
+            }).collect::<Vec<_>>().join("|")).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(text(&b), text(&reference(&dir, "*", None)));
+    }}

@@ -485,6 +485,11 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
     let n = w.len();
     match e {
         Expr::Bool(b) => Some(vec![if *b { TRUE } else { FALSE }; n]),
+        // a boolean column used as a condition (`WHERE flag`, `CASE WHEN flag ..`)
+        Expr::Col(_) | Expr::QualCol(..) => match col_of(e, block)? {
+            ColumnData::Bool(v) => Some(v[w.lo..w.hi].iter().map(|x| match x { Some(true) => TRUE, Some(false) => FALSE, None => NULL }).collect()),
+            _ => None,
+        },
         Expr::Not(x) => Some(not(tri(x, block, w, c)?)),
         Expr::BinOp { op: BinOpKind::And, left, right } => Some(and3(&tri(left, block, w, c)?, &tri(right, block, w, c)?)),
         Expr::BinOp { op: BinOpKind::Or, left, right } => {

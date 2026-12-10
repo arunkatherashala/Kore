@@ -258,23 +258,56 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
         ArrowType::UInt8  => ColumnData::Int64(prim_values::<UInt8Type, _>(batches, ci, total, |v| v as i64)),
         // kore-core has no date/timestamp type: dates and timestamps become
         // ISO-8601 text (UTC), whose text order equals time order, so MIN/MAX
-        // and comparisons against '2024-01-02' style literals work.
-        ArrowType::Date32 => ColumnData::Str(prim_values::<Date32Type, _>(batches, ci, total, |d| format_date(d as i64))),
-        ArrowType::Date64 => ColumnData::Str(prim_values::<Date64Type, _>(batches, ci, total, |ms| format_date(ms.div_euclid(86_400_000)))),
+        // and comparisons against '2024-01-02' style literals work. Under the text dictionary rule
+        // they become a dictionary column, each distinct value formatted once.
+        ArrowType::Date32 => time_text(prim_values::<Date32Type, _>(batches, ci, total, |d| d as i64), format_date),
+        ArrowType::Date64 => time_text(prim_values::<Date64Type, _>(batches, ci, total, |ms| ms.div_euclid(86_400_000)), format_date),
         ArrowType::Timestamp(unit, _tz) => {
             use arrow_schema::TimeUnit;
             // Parquet INT96 timestamps are decoded by the Arrow reader as
             // Timestamp(Nanosecond), so they take this arm too. Stored values
             // are UTC-normalised when a timezone is set; we print them in UTC.
-            ColumnData::Str(match unit {
-                TimeUnit::Second      => prim_values::<TimestampSecondType, _>(batches, ci, total, |v| format_timestamp(v, 1, 0)),
-                TimeUnit::Millisecond => prim_values::<TimestampMillisecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000, 3)),
-                TimeUnit::Microsecond => prim_values::<TimestampMicrosecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000_000, 6)),
-                TimeUnit::Nanosecond  => prim_values::<TimestampNanosecondType, _>(batches, ci, total, |v| format_timestamp(v, 1_000_000_000, 9)),
-            })
+            match unit {
+                TimeUnit::Second      => time_text(prim_values::<TimestampSecondType, _>(batches, ci, total, |v| v), |v| format_timestamp(v, 1, 0)),
+                TimeUnit::Millisecond => time_text(prim_values::<TimestampMillisecondType, _>(batches, ci, total, |v| v), |v| format_timestamp(v, 1_000, 3)),
+                TimeUnit::Microsecond => time_text(prim_values::<TimestampMicrosecondType, _>(batches, ci, total, |v| v), |v| format_timestamp(v, 1_000_000, 6)),
+                TimeUnit::Nanosecond  => time_text(prim_values::<TimestampNanosecondType, _>(batches, ci, total, |v| v), |v| format_timestamp(v, 1_000_000_000, 9)),
+            }
         }
         _ => ColumnData::Str(vec![None; total]),
     }
+}
+
+/// Text column of date/timestamp values `v` (`fmt` gives the text of one value). Same rule as text columns:
+/// at least `DICT_MIN_ROWS` rows with at most `dict_max_distinct` distinct values become a dictionary column
+/// (codes in first-seen order, each distinct value formatted once), else plain `Str`.
+fn time_text(v: Vec<Option<i64>>, fmt: impl Fn(i64) -> String) -> ColumnData {
+    let max = kore_core::dict::dict_max_distinct(v.len()).min(kore_core::DICT_NULL as usize);
+    if max > 0 {
+        let mut index: std::collections::HashMap<i64, u32, kore_core::dict::StrBuildHasher> = Default::default();
+        let mut dict: Vec<String> = Vec::new();
+        let mut codes: Vec<u32> = Vec::with_capacity(v.len());
+        let probe = if v.len() > kore_core::dict::DICT_MIN_ROWS { kore_core::dict::DICT_MIN_ROWS } else { usize::MAX };
+        let mut ok = true;
+        for (i, x) in v.iter().enumerate() {
+            // near-unique values (e.g. event timestamps): give up early, as `dict_encode` does
+            if i == probe && dict.len() > kore_core::dict::DICT_MIN_ROWS * 9 / 10 { ok = false; break; }
+            let Some(x) = *x else { codes.push(kore_core::DICT_NULL); continue };
+            let c = match index.get(&x) {
+                Some(&c) => c,
+                None => {
+                    if dict.len() >= max { ok = false; break; }
+                    let c = dict.len() as u32;
+                    index.insert(x, c);
+                    dict.push(fmt(x));
+                    c
+                }
+            };
+            codes.push(c);
+        }
+        if ok && !dict.is_empty() { return ColumnData::StrDict { codes, dict }; }
+    }
+    ColumnData::Str(v.into_iter().map(|x| x.map(&fmt)).collect())
 }
 
 /// Collect one primitive column across batches, mapping each non-null value.
@@ -1176,6 +1209,36 @@ mod tests {
         let (part, _) = read_ranged(bytes.len() as u64, fetch, Some(&["ts_ms", "flag"]), Some(&[1])).unwrap();
         assert_eq!(part.columns[0].data, ColumnData::Bool(vec![Some(false), Some(true)]));
         assert_eq!(part.columns[1].data, ColumnData::Str(vec![None, s("1969-12-31 23:59:59.500")]));
+    }
+
+    /// Dates and timestamps follow the text dictionary rule (docs/TEXT_STORAGE.md): a column of at least
+    /// `DICT_MIN_ROWS` rows with few distinct values becomes a dictionary column with the same text per row
+    /// (NULLs kept); near-unique timestamps stay plain text.
+    #[test]
+    fn test_dates_and_timestamps_become_dictionary_columns() {
+        use arrow_array::{ArrayRef, Date32Array, TimestampMicrosecondArray};
+        use parquet::arrow::ArrowWriter;
+        let n = 70_000i64;
+        let d = Date32Array::from((0..n).map(|i| if i % 97 == 3 { None } else { Some(19_000 + (i % 400) as i32) }).collect::<Vec<_>>());
+        let few = TimestampMicrosecondArray::from((0..n).map(|i| Some(1_704_070_675_000_000 + (i % 50) * 1_000_001)).collect::<Vec<_>>());
+        let uniq = TimestampMicrosecondArray::from((0..n).map(|i| Some(1_704_070_675_000_000 + i)).collect::<Vec<_>>());
+        let batch = RecordBatch::try_from_iter(vec![
+            ("d", Arc::new(d) as ArrayRef), ("few", Arc::new(few) as ArrayRef), ("uniq", Arc::new(uniq) as ArrayRef),
+        ]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let b = ParquetReader::from_bytes(buf).read().unwrap();
+        let col = |name: &str| &b.columns.iter().find(|c| c.name == name).unwrap().data;
+        let text = |c: &ColumnData| (0..b.num_rows).map(|r| c.get_str(r).map(str::to_string)).collect::<Vec<_>>();
+        let want_d: Vec<Option<String>> = (0..n).map(|i| if i % 97 == 3 { None } else { Some(format_date(19_000 + i % 400)) }).collect();
+        assert!(matches!(col("d"), ColumnData::StrDict { dict, .. } if dict.len() == 400));
+        assert_eq!(text(col("d")), want_d);
+        assert!(matches!(col("few"), ColumnData::StrDict { dict, .. } if dict.len() == 50));
+        assert_eq!(text(col("few")), (0..n).map(|i| Some(format_timestamp(1_704_070_675_000_000 + (i % 50) * 1_000_001, 1_000_000, 6))).collect::<Vec<_>>());
+        assert!(matches!(col("uniq"), ColumnData::Str(_)));
+        assert_eq!(text(col("uniq")), (0..n).map(|i| Some(format_timestamp(1_704_070_675_000_000 + i, 1_000_000, 6))).collect::<Vec<_>>());
     }
 
     #[test]

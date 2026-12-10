@@ -643,7 +643,7 @@ enum TArg { Star, Input(usize), Own(usize) }
 fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_list: &[Expr], input: &DataBlock, n_in: usize, shared: bool,
                   direct: &dyn Fn(&Expr) -> Option<usize>, exact_cols: &dyn Fn(&Expr) -> bool) -> Option<(Vec<Column>, Vec<(crate::typedagg::Kind, TArg)>)> {
     use crate::typedagg::{covers, kind_of, Kind};
-    if !shared || crate::testing::no_typed_agg() || n_in == 0 || n_in >= u32::MAX as usize || spec.sets.len() != 1 || spec.exprs.is_empty() { return None; }
+    if !shared || crate::testing::no_typed_agg() || n_in == 0 || n_in >= u32::MAX as usize || spec.sets.len() != 1 { return None; }
     if spec.sets[0].len() != spec.exprs.len() || spec.sets[0].iter().enumerate().any(|(i, &k)| i != k) { return None; }
     if !key_srcs.iter().all(|k| matches!(k, crate::rollup::KeySrc::Col(_))) { return None; }
     let mut own: Vec<Column> = Vec::new();
@@ -657,15 +657,21 @@ fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_lis
             Some(e) => match direct(&e) {
                 Some(ci) => TArg::Input(ci),
                 None if exact_cols(&e) => {
-                    let c = crate::executor::fast_project_expr(&e, input, format!("__tagg{}", own.len()))?;
+                    let name = format!("__tagg{}", own.len());
+                    // a searched CASE with constant results as one column, as for expression keys
+                    let Some(c) = crate::executor::fast_project_expr(&e, input, name.clone())
+                        .or_else(|| crate::casecol::case_column(&e, input).map(|data| Column { name, data })) else {
+                        if crate::executor::prof_on() { eprintln!("[prof] typed plan refused: no column for {}", crate::ast_walk::expr_sql(&e)); }
+                        return None;
+                    };
                     own.push(c);
                     TArg::Own(own.len() - 1)
                 }
-                None => return None,
+                None => { if crate::executor::prof_on() { eprintln!("[prof] typed plan refused: argument {}", crate::ast_walk::expr_sql(&e)); } return None },
             },
         };
         let col = match &targ { TArg::Star => None, TArg::Input(ci) => Some(&input.columns[*ci].data), TArg::Own(j) => Some(&own[*j].data) };
-        if col.map_or(false, |c| c.len() != n_in) || !covers(kind, col) { return None; }
+        if col.map_or(false, |c| c.len() != n_in) || !covers(kind, col) { if crate::executor::prof_on() { eprintln!("[prof] typed plan refused: {kind:?} over {:?}", col.map(|c| c.dtype())); } return None; }
         plan.push((kind, targ));
     }
     Some((own, plan))

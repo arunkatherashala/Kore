@@ -211,3 +211,19 @@ Limits:
 - `append_value` (row-at-a-time INSERT) still turns a dictionary column into `Str` past 255 values.
 - `small_dict` / `substr_dict_at` in executor.rs keep their own 250/254-value limits (unchanged).
 - Arrow-style `Str` layout not done.
+
+## Dates, timestamps and many-object scans (agg-v3)
+
+- **Parquet dates and timestamps** (`DATE32`, `DATE64`, `TIMESTAMP` of any unit, INT96) are text in KORE. They now follow
+  the same rule as text columns: at least `DICT_MIN_ROWS` rows with at most `dict_max_distinct` distinct values become
+  a dictionary column, keyed on the integer value, so each distinct value is formatted once instead of once per row;
+  near-unique timestamps give up after the first `DICT_MIN_ROWS` rows (as `dict_encode` does) and stay plain text.
+  The text of every row is unchanged. Test: `kore-parquet` `test_dates_and_timestamps_become_dictionary_columns`.
+- **Prefix scans** read objects one by one, so a column of many small objects arrived as plain text (each object is
+  below `DICT_MIN_ROWS`) or as a mix that `DataBlock::concat` turns into plain text. The scan now applies the reader's
+  rule to each text column of the concatenated table. Test: `kore-coord` `scan::tests::test_s9_small_objects_give_dictionary_columns`.
+- Check on 98 Parquet objects, 22,369,746 rows, 9 columns (a date with about 9,000 values, a timestamp, two
+  low-cardinality text columns, a near-unique key): load 48 s before, 16-28 s after (busy machine); copying the date
+  column into a query 1,770 ms before, 34 ms after.
+- Limit: a `.kore` file keeps a dictionary only up to 254 values (`kore-store` writer, docs/TEXT_MEM.md); larger
+  dictionaries are written as plain text and read back as plain text.
