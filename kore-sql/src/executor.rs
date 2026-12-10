@@ -1078,7 +1078,7 @@ fn having_hint_of(lifted: &SelectStmt) -> Option<crate::fusedagg::HintGuard> {
     Some(crate::fusedagg::set_having_hint(inner, col, op, k))
 }
 
-fn derived_block(stmt: &SelectStmt, ctx: &KqlContext, col_aliases: &[String]) -> Result<DataBlock, KoreError> {
+pub(crate) fn derived_block(stmt: &SelectStmt, ctx: &KqlContext, col_aliases: &[String]) -> Result<DataBlock, KoreError> {
     let mut b = crate::general::strip_qualifiers(execute_select(stmt, ctx)?);
     if !col_aliases.is_empty() {
         if col_aliases.len() != b.columns.len() {
@@ -1643,6 +1643,8 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     let plan_lazy_base = plan_defer && !crate::testing::no_plan_lazy_base();
     // set when the aggregation already ran with its payload keys deferred (see `group_by_deferred`)
     let mut gb_done = false;
+    // set when the explicit joins already ran as a row-id chain (see `joinchain::try_join_chain`)
+    let mut chain_done = false;
     let mut result = if let Some(done) = fused {
         conjuncts.clear();
         done
@@ -1656,6 +1658,12 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             }
         }
     } else {
+        // explicit equi-join chain on row ids (joinchain.rs): no copy of the base table, typed keys, one gather at the end
+        let chained = match &needed {
+            Some(n) if n_implicit == 0 && !planned => crate::joinchain::try_join_chain(stmt, ctx, base_ref, base_alias, n)?,
+            _ => None,
+        };
+        if let Some(b) = chained { chain_done = true; crate::testing::JOIN_CHAIN_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); b } else {
         let base_block: DataBlock = match &needed {
             Some(needed) => DataBlock {
                 num_rows: base_ref.num_rows,
@@ -1670,6 +1678,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             None => base_ref.clone(),
         };
         prefix_columns(base_block, base_alias)
+        }
     };
 
     if n_implicit > 0 {
@@ -2020,7 +2029,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     }
 
     // 2. Process JOINs
-    for (ji, join) in stmt.joins.iter().enumerate().skip(n_implicit) {
+    for (ji, join) in stmt.joins.iter().enumerate().skip(if chain_done { stmt.joins.len() } else { n_implicit }) {
         // Pre-cap the probe side when LIMIT is set with no ORDER BY/WHERE.
         let probe = if let Some(lim) = stmt.limit {
             // only valid when every join keeps (at least) every probe row: an INNER / RIGHT / FULL join can drop
@@ -3593,6 +3602,8 @@ fn lazy_right_hash_join(
             None => HashJoin::join_row_ids(lv, rv_all, jt),
         },
         (ld, rd) => {
+            let frows: Option<Vec<u32>> = fidx.as_ref().map(|f| f.iter().map(|&i| i as u32).collect());
+            if let Some(ids) = kore_join::typed_keys::join_text_cols(ld, rd, frows.as_deref(), jt) { ids } else {
             let (Some(lk), Some(rk_all)) = (kore_join::text_keys(ld), kore_join::text_keys(rd)) else { return Ok(None) };
             match &fidx {
                 Some(f) => {
@@ -3600,6 +3611,7 @@ fn lazy_right_hash_join(
                     kore_join::join_text_row_ids(&lk, &rk, jt)
                 }
                 None => kore_join::join_text_row_ids(&lk, &rk_all, jt),
+            }
             }
         }
     };
@@ -3626,7 +3638,7 @@ fn lazy_right_hash_join(
 /// For a LEFT join the extra conditions must only touch the right side (they then filter the right
 /// input, which is equivalent); anything else returns None so the caller uses the nested loop.
 /// Columns still needed once the ON conditions of joins `0..=ji` have been applied (None = all).
-fn keep_after_on(stmt: &SelectStmt, ji: usize, needed: &Option<std::collections::HashSet<String>>) -> Option<std::collections::HashSet<String>> {
+pub(crate) fn keep_after_on(stmt: &SelectStmt, ji: usize, needed: &Option<std::collections::HashSet<String>>) -> Option<std::collections::HashSet<String>> {
     if needed.is_none() { return None; }
     let mut rest = stmt.clone();
     for j in rest.joins.iter_mut().take(ji + 1) {
@@ -3694,9 +3706,12 @@ fn hash_join_with_residual(
         let jt = if *kind == JoinKind::Left { JoinType::Left } else { JoinType::Inner };
         let ids = match (find_col(left, &lk).map(|c| &c.data), find_col(rb, &rk).map(|c| &c.data)) {
             (Some(ColumnData::Int64(lv)), Some(ColumnData::Int64(rv))) => Some(HashJoin::join_row_ids(lv, rv, jt)),
-            (Some(ld), Some(rd)) => match (kore_join::text_keys(ld), kore_join::text_keys(rd)) {
-                (Some(a), Some(b)) => Some(kore_join::join_text_row_ids(&a, &b, jt)),
-                _ => None,
+            (Some(ld), Some(rd)) => match kore_join::typed_keys::join_text_cols(ld, rd, None, jt) {
+                Some(ids) => Some(ids),
+                None => match (kore_join::text_keys(ld), kore_join::text_keys(rd)) {
+                    (Some(a), Some(b)) => Some(kore_join::join_text_row_ids(&a, &b, jt)),
+                    _ => None,
+                },
             },
             _ => None,
         };
@@ -4366,7 +4381,7 @@ fn prefix_columns(mut block: DataBlock, alias: &str) -> DataBlock {
     block
 }
 
-fn resolve_col_name(name: &str, default_alias: &str) -> String {
+pub(crate) fn resolve_col_name(name: &str, default_alias: &str) -> String {
     if name.contains('.') {
         name.to_string()
     } else if default_alias.is_empty() {
@@ -4443,7 +4458,7 @@ fn find_order_col_in_result(col: &str, result: &DataBlock, projections: &[Projec
 
 /// Search for a column in a DataBlock — handles both bare name and "alias.col" forms.
 /// Returns the exact column name as it appears in the block.
-fn find_col_in_block(bare: &str, block: &DataBlock) -> Option<String> {
+pub(crate) fn find_col_in_block(bare: &str, block: &DataBlock) -> Option<String> {
     if bare.contains('.') {
         // Already qualified — check it exists
         return if block.columns.iter().any(|c| c.name == bare) { Some(bare.to_string()) }
@@ -7312,7 +7327,7 @@ pub(crate) fn ci_find_col<'a>(block: &'a DataBlock, name: &str) -> Option<&'a Co
 }
 
 /// Is `name` one of the needed column names (case-insensitively)?
-fn needs_col(set: &std::collections::HashSet<String>, name: &str) -> bool {
+pub(crate) fn needs_col(set: &std::collections::HashSet<String>, name: &str) -> bool {
     set.contains(name) || set.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
