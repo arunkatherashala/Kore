@@ -1,5 +1,5 @@
 //! Query-speed harness (docs/QUERY_SPEED.md). Loads one CSV into a session once, builds
-//! small dimension tables from it with SQL, then runs 7 queries: a warm-up, then RUNS timed
+//! small dimension tables from it with SQL, then runs the queries: a warm-up, then RUNS timed
 //! runs each, and prints p50/p95/max per query. With DUMP_DIR it writes every result as
 //! `qN.tsv` for `scripts/query_speed/compare.py`.
 //!
@@ -19,8 +19,9 @@ pub const DIMS: [(&str, &str); 3] = [
 
 /// Extras: q2n is the SQL P0 latency shape (numbers in IN against the text column `code_x`; DuckDB runs it
 /// with `TRY_CAST(code_x AS DOUBLE)`, see duck.py). q4b is LIKE on a plain (non-dictionary) text column,
-/// since `name` loads as StrDict.
-pub const QUERIES: [(&str, &str); 9] = [
+/// since `name` loads as StrDict. q8 (docs/AGG_SPEED.md) is the TPC-H Q1 shape: a filter, two text keys, sums of
+/// arithmetic, averages and COUNT(*).
+pub const QUERIES: [(&str, &str); 10] = [
     ("q1", "SELECT COUNT(*) AS n FROM t"),
     ("q2", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN ('100', '150', '200', '250', '300', '350', '400', '450', '500', '999') GROUP BY category ORDER BY category NULLS FIRST"),
     ("q2n", "SELECT category, COUNT(*) AS n, MIN(amount) AS mn, MAX(amount) AS mx, COUNT(DISTINCT city) AS nc, SUM(qty) AS sq FROM t WHERE code_x IN (100, 150, 200, 250, 300, 350, 400, 450, 500, 999) GROUP BY category ORDER BY category NULLS FIRST"),
@@ -30,6 +31,7 @@ pub const QUERIES: [(&str, &str); 9] = [
     ("q5", "SELECT x.region, CASE WHEN y.status IS NULL THEN 'missing' WHEN y.status = 'open' THEN 'open' ELSE 'other' END AS st, COUNT(*) AS n, SUM(x.qty) AS q FROM (SELECT id, region, qty FROM t WHERE qty > 2500) x LEFT JOIN (SELECT id, status FROM t WHERE units < 50) y ON x.id = y.id GROUP BY 1, 2 ORDER BY 1 NULLS FIRST, 2"),
     ("q6", "SELECT code_state, COUNT(prev_amt) AS n_prev, SUM(amount - prev_amt) AS s_diff, MAX(prev_amt) AS mx FROM (SELECT code_state, amount, LAG(amount) OVER (PARTITION BY code_state ORDER BY ts_created, id) AS prev_amt FROM t WHERE ts_created IS NOT NULL AND id IS NOT NULL) w GROUP BY code_state ORDER BY code_state NULLS FIRST"),
     ("q7", "SELECT c.cat_group, d.city_band, COUNT(*) AS n, SUM(t.qty) AS q, COUNT(c.cat_group) AS nc FROM t LEFT JOIN dim_cat c ON t.category = c.category LEFT JOIN dim_city d ON t.city = d.city GROUP BY c.cat_group, d.city_band ORDER BY 1 NULLS FIRST, 2 NULLS FIRST"),
+    ("q8", "SELECT category, status, SUM(qty) AS sq, SUM(amount) AS sa, SUM(amount * (1 - rate)) AS sd, SUM(amount * (1 - rate) * (1 + rate)) AS sc, AVG(qty) AS aq, AVG(amount) AS aa, AVG(rate) AS ar, COUNT(*) AS n FROM t WHERE ts_created <= '2022-06-30' GROUP BY category, status ORDER BY category NULLS FIRST, status NULLS FIRST"),
 ];
 
 fn cell(c: &ColumnData, i: usize) -> String {
