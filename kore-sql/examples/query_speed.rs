@@ -156,7 +156,20 @@ fn main() {
         if let Some(dir) = &dump_dir { dump(&r, &dir.join(format!("{name}.tsv"))); }
         let mut v = Vec::with_capacity(runs);
         let mut diag: Vec<(f64, f64, u64, f64, f64)> = Vec::with_capacity(runs); // wall, cpu, faults, ws, avail
+        // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
+        // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
+        let ab = std::env::var_os("QS_AB").is_some();
+        let mut old_v: Vec<f64> = Vec::new();
         for _ in 0..runs {
+            if ab {
+                kore_sql::testing::set_no_join_chain(true);
+                kore_sql::testing::set_no_typed_keys(true);
+                let t = Instant::now();
+                std::hint::black_box(ctx.query(sql).unwrap());
+                old_v.push(t.elapsed().as_secs_f64() * 1e3);
+                kore_sql::testing::set_no_join_chain(false);
+                kore_sql::testing::set_no_typed_keys(false);
+            }
             let s0 = proc_stats();
             let t = Instant::now();
             let r = ctx.query(sql).unwrap();
@@ -180,6 +193,11 @@ fn main() {
         let v = sorted;
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
         println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={}", p(0.5), p(0.95), v[v.len() - 1], r.num_rows);
+        if ab {
+            old_v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let o = |q: f64| old_v[((old_v.len() as f64 - 1.0) * q).round() as usize];
+            println!("{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms", o(0.5), o(0.95), old_v[old_v.len() - 1]);
+        }
     }
     println!("peak_commit_mb after_load={peak_load_mb:.0} end={:.0}", peak_commit_mb());
 }
