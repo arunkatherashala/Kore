@@ -648,6 +648,14 @@ pub fn evaluate(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut
 /// instead of as one value per row. Same result as `evaluate`.
 pub(crate) fn evaluate_cols(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
                             pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>]) -> Result<Vec<V>, KoreError> {
+    evaluate_cols_keep(func, spec, n, ev, pcols, ocols, &mut None)
+}
+
+/// `evaluate_cols` that also hands back, in `keep`, the rows of every partition in window order (partitions in
+/// order of first appearance), for `order_from_parts`. `keep` stays None on the reference path.
+pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
+                            pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], keep: &mut Option<Vec<Vec<usize>>>) -> Result<Vec<V>, KoreError> {
+    *keep = None;
     if crate::testing::slow_window() { return evaluate_slow(func, spec, n, ev); }
     let typed_cols = !crate::testing::no_typed_sort();
     let pcol = |k: usize| -> Option<&ColumnData> { if typed_cols { pcols.get(k).copied().flatten().filter(|c| c.len() == n) } else { None } };
@@ -716,6 +724,7 @@ pub(crate) fn evaluate_cols(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &m
     };
     let parts: Vec<NPart> = if n >= PAR_MIN_ROWS && part_rows.len() > 1 { part_rows.into_par_iter().map(build).collect() } else { part_rows.into_iter().map(build).collect() };
     wprof!("partitions sorted");
+    if !crate::testing::no_window_order() { *keep = Some(parts.iter().map(|p| p.rows.clone()).collect()); }
 
     let mut out: Vec<V> = vec![V::Null; n];
 
@@ -1177,3 +1186,28 @@ pub fn resolve_spec(spec: &WindowSpec, defs: &[(String, WindowSpec)]) -> Result<
 
 /// Aggregate input type re-exported for the general path.
 pub type WindowAggInput = AggInput;
+
+/// The order `sort_rows_in(order, keys, items)` gives when `items` are a window's PARTITION BY keys (`np` of them)
+/// followed by its ORDER BY keys and `parts` are that window's partitions (rows already in window order): the
+/// partitions sorted by their key, concatenated. None (sort instead) unless every partition key is an integer or
+/// text column read in place, so that rows of one partition compare equal, and no two partitions compare equal.
+pub(crate) fn order_from_parts(parts: &[Vec<usize>], keys: &[KeyIn], items: &[OrderByItem], np: usize, n: usize) -> Option<Vec<usize>> {
+    if np == 0 || keys.len() < np || parts.iter().map(|p| p.len()).sum::<usize>() != n { return None; }
+    let mut kcols: Vec<KCol> = Vec::with_capacity(np);
+    for (k, it) in keys[..np].iter().zip(&items[..np]) {
+        match k {
+            KeyIn::Col(c @ (ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })) if c.len() == n => kcols.push(KCol::from_col(c, it)?),
+            _ => return None,
+        }
+    }
+    let cmp = |a: usize, b: usize| -> Ordering {
+        for k in &kcols { let o = k.cmp(a, b); if o != Ordering::Equal { return o; } }
+        Ordering::Equal
+    };
+    let mut idx: Vec<usize> = (0..parts.len()).filter(|&p| !parts[p].is_empty()).collect();
+    idx.sort_by(|&a, &b| cmp(parts[a][0], parts[b][0]));
+    if idx.windows(2).any(|w| cmp(parts[w[0]][0], parts[w[1]][0]) != Ordering::Less) { return None; }
+    let mut out = Vec::with_capacity(n);
+    for p in idx { out.extend_from_slice(&parts[p]); }
+    Some(out)
+}

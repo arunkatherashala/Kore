@@ -1,0 +1,213 @@
+//! docs/AGG_SPEED.md: every new aggregation path gives exactly the answer of the path it replaces. Each test runs
+//! the same SQL with the new path on and switched off (the old path, kept as the oracle) and compares the results
+//! bit for bit (floats by their bits), plus hand-checked values on small inputs.
+use kore_core::{Column, ColumnData, DataBlock, DICT_NULL};
+use kore_sql::KqlContext;
+use std::sync::Mutex;
+
+/// The switches in `kore_sql::testing` are process-wide: tests that flip them run one at a time.
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn rows(b: &DataBlock) -> Vec<String> {
+    let mut out = vec![b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join("|")];
+    out.extend((0..b.num_rows).map(|i| b.columns.iter().map(|c| match &c.data {
+        ColumnData::Int64(v) => format!("i:{:?}", v[i]),
+        ColumnData::Float64(v) => format!("f:{:?}", v[i].map(f64::to_bits)),
+        ColumnData::Bool(v) => format!("b:{:?}", v[i]),
+        ColumnData::Str(v) => format!("s:{:?}", v[i]),
+        ColumnData::StrDict { codes, dict } => format!("s:{:?}", if codes[i] == DICT_NULL { None } else { Some(dict[codes[i] as usize].clone()) }),
+    }).collect::<Vec<_>>().join("|")));
+    out
+}
+
+fn run(c: &KqlContext, sql: &str) -> Vec<String> { rows(&c.query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))) }
+
+/// (new path, old path) for `sql`, with `off` switching the new path off for the second run.
+fn both(c: &KqlContext, sql: &str, off: &dyn Fn(bool)) -> (Vec<String>, Vec<String>) {
+    off(false);
+    let a = run(c, sql);
+    off(true);
+    let b = run(c, sql);
+    off(false);
+    (a, b)
+}
+
+/// A table with every key type, NULLs, NaN, -0.0 / 0.0, integral floats, repeated dictionary entries, dates.
+fn ctx(n: usize) -> KqlContext {
+    let words = ["a", "b", "", "Bb", "ccc", "2021-01-01", "2021-01-01 00:00:00"];
+    let fl = [1.5, -0.0, 0.0, f64::NAN, 2.0, 1e300, -1e300, 0.1, 0.2, 3.0];
+    let mut ids = Vec::new();
+    let (mut k_i, mut k_f, mut k_s, mut k_b, mut x_i, mut x_f, mut ts) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut codes, dict): (Vec<u32>, Vec<String>) = (vec![], vec!["p".into(), "q".into(), "p".into(), "r".into()]);
+    for i in 0..n {
+        ids.push(Some(i as i64));
+        k_i.push(if i % 13 == 5 { None } else { Some((i % 7) as i64 - 3) });
+        k_f.push(if i % 11 == 2 { None } else { Some(fl[(i * 3) % fl.len()]) });
+        k_s.push(if i % 17 == 1 { None } else { Some(words[(i * 5 + i / 7) % words.len()].to_string()) });
+        k_b.push(if i % 19 == 3 { None } else { Some(i % 3 == 0) });
+        codes.push(if i % 23 == 4 { DICT_NULL } else { ((i * 7) % dict.len()) as u32 });
+        x_i.push(if i % 5 == 1 { None } else { Some(((i * 2654435761) % 1000) as i64 - 500) });
+        x_f.push(if i % 6 == 2 { None } else { Some(fl[(i * 7) % fl.len()] * ((i % 97) as f64 - 40.0) + (i as f64) * 0.001) });
+        ts.push(if i % 29 == 0 { None } else { Some(format!("20{:02}-0{}-1{} 10:00:00", 15 + i % 9, 1 + i % 9, i % 10)) });
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", ids), Column::int64("ki", k_i), Column::float64("kf", k_f), Column::str_col("ks", k_s),
+        Column { name: "kb".into(), data: ColumnData::Bool(k_b) }, Column::str_dict("kd", codes, dict),
+        Column::int64("xi", x_i), Column::float64("xf", x_f), Column::str_col("ts", ts),
+    ]).unwrap());
+    c
+}
+
+const AGGS: &str = "COUNT(*) AS n, COUNT(xi) AS c1, COUNT(ks) AS c2, COUNT(1) AS c3, COUNT(DISTINCT ks) AS d1, COUNT(DISTINCT kf) AS d2, \
+    COUNT(DISTINCT kd) AS d3, COUNT(DISTINCT xi) AS d4, SUM(xi) AS s1, SUM(xf) AS s2, AVG(xi) AS a1, AVG(xf) AS a2, \
+    MIN(xi) AS m1, MAX(xi) AS m2, MIN(xf) AS m3, MAX(xf) AS m4, MIN(DISTINCT xf) AS m5, SUM(xf * 2.0) AS s3";
+
+#[test]
+fn typed_general_agg_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_typed_agg(on);
+    for n in [1usize, 37, 5000, 120_000] {
+        let c = ctx(n);
+        // every SELECT through the general tail (where the typed grouping lives), and the default dispatch
+        for force in [true, false] {
+            kore_sql::testing::set_force_general(force);
+            for keys in ["ki", "kf", "ks", "kb", "kd", "ki, ks", "kd, kf, kb", "ks, kd, ki, kf", "SUBSTR(ts, 1, 4)", "SUBSTR(ts, 1, 4), kd",
+                         "CASE WHEN ks IS NULL THEN 'none' WHEN ks = 'a' THEN 'A' ELSE 'other' END, ki"] {
+                for tail in ["", " ORDER BY 1"] {
+                    let q = format!("SELECT {keys}, {AGGS} FROM t GROUP BY {keys}{tail}");
+                    let (a, b) = both(&c, &q, &off);
+                    assert_eq!(a, b, "{q} n={n} force={force}");
+                    let q = format!("SELECT {keys}, {AGGS} FROM t WHERE xi > 0 GROUP BY {keys}{tail}");
+                    let (a, b) = both(&c, &q, &off);
+                    assert_eq!(a, b, "{q} n={n} force={force}");
+                }
+            }
+            // HAVING, aliases, ordinals
+            let q = "SELECT SUBSTR(ts, 1, 4) AS yr, kd, SUM(xf) AS s, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), kd HAVING COUNT(*) > 1 ORDER BY yr NULLS FIRST, kd NULLS FIRST";
+            let (a, b) = both(&c, q, &off);
+            assert_eq!(a, b, "{q} n={n}");
+        }
+        kore_sql::testing::set_force_general(false);
+    }
+    let before = kore_sql::testing::typed_agg_hits();
+    let c = ctx(5000);
+    run(&c, "SELECT SUBSTR(ts, 1, 4) AS yr, SUM(xf) FROM t GROUP BY SUBSTR(ts, 1, 4)");
+    assert!(kore_sql::testing::typed_agg_hits() > before, "the typed path was not used");
+}
+
+#[test]
+fn typed_general_agg_hand_checked() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = KqlContext::new();
+    c.register("h", DataBlock::new(vec![
+        Column::str_col("g", vec![Some("x".into()), Some("y".into()), Some("x".into()), None, Some("x".into())]),
+        Column::int64("v", vec![Some(1), Some(2), None, Some(4), Some(1)]),
+        Column::float64("f", vec![Some(0.5), Some(-0.0), Some(f64::NAN), None, Some(1.5)]),
+    ]).unwrap());
+    kore_sql::testing::set_force_general(true);
+    let r = run(&c, "SELECT g, COUNT(*), COUNT(v), COUNT(DISTINCT v), SUM(v), MIN(f), MAX(f), AVG(v) FROM t2 GROUP BY g".replace("t2", "h").as_str());
+    kore_sql::testing::set_force_general(false);
+    // groups in order of first appearance: x, y, NULL
+    assert_eq!(r[1], format!("s:Some(\"x\")|i:Some(3)|i:Some(2)|i:Some(1)|i:Some(2)|f:Some({})|f:Some({})|f:Some({})", 0.5f64.to_bits(), f64::NAN.to_bits(), 1.0f64.to_bits()));
+    assert_eq!(r[2], format!("s:Some(\"y\")|i:Some(1)|i:Some(1)|i:Some(1)|i:Some(2)|f:Some({})|f:Some({})|f:Some({})", (-0.0f64).to_bits(), (-0.0f64).to_bits(), 2.0f64.to_bits()));
+    assert_eq!(r[3], format!("s:None|i:Some(1)|i:Some(1)|i:Some(1)|i:Some(4)|f:None|f:None|f:Some({})", 4.0f64.to_bits()));
+}
+
+#[test]
+fn case_key_column_matches_row_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_case_col(on);
+    for n in [3usize, 5000, 70_000] {
+        let c = ctx(n);
+        for case in [
+            "CASE WHEN ks IS NULL THEN 'missing' WHEN ks = 'a' THEN 'open' ELSE 'other' END",
+            "CASE WHEN ki > 0 THEN 'pos' WHEN ki < 0 THEN 'neg' END",
+            "CASE WHEN kd = 'p' THEN 1 WHEN kd IS NULL THEN NULL ELSE 2 END",
+            "CASE WHEN xf > 0.5 THEN 1.5 ELSE 2.5 END",
+            "CASE WHEN ki = 1 OR ks LIKE 'B%' THEN 'z' WHEN NOT (xi < 0) THEN 'y' ELSE 'x' END",
+            "CASE WHEN kb THEN 'T' ELSE 'F' END",
+        ] {
+            for force in [true, false] {
+                kore_sql::testing::set_force_general(force);
+                let q = format!("SELECT {case} AS k, COUNT(*) AS n, SUM(xi) AS s FROM t GROUP BY 1 ORDER BY 1 NULLS FIRST");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                let q = format!("SELECT kd, {case} AS k, COUNT(*) AS n, SUM(xf) AS s FROM t GROUP BY kd, {case}");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+            }
+            kore_sql::testing::set_force_general(false);
+        }
+    }
+    let before = kore_sql::testing::case_col_hits();
+    run(&ctx(5000), "SELECT CASE WHEN ks = 'a' THEN 'A' ELSE 'B' END AS k, COUNT(*) FROM t GROUP BY 1");
+    assert!(kore_sql::testing::case_col_hits() > before, "the CASE column was not used");
+}
+
+#[test]
+fn window_order_from_partitions_matches_resort() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_window_order(on);
+    for n in [1usize, 50, 5000, 70_000] {
+        let c = ctx(n);
+        for (part, ord) in [("kd", "ts, id"), ("ks", "xf DESC, id"), ("ki", "id"), ("ki, ks", "ts NULLS FIRST"), ("kf", "id"),
+                            ("kb", "id"), ("ks", ""), ("SUBSTR(ts, 1, 4)", "id"), ("kd, ki", "xi, id")] {
+            let ob = if ord.is_empty() { String::new() } else { format!(" ORDER BY {ord}") };
+            for item in [format!("LAG(xf) OVER (PARTITION BY {part}{ob})"), format!("ROW_NUMBER() OVER (PARTITION BY {part}{ob})"),
+                         format!("SUM(xi) OVER (PARTITION BY {part}{ob})")] {
+                let q = format!("SELECT id, {part}, {item} AS w FROM t");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                // two windows: the output follows the last one
+                let q = format!("SELECT id, ROW_NUMBER() OVER (PARTITION BY ki ORDER BY id DESC) AS r0, {item} AS w FROM t WHERE xi > -200");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+                // aggregated over the window output (q6 shape): floats summed in the window order
+                let q = format!("SELECT {part}, COUNT(w) AS c, SUM(xf - w) AS s, MAX(w) AS m FROM (SELECT {part}, xf, {item} AS w FROM t) z GROUP BY {part} ORDER BY 1");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(a, b, "{q} n={n}");
+            }
+        }
+        let q = "SELECT id, ks, ROW_NUMBER() OVER (PARTITION BY ks ORDER BY id) AS r FROM t QUALIFY r <= 2";
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q} n={n}");
+    }
+    // text partition keys that are different strings but equal instants: not separable, the rows are sorted instead
+    let mut c = KqlContext::new();
+    c.register("d", DataBlock::new(vec![
+        Column::str_col("k", vec![Some("2021-01-01".into()), Some("2021-01-01 00:00:00".into()), Some("2021-01-01".into()), Some("2021-01-01 00:00:00".into())]),
+        Column::int64("v", vec![Some(4), Some(3), Some(2), Some(1)]),
+    ]).unwrap());
+    let (a, b) = both(&c, "SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v) AS r FROM d", &off);
+    assert_eq!(a, b);
+    let before = kore_sql::testing::window_order_hits();
+    run(&ctx(5000), "SELECT id, LAG(xf) OVER (PARTITION BY kd ORDER BY ts, id) AS w FROM t");
+    assert!(kore_sql::testing::window_order_hits() > before, "the partition order was not used");
+}
+
+#[test]
+fn expression_keys_on_registered_table_match_copy_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_agg_shadow(on);
+    for n in [100usize, 5000, 70_000] {
+        let c = ctx(n);
+        for q in [
+            "SELECT SUBSTR(ts, 1, 4) AS yr, kd, SUM(xf) AS s, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), kd ORDER BY yr NULLS FIRST, kd NULLS FIRST",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, kd, SUM(xf) AS s, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), kd",
+            "SELECT SUBSTR(t.ts, 6, 2) AS m, COUNT(DISTINCT ks) AS d, AVG(xi) AS a FROM t GROUP BY SUBSTR(t.ts, 6, 2) ORDER BY 1",
+            "SELECT x.ki, SUBSTR(x.ts, 1, 7) AS ym, MIN(x.xf) AS m FROM t x WHERE x.xi > 0 GROUP BY x.ki, SUBSTR(x.ts, 1, 7) ORDER BY 2, 1",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4) HAVING COUNT(*) > 3 ORDER BY yr DESC",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, MAX(ts) AS mx FROM t GROUP BY SUBSTR(ts, 1, 4) ORDER BY 1",
+            "SELECT SUBSTR(ts, 1, 4), COUNT(*) FROM t GROUP BY SUBSTR(ts, 1, 4) ORDER BY 1",
+            "SELECT CASE WHEN ks = 'a' THEN 'A' WHEN ks IS NULL THEN 'N' ELSE 'O' END AS k, SUM(xi) AS s FROM t GROUP BY CASE WHEN ks = 'a' THEN 'A' WHEN ks IS NULL THEN 'N' ELSE 'O' END ORDER BY 1",
+            "SELECT SUBSTR(ts, 1, 4) AS yr, SUBSTR(ts, 6, 2) AS mo, COUNT(*) AS n FROM t GROUP BY SUBSTR(ts, 1, 4), SUBSTR(ts, 6, 2) ORDER BY yr, mo",
+        ] {
+            let (a, b) = both(&c, q, &off);
+            assert_eq!(a, b, "{q} n={n}");
+        }
+    }
+    let before = kore_sql::testing::agg_shadow_hits();
+    run(&ctx(5000), "SELECT SUBSTR(ts, 1, 4) AS yr, COUNT(*) FROM t GROUP BY SUBSTR(ts, 1, 4)");
+    assert!(kore_sql::testing::agg_shadow_hits() > before, "the registered-table key path was not used");
+}

@@ -508,6 +508,64 @@ pub fn set_no_union_push(on: bool) { NO_UNION_PUSH.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn no_union_push() -> bool { NO_UNION_PUSH.load(Ordering::Relaxed) }
 
+// ── docs/AGG_SPEED.md ──
+
+/// `KORE_<NAME>` set in the environment also turns a switch on (A/B timing of whole runs).
+fn env_on(name: &'static str, cell: &'static std::sync::OnceLock<bool>) -> bool {
+    *cell.get_or_init(|| std::env::var_os(name).is_some())
+}
+
+pub(crate) static NO_TYPED_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static TYPED_AGG_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// General-path GROUP BY with Values per row and row lists per group (the old code) instead of typed group ids and
+/// typed accumulators (typedagg.rs). Also `KORE_NO_TYPED_AGG`.
+pub fn set_no_typed_agg(on: bool) { NO_TYPED_AGG.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_typed_agg() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_TYPED_AGG.load(Ordering::Relaxed) || env_on("KORE_NO_TYPED_AGG", &ENV)
+}
+/// Aggregations the typed general path served so far.
+pub fn typed_agg_hits() -> usize { TYPED_AGG_HITS.load(Ordering::Relaxed) }
+
+pub(crate) static NO_CASE_COL: AtomicBool = AtomicBool::new(false);
+pub(crate) static CASE_COL_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Evaluate a searched CASE GROUP BY key row by row (the old code) instead of as one column (casecol.rs).
+/// Also `KORE_NO_CASE_COL`.
+pub fn set_no_case_col(on: bool) { NO_CASE_COL.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_case_col() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_CASE_COL.load(Ordering::Relaxed) || env_on("KORE_NO_CASE_COL", &ENV)
+}
+/// CASE keys computed as a column so far.
+pub fn case_col_hits() -> usize { CASE_COL_HITS.load(Ordering::Relaxed) }
+
+pub(crate) static NO_WINDOW_ORDER: AtomicBool = AtomicBool::new(false);
+pub(crate) static WINDOW_ORDER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A window query without an outer ORDER BY sorts all its rows again by the window's keys (the old code) instead of
+/// concatenating the window's already sorted partitions. Also `KORE_NO_WINDOW_ORDER`.
+pub fn set_no_window_order(on: bool) { NO_WINDOW_ORDER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_window_order() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_WINDOW_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_WINDOW_ORDER", &ENV)
+}
+/// Window outputs ordered from the window's own partitions so far.
+pub fn window_order_hits() -> usize { WINDOW_ORDER_HITS.load(Ordering::Relaxed) }
+
+pub(crate) static NO_AGG_SHADOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static AGG_SHADOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Copy the columns a GROUP BY expression key reads and compute the key on the copy (the old code) instead of
+/// computing it on the registered table first (aggshadow.rs). Also `KORE_NO_AGG_SHADOW`.
+pub fn set_no_agg_shadow(on: bool) { NO_AGG_SHADOW.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_agg_shadow() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_AGG_SHADOW.load(Ordering::Relaxed) || env_on("KORE_NO_AGG_SHADOW", &ENV)
+}
+/// Statements whose expression keys were computed on the registered table so far.
+pub fn agg_shadow_hits() -> usize { AGG_SHADOW_HITS.load(Ordering::Relaxed) }
 // ─── join speed (docs/JOIN_SPEED.md) ─────────────────────────────────────────
 
 static NO_JOIN_CHAIN: AtomicBool = AtomicBool::new(false);
