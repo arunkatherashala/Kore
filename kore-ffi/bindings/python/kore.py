@@ -162,6 +162,9 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_load_csv_rfc",   ctypes.c_int64,  [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]),
         ("kore_session_query_columns",  ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p]),
         ("kore_session_query_num_rows", ctypes.c_int64,  [ctypes.c_void_p, ctypes.c_char_p]),
+        ("kore_session_load_parquet_prefix", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+          ctypes.c_int, ctypes.c_int, ctypes.c_int64]),
     ]
     for name, restype, argtypes in _opt:
         fn = getattr(lib, name, None)
@@ -504,6 +507,35 @@ class KoreSession:
     def load_kore(self, table: str, path: str) -> None:
         """Load a native .kore file as a named table."""
         self._load("kore_session_load_kore", table, path)
+
+    def load_parquet_prefix(self, table: str, url: str, *, columns: Optional[List[str]] = None,
+                            where: Optional[str] = None, threads: int = 0, prune: bool = True,
+                            tail_guess: int = 0) -> dict:
+        """Load every ``.parquet`` object under ``url`` as one table and return the scan report.
+
+        ``url`` is ``s3://bucket/prefix`` (the DLL must be built with ``--features s3``;
+        credentials and region come from the AWS default chain, e.g. ``AWS_PROFILE``) or a
+        local directory. ``where`` is a SQL boolean expression: row groups and whole objects
+        whose min/max statistics rule it out are not fetched, and it is applied exactly.
+        Only ``columns`` (plus the columns ``where`` names) are fetched. ``threads`` and
+        ``tail_guess`` 0 = defaults (128 threads, 16 KiB). ``tail_guess`` bytes are read from each
+        object's end to get its footer in one request; a smaller value fetches less when
+        ``where`` skips many objects.
+        """
+        if not url.startswith("s3://"):
+            url = str(Path(url).resolve())
+        cols = ",".join(columns) if columns else None
+        raw_ptr = self._need("kore_session_load_parquet_prefix")(
+            self._live(), table.encode(), url.encode(),
+            cols.encode() if cols else None, where.encode("utf-8") if where else None,
+            int(threads), 1 if prune else 0, int(tail_guess))
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=f"load_parquet_prefix table={table!r} url={url!r}")
+        try:
+            data = ctypes.string_at(raw_ptr)
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+        return json.loads(data)
 
     def save_kore(self, table: str, path: str) -> None:
         """Save a registered table to a native .kore file."""

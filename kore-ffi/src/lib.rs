@@ -359,6 +359,83 @@ pub unsafe extern "C" fn kore_session_load_parquet(
     }
 }
 
+/// Load every `.parquet` object under `url` as one named table
+/// (kore-coord `scan_parquet_prefix`, docs/PREFIX_SCAN.md).
+/// `url`: `s3://bucket/prefix` (needs the `s3` feature; credentials and region come from the AWS
+/// default chain, e.g. `AWS_PROFILE`) or a local directory.
+/// `columns`: comma-separated names, or NULL/"" for all. `filter`: a SQL boolean expression, or
+/// NULL/"" for none; row groups and objects whose statistics rule it out are not read, and it is
+/// applied exactly. `threads <= 0` = default (128). `prune == 0` reads every row group (for comparison).
+/// `tail_guess <= 0` = default bytes read from each object's end to get its footer in one request.
+/// Returns a JSON report (free with kore_free_string), NULL on error (see kore_last_error()).
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_parquet_prefix(
+    sess:    *mut KoreSession,
+    table:   *const c_char,
+    url:     *const c_char,
+    columns: *const c_char,
+    filter:  *const c_char,
+    threads: c_int,
+    prune:   c_int,
+    tail_guess: i64,
+) -> *mut c_char {
+    let (t, u) = match (ptr_to_str(table), ptr_to_str(url)) {
+        (Some(t), Some(u)) => (t, u),
+        _ => { set_error("null pointer in kore_session_load_parquet_prefix"); return std::ptr::null_mut(); }
+    };
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let cols: Option<Vec<String>> = ptr_to_str(columns)
+        .map(|c| c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    let opts = kore_coord::scan::PrefixScan {
+        columns: cols,
+        filter: ptr_to_str(filter).map(str::to_string).filter(|f| !f.trim().is_empty()),
+        threads: if threads > 0 { threads as usize } else { kore_coord::scan::PrefixScan::default().threads },
+        prune: prune != 0,
+        tail_guess: if tail_guess > 0 { tail_guess as u64 } else { kore_coord::scan::PrefixScan::default().tail_guess },
+        ..Default::default()
+    };
+    let (store, prefix) = match prefix_store(u) {
+        Ok(x) => x,
+        Err(e) => { set_error(e); return std::ptr::null_mut(); }
+    };
+    match kore_coord::scan::scan_parquet_prefix(store, &prefix, &opts) {
+        Ok((block, r)) => {
+            (*sess).ctx.register(t, block);
+            let json = serde_json::json!({
+                "objects": r.objects, "objects_bytes": r.objects_bytes, "objects_skipped": r.objects_skipped,
+                "row_groups": r.row_groups, "row_groups_read": r.row_groups_read,
+                "rows_read": r.rows_read, "rows_out": r.rows_out,
+                "bytes_fetched": r.bytes_fetched, "requests": r.requests,
+                "list_ms": r.list_ms, "scan_ms": r.scan_ms,
+            }).to_string();
+            CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+/// The store and key prefix for a `kore_session_load_parquet_prefix` URL.
+fn prefix_store(url: &str) -> Result<(std::sync::Arc<dyn kore_object_store::ObjectStore>, String), String> {
+    if let Some(rest) = url.strip_prefix("s3://") {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() { return Err(format!("no bucket in {url}")); }
+        #[cfg(feature = "s3")]
+        {
+            let store = kore_object_store::S3Store::connect("https://s3.amazonaws.com", bucket, "us-east-1");
+            return Ok((std::sync::Arc::new(store), prefix.to_string()));
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            let _ = prefix;
+            return Err("kore_ffi was built without the `s3` feature; rebuild with --features s3".into());
+        }
+    }
+    let p = std::path::Path::new(url);
+    if !p.is_dir() { return Err(format!("not a directory: {url}")); }
+    Ok((std::sync::Arc::new(kore_object_store::LocalStore::new(p)), String::new()))
+}
+
 /// Register a DataBlock as a named table inside a session.
 /// The session takes a COPY of the block data.
 #[no_mangle]

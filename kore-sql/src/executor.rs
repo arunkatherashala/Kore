@@ -1524,9 +1524,22 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     });
     // Pruning also applies to joined tables: joins copy every column of both sides into the output,
     // so a wide table (lineitem, 16 columns incl. a text comment) must be trimmed first.
+    // `SELECT *` over one table needs every column of it: plan it like a named-column query, so
+    // the WHERE filter runs on the borrowed table and only the surviving rows are copied (a
+    // point lookup used to copy the whole table first).
+    let star_one_table = has_star && stmt.joins.is_empty() && stmt.pivot.is_none() && stmt.unpivot.is_none()
+        && stmt.lateral_views.is_empty() && values_block.is_none() && dual_block.is_none()
+        && !crate::testing::no_star_plan();
+    let all_cols = || base_ref.columns.iter()
+        .map(|c| c.name.rsplit('.').next().unwrap_or(&c.name).to_string())
+        .collect::<std::collections::HashSet<String>>();
     let needed: Option<std::collections::HashSet<String>> =
         if !has_star && stmt.pivot.is_none() && stmt.unpivot.is_none() && stmt.lateral_views.is_empty() {
             Some(used_columns(stmt))
+        } else if star_one_table {
+            let mut s = used_columns(stmt);
+            s.extend(all_cols());
+            Some(s)
         } else { None };
     // 2a. Implicit joins (FROM a, b, c): join keys come from equalities in WHERE, single-table
     // predicates are applied before joining, whatever is left stays in WHERE.
@@ -1541,7 +1554,11 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     let tail_ok = n_implicit > 0 && !crate::testing::no_planned_tail()
         && stmt.joins[n_implicit..].iter().all(|j| j.join_type == JoinKind::Left && (j.on.expr.is_some() || !j.on.left_col.is_empty()) && j.using.is_empty());
     let planned = needed.is_some() && (stmt.joins.iter().all(|j| j.join_type == JoinKind::Implicit) || tail_ok);
-    let mut needed_wo_where = needed.as_ref().map(|_| used_columns_without_where(stmt));
+    let mut needed_wo_where = needed.as_ref().map(|_| {
+        let mut s = used_columns_without_where(stmt);
+        if star_one_table { s.extend(all_cols()); }
+        s
+    });
     let mut conjuncts: Vec<Expr> = Vec::new();
     if planned || n_implicit > 0 {
         if let Some(w) = &where_pred { crate::rewrite::split_conjuncts(w, &mut conjuncts); }

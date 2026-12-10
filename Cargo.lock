@@ -2890,11 +2890,13 @@ dependencies = [
 name = "kore-ffi"
 version = "1.0.0"
 dependencies = [
+ "kore-coord",
  "kore-core",
  "kore-io",
  "kore-join",
  "kore-ml2",
  "kore-ml3",
+ "kore-object-store",
  "kore-parquet",
  "kore-sql",
  "libc",

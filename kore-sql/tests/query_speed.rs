@@ -237,3 +237,36 @@ fn qs_dictionary_gather_of_small_join_side_matches_plain_text() {
         assert_eq!(Ok(fast), old, "{q}");
     }
 }
+
+/// A one-table `SELECT *` filters the borrowed table and copies only the surviving rows (docs/PREFIX_SCAN.md);
+/// the result (names, order, values) equals the old copy-then-filter path for every shape below.
+#[test]
+fn test_star_one_table_plan_equals_copy_first() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 5_000usize;
+    let mut c = KqlContext::new();
+    let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 97 == 5 { None } else { Some(i % 1_000) }).collect();
+    let mv: Vec<Option<f64>> = (0..n).map(|i| if i % 11 == 3 { None } else { Some(i as f64 * 1.5) }).collect();
+    let d: Vec<Option<String>> = (0..n).map(|i| Some(format!("2025-12-{:02}", 1 + i % 28))).collect();
+    c.register("av", DataBlock::new(vec![Column::int64("AccountId", ids), Column::float64("EndingMarketValue", mv), Column::str_col("ActivityDate", d)]).unwrap());
+    for q in [
+        "SELECT * FROM av WHERE AccountId = 42",
+        "SELECT * FROM av WHERE AccountId IN (1, 2, 999) ORDER BY ActivityDate, EndingMarketValue",
+        "SELECT * FROM av AS a WHERE a.ActivityDate = '2025-12-05' AND a.EndingMarketValue > 100",
+        "SELECT av.* FROM av WHERE AccountId IS NULL",
+        "SELECT *, EndingMarketValue * 2 AS x FROM av WHERE AccountId BETWEEN 10 AND 12 ORDER BY x",
+        "SELECT * FROM av WHERE ActivityDate LIKE '2025-12-1%' AND AccountId < 30 ORDER BY AccountId, ActivityDate LIMIT 7",
+        "SELECT * FROM av WHERE AccountId = 123456",
+        "SELECT * FROM av ORDER BY EndingMarketValue DESC LIMIT 3",
+        "SELECT DISTINCT * FROM av WHERE AccountId = 7",
+    ] {
+        kore_sql::testing::set_no_star_plan(false);
+        let fast = c.query(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        kore_sql::testing::set_no_star_plan(true);
+        let slow = c.query(q).unwrap_or_else(|e| panic!("{q} (oracle): {e}"));
+        kore_sql::testing::set_no_star_plan(false);
+        let names = |b: &DataBlock| b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&fast), names(&slow), "{q}");
+        assert_eq!(rows(&fast), rows(&slow), "{q}");
+    }
+}
