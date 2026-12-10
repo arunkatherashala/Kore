@@ -517,7 +517,7 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
     }
     s.projections = expanded;
     let mut c2 = ctx.clone();
-    c2.register("__lateral", block);
+    c2.register_raw("__lateral", block);
     s.from = TableExpr { name: "__lateral".into(), alias: Some("__lateral".into()), subquery: None, values: None, push_filter: None, col_aliases: Vec::new() };
     Ok((s, c2))
 }

@@ -235,6 +235,34 @@ pub fn strip_qualifiers(mut b: DataBlock) -> DataBlock {
     b
 }
 
+fn is_qualified(n: &str) -> bool { n.contains('.') && !n.contains('(') && !n.contains(' ') }
+
+/// A block registered as a table (`KqlContext::register`, CREATE TABLE AS): a column named with a table
+/// qualifier by the query that produced it (`d.region`) is stored under its bare name (`region`), so the
+/// alias the new table gets binds it (`... JOIN d2 c ON a.region = c.region`). docs/PREFIX_FIX.md.
+/// A bare name shared by two columns (`a.x`, `b.x` from a join) keeps both qualified names: those stay
+/// addressable as `a.x` / `b.x`, and `x` is reported as ambiguous (`shared_bare_names`). Blocks without
+/// qualified names are returned untouched.
+pub fn unqualify_registered(mut b: DataBlock) -> DataBlock {
+    if !b.columns.iter().any(|c| is_qualified(&c.name)) { return b; }
+    let bares: Vec<String> = b.columns.iter().map(|c| bare_name(&c.name).to_ascii_lowercase()).collect();
+    for (i, c) in b.columns.iter_mut().enumerate() {
+        if is_qualified(&c.name) && bares.iter().filter(|x| **x == bares[i]).count() == 1 { c.name = bare_name(&c.name); }
+    }
+    b
+}
+
+/// Lower-case bare names that two or more columns of a stored table share, at least one of them through
+/// a qualifier (`a.x`, `b.x`). Empty for every table without qualified names.
+pub fn shared_bare_names(b: &DataBlock) -> Vec<String> {
+    if !b.columns.iter().any(|c| is_qualified(&c.name)) { return Vec::new(); }
+    let bares: Vec<String> = b.columns.iter().map(|c| bare_name(&c.name).to_ascii_lowercase()).collect();
+    let mut out: Vec<String> = bares.iter().filter(|x| bares.iter().filter(|y| y == x).count() > 1).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 // ─── subqueries inside expressions ────────────────────────────────────────────
 
 #[derive(Clone)]

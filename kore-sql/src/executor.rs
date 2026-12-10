@@ -69,7 +69,16 @@ impl KqlContext {
 
     /// Register a named table (replaces if already registered).
     /// Automatically collects basic row-count stats (auto-ANALYZE).
+    /// A column named with a table qualifier by the query that produced the block (`d.region`) is
+    /// stored under its bare name when that name is unique in the block (`general::unqualify_registered`).
     pub fn register(&mut self, name: impl Into<String>, block: DataBlock) {
+        self.register_raw(name, crate::general::unqualify_registered(block));
+    }
+
+    /// `register` keeping the column names exactly as given: the engine's own intermediate tables
+    /// (grouping sets, LATERAL VIEW, the outer row of a correlated subquery) are read back by their
+    /// qualified names.
+    pub(crate) fn register_raw(&mut self, name: impl Into<String>, block: DataBlock) {
         let n = name.into();
         let row_count = block.num_rows;
         self.tables.insert(n.clone(), crate::dateaccel::arc(block));
@@ -78,6 +87,7 @@ impl KqlContext {
 
     /// Register a mutable table (supports INSERT/UPDATE/DELETE).
     pub fn register_mut(&mut self, name: impl Into<String>, block: DataBlock) {
+        let block = crate::general::unqualify_registered(block);
         let n = name.into();
         self.stats.insert(n.clone(), block.num_rows);
         self.mut_tables.insert(n, crate::dateaccel::arc(block));
@@ -1359,7 +1369,50 @@ fn try_left_join_count(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<Dat
     Ok(Some(DataBlock { columns, num_rows: n }))
 }
 
+/// docs/PREFIX_FIX.md PF3: a registered table that keeps two qualified columns with one bare name
+/// (`a.x`, `b.x`, a stored join result) cannot answer `x` or `<its alias>.x`: report it instead of
+/// silently taking the first match. Free for tables without qualified column names.
+fn check_ambiguous_refs(stmt: &SelectStmt, ctx: &KqlContext) -> Result<(), KoreError> {
+    let mut tabs: Vec<(String, &str, Vec<String>, &DataBlock)> = Vec::new();
+    for t in std::iter::once(&stmt.from).chain(stmt.joins.iter().map(|j| &j.table)) {
+        if t.subquery.is_some() || t.values.is_some() || t.name.starts_with("__") { continue; }
+        let Some(b) = ctx.get(&t.name) else { continue };
+        let shared = crate::general::shared_bare_names(b);
+        if !shared.is_empty() { tabs.push((t.alias.as_deref().unwrap_or(&t.name).to_ascii_lowercase(), t.name.as_str(), shared, b)); }
+    }
+    if tabs.is_empty() { return Ok(()); }
+    let aliases: Vec<String> = stmt.projections.iter().filter_map(|p| match p {
+        Projection::Expr { alias: Some(a), .. } => Some(a.to_ascii_lowercase()), _ => None }).collect();
+    let mut refs: Vec<String> = stmt.group_by.clone();
+    {
+        let mut take = |e: &Expr| crate::ast_walk::walk_expr(e, false, &mut |x| if let Some(r) = crate::rewrite::col_ref(x) { refs.push(r) });
+        for p in &stmt.projections { if let Projection::Expr { expr, .. } = p { take(expr); } }
+        for e in stmt.where_clause.iter().chain(&stmt.having).chain(&stmt.qualify).chain(&stmt.group_exprs) { take(e); }
+        for o in &stmt.order_by { take(&o.expr); }
+        for j in &stmt.joins { if let Some(e) = &j.on.expr { take(e); } if let Some(e) = &j.push_filter { take(e); } }
+        if let Some(e) = &stmt.from.push_filter { take(e); }
+    }
+    for r in &refs {
+        let rl = r.to_ascii_lowercase();
+        let (qual, bare) = match rl.rsplit_once('.') { Some((q, c)) => (Some(q), c), None => (None, rl.as_str()) };
+        for (alias, name, shared, b) in &tabs {
+            if !shared.iter().any(|s| s == bare) { continue; }
+            // the stored qualified name itself (`a.x`) is not ambiguous
+            if b.columns.iter().any(|c| c.name.eq_ignore_ascii_case(r)) { continue; }
+            let hit = match qual { Some(q) => q == alias, None => !aliases.iter().any(|a| a == bare) };
+            if hit {
+                let cols: Vec<&str> = b.columns.iter().map(|c| c.name.as_str())
+                    .filter(|n| crate::general::bare_name(n).eq_ignore_ascii_case(bare)).collect();
+                return Err(KoreError::InvalidArgument(format!(
+                    "ambiguous column reference: {r} (table {name} has {}; name one of them)", cols.join(", "))));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn execute_select(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
+    check_ambiguous_refs(stmt, ctx)?;
     let __t0 = std::time::Instant::now();
     let r = execute_select_inner(stmt, ctx);
     prof!(__t0, "execute_select from={} rows_out={}", stmt.from.name, r.as_ref().map(|b| b.num_rows).unwrap_or(0));
@@ -1447,7 +1500,8 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         && ctx.get(base_name).is_none() && ctx.views.contains_key(base_name)
     {
         let sql = ctx.views.get(base_name).unwrap().clone();
-        Some(ctx.query_statement(&sql)?)
+        // a view reads like a registered table: its qualified result names become bare (docs/PREFIX_FIX.md)
+        Some(crate::general::unqualify_registered(ctx.query_statement(&sql)?))
     } else { None };
 
     let base_ref: &DataBlock = if let Some(ref vb) = values_block { vb }
@@ -2001,7 +2055,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             }
         } else if ctx.views.contains_key(right_name.as_str()) {
             let sql = ctx.views.get(right_name.as_str()).unwrap().clone();
-            ctx.query_statement(&sql)?
+            crate::general::unqualify_registered(ctx.query_statement(&sql)?)
         } else {
             return Err(KoreError::InvalidArgument(format!("unknown table: {right_name}")));
         };
@@ -2348,7 +2402,7 @@ fn resolve_join_table(table: &TableExpr, ctx: &KqlContext) -> Result<DataBlock, 
     } else if let Some(b) = ctx.get(&table.name) {
         Ok(b.clone())
     } else if let Some(sql) = ctx.views.get(table.name.as_str()) {
-        ctx.query_statement(&sql.clone())
+        ctx.query_statement(&sql.clone()).map(crate::general::unqualify_registered)
     } else {
         Err(KoreError::InvalidArgument(format!("unknown table: {}", table.name)))
     }
@@ -5131,7 +5185,7 @@ fn execute_grouping_sets(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBloc
     let combined = DataBlock::concat(parts)?;
     if stmt.order_by.is_empty() && stmt.limit.is_none() && stmt.offset.is_none() { return Ok(combined); }
     let mut c2 = ctx.clone();
-    c2.register("__grouping_sets", combined);
+    c2.register_raw("__grouping_sets", combined);
     let mut outer = stmt.clone();
     outer.distinct = false;
     outer.projections = vec![Projection::Star];
@@ -5232,7 +5286,7 @@ fn eval_expr_ctx(expr: &Expr, block: &DataBlock, row: usize, ctx: &KqlContext) -
             // Inject if: alias not in ctx yet, OR inner uses a DIFFERENT table
             if row_ctx.get(alias.as_str()).is_none() || inner_from != alias.as_str() {
                 let single = block.select_rows(&[row]);
-                row_ctx.register(alias.as_str(), single);
+                row_ctx.register_raw(alias.as_str(), single);
             }
         }
         row_ctx
