@@ -1065,7 +1065,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut windows: Vec<Expr> = Vec::new();
     let mut last_window_spec: Option<crate::ast::WindowSpec> = None;
     // partitions of the last window, rows in window order (window::order_from_parts)
-    let mut last_window_parts: Option<Vec<Vec<usize>>> = None;
+    let mut last_window_parts: Option<window::FlatParts> = None;
     {
         let mut collect = |e: &Expr| {
             walk_expr(e, false, &mut |x| { if matches!(x, Expr::Window { .. }) && !windows.contains(x) { windows.push(x.clone()); } });
@@ -1113,6 +1113,11 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 _ => None,
             };
             let typed = typed_arg.and_then(|(arg, off, lag)| window::lag_lead_typed(spec, nrows, &mut ev, &pcols, &ocols, arg, off, lag, &mut last_window_parts));
+            // ROW_NUMBER over a flat array of rows (no value per row, no list per partition)
+            let typed = match (typed, func) {
+                (None, WindowFn::RowNumber) if fast => window::row_number_typed(spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts),
+                (t, _) => t,
+            };
             let col = match typed {
                 Some(data) => {
                     crate::testing::WINDOW_COLS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
