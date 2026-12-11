@@ -318,3 +318,110 @@ fn fast_window_row_number_matches_old_path_in_order() {
         "i:Some(2)|s:Some(\"b\")|i:Some(5)|i:Some(2)",
     ]);
 }
+
+/// `GROUP BY .. HAVING agg <op> k` (lifted to an outer `WHERE __aggN <op> k`): the aggregation, fused or typed general,
+/// drops the groups that certainly fail the threshold before building their rows; NULL and NaN aggregates stay for the
+/// outer filter. Same rows as without the pushdown (sorted: no ORDER BY), integer, text and dictionary keys, keys with
+/// many single-row groups (`HAVING COUNT(*) > 1` over duplicate keys).
+#[test]
+fn having_threshold_pushdown_matches_no_push() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_having_push(on);
+    let sorted = |mut r: Vec<String>| { r[1..].sort(); r };
+    let havings = ["COUNT(*) > 1", "COUNT(*) > 40", "COUNT(*) >= 3", "1 < COUNT(*)", "SUM(xi) >= 0", "SUM(xi) > 1000",
+                   "SUM(xf) > 0", "SUM(xf) <= 0.5", "AVG(xi) >= 0", "COUNT(xi) < 5", "MAX(xi) > 400"];
+    for n in [1usize, 37, 5000, 120_000] {
+        let c = ctx(n);
+        for keys in ["ki", "ks", "kd", "ki, ks", "xi", "ts", "xi, ks"] {
+            for having in havings {
+                // plain aggregates take the fused aggregation, COUNT(DISTINCT) the typed general one
+                for aggs in ["COUNT(*) AS n, SUM(xi) AS s, SUM(xf) AS sf", "COUNT(DISTINCT ks) AS d, MIN(xi) AS m, SUM(xf) AS sf"] {
+                    let q = format!("SELECT {keys}, {aggs} FROM t GROUP BY {keys} HAVING {having}");
+                    let (a, b) = both(&c, &q, &off);
+                    assert_eq!(sorted(a), sorted(b), "{q} n={n}");
+                }
+            }
+        }
+    }
+    // duplicate keys: 50,000 rows, ids mostly unique, every tenth row repeats the next id; the typed general
+    // aggregation drops the 40,000 single-row groups, and nothing is dropped early when the pushdown is off
+    let ids: Vec<Option<i64>> = (0..50_000i64).map(|i| Some(if i % 10 == 0 { i + 1 } else { i })).collect();
+    let s: Vec<Option<String>> = (0..50_000).map(|i| Some(format!("v{}", i % 3))).collect();
+    let mut c = KqlContext::new();
+    c.register("d", DataBlock::new(vec![Column::int64("id", ids), Column::str_col("s", s)]).unwrap());
+    let q = "SELECT id, COUNT(DISTINCT s) AS d, COUNT(*) AS n FROM d GROUP BY id HAVING COUNT(*) > 1";
+    let (h, ty) = (kore_sql::testing::having_push_hits(), kore_sql::testing::typed_agg_hits());
+    let a = run(&c, q);
+    assert!(kore_sql::testing::having_push_hits() > h, "pushdown not taken: {q}");
+    assert!(kore_sql::testing::typed_agg_hits() > ty, "typed path not taken: {q}");
+    off(true);
+    let h = kore_sql::testing::having_push_hits();
+    let b = run(&c, q);
+    off(false);
+    assert_eq!(kore_sql::testing::having_push_hits(), h, "pushdown taken while switched off: {q}");
+    assert_eq!(a.len(), 1 + 5_000, "{q}");
+    assert_eq!(sorted(a), sorted(b), "{q}");
+}
+
+/// An aggregate whose every surviving group is NULL keeps the column type it has without the pushdown (Int64 here),
+/// not the text type an all-NULL value list reads as.
+#[test]
+fn having_threshold_pushdown_keeps_aggregate_type() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_having_push(on);
+    // keys 0..998 once each with v = key; key 5000 twice with v NULL: only that group passes COUNT(*) > 1
+    let mut k: Vec<Option<i64>> = (0..998).map(Some).collect();
+    let mut v = k.clone();
+    k.extend([Some(5000), Some(5000)]);
+    v.extend([None, None]);
+    let s: Vec<Option<String>> = (0..1000).map(|i| Some(format!("w{}", i % 4))).collect();
+    let mut c = KqlContext::new();
+    c.register("p", DataBlock::new(vec![Column::int64("k", k), Column::int64("v", v), Column::str_col("s", s)]).unwrap());
+    let q = "SELECT k, COUNT(DISTINCT s) AS d, MIN(v) AS m FROM p GROUP BY k HAVING COUNT(*) > 1";
+    let h = kore_sql::testing::having_push_hits();
+    let (a, b) = both(&c, q, &off);
+    assert!(kore_sql::testing::having_push_hits() > h, "pushdown not taken: {q}");
+    assert_eq!(a, ["k|d|m", "i:Some(5000)|i:Some(2)|i:None"], "{q}");
+    assert_eq!(a, b, "{q}");
+}
+
+/// Hand-checked: groups whose aggregate is NULL (all inputs NULL) or NaN are not dropped by the pushdown; the outer
+/// filter gives them the answer it gives without it. Integer and text keys (with a NULL key), both aggregations.
+#[test]
+fn having_threshold_pushdown_null_nan_hand_checked() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_having_push(on);
+    let sorted = |mut r: Vec<String>| { r[1..].sort(); r };
+    let mut c = KqlContext::new();
+    // groups: 1 / a: x 1 + 2 = 3; 2 / b: x NULL; 3 / c: x NaN; 4 / d: x 0.5; 5 / NULL: x 4; NULL / e: x -1
+    c.register("h", DataBlock::new(vec![
+        Column::int64("g", vec![Some(1), Some(2), Some(3), Some(1), Some(2), Some(3), Some(4), Some(5), None]),
+        Column::str_col("s", vec![Some("a".into()), Some("b".into()), Some("c".into()), Some("a".into()), Some("b".into()),
+                                  Some("c".into()), Some("d".into()), None, Some("e".into())]),
+        Column::float64("x", vec![Some(1.0), None, Some(f64::NAN), Some(2.0), None, Some(1.0), Some(0.5), Some(4.0), Some(-1.0)]),
+        Column::int64("y", vec![Some(1), None, Some(7), Some(1), None, Some(7), Some(0), Some(9), Some(-3)]),
+    ]).unwrap());
+    let keys_of = |r: &[String]| -> Vec<String> { r[1..].iter().map(|l| l.split('|').next().unwrap().to_string()).collect() };
+    for key in ["g", "s"] {
+        for aggs in ["SUM(x) AS sx, SUM(y) AS sy, COUNT(*) AS n", "COUNT(DISTINCT y) AS d, SUM(x) AS sx, SUM(y) AS sy, COUNT(*) AS n"] {
+            for (having, must_keep, must_drop) in [
+                ("COUNT(*) > 1", ["1", "2", "3"].as_slice(), ["4", "5", "NULL"].as_slice()),
+                ("SUM(x) > 1", &["1", "5"], &["2", "4", "NULL"]),
+                ("SUM(x) < 1", &["4", "NULL"], &["1", "2", "5"]),
+                ("SUM(y) >= 2", &["1", "3", "5"], &["2", "4", "NULL"]),
+            ] {
+                let q = format!("SELECT {key}, {aggs} FROM h GROUP BY {key} HAVING {having}");
+                let (a, b) = both(&c, &q, &off);
+                assert_eq!(sorted(a.clone()), sorted(b), "{q}");
+                // the key printed for group g (g, or its text key s)
+                let label = |g: &str| -> String {
+                    let s = match g { "1" => "Some(\"a\")", "2" => "Some(\"b\")", "3" => "Some(\"c\")", "4" => "Some(\"d\")", "5" => "None", _ => "Some(\"e\")" };
+                    if key == "g" { format!("i:{}", if g == "NULL" { "None".to_string() } else { format!("Some({g})") }) } else { format!("s:{s}") }
+                };
+                let got = keys_of(&a);
+                for g in must_keep { assert!(got.contains(&label(g)), "{q}: group {g} missing: {got:?}"); }
+                for g in must_drop { assert!(!got.contains(&label(g)), "{q}: group {g} kept: {got:?}"); }
+            }
+        }
+    }
+}
