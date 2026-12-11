@@ -28,7 +28,7 @@ catalog or tables). `query` also answers `SHOW TABLES`, `DESCRIBE t` and `EXPLAI
 | Area | Status | Notes |
 |---|---|---|
 | SELECT, WHERE, DISTINCT, aliases, `*`, `t.*`, expressions | supported | |
-| Identifiers case-insensitive, backtick quoting | supported | |
+| Identifiers case-insensitive, backtick and double-quote quoting (`"x"` is a name, not a string; docs/DQUOTE_IDENT.md) | supported | Spark reading (`"x"` = string literal) per session: `SET dquote = 'string'` or `KqlContext::set_dquote_strings(true)` |
 | Joins: inner, left, right, full, cross, natural, USING, semi, anti, implicit (comma) | supported | |
 | Non-equi and multi-condition ON | supported | nested loop or residual filter after a hash join |
 | Subqueries: scalar, IN, NOT IN, EXISTS, ANY/SOME/ALL, correlated | supported | scalar subquery with several rows is an error |

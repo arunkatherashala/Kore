@@ -379,7 +379,7 @@ impl PushdownContext {
         if head != "SELECT" && head != "WITH" {
             return Plan::Full(format!("statement kind '{head}'"));
         }
-        let q = match kore_sql::parse_query(sql.trim()) {
+        let q = match kore_sql::parse_query_opts(sql.trim(), self.base.dquote_strings()) {
             Ok(q) => q,
             Err(_) => return Plan::Full("parse error".into()),
         };

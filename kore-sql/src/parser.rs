@@ -12,8 +12,15 @@ pub fn parse(sql: &str) -> Result<SelectStmt, KoreError> {
 }
 
 /// Parse a full query: WITH ..., SELECT ..., UNION ALL SELECT ...
+/// `"abc"` is a quoted identifier (standard SQL); see `parse_query_opts` for the Spark reading.
 pub fn parse_query(sql: &str) -> Result<Query, KoreError> {
-    let mut lexer = Lexer::new(sql);
+    parse_query_opts(sql, crate::testing::dquote_string())
+}
+
+/// `parse_query` with the double-quote reading chosen: `dquote_strings = true` reads `"abc"` as a string
+/// literal (Spark), `false` as a quoted identifier (standard SQL, DuckDB). docs/DQUOTE_IDENT.md.
+pub fn parse_query_opts(sql: &str, dquote_strings: bool) -> Result<Query, KoreError> {
+    let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings);
     let tokens = lexer.tokenize()?;
     let stack_marker = 0u8;
     let mut p = Parser::new(tokens, &stack_marker as *const u8 as usize);

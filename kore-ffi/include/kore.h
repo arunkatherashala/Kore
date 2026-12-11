@@ -141,6 +141,10 @@ char* kore_session_lookup(KoreSession* sess, const char* table, const char* key_
 char* kore_session_lookup_text(KoreSession* sess, const char* table, const char* key_col,
                                const char* const* keys, size_t nkeys, const char* columns);
 
+/** Double-quote reading (docs/DQUOTE_IDENT.md): on == 0 (default) "abc" is a quoted identifier (standard SQL);
+ *  on != 0 "abc" is a string literal (Spark). Same as SET dquote = 'string'. 0, or -1 for a null session. */
+int kore_session_set_dquote_strings(KoreSession* sess, int on);
+
 #ifdef __cplusplus
 }
 #endif

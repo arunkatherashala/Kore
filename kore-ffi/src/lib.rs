@@ -889,6 +889,16 @@ pub unsafe extern "C" fn kore_session_set_laws_enabled(sess: *mut KoreSession, o
     0
 }
 
+/// Double-quote reading for this session (docs/DQUOTE_IDENT.md): `on == 0` (default) reads `"abc"` as a quoted
+/// identifier (standard SQL); `on != 0` reads it as a string literal (Spark). Same as `SET dquote = 'string'`.
+/// Returns 0, or -1 for a null session.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_set_dquote_strings(sess: *mut KoreSession, on: c_int) -> c_int {
+    if sess.is_null() { return -1; }
+    (*sess).ctx.set_dquote_strings(on != 0);
+    0
+}
+
 /// Free a string returned by kore_session_query.
 #[no_mangle]
 pub unsafe extern "C" fn kore_free_string(s: *mut c_char) {
@@ -1306,6 +1316,22 @@ mod session_ffi_tests {
             let u = kore_session_laws_used(sess);
             assert_eq!(CStr::from_ptr(u).to_str().unwrap(), "[]");
             kore_free_string(u);
+            kore_session_free(sess);
+        }
+    }
+
+    #[test]
+    fn dquote_reading_per_session() {
+        unsafe {
+            let sess = kore_session_new();
+            (*sess).ctx.register("t", DataBlock::new(vec![kore_core::Column::int64("d", vec![Some(5)])]).unwrap());
+            let sql = "SELECT \"d\" AS v FROM t";
+            assert_eq!(query_cols(sess, sql).unwrap()["columns"][0][0], 5);
+            assert_eq!(kore_session_set_dquote_strings(sess, 1), 0);
+            assert_eq!(query_cols(sess, sql).unwrap()["columns"][0][0], "d");
+            assert_eq!(kore_session_set_dquote_strings(sess, 0), 0);
+            assert_eq!(query_cols(sess, sql).unwrap()["columns"][0][0], 5);
+            assert_eq!(kore_session_set_dquote_strings(std::ptr::null_mut(), 1), -1);
             kore_session_free(sess);
         }
     }

@@ -34,11 +34,28 @@ pub enum Token {
 pub struct Lexer {
     chars: Vec<char>,
     pos:   usize,
+    /// `"abc"` is a string literal (Spark) instead of a quoted identifier (standard SQL, the default).
+    dquote_strings: bool,
+    /// The names read from `"..."` identifiers so far (for error hints, `dquoted_names`).
+    dq_names: Vec<String>,
+}
+
+/// The identifiers written in double quotes in `sql` (standard reading), in order. Used only to word the
+/// "column not found" error (docs/DQUOTE_IDENT.md); empty when `sql` does not lex.
+pub(crate) fn dquoted_names(sql: &str) -> Vec<String> {
+    if !sql.contains('"') { return Vec::new(); }
+    let mut l = Lexer::with_dquote_strings(sql, false);
+    match l.tokenize() { Ok(_) => l.dq_names, Err(_) => Vec::new() }
 }
 
 impl Lexer {
     pub fn new(input: &str) -> Self {
-        Self { chars: input.chars().collect(), pos: 0 }
+        Self::with_dquote_strings(input, crate::testing::dquote_string())
+    }
+
+    /// `dquote_strings`: read `"abc"` as a string literal (Spark) instead of a quoted identifier (docs/DQUOTE_IDENT.md).
+    pub fn with_dquote_strings(input: &str, dquote_strings: bool) -> Self {
+        Self { chars: input.chars().collect(), pos: 0, dquote_strings, dq_names: Vec::new() }
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<Token>, KoreError> {
@@ -125,9 +142,11 @@ impl Lexer {
             '>'  => { if self.peek2() == Some('=') { self.pos += 2; Token::Ge }
                       else { self.pos += 1; Token::Gt } }
             '\'' => self.read_str('\'')?,
-            // Spark: "abc" is a string literal; `abc` is a quoted identifier
-            '"'  => self.read_str('"')?,
-            '`'  => self.read_quoted_ident()?,
+            // "abc" is a quoted identifier (standard SQL, DuckDB), like Spark's `abc`. docs/DQUOTE_IDENT.md;
+            // KqlContext::set_dquote_strings(true) / SET dquote = 'string' selects the Spark reading (string literal).
+            '"' if self.dquote_strings => self.read_str('"')?,
+            '"'  => self.read_quoted_ident('"')?,
+            '`'  => self.read_quoted_ident('`')?,
             '|' if self.peek2() == Some('|') => { self.pos += 2; Token::Concat }
             '|'  => { self.pos += 1; Token::Pipe }
             '&'  => { self.pos += 1; Token::Ampersand }
@@ -170,20 +189,26 @@ impl Lexer {
         Ok(Token::Str(s))
     }
 
-    fn read_quoted_ident(&mut self) -> Result<Token, KoreError> {
+    /// `abc` or "abc": a doubled quote inside is one quote character; no backslash escapes.
+    fn read_quoted_ident(&mut self, quote: char) -> Result<Token, KoreError> {
         self.pos += 1;
         let mut s = String::new();
         loop {
             match self.peek() {
                 None => return Err(KoreError::InvalidArgument("unterminated quoted identifier".into())),
-                Some('`') => {
-                    if self.peek2() == Some('`') { s.push('`'); self.pos += 2; continue; }
+                Some(c) if c == quote => {
+                    if self.peek2() == Some(quote) { s.push(quote); self.pos += 2; continue; }
                     self.pos += 1;
                     break;
                 }
                 Some(c) => { s.push(c); self.pos += 1; }
             }
         }
+        // DuckDB / PostgreSQL: a zero-length delimited identifier is an error
+        if s.is_empty() && quote == '"' {
+            return Err(KoreError::InvalidArgument("zero-length delimited identifier \"\"".into()));
+        }
+        if quote == '"' { self.dq_names.push(s.clone()); }
         Ok(Token::Ident(s))
     }
 

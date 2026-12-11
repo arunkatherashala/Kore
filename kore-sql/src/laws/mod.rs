@@ -249,7 +249,7 @@ impl KqlContext {
 
     /// What the laws would do to `sql`, without running it (empty: nothing).
     pub fn explain_laws(&self, sql: &str) -> Result<Vec<String>, KoreError> {
-        let q = crate::parser::parse_query(sql.trim())?;
+        let q = crate::parser::parse_query_opts(sql.trim(), self.dquote_strings())?;
         Ok(analyse(&q, self).map(|p| p.report).unwrap_or_default())
     }
 }
