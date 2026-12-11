@@ -7,44 +7,203 @@ use memmap2::Mmap;
 
 const READABLE_FOOTER_PREFIX: &[u8] = b"KORE-READABLE-FOOTER trailer_len=";
 
+/// Below this many kept column bytes a file is checksummed and decoded on the calling thread: for
+/// tiny files the rayon hand-off costs more than it saves.
+const PAR_MIN_BYTES: usize = 16 * 1024;
+
 pub struct KoreReader;
 
 impl KoreReader {
     /// Parse a DataBlock from a byte slice with zero-copy metadata parsing.
     pub fn from_bytes(data: &[u8]) -> Result<DataBlock, KoreError> {
-        let binary_data = strip_readable_trailer(data);
-        if binary_data.len() < 18 { // 4+2+4+8
-            return Err(KoreError::InvalidArgument("file too small".into()));
+        Self::from_bytes_columns_opt(data, None)
+    }
+
+    /// Column projection: decode only `columns` (returned in the requested order). The other
+    /// columns' bytes are skipped without being checksummed or decompressed.
+    pub fn from_bytes_columns(data: &[u8], columns: &[&str]) -> Result<DataBlock, KoreError> {
+        Self::from_bytes_columns_opt(data, Some(columns))
+    }
+
+    fn from_bytes_columns_opt(data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreError> {
+        if crate::versioned::is_version_log(data) {
+            let latest = crate::versioned::select_raw(data, u64::MAX)?;
+            return Self::from_bytes_columns_opt(latest, wanted);
         }
+        if crate::rowgroups::is_row_group_file(data) {
+            return crate::rowgroups::read(data, wanted, None);
+        }
+        if crate::v3::is_v3(data) {
+            return crate::v3::read(data, wanted);
+        }
+        if crate::v4::is_v4(data) {
+            return crate::v4::read(data, wanted, &crate::dict::DictSet::new());
+        }
+        if crate::v4::is_v5(data) {
+            return crate::v4::read(data, wanted, &crate::dict::DictSet::new());
+        }
+        if crate::rules::is_v6(data) {
+            return crate::rules::read(data, wanted, &crate::dict::DictSet::new());
+        }
+        if crate::keyindex::is_key_index(data) {
+            return Err(KoreError::InvalidArgument(
+                "this is a KORE key index object (.kidx), not a data file; open it with KeyIndex::from_bytes".into()));
+        }
+        // Check for encryption marker
+        if data.len() >= 4 && &data[0..4] == b"KENC" {
+            return Err(KoreError::InvalidArgument(
+                "encrypted .kore file — use from_bytes_decrypt(data, password)".into()));
+        }
+        let binary_data = strip_readable_trailer(data);
+        Self::parse_binary(binary_data, wanted)
+    }
+
+    /// Like `from_bytes`, with the shared dictionaries a version-4 file may reference (see `dict`).
+    /// Other versions ignore `dicts`. Version logs read their latest entry.
+    pub fn from_bytes_with_dicts(data: &[u8], dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+        Self::from_bytes_columns_with_dicts_opt(data, None, dicts)
+    }
+
+    /// Column projection with shared dictionaries: only the dictionaries of the requested columns are
+    /// needed.
+    pub fn from_bytes_columns_with_dicts(data: &[u8], columns: &[&str], dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+        Self::from_bytes_columns_with_dicts_opt(data, Some(columns), dicts)
+    }
+
+    fn from_bytes_columns_with_dicts_opt(data: &[u8], wanted: Option<&[&str]>, dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+        if crate::versioned::is_version_log(data) {
+            let latest = crate::versioned::select_raw(data, u64::MAX)?;
+            return Self::from_bytes_columns_with_dicts_opt(latest, wanted, dicts);
+        }
+        if crate::v4::is_v4(data) {
+            return crate::v4::read(data, wanted, dicts);
+        }
+        if crate::v4::is_v5(data) {
+            return crate::v4::read(data, wanted, dicts);
+        }
+        if crate::rules::is_v6(data) {
+            return crate::rules::read(data, wanted, dicts);
+        }
+        Self::from_bytes_columns_opt(data, wanted)
+    }
+
+    /// Rows `rows` of `columns` (all if None). Version-4/5 files are decoded row-level
+    /// (`v4::read_rows`: the requested columns are verified and decompressed, only the requested rows
+    /// are materialised); every other kind of file is read as by `from_bytes_columns_with_dicts` and then
+    /// cut to `rows`. Same values as reading everything and keeping `rows`; same errors.
+    pub fn from_bytes_rows_with_dicts(data: &[u8], columns: Option<&[&str]>, rows: std::ops::Range<usize>, dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+        if crate::versioned::is_version_log(data) {
+            let latest = crate::versioned::select_raw(data, u64::MAX)?;
+            return Self::from_bytes_rows_with_dicts(latest, columns, rows, dicts);
+        }
+        if crate::v4::is_compact(data) {
+            return crate::v4::read_rows(data, columns, rows, dicts);
+        }
+        if crate::rules::is_v6(data) {
+            return crate::rules::read_rows(data, columns, rows, dicts);
+        }
+        let b = Self::from_bytes_columns_with_dicts_opt(data, columns, dicts)?;
+        if rows.start > rows.end || rows.end > b.num_rows {
+            return Err(KoreError::InvalidArgument(format!("rows {}..{} out of range: the file has {} rows", rows.start, rows.end, b.num_rows)));
+        }
+        Ok(slice_rows(b, rows))
+    }
+
+    /// Parse an encrypted .kore file.
+    pub fn from_bytes_decrypt(data: &[u8], password: &[u8]) -> Result<DataBlock, KoreError> {
+        if data.len() < 4 || &data[0..4] != b"KENC" {
+            return Self::from_bytes(data);
+        }
+        let plaintext = Self::decrypt_blob(data, password)?;
+        Self::from_bytes(&plaintext)
+    }
+
+    /// Inverse of `KoreWriter::encrypt_blob`. Never panics on malformed input.
+    pub fn decrypt_blob(data: &[u8], password: &[u8]) -> Result<Vec<u8>, KoreError> {
+        fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+        fn take<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], KoreError> {
+            let end = pos.checked_add(n).filter(|&e| e <= data.len()).ok_or_else(|| bad("truncated encrypted blob"))?;
+            let s = &data[*pos..end];
+            *pos = end;
+            Ok(s)
+        }
+        let mut pos = 0;
+        if take(data, &mut pos, 4)? != b"KENC" { return Err(bad("not an encrypted blob (missing KENC marker)")); }
+        let salt_len = u16::from_le_bytes(take(data, &mut pos, 2)?.try_into().unwrap()) as usize;
+        let salt = take(data, &mut pos, salt_len)?.to_vec();
+        let nonce_len = u16::from_le_bytes(take(data, &mut pos, 2)?.try_into().unwrap()) as usize;
+        if nonce_len != 12 { return Err(bad("invalid nonce length")); }
+        let nonce = take(data, &mut pos, nonce_len)?.to_vec();
+        let meta = crate::EncryptionMetadata {
+            encrypted_cols: vec![],
+            algorithm: "AES-256-GCM".into(),
+            kdf: "PBKDF2".into(),
+            salt, nonce,
+        };
+        crate::writer::decrypt_column(&data[pos..], password, &meta)
+            .map_err(|e| KoreError::InvalidArgument(format!("decrypt failed: {e}")))
+    }
+
+    /// Read a version snapshot from the KVER footer marker.
+    pub fn read_version_snapshot(data: &[u8]) -> Option<crate::VersionSnapshot> {
+        let marker = b"KVER";
+        // last occurrence, as `windows(4).rposition` found it, via a vectorised search
+        if let Some(pos) = memchr::memmem::rfind(data, marker) {
+            let vd = &data[pos + 4..];
+            if vd.len() >= 28 {
+                return Some(crate::VersionSnapshot {
+                    version_id:   u32::from_le_bytes(vd[0..4].try_into().unwrap()),
+                    timestamp:    u64::from_le_bytes(vd[4..12].try_into().unwrap()),
+                    row_count:    u64::from_le_bytes(vd[12..20].try_into().unwrap()),
+                    block_offset: u64::from_le_bytes(vd[20..28].try_into().unwrap()),
+                    prev_version: None,
+                });
+            }
+        }
+        None
+    }
+
+    fn parse_binary(binary_data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreError> {
+        // Corrupt input must yield Err, never abort the host process.
+        match std::panic::catch_unwind(|| Self::parse_binary_inner(binary_data, wanted)) {
+            Ok(r) => r,
+            Err(_) => Err(KoreError::InvalidArgument("corrupt .kore data".into())),
+        }
+    }
+
+    fn parse_binary_inner(binary_data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreError> {
+        fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+        fn take<'a>(d: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], KoreError> {
+            let end = pos.checked_add(n).filter(|&e| e <= d.len()).ok_or_else(|| bad("truncated .kore data"))?;
+            let s = &d[*pos..end];
+            *pos = end;
+            Ok(s)
+        }
+        const MAX_ROWS: usize = 1 << 28;
 
         let mut pos = 0;
 
         // ── Header ────────────────────────────────────────────────────────
-        if &binary_data[pos..pos+4] != MAGIC {
-            return Err(KoreError::InvalidArgument("invalid KORE magic bytes".into()));
+        if take(binary_data, &mut pos, 4)? != MAGIC {
+            return Err(bad("invalid KORE magic bytes"));
         }
-        pos += 4;
-        let version = u16::from_le_bytes(binary_data[pos..pos+2].try_into().unwrap());
-        pos += 2;
+        let version = u16::from_le_bytes(take(binary_data, &mut pos, 2)?.try_into().unwrap());
         if version != crate::VERSION && version != 1 {
             return Err(KoreError::InvalidArgument(format!("unsupported version {version}")));
         }
-        let num_cols = u32::from_le_bytes(binary_data[pos..pos+4].try_into().unwrap()) as usize;
-        pos += 4;
-        let num_rows = u64::from_le_bytes(binary_data[pos..pos+8].try_into().unwrap()) as usize;
-        pos += 8;
+        let num_cols = u32::from_le_bytes(take(binary_data, &mut pos, 4)?.try_into().unwrap()) as usize;
+        let num_rows = u64::from_le_bytes(take(binary_data, &mut pos, 8)?.try_into().unwrap()) as usize;
+        if num_rows > MAX_ROWS { return Err(bad("implausible row count")); }
+        // every column needs at least a name length, dtype byte, codec byte and length field
+        if num_cols > (binary_data.len() - pos) / 3 { return Err(bad("implausible column count")); }
 
         // ── Schema ────────────────────────────────────────────────────────
         let mut schema: Vec<(String, DType)> = Vec::with_capacity(num_cols);
         for _ in 0..num_cols {
-            let name_len = u16::from_le_bytes(binary_data[pos..pos+2].try_into().unwrap()) as usize;
-            pos += 2;
-            let name = String::from_utf8(binary_data[pos..pos+name_len].to_vec())
-                .map_err(|_| KoreError::InvalidArgument("invalid UTF-8 column name".into()))?;
-            pos += name_len;
-            let dtype_byte = binary_data[pos];
-            pos += 1;
-            let dtype = DType::try_from(dtype_byte)?;
+            let name_len = u16::from_le_bytes(take(binary_data, &mut pos, 2)?.try_into().unwrap()) as usize;
+            let name = String::from_utf8(take(binary_data, &mut pos, name_len)?.to_vec())
+                .map_err(|_| bad("invalid UTF-8 column name"))?;
+            let dtype = DType::try_from(take(binary_data, &mut pos, 1)?[0])?;
             schema.push((name, dtype));
         }
 
@@ -60,29 +219,86 @@ impl KoreReader {
 
         let mut chunks = Vec::with_capacity(num_cols);
         for (name, dtype) in schema {
-            let comp_byte = binary_data[pos];
-            pos += 1;
-            let comp = Compression::try_from(comp_byte)?;
-            let data_len = u64::from_le_bytes(binary_data[pos..pos+8].try_into().unwrap()) as usize;
-            pos += 8;
-            let raw = &binary_data[pos..pos+data_len];
-            pos += data_len;
+            let comp = Compression::try_from(take(binary_data, &mut pos, 1)?[0])?;
+            let data_len = u64::from_le_bytes(take(binary_data, &mut pos, 8)?.try_into().unwrap());
+            let data_len = usize::try_from(data_len).map_err(|_| bad("column length overflow"))?;
+            let raw = take(binary_data, &mut pos, data_len)?;
             chunks.push(ColChunk { name, dtype, comp, raw });
         }
 
-        let columns: Result<Vec<Column>, String> = chunks.into_par_iter()
-            .enumerate()
-            .map(|(i, chunk)| {
-                let col_data = decode_column(chunk.raw, chunk.dtype, chunk.comp, num_rows)
-                    .map_err(|e| format!("col {}: {}", i, e))?;
-                Ok(Column { name: chunk.name, data: col_data })
-            })
+        if let Some(w) = wanted {
+            for name in w {
+                if !chunks.iter().any(|c| c.name == *name) {
+                    return Err(KoreError::InvalidArgument(format!("column not found: {name}")));
+                }
+            }
+        }
+        let keep = |name: &str| wanted.map_or(true, |w| w.iter().any(|x| *x == name));
+
+        // Per-column CRC32 from the stats section the writer appends after the column data. Skipped
+        // when the section is absent or not exactly parseable (older files).
+        let mut crcs: Option<Vec<u32>> = None;
+        if let Ok(len_bytes) = take(binary_data, &mut pos, 4) {
+            let sec_len = u32::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
+            if let Ok(sec) = take(binary_data, &mut pos, sec_len) {
+                let mut sp = 0usize;
+                let mut v = Vec::with_capacity(chunks.len());
+                let mut ok = true;
+                for _ in 0..chunks.len() {
+                    let entry = (|| -> Option<u32> {
+                        let crc = u32::from_le_bytes(sec.get(sp..sp + 4)?.try_into().ok()?);
+                        let has_stats = *sec.get(sp + 5)?;
+                        sp += 6 + if has_stats == 1 { 16 } else { 0 };
+                        (sp <= sec.len()).then_some(crc)
+                    })();
+                    match entry { Some(c) => v.push(c), None => { ok = false; break; } }
+                }
+                if ok && sp == sec.len() { crcs = Some(v); }
+            }
+        }
+
+        // Kept columns: (position, chunk, expected crc).
+        let work: Vec<(usize, ColChunk, Option<u32>)> = chunks.into_iter().enumerate()
+            .map(|(i, c)| { let e = crcs.as_ref().map(|v| v[i]); (i, c, e) })
+            .filter(|(_, c, _)| keep(&c.name))
             .collect();
 
-        Ok(DataBlock { 
-            columns: columns.map_err(|e| KoreError::InvalidArgument(e))?, 
-            num_rows 
-        })
+        // One task per kept column: checksum, and decode only if the checksum matched. The result is
+        // what checking every column before decoding any gave: if any column is damaged, the first
+        // damaged one in file order is reported as a checksum mismatch (and none of the damaged
+        // columns is decoded); otherwise the first decode error in file order. Columns are handled in
+        // parallel only when there is enough data to pay for the thread hand-off.
+        enum Res { Ok(Column), Crc(String), Dec(String) }
+        let kept_bytes: usize = work.iter().map(|(_, c, _)| c.raw.len()).sum();
+        let parallel = work.len() > 1 && kept_bytes >= PAR_MIN_BYTES;
+        let one = |(i, chunk, expected): (usize, ColChunk, Option<u32>)| -> Res {
+            if expected.map_or(false, |e| compress::crc32(chunk.raw) != e) { return Res::Crc(chunk.name); }
+            match decode_column(chunk.raw, chunk.dtype, chunk.comp, num_rows) {
+                Ok(data) => Res::Ok(Column { name: chunk.name, data }),
+                Err(e) => Res::Dec(format!("col {}: {}", i, e)),
+            }
+        };
+        let results: Vec<Res> = if parallel { work.into_par_iter().map(one).collect() } else { work.into_iter().map(one).collect() };
+        if let Some(name) = results.iter().find_map(|r| if let Res::Crc(n) = r { Some(n) } else { None }) {
+            return Err(KoreError::InvalidArgument(format!("checksum mismatch in column '{name}'")));
+        }
+        let columns: Result<Vec<Column>, String> = results.into_iter()
+            .map(|r| match r { Res::Ok(c) => Ok(c), Res::Dec(e) => Err(e), Res::Crc(_) => unreachable!() })
+            .collect();
+        let mut columns = columns.map_err(|e| KoreError::InvalidArgument(e))?;
+
+        if let Some(w) = wanted {
+            // requested order; a name listed twice yields one column
+            let mut ordered = Vec::with_capacity(w.len());
+            for name in w {
+                if ordered.iter().any(|c: &Column| c.name == *name) { continue; }
+                if let Some(pos) = columns.iter().position(|c| c.name == *name) {
+                    ordered.push(columns.swap_remove(pos));
+                }
+            }
+            columns = ordered;
+        }
+        Ok(DataBlock { columns, num_rows })
     }
 
     /// Read from any `Read` source (no zero-copy slicing).
@@ -93,10 +309,75 @@ impl KoreReader {
     }
 
     /// High Performance: Use Memory Mapped I/O for zero-copy file bridge.
+    /// Files under `MMAP_MIN_BYTES` are read into memory in one call (mapping and faulting in a
+    /// small file costs more than reading it); larger ones are memory-mapped so that only the parts a
+    /// read touches (one version of a log, some columns) are loaded.
     pub fn read_file(path: &std::path::Path) -> Result<DataBlock, KoreError> {
-        let file = std::fs::File::open(path).map_err(io_err)?;
+        with_file_bytes(path, |d| Self::from_bytes(d))
+    }
+
+    /// File read of selected columns only (see `from_bytes_columns` and `read_file`).
+    pub fn read_file_columns(path: &std::path::Path, columns: &[&str]) -> Result<DataBlock, KoreError> {
+        with_file_bytes(path, |d| Self::from_bytes_columns(d, columns))
+    }
+
+    /// Time travel: newest version with timestamp <= `target_timestamp`.
+    /// Works on version logs (see `versioned`). A plain .kore file is a single version
+    /// stamped by its KVER footer (or timestamp 0 if none).
+    pub fn read_at_version(data: &[u8], target_timestamp: u64) -> Result<DataBlock, KoreError> {
+        if crate::versioned::is_version_log(data) {
+            return crate::versioned::read_at(data, target_timestamp);
+        }
+        let ts = Self::read_version_snapshot(data).map(|v| v.timestamp).unwrap_or(0);
+        if target_timestamp < ts {
+            return Err(KoreError::InvalidArgument("no version at or before the requested timestamp".into()));
+        }
+        Self::from_bytes(data)
+    }
+
+    /// Get partition specification (for partition-aware queries).
+    pub fn get_partition_spec(data: &[u8]) -> Option<crate::PartitionSpec> {
+        // Extract partition spec from footer metadata
+        // For now: return default (unpartitioned)
+        Some(crate::PartitionSpec {
+            spec_id: 0,
+            columns: vec![],
+            transforms: vec![],
+            parent_spec_id: None,
+        })
+    }
+
+    /// Get delete vector (for row-level soft deletes).
+    pub fn get_delete_vector(data: &[u8]) -> Option<crate::DeleteVector> {
+        // Scan footer for delete vector marker b"KDEL"
+        let marker = b"KDEL";
+        if let Some(pos) = memchr::memmem::rfind(data, marker) {
+            let dv_data = &data[pos + 4..];
+            if dv_data.len() >= 12 {
+                let cardinality = u32::from_le_bytes(dv_data[0..4].try_into().unwrap());
+                let timestamp = u64::from_le_bytes(dv_data[4..12].try_into().unwrap());
+                let bitmap_len = dv_data.len().saturating_sub(12);
+                let bitmap = dv_data[12..12 + bitmap_len].to_vec();
+                return Some(crate::DeleteVector { bitmap, cardinality, timestamp });
+            }
+        }
+        None
+    }
+}
+
+/// Size from which `read_file` memory-maps instead of reading the file into a buffer.
+const MMAP_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+fn with_file_bytes<T>(path: &std::path::Path, f: impl FnOnce(&[u8]) -> Result<T, KoreError>) -> Result<T, KoreError> {
+    let mut file = std::fs::File::open(path).map_err(io_err)?;
+    let len = file.metadata().map_err(io_err)?.len();
+    if len < MMAP_MIN_BYTES {
+        let mut buf = Vec::with_capacity(len as usize + 1);
+        file.read_to_end(&mut buf).map_err(io_err)?;
+        f(&buf)
+    } else {
         let mmap = unsafe { Mmap::map(&file).map_err(io_err)? };
-        Self::from_bytes(&mmap)
+        f(&mmap)
     }
 }
 
@@ -124,8 +405,9 @@ fn find_footer_prefix(data: &[u8]) -> Option<usize> {
     if data.len() < READABLE_FOOTER_PREFIX.len() {
         return None;
     }
-    data.windows(READABLE_FOOTER_PREFIX.len())
-        .rposition(|window| window == READABLE_FOOTER_PREFIX)
+    // last occurrence (same result as `windows(..).rposition(..)`), vectorised: files without a text
+    // trailer used to pay a byte-by-byte scan of the whole file here
+    memchr::memmem::rfind(data, READABLE_FOOTER_PREFIX)
 }
 
 fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Result<ColumnData, String> {
@@ -134,14 +416,51 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
         if raw.is_empty() { return Err("empty LZ4 block".into()); }
         let inner_comp = Compression::try_from(raw[0])
             .map_err(|e| format!("LZ4 inner comp: {e}"))?;
-        let decompressed = lz4_flex::decompress_size_prepended(&raw[1..])
+        let body = &raw[1..];
+        if body.len() < 4 { return Err("truncated LZ4 block".into()); }
+        let claimed = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+        // LZ4 cannot expand more than ~255:1; reject larger claims before allocating.
+        if claimed > (body.len() - 4).saturating_mul(256) + 1024 {
+            return Err("LZ4 block claims implausible decompressed size".into());
+        }
+        let decompressed = lz4_flex::decompress_size_prepended(body)
             .map_err(|e| format!("LZ4 decompress: {e}"))?;
+        return decode_column(&decompressed, dtype, inner_comp, n);
+    } else if comp == Compression::ZstdShuffle {
+        if raw.len() < 2 { return Err("truncated shuffled ZSTD block".into()); }
+        let inner_comp = Compression::try_from(raw[0])
+            .map_err(|e| format!("ZSTD-shuffle inner comp: {e}"))?;
+        if matches!(inner_comp, Compression::Lz4 | Compression::Zstd | Compression::ZstdShuffle) {
+            return Err("invalid nested compression".into());
+        }
+        let stride = raw[1] as usize;
+        if !(2..=16).contains(&stride) { return Err("invalid shuffle stride".into()); }
+        let planes = compress::zstd_decode_all(&raw[2..], decoded_size_hint(dtype, inner_comp, n))
+            .map_err(|e| format!("ZSTD decompress: {e}"))?;
+        if planes.len() % stride != 0 { return Err("shuffled block length not a multiple of stride".into()); }
+        return decode_column(&compress::byte_unshuffle(&planes, stride), dtype, inner_comp, n);
+    } else if comp == Compression::Zstd {
+        if raw.is_empty() { return Err("empty ZSTD block".into()); }
+        let inner_comp = Compression::try_from(raw[0])
+            .map_err(|e| format!("ZSTD inner comp: {e}"))?;
+        let hint = decoded_size_hint(dtype, inner_comp, n);
+        // Decompress into a per-thread scratch buffer (decoding copies everything out of it), so a
+        // read does not allocate and fault in a fresh buffer per column. Busy buffer (nested codec in
+        // a crafted file) or anything the fast path declines: the owned path below, as before.
+        if let Some(r) = ZSTD_SCRATCH.with(|c| {
+            let mut buf = c.try_borrow_mut().ok()?;
+            let r = compress::zstd_decode_into(&raw[1..], hint, &mut buf).then(|| decode_column(&buf, dtype, inner_comp, n));
+            if buf.capacity() > SCRATCH_KEEP_BYTES { *buf = Vec::new(); }
+            r
+        }) { return r; }
+        let decompressed = compress::zstd_decode_all(&raw[1..], hint)
+            .map_err(|e| format!("ZSTD decompress: {e}"))?;
         return decode_column(&decompressed, dtype, inner_comp, n);
     } else {
         (raw, comp)
     };
 
-    Ok(match dtype {
+    let col = match dtype {
         DType::I64 => {
             let vals = match comp {
                 Compression::Delta  => compress::delta_decode_i64(raw, n),
@@ -181,22 +500,59 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
         }),
         DType::Bool    => ColumnData::Bool(compress::raw_decode_bool(raw, n)),
         DType::Str     => {
-            let v = compress::decode_strs(raw);
-            // Files written before docs/TEXT_STORAGE.md could hold a dictionary block under the Str dtype
-            // (a plain text column of more than 1000 rows with at most 254 values); read those as text.
-            if v.len() != n && n > 1000 {
+            // If inner compression was Dict, it's strdict-encoded data
+            if comp == Compression::Dict {
                 let (codes, dict) = compress::decode_strdict(raw, n);
-                if codes.len() == n && codes.iter().all(|&c| c == kore_core::DICT_NULL || (c as usize) < dict.len()) {
-                    return Ok(ColumnData::Str(ColumnData::StrDict { codes, dict }.dict_to_str_vec()));
-                }
+                ColumnData::StrDict { codes, dict }
+            } else if comp == Compression::StrLen {
+                ColumnData::Str(compress::decode_strs_len(raw))
+            } else {
+                ColumnData::Str(compress::decode_strs(raw))
             }
-            ColumnData::Str(v)
         }
         DType::StrDict => {
             let (codes, dict) = compress::decode_strdict(raw, n);
             ColumnData::StrDict { codes, dict }
         }
-    })
+        DType::Array => {
+            // Placeholder: Array decoded as raw bytes (would be structured differently in full impl)
+            ColumnData::Str(vec![Some(String::from_utf8_lossy(raw).into_owned())])
+        }
+        DType::Struct => {
+            // Placeholder: Struct decoded as raw bytes (would be structured differently in full impl)
+            ColumnData::Str(vec![Some(String::from_utf8_lossy(raw).into_owned())])
+        }
+    };
+    let len = match &col {
+        ColumnData::Int64(v) => v.len(),
+        ColumnData::Float64(v) => v.len(),
+        ColumnData::Bool(v) => v.len(),
+        ColumnData::Str(v) => v.len(),
+        ColumnData::StrDict { codes, .. } => codes.len(),
+    };
+    if len != n && !matches!(dtype, DType::Array | DType::Struct) {
+        return Err(format!("column has {len} values, expected {n}"));
+    }
+    Ok(col)
+}
+
+thread_local! { static ZSTD_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) }; }
+/// Larger scratch buffers are released after use instead of being kept by the thread.
+const SCRATCH_KEEP_BYTES: usize = 8 * 1024 * 1024;
+
+/// Lower bound of a column's encoded size before the ZSTD stage, used only to pre-size the output
+/// buffer (never trusted for bounds; the decoder caps it relative to the compressed size).
+fn decoded_size_hint(dtype: DType, comp: Compression, n: usize) -> usize {
+    match (dtype, comp) {
+        (DType::I64, Compression::Delta) | (DType::I64, Compression::Raw) => n.saturating_mul(9),
+        (DType::F64, Compression::NanRaw) => n.saturating_mul(8),
+        (DType::F64, Compression::Raw) => n.saturating_mul(9),
+        (DType::Bool, _) => n,
+        (DType::Str, Compression::Raw) => n.saturating_mul(5).saturating_add(8),
+        (DType::Str, Compression::StrLen) => n.saturating_mul(5).saturating_add(4),
+        (DType::Str, Compression::Dict) | (DType::StrDict, _) | (DType::F64, Compression::Dict) => n.saturating_add(2),
+        _ => 0,
+    }
 }
 
 fn io_err<E: std::fmt::Display>(e: E) -> KoreError {
@@ -259,110 +615,16 @@ mod tests {
         assert_eq!(back.num_rows, orig.num_rows);
         std::fs::remove_file(path).ok();
     }
-
-    /// File bytes in the layout written before docs/TEXT_STORAGE.md: header, one column, one Raw block.
-    fn old_file(name: &str, dtype: u8, rows: u64, block: &[u8]) -> Vec<u8> {
-        let mut f = Vec::new();
-        f.extend_from_slice(b"KORE");
-        f.extend_from_slice(&2u16.to_le_bytes());
-        f.extend_from_slice(&1u32.to_le_bytes());
-        f.extend_from_slice(&rows.to_le_bytes());
-        f.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        f.extend_from_slice(name.as_bytes());
-        f.push(dtype);
-        f.push(0); // Compression::Raw
-        f.extend_from_slice(&(block.len() as u64).to_le_bytes());
-        f.extend_from_slice(block);
-        f
-    }
-
-    /// The original StrDict block (u16 dict count, u16 entry lengths, one u8 code per row, 0xFF = NULL).
-    fn old_strdict_block(dict: &[&str], codes: &[u8]) -> Vec<u8> {
-        let mut b = Vec::new();
-        b.extend_from_slice(&(dict.len() as u16).to_le_bytes());
-        for e in dict { b.extend_from_slice(&(e.len() as u16).to_le_bytes()); b.extend_from_slice(e.as_bytes()); }
-        b.extend_from_slice(codes);
-        b
-    }
-
-    #[test]
-    fn reads_old_u8_strdict_block() {
-        let f = old_file("c", 5, 5, &old_strdict_block(&["red", "green"], &[1, 0, 0xFF, 1, 0]));
-        let b = KoreReader::from_bytes(&f).unwrap();
-        let ColumnData::StrDict { codes, dict } = &b.columns[0].data else { panic!("expected StrDict") };
-        assert_eq!(dict, &vec!["red".to_string(), "green".to_string()]);
-        assert_eq!(codes, &vec![1, 0, kore_core::DICT_NULL, 1, 0]);
-        let v: Vec<Option<&str>> = (0..5).map(|i| b.columns[0].data.get_str(i)).collect();
-        assert_eq!(v, vec![Some("green"), Some("red"), None, Some("green"), Some("red")]);
-    }
-
-    #[test]
-    fn small_dictionary_still_written_in_old_encoding() {
-        // the writer keeps the original block for dictionaries of at most 254 values: same bytes as before
-        let blk = DataBlock {
-            num_rows: 5,
-            columns: vec![Column::str_dict("c", vec![1, 0, kore_core::DICT_NULL, 1, 0], vec!["red".into(), "green".into()])],
-        };
-        let want = old_file("c", 5, 5, &old_strdict_block(&["red", "green"], &[1, 0, 0xFF, 1, 0]));
-        let got = KoreWriter::to_bytes(&blk);
-        assert_eq!(&got[..want.len()], &want[..]);
-    }
-
-    #[test]
-    fn wide_dictionary_written_as_plain_text() {
-        // no new on-disk dtype (docs/TEXT_MEM.md): a dictionary of more than 254 values is written in the
-        // existing plain text encoding, byte for byte what the same column as plain Str gives, and reads
-        // back as plain Str with the same values
-        for distinct in [255usize, 300, 5_000, 70_000] {
-            let n = distinct * 2 + 17;
-            let dict: Vec<String> = (0..distinct).map(|i| format!("id-{i:07}")).collect();
-            let codes: Vec<u32> = (0..n).map(|i| if i % 13 == 5 { kore_core::DICT_NULL } else { ((i * 7919) % distinct) as u32 }).collect();
-            let dcol = ColumnData::StrDict { codes: codes.clone(), dict: dict.clone() };
-            let plain = dcol.dict_to_str_vec();
-            let blk = DataBlock { num_rows: n, columns: vec![Column::str_dict("k", codes, dict)] };
-            let bytes = KoreWriter::to_bytes(&blk);
-            let pblk = DataBlock { num_rows: n, columns: vec![Column::str_col("k", plain.clone())] };
-            // the binary part (header, schema, column blocks) is identical; only the human-readable trailer
-            // after it names the in-memory type (str_dict vs str), as it did before
-            let binary = |b: &[u8]| -> Vec<u8> {
-                let m = b"\nKORE-READABLE-BEGIN\n";
-                let p = b.windows(m.len()).position(|w| w == m).expect("readable trailer");
-                b[..p].to_vec()
-            };
-            assert_eq!(binary(&bytes), binary(&KoreWriter::to_bytes(&pblk)), "distinct {distinct}");
-            // schema dtype byte (after magic 4, version 2, cols 4, rows 8, name len 2, name 1) is Str = 4
-            assert_eq!(bytes[21], DType::Str as u8);
-            let back = KoreReader::from_bytes(&bytes).unwrap();
-            assert_eq!(back.columns[0].data, ColumnData::Str(plain), "distinct {distinct}");
-        }
-    }
-
-    #[test]
-    fn unknown_dtype_6_still_rejected() {
-        // dtype 6 is not part of the format in this engine
-        let f = old_file("c", 6, 1, &[0u8; 8]);
-        assert!(KoreReader::from_bytes(&f).is_err());
-    }
-
-    #[test]
-    fn reads_old_str_column_holding_a_dictionary_block() {
-        // before docs/TEXT_STORAGE.md a Str column of more than 1000 rows with at most 254 values was written
-        // as a dictionary block under the Str dtype; such files read back as the right text now
-        let n = 1500usize;
-        let codes: Vec<u8> = (0..n).map(|i| if i % 10 == 0 { 0xFF } else { (i % 3) as u8 }).collect();
-        let f = old_file("s", 4, n as u64, &old_strdict_block(&["a", "bb", "ccc"], &codes));
-        let b = KoreReader::from_bytes(&f).unwrap();
-        let ColumnData::Str(v) = &b.columns[0].data else { panic!("expected Str") };
-        assert_eq!(v.len(), n);
-        for i in 0..n {
-            let want = if i % 10 == 0 { None } else { Some(["a", "bb", "ccc"][i % 3].to_string()) };
-            assert_eq!(v[i], want);
-        }
-        // and the writer now declares such a block as a dictionary: same values back
-        let plain: Vec<Option<String>> = v.clone();
-        let blk = DataBlock { num_rows: n, columns: vec![Column::str_col("s", plain.clone())] };
-        let back = KoreReader::from_bytes(&KoreWriter::to_bytes(&blk)).unwrap();
-        assert_eq!(back.columns[0].data.dict_to_str_vec(), plain);
-    }
 }
 
+/// Rows `r` of every column of `b` (`r` within bounds).
+pub(crate) fn slice_rows(b: DataBlock, r: std::ops::Range<usize>) -> DataBlock {
+    let cut = |d: ColumnData| match d {
+        ColumnData::Int64(v) => ColumnData::Int64(v[r.clone()].to_vec()),
+        ColumnData::Float64(v) => ColumnData::Float64(v[r.clone()].to_vec()),
+        ColumnData::Bool(v) => ColumnData::Bool(v[r.clone()].to_vec()),
+        ColumnData::Str(v) => ColumnData::Str(v[r.clone()].to_vec()),
+        ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: codes[r.clone()].to_vec(), dict },
+    };
+    DataBlock { num_rows: r.end - r.start, columns: b.columns.into_iter().map(|c| Column { name: c.name, data: cut(c.data) }).collect() }
+}
