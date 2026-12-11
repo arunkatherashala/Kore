@@ -326,3 +326,34 @@ copy of `kw/live-demo-home/day6`; binaries and copies in the scratchpad, never i
   329.70, as in the Day6 text): 0 rules break on any of them (rules 81, evaluated 54).
 - Originals: the SHA-256 list of all 458 files under `kw/live-demo-home/day6` and `kw/live-day6` is identical
   before and after (the replay read the 12 re-check files from `kw/live-day6/folder`, the controller's folder).
+
+### Engine crate tests in this workspace (release, `--offline --no-fail-fast`)
+
+`cargo test -p kore-sql -p kore-core -p kore-join -p kore-coord -p kore-ffi -p kore-io -p kore-parquet -p kore-store
+-p kore-object-store`: 717 passed, 2 failed, 14 ignored on the first run. The 2 failures were
+`kore-sql/tests/p4_bind.rs` (`tpcds_corpus_binds`, `check_costs_microseconds`): the input file
+`benchmarks/tpcds_honest/queries.json` lives outside the crate and the brain did not have it. Copied from 981f6f0e
+(commit 3618a826, as in the November sync); `p4_bind` then 7 passed. Total: **719 passed, 0 failed, 14 ignored.**
+
+### Workspace
+
+`cargo check --workspace --release --offline --keep-going`: every member compiles except **kore-api**
+(dependency `axum-server` 0.6.0 does not compile against the resolved hyper/axum versions; kore-api is known not
+to compile on master and is not used by kore-self). Not fixed (engine code). All 58 workspace members exist on
+master; master's extra crates were not added to the brain workspace.
+
+### Real brain home
+
+`C:/Users/skathera/.kore-self`: the same 18 files with the same sizes and mtimes, and the same directory listing,
+before this work and after it.
+
+## P2.6 What needs a decision or a fix at a home
+
+* Owner: World T golden (`world_t_default_being_is_byte_identical`), `tests_engine.rs` and
+  `tests_engine_sync.rs`'s pinned query answers changed with the new engine (P2.5). Evidence says the old engine
+  was wrong in each value difference (DuckDB agrees with the new engine 17 / 17 here; November traced the World T
+  golden with the same new digest). One behaviour differs from DuckDB: `SELECT "d" FROM t` is a string literal in
+  KORE (Spark style) and a column in DuckDB. Re-pin or not is the owner's decision; nothing was re-pinned.
+* master-kore-engine (optional): `kore-sql/tests/order_by_multikey.rs` and the dev NULL-semantics tests were
+  brain-only engine tests and are now gone from the brain (still on origin/day6-w3); port them to master if wanted.
+* master-kore-engine: kore-api does not compile (known).
