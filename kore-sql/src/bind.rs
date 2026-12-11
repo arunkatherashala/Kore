@@ -30,6 +30,8 @@ struct Binder<'a> {
     stack: Vec<Scope>,
     lambdas: Vec<String>,
     depth: usize,
+    /// Names the statement wrote in double quotes (standard reading): a missing one gets the text hint.
+    dq_names: Vec<String>,
 }
 
 type R<T> = Result<T, KoreError>;
@@ -37,6 +39,33 @@ type R<T> = Result<T, KoreError>;
 fn eq(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
 fn bare(n: &str) -> &str { n.rsplit('.').next().unwrap_or(n) }
 fn has_name(cols: &[String], c: &str) -> bool { cols.iter().any(|n| eq(n, c) || eq(bare(n), c)) }
+
+/// Up to 3 names close to `want`: case-insensitive Levenshtein distance 1 (names of up to 3 characters) or
+/// at most 2 (longer names), not 0. Ordered by distance, then lower-case name, then name; one per spelling.
+fn close_names<'n>(want: &str, names: impl Iterator<Item = &'n str>) -> Vec<String> {
+    let w: Vec<char> = want.to_lowercase().chars().collect();
+    let limit = if w.len() <= 3 { 1 } else { 2 };
+    let mut hits: Vec<(usize, String, String)> = Vec::new();
+    for n in names {
+        let l = n.to_lowercase();
+        let d = levenshtein(&w, &l.chars().collect::<Vec<_>>());
+        if d >= 1 && d <= limit && !hits.iter().any(|h| h.1 == l) { hits.push((d, l, n.to_string())); }
+    }
+    hits.sort();
+    hits.into_iter().take(3).map(|h| h.2).collect()
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            cur[j + 1] = (prev[j] + (ca != cb) as usize).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
 
 /// Words that parse as identifiers but are values.
 fn special_word(c: &str) -> bool {
@@ -46,8 +75,10 @@ fn special_word(c: &str) -> bool {
 }
 
 /// Check one parsed statement against the catalog of `ctx`. `Err` names the first unresolvable column.
-pub(crate) fn check_query(q: &Query, ctx: &KqlContext) -> R<()> {
-    let mut b = Binder { ctx, ctes: Vec::new(), stack: Vec::new(), lambdas: Vec::new(), depth: 0 };
+/// `sql` is the statement's text (only used to word the error: which names were written in double quotes).
+pub(crate) fn check_query(q: &Query, ctx: &KqlContext, sql: &str) -> R<()> {
+    let dq_names = if ctx.dquote_strings() { Vec::new() } else { crate::lexer::dquoted_names(sql) };
+    let mut b = Binder { ctx, ctes: Vec::new(), stack: Vec::new(), lambdas: Vec::new(), depth: 0, dq_names };
     b.query(q).map(|_| ())
 }
 
@@ -200,8 +231,8 @@ impl<'a> Binder<'a> {
         }
         if let Some(sql) = self.ctx.view_sql(name) {
             if self.depth >= 6 { return None; }
-            let q = crate::executor::parse_cached(sql.trim()).ok()?;
-            let mut inner = Binder { ctx: self.ctx, ctes: Vec::new(), stack: Vec::new(), lambdas: Vec::new(), depth: self.depth + 1 };
+            let q = crate::executor::parse_cached(sql.trim(), self.ctx.dquote_strings()).ok()?;
+            let mut inner = Binder { ctx: self.ctx, ctes: Vec::new(), stack: Vec::new(), lambdas: Vec::new(), depth: self.depth + 1, dq_names: Vec::new() };
             return inner.query(&q).ok().flatten();
         }
         None
@@ -361,11 +392,36 @@ impl<'a> Binder<'a> {
             None => self.stack.last().map(|sc| sc.sources.iter().filter_map(|s| s.cols.as_ref().map(|v| (s, v)))
                 .flat_map(|(s, v)| v.iter().map(move |c| format!("{}.{}", s.alias, bare(c)))).collect()).unwrap_or_default(),
         };
+        let hint = self.hint(name, &list);
         list.truncate(12);
         if list.is_empty() {
-            KoreError::InvalidArgument(format!("column not found: {name}"))
+            KoreError::InvalidArgument(format!("column not found: {name}{hint}"))
         } else {
-            KoreError::InvalidArgument(format!("column not found: {name}; available columns: {}", list.join(", ")))
+            KoreError::InvalidArgument(format!("column not found: {name}; available columns: {}{hint}", list.join(", ")))
         }
+    }
+
+    /// docs/DQUOTE_IDENT.md: the close column names (`. Did you mean "amount"?`) and, for a name written in
+    /// double quotes, how to write it as text. Empty when there is nothing to say.
+    fn hint(&self, name: &str, list: &[String]) -> String {
+        if name.ends_with(".*") { return String::new(); }
+        // the column part: a quoted name may itself contain a dot
+        let col = if self.dq_names.iter().any(|n| n == name) { name } else { bare(name) };
+        let quoted = self.dq_names.iter().any(|n| n == col);
+        let close = close_names(col, list.iter().map(|c| bare(c)));
+        let mut out = String::new();
+        if !close.is_empty() {
+            let names: Vec<String> = close.iter().map(|c| format!("\"{}\"", c.replace('"', "\"\""))).collect();
+            out.push_str(&format!(". Did you mean {}?", names.join(", ")));
+        }
+        if quoted {
+            let text = format!("'{}'", col.replace('\'', "''"));
+            if close.is_empty() {
+                out.push_str(&format!(". No column \"{}\". If you meant the text, write {text}", col.replace('"', "\"\"")));
+            } else {
+                out.push_str(&format!(" For text, use single quotes: {text}"));
+            }
+        }
+        out
     }
 }

@@ -54,7 +54,7 @@ pub(crate) mod joinchain;
 
 pub use ast::*;
 pub use executor::{KqlContext, ExprVal, execute, execute_query};
-pub use parser::{parse, parse_query};
+pub use parser::{parse, parse_query, parse_query_opts};
 
 use kore_core::KoreError;
 

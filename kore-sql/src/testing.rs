@@ -240,6 +240,15 @@ pub fn set_no_stmt_cache(on: bool) { NO_STMT_CACHE.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn no_stmt_cache() -> bool { NO_STMT_CACHE.load(Ordering::Relaxed) }
 
+pub(crate) static DQUOTE_STRING: AtomicBool = AtomicBool::new(false);
+
+/// Process-wide: read `"abc"` as a string literal (the old Spark reading) in every context and in
+/// `parse_query`, as if each context had `set_dquote_strings(true)` (docs/DQUOTE_IDENT.md).
+pub fn set_dquote_string(on: bool) { DQUOTE_STRING.store(on, Ordering::Relaxed); }
+
+#[inline]
+pub(crate) fn dquote_string() -> bool { DQUOTE_STRING.load(Ordering::Relaxed) }
+
 pub(crate) static NO_SERIAL_SMALL: AtomicBool = AtomicBool::new(false);
 
 /// Always take the parallel code path, even for tiny inputs.
@@ -440,8 +449,8 @@ pub(crate) fn no_bind_check() -> bool {
 /// Run only the static column-binding check on `sql` against the tables / views registered in `ctx` (nothing is executed).
 /// Used by the corpus tests that validate whole benchmark suites against their schemas.
 pub fn bind_check(sql: &str, ctx: &crate::executor::KqlContext) -> Result<(), kore_core::KoreError> {
-    let q = crate::parser::parse_query(sql.trim())?;
-    crate::bind::check_query(&q, ctx)
+    let q = crate::parser::parse_query_opts(sql.trim(), ctx.dquote_strings())?;
+    crate::bind::check_query(&q, ctx, sql)
 }
 
 pub(crate) static NO_EXPR_JOIN: AtomicBool = AtomicBool::new(false);

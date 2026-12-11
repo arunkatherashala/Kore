@@ -180,6 +180,7 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_register_laws",  ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]),
         ("kore_session_laws_used",      ctypes.c_void_p, [ctypes.c_void_p]),
         ("kore_session_set_laws_enabled", ctypes.c_int,  [ctypes.c_void_p, ctypes.c_int]),
+        ("kore_session_set_dquote_strings", ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
         ("kore_build_file_index", ctypes.c_void_p,
          [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]),
         ("kore_session_load_with_file_index", ctypes.c_void_p,
@@ -747,6 +748,10 @@ class KoreSession:
     def set_laws_enabled(self, on: bool) -> None:
         """Use verified laws in queries (default) or not."""
         self._need("kore_session_set_laws_enabled")(self._live(), 1 if on else 0)
+
+    def set_dquote_strings(self, on: bool) -> None:
+        """Read "abc" as a string literal (Spark) instead of a quoted identifier (default, standard SQL)."""
+        self._need("kore_session_set_dquote_strings")(self._live(), 1 if on else 0)
 
     # -- Metadata --------------------------------------------------------------
 

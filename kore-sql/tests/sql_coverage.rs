@@ -510,10 +510,29 @@ fn windows_grouping_sets_and_syntax() {
         (r#"select 5 % 3, -5 % 3, 5.5 % 2 from t where id=1"#, r#"2,-2,1.5"#),
         (r#"select 10 / 4, 10 / 5, 10 div 4 from t where id=1"#, r#"2.5,2,2"#),
         (r#"select 'it''s' from t where id=1"#, r#"it's"#),
-        (r#"select "dq" from t where id=1"#, r#"dq"#),
+        // standard SQL: "dq" is a quoted identifier (no such column: error). Re-pinned by owner decision
+        // 2026-12-11 (was the Spark string `dq`, pinned 2026-10-03); docs/DQUOTE_IDENT.md, `dquote_reading` below.
+        (r#"select "dq" from t where id=1"#, r#"ERR"#),
         (r#"select 1L + 2, 1.5D from t where id=1"#, r#"3,1.5"#),
         (r#"select 5 & 3, 5 | 3, 5 ^ 3, shiftleft(1,3) from t where id=1"#, r#"1,7,6,8"#),
     ]);
+}
+
+/// docs/DQUOTE_IDENT.md: `"dq"` is a column name by default (missing here: `column not found: dq`); in the
+/// Spark mode (`set_dquote_strings(true)` / `SET dquote = 'string'`) it is the string `dq`, as pinned before.
+#[test]
+fn dquote_reading() {
+    let c = ctx();
+    let sql = r#"select "dq" from t where id=1"#;
+    let e = c.query(sql).unwrap_err().to_string();
+    assert!(e.contains("column not found: dq"), "{e}");
+    assert_eq!(render(&c.query(r#"select "id" from t where id=1"#).unwrap()), "1");
+    let spark = ctx();
+    spark.set_dquote_strings(true);
+    assert_eq!(render(&spark.query(sql).unwrap()), "dq");
+    assert_eq!(render(&spark.query(r#"select "id" from t where id=1"#).unwrap()), "id");
+    // the default context is unaffected by the other session's mode
+    assert!(c.query(sql).is_err());
 }
 
 /// GROUP BY over joins and expressions, ordinals, HAVING, FILTER, subqueries in the select list.

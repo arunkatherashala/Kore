@@ -44,6 +44,17 @@ pub struct KqlContext {
     spill_stats: Arc<SpillStats>,
     /// [engine-laws] verified data laws per table (src/laws/, docs/LAWS.md)
     pub(crate) laws: crate::laws::LawStore,
+    /// `"abc"` = string literal (Spark) instead of quoted identifier (default). docs/DQUOTE_IDENT.md.
+    dquote: DquoteFlag,
+}
+
+/// The session's double-quote reading. Interior mutability so `SET dquote = ...` works through `query(&self)`;
+/// a clone of the context gets its own copy of the current value.
+#[derive(Default)]
+struct DquoteFlag(std::sync::atomic::AtomicBool);
+
+impl Clone for DquoteFlag {
+    fn clone(&self) -> Self { DquoteFlag(std::sync::atomic::AtomicBool::new(self.0.load(std::sync::atomic::Ordering::Relaxed))) }
 }
 
 impl KqlContext {
@@ -58,6 +69,17 @@ impl KqlContext {
     pub fn clear_memory_limit(&mut self) { self.memory_limit = None; }
 
     pub fn memory_limit(&self) -> Option<usize> { self.memory_limit }
+
+    /// Double-quote reading for this session (docs/DQUOTE_IDENT.md). `false` (default, standard SQL / DuckDB):
+    /// `"abc"` is a quoted identifier and a missing column is an error. `true` (Spark): `"abc"` is a string literal.
+    /// Same as the statement `SET dquote = 'string'` / `SET dquote = 'identifier'`.
+    pub fn set_dquote_strings(&self, on: bool) { self.dquote.0.store(on, std::sync::atomic::Ordering::Relaxed); }
+
+    /// Whether `"abc"` is read as a string literal in this session (also true while the process-wide
+    /// `testing::set_dquote_string(true)` is on).
+    pub fn dquote_strings(&self) -> bool {
+        self.dquote.0.load(std::sync::atomic::Ordering::Relaxed) || crate::testing::dquote_string()
+    }
 
     /// Directory where spill files are created (default: OS temp dir).
     pub fn set_spill_dir(&mut self, dir: impl Into<std::path::PathBuf>) { self.spill_dir = Some(dir.into()); }
@@ -217,7 +239,7 @@ impl KqlContext {
         let mut block = self.query_raw(sql)?;
         let lower = sql.to_ascii_lowercase();
         if lower.contains("decimal") || lower.contains("numeric") || lower.contains("dec(") {
-            if let Ok(q) = parse_cached(sql.trim()) {
+            if let Ok(q) = parse_cached(sql.trim(), self.dquote_strings()) {
                 apply_decimal_display(&mut block, &q);
             }
         }
@@ -297,7 +319,7 @@ impl KqlContext {
                     break;
                 }
             }
-            let q = crate::parser::parse_query(rest)?;
+            let q = crate::parser::parse_query_opts(rest, self.dquote_strings())?;
             let plan = crate::explain::explain(&mode, &q).ok_or_else(|| KoreError::InvalidArgument("EXPLAIN needs a SELECT query".into()))?;
             return DataBlock::new(vec![Column { name: "plan".into(), data: ColumnData::Str(vec![Some(plan)]) }]);
         }
@@ -308,6 +330,20 @@ impl KqlContext {
         if upper == "SET" || upper.starts_with("SET ") {
             let body = sql_trim[3..].trim().trim_end_matches(';');
             let (k, v) = match body.split_once('=') { Some((k, v)) => (k.trim().to_string(), v.trim().to_string()), None => (body.to_string(), "<undefined>".to_string()) };
+            // SET dquote = 'string' | 'identifier' (docs/DQUOTE_IDENT.md); `SET dquote` shows the current reading.
+            // Every other key is still accepted without effect.
+            if k.eq_ignore_ascii_case("dquote") {
+                let val = v.trim_matches(|c| c == '\'' || c == '"' || c == '`').to_ascii_lowercase();
+                let on = match val.as_str() {
+                    "string" => Some(true),
+                    "identifier" => Some(false),
+                    "<undefined>" => None,
+                    _ => return Err(KoreError::InvalidArgument(format!("SET dquote: expected 'string' or 'identifier', got {v}"))),
+                };
+                if let Some(on) = on { self.set_dquote_strings(on); }
+                let now = if self.dquote_strings() { "string" } else { "identifier" };
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("dquote".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(now.into())]) }]);
+            }
             if k.is_empty() { return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![]) }, Column { name: "value".into(), data: ColumnData::Str(vec![]) }]); }
             return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some(k)]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(v)]) }]);
         }
@@ -329,9 +365,9 @@ impl KqlContext {
             ]);
         }
 
-        let query = parse_cached(sql_trim)?;
+        let query = parse_cached(sql_trim, self.dquote_strings())?;
         validate_functions(&query, self, sql_trim)?;
-        if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self)?; }
+        if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self, sql_trim)?; }
         // [engine-laws] hook: verified data laws may drop implied WHERE conjuncts, or answer a WHERE that
         // contradicts them over an empty copy of the table (src/laws/). Unchanged when no law applies.
         let (query, laws_ctx) = crate::laws::plan(query, self);
@@ -357,9 +393,9 @@ impl KqlContext {
     /// as a temporary table, then running the final SELECT in an extended context.
     /// Supports multiple CTEs: `WITH a AS (...), b AS (...) SELECT ...`
     fn execute_cte(&self, sql: &str) -> Result<DataBlock, KoreError> {
-        let query = parse_cached(sql)?;
+        let query = parse_cached(sql, self.dquote_strings())?;
         validate_functions(&query, self, sql)?;
-        if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self)?; }
+        if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self, sql)?; }
         CURRENT_UDFS.with(|cell| { *cell.borrow_mut() = self.udfs.clone(); });
         execute_query(&query, self)
     }
@@ -1092,9 +1128,9 @@ pub(crate) fn derived_block(stmt: &SelectStmt, ctx: &KqlContext, col_aliases: &[
 /// The function name `upper` (as the parser folds it) spelled as it is written in `sql`: the text of the first
 /// identifier token followed by `(` that folds to it. Only used for the error message; name resolution is unchanged.
 /// Falls back to the lower-case name (the old message) for names that are not in the text (internal rewrites).
-fn spelled_as_written(sql: &str, upper: &str) -> String {
+fn spelled_as_written(sql: &str, upper: &str, dquote_strings: bool) -> String {
     use crate::lexer::{Lexer, Token};
-    if let Ok(toks) = Lexer::new(sql).tokenize() {
+    if let Ok(toks) = Lexer::with_dquote_strings(sql, dquote_strings).tokenize() {
         for w in toks.windows(2) {
             if let (Token::Ident(s), Token::LParen) = (&w[0], &w[1]) {
                 if s.eq_ignore_ascii_case(upper) { return s.clone(); }
@@ -1115,7 +1151,7 @@ fn validate_functions(q: &Query, ctx: &KqlContext, sql: &str) -> Result<(), Kore
         }
     });
     if let Some(n) = unknown {
-        return Err(KoreError::InvalidArgument(format!("unknown function: {}", spelled_as_written(sql, &n))));
+        return Err(KoreError::InvalidArgument(format!("unknown function: {}", spelled_as_written(sql, &n, ctx.dquote_strings()))));
     }
     // aggregates and window functions are not allowed in WHERE (Spark rejects them; evaluating them row by row gives nonsense)
     fn where_clause_misuse(s: &SelectStmt) -> bool {
@@ -1146,23 +1182,26 @@ pub fn execute(sql: &str, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
 }
 
 /// Execute a full Query (with CTEs and set operations).
-/// Parsed statements by SQL text. The parser is a pure function of the text (no catalog access), so a cached
-/// AST is valid across any DDL/DML/register; everything that depends on the catalog (function validation,
-/// rewrites, planning) still runs per execution on the immutable AST.
-pub(crate) fn parse_cached(sql: &str) -> Result<std::sync::Arc<Query>, KoreError> {
+/// Parsed statements by (double-quote reading, SQL text). The parser is a pure function of these two (no
+/// catalog access), so a cached AST is valid across any DDL/DML/register; everything that depends on the
+/// catalog (function validation, rewrites, planning) still runs per execution on the immutable AST. The
+/// reading is part of the key: the same text parsed as Spark (`"x"` = string) and as standard SQL (`"x"` =
+/// column) never share an entry (docs/DQUOTE_IDENT.md).
+pub(crate) fn parse_cached(sql: &str, dquote_strings: bool) -> Result<std::sync::Arc<Query>, KoreError> {
     use std::sync::{Arc, Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Query>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(bool, String), Arc<Query>>>> = OnceLock::new();
     if crate::testing::no_stmt_cache() || sql.len() > 32 * 1024 {
-        return crate::parser::parse_query(sql).map(Arc::new);
+        return crate::parser::parse_query_opts(sql, dquote_strings).map(Arc::new);
     }
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (dquote_strings, sql.to_string());
     if let Ok(g) = cache.lock() {
-        if let Some(q) = g.get(sql) { return Ok(q.clone()); }
+        if let Some(q) = g.get(&key) { return Ok(q.clone()); }
     }
-    let q = Arc::new(crate::parser::parse_query(sql)?);
+    let q = Arc::new(crate::parser::parse_query_opts(sql, dquote_strings)?);
     if let Ok(mut g) = cache.lock() {
         if g.len() >= 256 { g.clear(); }
-        g.insert(sql.to_string(), q.clone());
+        g.insert(key, q.clone());
     }
     Ok(q)
 }
