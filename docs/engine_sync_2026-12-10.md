@@ -403,3 +403,18 @@ November version (d9edbcfc) with item 3 changed from the Spark literal to the co
 byte-identical to the old ones and read to the same digests). DuckDB 1.4.3 on the same table: 17 of 17 table
 queries agree. The log queries give the same values as the old engine; only COUNT columns are typed `int` (DuckDB:
 BIGINT). Re-pinned to the new file.
+
+## P3.3 Re-run on 41b449be with the re-pins (commit e31d1deb)
+
+* kore-self (release): **783 passed, 0 failed, 13 ignored** (no flake this run).
+* Engine crate tests (the same 9 crates, release, no-fail-fast): **730 passed, 0 failed, 14 ignored** (981f6f0e:
+  719; +11 from master's new `dquote_ident.rs` and changed `sql_coverage.rs`).
+* Compatibility check: `old_engine_files_and_query_results_are_unchanged` and `current_writer_gives_the_old_bytes`
+  pass with the re-pinned file; `tests_format_sync`, `dev_fixtures`, `format_pin_tests` pass.
+* Day6 replay (binary of 65f34319 = same non-test code as e31d1deb, fresh copies): D6-F1 pass (0 mismatches, 126 /
+  2,386 / 60 / 12 / 146, output identical to OLD); D6-F2: 12 files, 36,000 rows; byte comparison with OLD differs only
+  on the `free disk ... MB now` line (25,939 vs 50,209 MB), as before, so as written it fails on that line; D6-F4
+  pass (81 codes, same list as OLD, held-out 54 evaluated, fake 0, output identical to OLD); D6-F5 pass (exit 0,
+  empty stderr); D6-A pass (0 breaks on the 5 rows). Originals (`kw/live-demo-home/day6`, `kw/live-day6`): same
+  SHA-256 list before and after.
+* Real brain home: unchanged (18 files, sizes and mtimes).
