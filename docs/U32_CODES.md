@@ -140,11 +140,48 @@ The old build is deterministic (two runs, identical digests).
   old build reads all 468 new files to the new build's dump. tests/old_files.rs (committed fixtures,
   old_files.digest) passes unchanged.
 
-## Not changed (other crates)
+## Other crates of the workspace
 
-`cargo check --offline --workspace --keep-going` with master's kore-core: kore-store builds; 13 crates
-fail on u8 codes (kore-aqe 2 errors, kore-arrow 4, kore-bloom 5, kore-catalog 2, kore-connect 3,
-kore-gpu 3, kore-io 6, kore-join 3, kore-kafka 1, kore-parallel 3, kore-prune 2, kore-shuffle 18,
-kore-window 12), and the crates depending on them (kore-sql, kore-ffi, ...) do not build. Not fixed
-here (their home is master-kore-engine; 2b78aab2 has the corresponding edits). CI (ci.yml runs on
-every push) would fail at its first job (`cargo build -p kore-ffi`) until they are.
+fileformat's own version of every crate is kept (nothing copied from master); each gets the
+smallest edit for u32 codes, after master's 2b78aab2 where it has the same site:
+
+- `u8::MAX` -> `kore_core::DICT_NULL` (and `as u8` -> `as u32` for codes built in tests / generators):
+  kore-aqe, kore-arrow, kore-bloom, kore-catalog, kore-connect, kore-gpu, kore-io, kore-join,
+  kore-parallel, kore-prune, kore-shuffle, kore-window, kore-sql (executor.rs), kore-vectorized,
+  kore-codegen, kore-subquery, kore-mcp, kore-optimize, kore-api, kore-sql-v2, kore-dist-net,
+  kore-tpch, kore-parquet examples dump_kore / verify_parquet_kore.
+- kore-jit: u32 codes; the Q1 fast path only for dictionaries below 255 values (as master).
+- `Value::Array` / `Value::Map` arms (master's kore-core added them): kore-kafka, kore-node,
+  kore-python, kore-ffi (same arms as master).
+- kore-ffi, published C ABI unchanged (kore.h untouched): `kore_block_add_strdict_v` and
+  `kore_block_get_strdict_v` keep one byte per row (255 = null), widened / narrowed at the boundary;
+  the CSV loader keeps its one-byte builder and widens when the column is built. A dictionary column
+  whose codes do not fit one byte (a code of 255 or more: possible in memory, never read from a
+  .kore file, whose StrDict block is one byte per row) is presented to C as a plain string column:
+  `kore_block_col_type` 3, `kore_block_strdict_info` 0 ("others"), `kore_block_get_strdict_v` -1 with
+  the existing "column is not dictionary-encoded" error; `kore_block_str_bytes` / `kore_block_get_str_v`
+  return its values. The Python binding (and the others) choose the getter by `kore_block_col_type`,
+  so they read such a column as text. New test `wide_in_memory_dictionary_is_a_string_column_to_c`.
+
+## CI, locally, against 5c17c157
+
+Every ci.yml push job that runs offline, on this machine (Windows), both revisions, same commands:
+
+| job / step | 5c17c157 | this branch |
+|---|---|---|
+| format-validate: `cargo build --release -p kore-ffi` | ok | ok |
+| format-validate: `python -I -X utf8 validate_kore.py` | 14/14 | 14/14 (same output lines) |
+| python: `pytest kore-python -q` | 79 passed | 79 passed |
+| compat: `scripts/check_versions.py` | 1.8.21 all agree | same |
+| compat: `cargo test -p kore-store --test old_files` | 2 passed | 2 passed |
+| compat: `compat_check.py fixtures --local` / `write --local` | PASS / PASS | PASS / PASS |
+| tests: `cargo build --release --workspace` | ok | ok |
+| tests: core crates (`-p kore-store -p kore-sql -p kore-ffi -p kore-iceberg -p kore-delta -p kore-prune -p kore-compress`) | 147 passed, 0 failed | 151 passed, 0 failed |
+| tests: `cargo test --release --workspace` | 359 passed, 0 failed, 2 ignored | 415 passed, 0 failed, 2 ignored |
+| clippy `-- -D errors` (CI: `|| true`, informational) | 1 error (kore-kafka `3.14`) | same 1 error |
+
+Per test binary the only differences are additions: tests/u32_codes.rs (+3), kore-ffi (+1), and
+kore-core's own unit tests (master's kore-core has 52; fileformat's had 0). Files written by the
+Python package (`compat_check.py write`) are byte-identical before and after except the
+"Created: <time>" text header (two runs of 5c17c157 differ in the same bytes). Not run here: the
+Linux / macOS runners, other Python versions, the PyPI / old-tag steps (network).
