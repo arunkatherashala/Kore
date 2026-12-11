@@ -1,6 +1,7 @@
 //! Writes the `tests/fixtures_dev/store` set with the kore-store of branch dev (d9edbcfc, before the format
 //! sync; docs/format_sync.md). Every file is read back with the same code and must give the written values.
-//! Usage: cargo run -p kore-store --example gen_dev_fixtures --offline -- <out_dir>
+//! Usage: cargo run -p kore-self --example gen_dev_fixtures --offline -- <out_dir>
+//! (Moved from kore-store/examples on 2026-12-10, docs/engine_sync_2026-12-10.md: the format crate stays an exact copy.)
 use kore_store::{rowgroups, versioned, CompactOptions, DictSet, KoreReader, KoreWriter, SharedDict};
 
 #[path = "../tests/common/dev_data.rs"]

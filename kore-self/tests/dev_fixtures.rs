@@ -4,6 +4,7 @@
 //!
 //! `store/` was written by `examples/gen_dev_fixtures.rs`, `kore-self/` by the ignored kore-self test
 //! `tests_format_sync::gen_dev_format_fixtures`, both with dev's code; `SHA256SUMS` pins every file.
+//! Moved from kore-store/tests to kore-self/tests on 2026-12-10 (docs/engine_sync_2026-12-10.md).
 
 use kore_core::DataBlock;
 use kore_store::{rowgroups, versioned, CompactOptions, DictSet, KoreReader, KoreWriter, SharedDict};

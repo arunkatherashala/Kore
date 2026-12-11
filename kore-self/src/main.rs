@@ -78,6 +78,8 @@ mod learn_tests;
 mod redact;
 #[cfg(test)]
 mod tests_qf;
+#[cfg(test)]
+mod tests_engine_sync;
 
 use std::io::{BufRead, Write};
 use kore_distributed;

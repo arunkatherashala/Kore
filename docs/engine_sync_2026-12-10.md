@@ -157,3 +157,64 @@ tests, and the Day6 replay on a copy of the Day6 home. No Day6 criteria were pre
 
 Free space on C: fell from 25 GB to 13 GB after the one debug build of kore-self (target dir 12 GB), below the
 16 GB limit of this task, so no further build was started either way.
+
+# Part 2 (continuation, 2026-12-10): the sync after the fixes at the homes
+
+The coordinator reported the blockers fixed and pushed: `origin/master-kore-engine` = 981f6f0e (has
+`kore_parquet::meta` / `read_batches` with the brain's signatures, the ORDER BY -0.0 / NaN fix, and kore-store +
+`conformance/` as an exact copy of `origin/format-u32-codes` abb2697d; master docs/BRAIN_NEEDS.md, docs/U32_CODES.md).
+Owner decisions: (1) the brain's kore-store comes from `origin/format-u32-codes` abb2697d (fileformat 5c17c157 plus
+u32 dictionary codes, same bytes on disk); `fileformat` stays at 5c17c157 for now. (2) The brain's compatibility
+fixtures move out of kore-store into kore-self, so that kore-store is an exact copy of abb2697d.
+Checked: `git diff abb2697d origin/master-kore-engine -- kore-store conformance` is empty.
+
+## P2.1 Fixture move (done with the old engine, before any replacement)
+
+`git mv` (content unchanged): `kore-store/tests/fixtures_dev/**` -> `kore-self/tests/fixtures_dev/**`,
+`kore-store/tests/dev_fixtures.rs` -> `kore-self/tests/dev_fixtures.rs`, `kore-store/tests/common/dev_data.rs` ->
+`kore-self/tests/common/dev_data.rs`, `kore-store/examples/gen_dev_fixtures.rs` -> `kore-self/examples/gen_dev_fixtures.rs`.
+Path edits only: `kore-self/src/versioned/tests_format_sync.rs` (`#[path]` of dev_data and `fixture_root`), doc
+comments of the moved files, `.gitattributes` (`-text` rule now on `kore-self/tests/fixtures_dev/**`).
+`dev_fixtures.rs` and `gen_dev_fixtures.rs` needed no path change (relative to their crate).
+
+## P2.2 New compatibility fixtures written with the old engine
+
+`kore-self/src/tests_engine_sync.rs` (test-only module): the ignored generator `gen_engine_sync_fixtures` wrote,
+with the old engine (this branch before the engine copy), `kore-self/tests/fixtures_engine_sync/`: one 2,000-row
+table (ids; low- and high-cardinality text with NULLs; doubles with NULL, -0.0, 0.0, negatives, decimals; nullable
+ints; bools) as `t_default.kore` (`KoreWriter::to_bytes`), `t_v4.kore` (`to_bytes_compact`, default options) and
+`t_rg256.kore` (row groups of 256), and `engine_sync.expect`: per file its SHA-256 and value digest as read back,
+the rendered answer (column types + `versioned::sql::block_strings`, the World T digest form) of 17 brain-shape
+SQL queries on the table read from the old file, and of 7 `self_sql`-path queries (`run_readonly_sql`) on the
+old-written logs `tests/fixtures_dev/kore-self/vlog_v5` and `vlog_v4` at the latest version and at version 10.
+Tests on the new engine: `old_engine_files_and_query_results_are_unchanged` (the whole description must equal the
+pinned file) and `current_writer_gives_the_old_bytes`. A difference is explained here, never re-pinned.
+
+## P2.3 Day6 replay check: pre-registered before any Day6 command was run (not changed after)
+
+Inputs: a copy of the Day6 home after its run (`kw/live-demo-home/day6`, the home of the Day6 result) and of its
+folder (`kw/live-day6/folder`), in `<scratchpad>/brainsync/`, one copy per build. Builds: OLD = this branch before
+the engine copy (release), NEW = after (release). Both run with `KORE_SELF_HOME` = the copy. The live run itself
+(22 min with a feeder) is not repeated; these are the checks of the Day6 section re-run on its result.
+- **D6-F1**: NEW `demo live-replay` on its copy: 0 mismatches, with the Day6 after-run numbers (126 decisions,
+  2,386 findings, 60 files against the log, 12 re-checked from bytes, 146 back-checks); and the NEW output equals
+  the OLD output on the other copy.
+- **D6-F2**: NEW `demo live-report --day 2026-12-09` shows the 12 Day6 files, each once, 36,000 rows in total, and
+  equals the OLD output byte for byte; the 12 re-checked-from-bytes files of the replay (the new engine re-derives
+  their findings from the bytes) have 0 mismatches (part of D6-F1).
+- **D6-F4**: the accepted rule codes (folded from the `accept / replace / retire` lines of NEW `live-report --day D`
+  over every day with live decisions, in date order; the fold's count must equal the report's "rules accepted
+  now") are 81 and the same list as OLD's; `scripts/rules_eval.py` (`python -I`, read-only) on
+  `kw/frozen/heldout-2024-01-off120000/csv`: no evaluated rule breaks on more than 1% of its rows.
+- **D6-F5**: every NEW command above exits 0 with empty stderr.
+- **D6-A**: `rules_eval.py` with the NEW accepted codes on a CSV of exactly the 5 "wrong" rows of the Day6
+  section (0-based data rows, from the Day5 slices in `kw/live-day5/folder`; the two Parquet rows converted to CSV
+  with pyarrow): no accepted rule breaks on any of them, unless its feedback precision is >= 0.9.
+- Originals: SHA-256 list of every file under `kw/live-demo-home/day6` and `kw/live-day6` equal before and after.
+- Amendment of the D6-F4 extraction method (made after the OLD build was run, before any NEW command; the pass
+  conditions are unchanged): the fold of the `live-report --day D` decision lines failed its own pre-registered
+  self-check on OLD (the journal of this home has decision rows only for 2026-12-07..09; the fold gives 20 codes,
+  the report says "rules accepted now 81"). The accepted codes are therefore read from the log for both builds:
+  `self_sql` (stdio MCP, on a separate copy of the home) `SELECT key, stance FROM beliefs_current WHERE
+  entity_type = 'rule' ORDER BY key`, keeping the stances `accepted step N: <code>` (the rule the live fold keeps;
+  `retired ...` dropped). Self-check: the count must equal "rules accepted now" (OLD: 84 rows, 81 accepted, 3 retired).

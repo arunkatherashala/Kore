@@ -1,7 +1,7 @@
 //! Format sync (docs/format_sync.md): logs, index runs, checkpoints and brain files written by dev's
 //! kore-store (d9edbcfc, before the sync) must open with the synced kore-store with the same content.
 //!
-//! The fixtures live in `kore-store/tests/fixtures_dev/kore-self` and were written ONCE by the ignored
+//! The fixtures live in `kore-self/tests/fixtures_dev/kore-self` (moved from kore-store/tests on 2026-12-10) and were written ONCE by the ignored
 //! generator below with dev's code:
 //!   KORE_GEN_DEV_FIXTURES=<dir> cargo test -p kore-self --offline gen_dev_format_fixtures -- --ignored
 //! `kore-self.expect` pins what dev read back (version hashes, checkpoint, rows, and a value digest of
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "../../../kore-store/tests/common/dev_data.rs"]
+#[path = "../../tests/common/dev_data.rs"]
 #[allow(dead_code)]
 mod dev_data;
 
@@ -141,7 +141,7 @@ fn describe(root: &Path) -> String {
 }
 
 fn fixture_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("kore-store").join("tests").join("fixtures_dev").join("kore-self")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures_dev").join("kore-self")
 }
 
 #[test]

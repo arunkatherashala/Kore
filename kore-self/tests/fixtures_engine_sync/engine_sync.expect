@@ -1,0 +1,253 @@
+== file t_default.kore sha256 f51c6f028ec4571b0997a733c66c022e68e0cfee2aeef21e5b8616dab0a5eefc
+rows 2000
+id i64 0 d93db0ff34964fa5
+g str 118 2a9cb4beba4b86d1
+h str 0 34c0f81245673ba0
+x f64 87 a29acf04f74c4208
+n i64 182 501ff0cfdd9a38b3
+b bool 69 0e0fce80fb9d8606
+== file t_v4.kore sha256 b1ebb308b738f0181c16d47264434c3e0bc47f2d12d7ed97039b3863c3f98db4
+rows 2000
+id i64 0 d93db0ff34964fa5
+g str 118 2a9cb4beba4b86d1
+h str 0 34c0f81245673ba0
+x f64 87 a29acf04f74c4208
+n i64 182 501ff0cfdd9a38b3
+b bool 69 0e0fce80fb9d8606
+== file t_rg256.kore sha256 a35afe9456985c4cfb7f934a46f23e42c603da7b05afe0c25986eee651d43901
+rows 2000
+id i64 0 d93db0ff34964fa5
+g str 118 2a9cb4beba4b86d1
+h str 0 34c0f81245673ba0
+x f64 87 a29acf04f74c4208
+n i64 182 501ff0cfdd9a38b3
+b bool 69 0e0fce80fb9d8606
+== query SELECT COUNT(*) AS c, COUNT(x) AS cx, SUM(x) AS s, AVG(x) AS a, MIN(x) AS lo, MAX(x) AS hi FROM t
+c:float | cx:float | s:float | a:float | lo:float | hi:float
+2000 | 1913 | 21103.375 | 11.031560376372191 | -50 | 74.5
+== query SELECT g, COUNT(*) AS c, SUM(n) AS s FROM t GROUP BY g ORDER BY g
+t.g:text | c:float | s:float
+NULL | 118 | 3291
+alpha | 376 | 10140
+beta | 377 | 10078
+delta | 376 | 10389
+eps | 376 | 10222
+gamma | 377 | 10289
+== query SELECT g, AVG(x) AS a FROM t WHERE n > 10 GROUP BY g ORDER BY a DESC LIMIT 3
+t.g:text | a:float
+alpha | 12.688325991189428
+eps | 12.315241228070175
+gamma | 12.127790178571429
+== query SELECT id, x FROM t ORDER BY x DESC, id LIMIT 10
+t.id:int | t.x:float
+0 | NULL
+23 | NULL
+46 | NULL
+69 | NULL
+92 | NULL
+115 | NULL
+138 | NULL
+161 | NULL
+184 | NULL
+207 | NULL
+== query SELECT id, x FROM t ORDER BY x, id LIMIT 5 OFFSET 3
+t.id:int | t.x:float
+1134 | -49.875
+274 | -49.75
+1271 | -49.75
+411 | -49.625
+1408 | -49.625
+== query SELECT id, x FROM t WHERE x = 0 ORDER BY id LIMIT 6
+t.id:int | t.x:float
+1 | -0
+2 | 0
+24 | -0
+25 | 0
+47 | -0
+48 | 0
+== query SELECT COUNT(DISTINCT g) AS d FROM t
+d:float
+0
+== query SELECT id, LAG(x) OVER (ORDER BY id) AS p FROM t WHERE id < 8 ORDER BY id
+t.id:int | p:float
+0 | NULL
+1 | NULL
+2 | -0
+3 | 0
+4 | -0.875
+5 | 15.5
+6 | 31.875
+7 | 48.25
+== query SELECT h FROM t WHERE h LIKE 'k1%' ORDER BY h LIMIT 5
+t.h:text
+k1000_0
+k1000_1
+k1001_0
+k1001_1
+k1002_0
+== query SELECT CASE WHEN x > 0 THEN 'pos' ELSE 'other' END AS s, COUNT(*) AS c FROM t GROUP BY s ORDER BY s
+s:text | c:float
+other | 964
+pos | 1036
+== query SELECT b, COUNT(*) AS c FROM t GROUP BY b ORDER BY b
+t.b:bool | c:float
+NULL | 1356
+true | 644
+== query SELECT id FROM t WHERE g IS NULL ORDER BY id LIMIT 5
+t.id:int
+0
+17
+34
+51
+68
+== query SELECT g, MAX(h) AS m, MIN(n) AS lo FROM t GROUP BY g ORDER BY g
+t.g:text | m:float | lo:float
+NULL | NULL | -20
+alpha | NULL | -20
+beta | NULL | -20
+delta | NULL | -20
+eps | NULL | -20
+gamma | NULL | -20
+== query SELECT * FROM t WHERE id IN (1, 2, 3) ORDER BY id
+t.id:int | t.g:text | t.h:text | t.x:float | t.n:int | t.b:bool
+1 | gamma | k37_1 | -0 | -7 | false
+2 | eps | k74_2 | 0 | 6 | false
+3 | beta | k111_0 | -0.875 | 19 | true
+== query SELECT g, COUNT(*) AS c FROM t GROUP BY g ORDER BY c DESC, g LIMIT 2
+t.g:text | c:float
+beta | 377
+gamma | 377
+== query SELECT SUM(n) AS s, AVG(n) AS a FROM t WHERE b = true
+s:float | a:float
+NULL | NULL
+== query SELECT id, n FROM t WHERE n IS NOT NULL ORDER BY n DESC, id LIMIT 4
+t.id:int | t.n:int
+31 | 80
+233 | 80
+334 | 80
+435 | 80
+== log vlog_v5 latest SELECT COUNT(*) AS c FROM events
+c:float
+91
+== log vlog_v5 latest SELECT kind, COUNT(*) AS c FROM events GROUP BY kind ORDER BY kind
+events.kind:text | c:float
+note | 91
+== log vlog_v5 latest SELECT occurred_at, COUNT(*) AS c FROM events GROUP BY occurred_at ORDER BY occurred_at LIMIT 5
+events.occurred_at:text | c:float
+2025-01-01T00:00:00Z | 3
+2025-01-02T00:00:00Z | 3
+2025-01-03T00:00:00Z | 4
+2025-01-04T00:00:00Z | 4
+2025-01-05T00:00:00Z | 4
+== log vlog_v5 latest SELECT key, stance, confidence FROM beliefs_current ORDER BY key
+beliefs_current.key:text | beliefs_current.stance:text | beliefs_current.confidence:float
+k0 | x0 | 0.5
+k1 | x0 | 0.25
+k2 | x0 | 0.5
+k3 | x2 | 0.5
+k4 | x2 | 0.25
+== log vlog_v5 latest SELECT COUNT(*) AS c FROM revisions
+c:float
+21
+== log vlog_v5 latest SELECT question_id FROM predictions ORDER BY question_id
+predictions.question_id:text
+q10
+q15
+q20
+q25
+q30
+q35
+q45
+q5
+== log vlog_v5 latest SELECT actual, COUNT(*) AS c FROM outcomes GROUP BY actual ORDER BY actual
+outcomes.actual:text | c:float
+yes | 8
+== log vlog_v5 v10 SELECT COUNT(*) AS c FROM events
+c:float
+19
+== log vlog_v5 v10 SELECT kind, COUNT(*) AS c FROM events GROUP BY kind ORDER BY kind
+events.kind:text | c:float
+note | 19
+== log vlog_v5 v10 SELECT occurred_at, COUNT(*) AS c FROM events GROUP BY occurred_at ORDER BY occurred_at LIMIT 5
+events.occurred_at:text | c:float
+2025-01-01T00:00:00Z | 1
+2025-01-02T00:00:00Z | 1
+2025-01-03T00:00:00Z | 2
+2025-01-04T00:00:00Z | 2
+2025-01-05T00:00:00Z | 2
+== log vlog_v5 v10 SELECT key, stance, confidence FROM beliefs_current ORDER BY key
+beliefs_current.key:text | beliefs_current.stance:text | beliefs_current.confidence:float
+k1 | x0 | 0.5
+k2 | x2 | 0.5
+k3 | x2 | 0.25
+k4 | x1 | 0.25
+== log vlog_v5 v10 SELECT COUNT(*) AS c FROM revisions
+c:float
+4
+== log vlog_v5 v10 SELECT question_id FROM predictions ORDER BY question_id
+predictions.question_id:text
+q5
+== log vlog_v5 v10 SELECT actual, COUNT(*) AS c FROM outcomes GROUP BY actual ORDER BY actual
+outcomes.actual:text | c:float
+yes | 1
+== log vlog_v4 latest SELECT COUNT(*) AS c FROM events
+c:float
+60
+== log vlog_v4 latest SELECT kind, COUNT(*) AS c FROM events GROUP BY kind ORDER BY kind
+events.kind:text | c:float
+note | 60
+== log vlog_v4 latest SELECT occurred_at, COUNT(*) AS c FROM events GROUP BY occurred_at ORDER BY occurred_at LIMIT 5
+events.occurred_at:text | c:float
+2025-01-01T00:00:00Z | 3
+2025-01-02T00:00:00Z | 3
+2025-01-03T00:00:00Z | 3
+2025-01-04T00:00:00Z | 3
+2025-01-05T00:00:00Z | 2
+== log vlog_v4 latest SELECT key, stance, confidence FROM beliefs_current ORDER BY key
+beliefs_current.key:text | beliefs_current.stance:text | beliefs_current.confidence:float
+k0 | x2 | 0.25
+k1 | x2 | 0.5
+k2 | x1 | 0.5
+k3 | x1 | 0.25
+k4 | x0 | 0.25
+== log vlog_v4 latest SELECT COUNT(*) AS c FROM revisions
+c:float
+14
+== log vlog_v4 latest SELECT question_id FROM predictions ORDER BY question_id
+predictions.question_id:text
+q10
+q15
+q20
+q25
+q5
+== log vlog_v4 latest SELECT actual, COUNT(*) AS c FROM outcomes GROUP BY actual ORDER BY actual
+outcomes.actual:text | c:float
+yes | 5
+== log vlog_v4 v10 SELECT COUNT(*) AS c FROM events
+c:float
+19
+== log vlog_v4 v10 SELECT kind, COUNT(*) AS c FROM events GROUP BY kind ORDER BY kind
+events.kind:text | c:float
+note | 19
+== log vlog_v4 v10 SELECT occurred_at, COUNT(*) AS c FROM events GROUP BY occurred_at ORDER BY occurred_at LIMIT 5
+events.occurred_at:text | c:float
+2025-01-01T00:00:00Z | 1
+2025-01-02T00:00:00Z | 1
+2025-01-03T00:00:00Z | 2
+2025-01-04T00:00:00Z | 2
+2025-01-05T00:00:00Z | 2
+== log vlog_v4 v10 SELECT key, stance, confidence FROM beliefs_current ORDER BY key
+beliefs_current.key:text | beliefs_current.stance:text | beliefs_current.confidence:float
+k1 | x0 | 0.5
+k2 | x2 | 0.5
+k3 | x2 | 0.25
+k4 | x1 | 0.25
+== log vlog_v4 v10 SELECT COUNT(*) AS c FROM revisions
+c:float
+4
+== log vlog_v4 v10 SELECT question_id FROM predictions ORDER BY question_id
+predictions.question_id:text
+q5
+== log vlog_v4 v10 SELECT actual, COUNT(*) AS c FROM outcomes GROUP BY actual ORDER BY actual
+outcomes.actual:text | c:float
+yes | 1
