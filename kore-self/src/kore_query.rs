@@ -304,7 +304,7 @@ pub fn block_to_rows(block: &DataBlock) -> Vec<Vec<String>> {
             Value::Float(f)  => format!("{f:.4}"),
             Value::Bool(b)   => b.to_string(),
             Value::Str(s)    => s,
-            // arrays and maps (kore_core::Value since the engine sync) never come out of a DataBlock column
+            // arrays and maps (new in master's kore-core) never come out of a DataBlock column
             v @ (Value::Array(_) | Value::Map(_)) => format!("{v:?}"),
         }).collect()
     }).collect()
