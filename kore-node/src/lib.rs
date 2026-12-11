@@ -324,6 +324,8 @@ fn block_to_json_rows(block: &DataBlock) -> JValue {
                     .map(JValue::Number).unwrap_or(JValue::Null),
                 Value::Bool(b)  => JValue::Bool(b),
                 Value::Str(s)   => JValue::String(s),
+                Value::Array(_) => JValue::Array(vec![]),
+                Value::Map(_)   => JValue::Object(serde_json::Map::new()),
                 Value::Null     => JValue::Null,
             };
             obj.insert(col.name.clone(), v);

@@ -291,7 +291,10 @@ pub fn q1_jit(
                 ColumnData::StrDict { codes: c2, dict: d2 }, ColumnData::Float64(av)) =
             (&d.data, &g1.data, &g2.data, &a.data)
         {
-            return q1_jit_strdict(dv, c1, d1, c2, d2, av, shipdate_cutoff, lineitem.num_rows);
+            // the fast path keeps one accumulator per pair of codes: small dictionaries only (u32 codes allow wide ones)
+            if d1.len() < 255 && d2.len() < 255 {
+                return q1_jit_strdict(dv, c1, d1, c2, d2, av, shipdate_cutoff, lineitem.num_rows);
+            }
         }
     }
     // SLOW PATH: Vec<Option<String>>
@@ -379,8 +382,8 @@ fn q1_jit_slow(
 /// The hot loop reads only sequential u8/i64/f64 arrays — fully cache-friendly.
 fn q1_jit_strdict(
     dates:  &[Option<i64>],
-    codes1: &[u8], dict1: &[String],
-    codes2: &[u8], dict2: &[String],
+    codes1: &[u32], dict1: &[String],
+    codes2: &[u32], dict2: &[String],
     vals:   &[Option<f64>],
     shipdate_cutoff: i64,
     n: usize,
@@ -503,11 +506,11 @@ mod tests {
                     (0..n).map(|i| Some(19940101 + (i as i64 % 3650))).collect()
                 )},
                 Column { name: "l_returnflag".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 3) as u8).collect(),
+                    codes: (0..n).map(|i| (i % 3) as u32).collect(),
                     dict:  vec!["A".to_string(), "N".to_string(), "R".to_string()],
                 }},
                 Column { name: "l_linestatus".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 2) as u8).collect(),
+                    codes: (0..n).map(|i| (i % 2) as u32).collect(),
                     dict:  vec!["O".to_string(), "F".to_string()],
                 }},
                 Column { name: "l_quantity".into(),   data: ColumnData::Float64(

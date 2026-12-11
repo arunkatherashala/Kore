@@ -328,8 +328,8 @@ pub fn vectorized_group_by(
                         h
                     }
                     ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                        let s = if c == u8::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
+                        let c = codes.get(row).copied().unwrap_or(kore_core::DICT_NULL);
+                        let s = if c == kore_core::DICT_NULL { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
                         let mut h: u64 = 14695981039346656037;
                         for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
                         h
@@ -385,8 +385,8 @@ pub fn vectorized_group_by(
                         ColumnData::Bool(v)    => v.get(first).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
                         ColumnData::Str(v)     => v.get(first).and_then(|x| x.clone()).unwrap_or_default(),
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(first).copied().unwrap_or(u8::MAX);
-                            if c == u8::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
+                            let c = codes.get(first).copied().unwrap_or(kore_core::DICT_NULL);
+                            if c == kore_core::DICT_NULL { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
                         }
                     }
                 };

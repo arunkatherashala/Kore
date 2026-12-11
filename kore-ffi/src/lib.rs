@@ -172,7 +172,7 @@ pub unsafe extern "C" fn kore_block_get_str(
     let i = idx as usize;
     let s = match &column.data {
         ColumnData::Str(v) => v.get(i).and_then(|o| o.as_ref()),
-        ColumnData::StrDict { codes, dict } => codes.get(i).and_then(|&c| if c == u8::MAX { None } else { dict.get(c as usize) }),
+        ColumnData::StrDict { codes, dict } => codes.get(i).and_then(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize) }),
         _ => None,
     };
     match s {
@@ -894,7 +894,7 @@ fn str_at(data: &ColumnData, i: usize) -> Option<&str> {
     match data {
         ColumnData::Str(v) => v.get(i).and_then(|o| o.as_deref()),
         ColumnData::StrDict { codes, dict } => codes.get(i)
-            .and_then(|&c| if c == u8::MAX { None } else { dict.get(c as usize).map(|s| s.as_str()) }),
+            .and_then(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).map(|s| s.as_str()) }),
         _ => None,
     }
 }
@@ -973,6 +973,7 @@ pub unsafe extern "C" fn kore_block_add_strdict_v(
         set_error("string code out of dictionary range");
         return -1;
     }
+    let codes = codes.iter().map(|&c| if c == u8::MAX { kore_core::DICT_NULL } else { c as u32 }).collect();
     push_column(ptr, name, ColumnData::StrDict { codes, dict }, len as usize)
 }
 
@@ -984,7 +985,7 @@ pub unsafe extern "C" fn kore_block_strdict_info(
 ) -> c_int {
     let Some(col) = nth_column(ptr, idx) else { return -1 };
     match &col.data {
-        ColumnData::StrDict { dict, .. } => {
+        ColumnData::StrDict { codes, dict } if codes_fit_u8(codes) => {
             if !dict_len_out.is_null() { *dict_len_out = dict.len() as u64; }
             if !dict_bytes_out.is_null() { *dict_bytes_out = dict.iter().map(|s| s.len() as u64).sum(); }
             1
@@ -1003,8 +1004,9 @@ pub unsafe extern "C" fn kore_block_get_strdict_v(
 ) -> i64 {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let ColumnData::StrDict { codes, dict } = &col.data else { set_error("column is not dictionary-encoded"); return -1 };
+    if !codes_fit_u8(codes) { set_error("column is not dictionary-encoded"); return -1; }
     if codes_out.is_null() || dict_offsets_out.is_null() { set_error("null output buffer"); return -1; }
-    std::ptr::copy_nonoverlapping(codes.as_ptr(), codes_out, codes.len());
+    for (i, &c) in codes.iter().enumerate() { *codes_out.add(i) = if c == kore_core::DICT_NULL { u8::MAX } else { c as u8 }; }
     let mut pos = 0usize;
     *dict_offsets_out = 0;
     for (i, s) in dict.iter().enumerate() {
@@ -1013,6 +1015,13 @@ pub unsafe extern "C" fn kore_block_get_strdict_v(
         *dict_offsets_out.add(i + 1) = pos as u32;
     }
     codes.len() as i64
+}
+
+/// True when a dictionary column's codes fit the one-byte C layout (255 = null). Columns read from a
+/// .kore file always do; a dictionary with a code of 255 or more (more than 255 values, possible in
+/// memory since kore-core's u32 codes) is presented to C as a plain string column instead.
+fn codes_fit_u8(codes: &[u32]) -> bool {
+    codes.iter().all(|&c| c == kore_core::DICT_NULL || c < u8::MAX as u32)
 }
 
 /// Column type by index: 0=int64, 1=float64, 2=bool, 3=string, 4=string-dict; -1 if out of range.
@@ -1024,7 +1033,8 @@ pub unsafe extern "C" fn kore_block_col_type(block: *const KoreBlock, idx: usize
         Some(ColumnData::Float64(_)) => 1,
         Some(ColumnData::Bool(_))    => 2,
         Some(ColumnData::Str(_))     => 3,
-        Some(ColumnData::StrDict { .. }) => 4,
+        Some(ColumnData::StrDict { codes, .. }) if codes_fit_u8(codes) => 4,
+        Some(ColumnData::StrDict { .. }) => 3,
         None => -1,
     }
 }
@@ -1191,7 +1201,7 @@ fn load_csv_into(ctx: &mut KqlContext, table_name: &str, path: &str) -> Result<(
             CT::Float64 => ColumnData::Float64(std::mem::take(&mut f64_cols[i])),
             CT::Str     => ColumnData::Str(std::mem::take(&mut str_cols[i])),
             CT::StrDict => ColumnData::StrDict {
-                codes: std::mem::take(&mut sd_codes[i]),
+                codes: std::mem::take(&mut sd_codes[i]).into_iter().map(|c| if c == u8::MAX { kore_core::DICT_NULL } else { c as u32 }).collect(),
                 dict:  std::mem::take(&mut sd_dict[i]),
             },
         };
@@ -1213,6 +1223,8 @@ fn block_to_json_stripped(block: &DataBlock) -> String {
                 kore_core::Value::Float(f) => serde_json::json!(f),
                 kore_core::Value::Bool(b)  => serde_json::json!(b),
                 kore_core::Value::Str(s)   => serde_json::json!(s),
+                kore_core::Value::Array(_) => serde_json::json!([]),
+                kore_core::Value::Map(_)   => serde_json::json!({}),
                 kore_core::Value::Null     => serde_json::Value::Null,
             };
             obj.insert(key, jv);
@@ -1314,6 +1326,32 @@ mod native_column_tests {
                 assert_eq!(got_l[i].as_deref(), low_refs[i], "low-cardinality row {i}");
             }
             kore_block_free(r);
+        }
+    }
+
+    #[test]
+    fn wide_in_memory_dictionary_is_a_string_column_to_c() {
+        // kore-core codes are u32: a dictionary with a code of 255 or more cannot use the one-byte C
+        // layout, so C sees a plain string column (type 3) and the dictionary getters refuse it.
+        unsafe {
+            let n = 600usize;
+            let dict: Vec<String> = (0..300).map(|i| format!("v{i}")).collect();
+            let codes: Vec<u32> = (0..n).map(|i| if i % 7 == 0 { kore_core::DICT_NULL } else { (i % 300) as u32 }).collect();
+            let b = kore_block_new();
+            assert_eq!(push_column(b, "w".into(), ColumnData::StrDict { codes, dict: dict.clone() }, n), 0);
+            assert_eq!(kore_block_col_type(b, 0), 3);
+            let (mut dl, mut db) = (0u64, 0u64);
+            assert_eq!(kore_block_strdict_info(b, 0, &mut dl, &mut db), 0);
+            let mut c = vec![0u8; n];
+            let mut o = vec![0u32; 301];
+            let mut d = vec![0u8; 4096];
+            assert_eq!(kore_block_get_strdict_v(b, 0, c.as_mut_ptr(), o.as_mut_ptr(), d.as_mut_ptr()), -1);
+            let rows = read_strs(b, 0);
+            for i in 0..n {
+                let want = if i % 7 == 0 { None } else { Some(dict[i % 300].clone()) };
+                assert_eq!(rows[i], want, "row {i}");
+            }
+            kore_block_free(b);
         }
     }
 

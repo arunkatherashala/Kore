@@ -58,6 +58,8 @@ fn datablock_to_json(block: &DataBlock) -> String {
                 }
                 kore_core::Value::Bool(b)  => serde_json::Value::Bool(b),
                 kore_core::Value::Str(s)   => serde_json::Value::String(s),
+                kore_core::Value::Array(_) => serde_json::Value::Array(vec![]),
+                kore_core::Value::Map(_)   => serde_json::Value::Object(serde_json::Map::new()),
                 kore_core::Value::Null     => serde_json::Value::Null,
             };
             // Strip table qualifier: "orders.total" → "total"

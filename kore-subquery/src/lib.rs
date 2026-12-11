@@ -60,7 +60,7 @@ pub fn eval_subquery(
                     kore_core::ColumnData::Bool(v)    => v.get(r).and_then(|x| *x)?.to_string(),
                     kore_core::ColumnData::StrDict { codes, dict } => {
                         let code = *codes.get(r)?;
-                        if code == u8::MAX { return None; }
+                        if code == kore_core::DICT_NULL { return None; }
                         dict.get(code as usize).cloned()?
                     }
                 })
