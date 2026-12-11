@@ -198,7 +198,7 @@ fn forget(store: &Option<Arc<CacheStore>>, key: &str) {
     if let Some(c) = store { c.mem.lock().unwrap().remove(key); }
 }
 
-fn parse_filter(filter: &str) -> Result<Expr, KoreError> {
+pub(crate) fn parse_filter(filter: &str) -> Result<Expr, KoreError> {
     let sql = format!("SELECT * FROM t WHERE {filter}");
     let q = kore_sql::parse_query(&sql)
         .map_err(|e| KoreError::InvalidArgument(format!("filter: {e}")))?;
@@ -234,6 +234,177 @@ struct FileOut {
     rows_read: usize,
     /// No row passed the integer-column probe: only the probe columns were read.
     probe_skipped: bool,
+}
+
+/// A value filling a whole output column of one object (a column the object does not hold).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Fill { NullInt, NullFloat, NullBool, NullText, Int(i64), Float(f64), Bool(bool), Text(String) }
+
+impl Fill {
+    pub(crate) fn column(&self, name: &str, n: usize) -> Column {
+        use kore_core::ColumnData as D;
+        let data = match self {
+            Fill::NullInt => D::Int64(vec![None; n]),
+            Fill::NullFloat => D::Float64(vec![None; n]),
+            Fill::NullBool => D::Bool(vec![None; n]),
+            Fill::NullText => D::Str(vec![None; n]),
+            Fill::Int(v) => D::Int64(vec![Some(*v); n]),
+            Fill::Float(v) => D::Float64(vec![Some(*v); n]),
+            Fill::Bool(v) => D::Bool(vec![Some(*v); n]),
+            Fill::Text(v) => D::Str(vec![Some(v.clone()); n]),
+        };
+        Column { name: name.to_string(), data }
+    }
+}
+
+/// One table column an object is read into: its name, its field id (matched against the object's
+/// Parquet field ids; by name when the object has none) and the fill used when the object lacks it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OutField { pub name: String, pub id: Option<i32>, pub null: Fill }
+
+/// How to read one object as part of a table whose columns are `fields` (e.g. an Iceberg data file).
+#[derive(Debug, Clone)]
+pub(crate) struct ObjExtra {
+    /// Every column read (the output columns and the filter's), in table order.
+    pub fields: Arc<Vec<OutField>>,
+    /// `(index in fields, value)`: used instead of `OutField::null` when the object lacks that column.
+    pub consts: Vec<(usize, Fill)>,
+    /// Ascending, distinct row positions (counted over the whole object) that are not part of the table.
+    pub deleted: Option<Arc<Vec<u64>>>,
+}
+
+/// Rows of the row groups `keep` (counted over them, in order) whose position is not in `del`;
+/// `None` when no such row group holds a deleted position.
+fn live_rows(t: &LazyParquetTable, keep: &[usize], del: &[u64]) -> Option<Vec<usize>> {
+    let rows = t.row_group_rows();
+    let mut start = vec![0u64; rows.len() + 1];
+    for (i, r) in rows.iter().enumerate() { start[i + 1] = start[i] + r; }
+    let mut out = Vec::new();
+    let mut any = false;
+    let mut base = 0usize;
+    for &rg in keep {
+        let (s, e) = (start[rg], start[rg + 1]);
+        let (lo, hi) = (del.partition_point(|&p| p < s), del.partition_point(|&p| p < e));
+        if lo == hi {
+            out.extend(base..base + (e - s) as usize);
+        } else {
+            any = true;
+            let mut d = lo;
+            for r in s..e {
+                if d < hi && del[d] == r { d += 1; continue; }
+                out.push(base + (r - s) as usize);
+            }
+        }
+        base += (e - s) as usize;
+    }
+    any.then_some(out)
+}
+
+/// Ascending values in both `a` and `b` (both ascending).
+fn intersect_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let (mut i, mut j, mut out) = (0, 0, Vec::with_capacity(a.len().min(b.len())));
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => { out.push(a[i]); i += 1; j += 1; }
+        }
+    }
+    out
+}
+
+/// [`scan_one`] for an object read through `x`: columns matched by field id (by name when the object
+/// has no field ids), absent columns filled, deleted positions dropped. Statistics pruning and the probe
+/// are used only when every filter column has the same name in the object as in the table.
+#[allow(clippy::too_many_arguments)]
+fn scan_one_mapped(
+    store: &Arc<dyn ObjectStore>, key: &str, size: u64, opts: &PrefixScan,
+    filter: Option<&(String, Expr, HashSet<String>)>, force_read: bool, ps: &ProbeStats, only: Option<&[usize]>,
+    x: &ObjExtra,
+) -> Result<FileOut, KoreError> {
+    let mut t = LazyParquetTable::open_sized(store.clone(), key, size, opts.tail_guess)?;
+    let n = t.metadata().num_row_groups();
+    let ids = t.field_ids();
+    let has_ids = ids.iter().any(|i| i.is_some());
+    // the object's column for each table column (None = absent)
+    let src: Vec<Option<String>> = x.fields.iter().map(|f| {
+        let p = if has_ids { f.id.and_then(|id| ids.iter().position(|i| *i == Some(id))) }
+                else { t.columns().iter().position(|c| c.eq_ignore_ascii_case(&f.name)) };
+        p.map(|p| t.columns()[p].clone())
+    }).collect();
+    let direct = match filter {
+        Some((_, _, words)) => x.fields.iter().zip(&src).all(|(f, s)| {
+            !words.contains(&f.name.to_lowercase()) || s.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&f.name))
+        }),
+        None => true,
+    };
+    let mut keep: Vec<usize> = match filter {
+        Some((_, w, _)) if opts.prune && direct => row_groups_may_match(&t, w),
+        _ => (0..n).collect(),
+    };
+    if let Some(o) = only { keep.retain(|g| o.contains(g)); }
+    if keep.is_empty() && force_read && n > 0 { keep.push(0); }
+    if keep.is_empty() {
+        return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
+    }
+    let live = x.deleted.as_deref().and_then(|d| live_rows(&t, &keep, d));
+    if live.as_ref().is_some_and(|l| l.is_empty()) && !force_read {
+        return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: 0, probe_skipped: false });
+    }
+    let mut read_cols: Vec<String> = Vec::new();
+    for s in src.iter().flatten() { if !read_cols.contains(s) { read_cols.push(s.clone()); } }
+    // nothing to read but the row count: take the cheapest column and drop it
+    let dummy = read_cols.is_empty();
+    if dummy {
+        let c = t.columns().get(t.cheapest_column()).cloned()
+            .ok_or_else(|| KoreError::InvalidArgument(format!("{key} has no columns")))?;
+        read_cols.push(c);
+    }
+    let rgs = if keep.len() == n { None } else { Some(&keep[..]) };
+    let mut sel: Option<Vec<usize>> = live;
+    let mut probed_rows = 0usize;
+    if let (Some((_, w, _)), true, false, true) = (filter, opts.probe, force_read, direct) {
+        if let Some((pcols, pred)) = probe_plan(&t, w, &read_cols) {
+            if !ps.separate() { t.prefetch(&read_cols, rgs)?; }
+            let (pb, _) = t.read(Some(&pcols), rgs)?;
+            if let Some(ix) = kore_sql::vecexpr::filter_idx(&pred, &pb) {
+                ps.tries.fetch_add(1, Ordering::Relaxed);
+                let ix = match &sel { Some(l) => intersect_sorted(&ix, l), None => ix };
+                if ix.is_empty() {
+                    ps.skips.fetch_add(1, Ordering::Relaxed);
+                    return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
+                }
+                probed_rows = pb.num_rows;
+                sel = if ix.len() < pb.num_rows { Some(ix) } else { None };
+            }
+        }
+    }
+    let (block, _) = t.read_rows(Some(&read_cols), rgs, sel.as_deref())?;
+    let rows_read = probed_rows.max(block.num_rows);
+    let rows = block.num_rows;
+    let mut have: Vec<Option<Column>> = block.columns.into_iter().map(Some).collect();
+    let mut cols = Vec::with_capacity(x.fields.len());
+    for (i, (f, s)) in x.fields.iter().zip(&src).enumerate() {
+        let got = s.as_ref().and_then(|s| {
+            let j = have.iter().position(|c| c.as_ref().is_some_and(|c| &c.name == s))?;
+            // a column two table columns map to (only by name, without ids) is cloned for the second
+            if src[i + 1..].iter().flatten().any(|o| o == s) { have[j].clone() } else { have[j].take() }
+        });
+        cols.push(match got {
+            Some(mut c) => { c.name = f.name.clone(); c }
+            None => x.consts.iter().find(|(k, _)| *k == i).map(|(_, v)| v).unwrap_or(&f.null).column(&f.name, rows),
+        });
+    }
+    let block = DataBlock { columns: cols, num_rows: rows };
+    let block = match filter {
+        Some((text, w, _)) => apply_filter(block, text, w, key)?,
+        None => block,
+    };
+    let out_cols: Vec<String> = match &opts.columns {
+        Some(c) => resolve(c, &x.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), key)?,
+        None => x.fields.iter().map(|f| f.name.clone()).collect(),
+    };
+    Ok(FileOut { block: Some(project(block, &out_cols)), row_groups: n, row_groups_read: keep.len(), rows_read, probe_skipped: false })
 }
 
 /// The AND-parts of `w` that read only integer columns of `t` (e.g. `ItemId IN (..)`), with those columns.
@@ -404,9 +575,27 @@ pub(crate) type Work = (String, u64, Option<Vec<usize>>);
 /// cache. `rep` arrives with the listing numbers filled in.
 pub(crate) fn scan_objects(
     store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, opts: &PrefixScan,
-    mut rep: PrefixScanReport,
+    rep: PrefixScanReport,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    scan_objects_ext(store, listed, work, None, opts, rep)
+}
+
+/// [`scan_objects`] where object `i` is read through `extras[i]` when given ([`scan_one_mapped`]).
+pub(crate) fn scan_objects_ext(
+    store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, extras: Option<&[ObjExtra]>,
+    opts: &PrefixScan, mut rep: PrefixScanReport,
 ) -> Result<(DataBlock, PrefixScanReport), KoreError> {
     let objs = work;
+    if extras.is_some_and(|x| x.len() != objs.len()) {
+        return Err(KoreError::InvalidArgument("one read plan per object is needed".into()));
+    }
+    let one = |cstore: &Arc<dyn ObjectStore>, i: usize, f: Option<&(String, Expr, HashSet<String>)>, force: bool, ps: &ProbeStats, only: Option<&[usize]>| {
+        let (key, size, _) = &objs[i];
+        match extras {
+            Some(x) => scan_one_mapped(cstore, key, *size, opts, f, force, ps, only, &x[i]),
+            None => scan_one(cstore, key, *size, opts, f, force, ps, only),
+        }
+    };
     rep.objects = objs.len();
     rep.objects_bytes = objs.iter().map(|o| o.1).sum();
     if objs.is_empty() {
@@ -440,8 +629,8 @@ pub(crate) fn scan_objects(
                 if first_err.lock().map(|e| e.is_some()).unwrap_or(true) { return; }
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= objs.len() { return; }
-                let (key, size, only) = &objs[i];
-                let r = scan_one(&cstore, key, *size, opts, filter.as_ref(), false, &probe_stats, only.as_deref());
+                let (key, _, only) = &objs[i];
+                let r = one(&cstore, i, filter.as_ref(), false, &probe_stats, only.as_deref());
                 forget(&cache, key);
                 match r {
                     Ok(o) => results.lock().unwrap().push((i, o)),
@@ -468,7 +657,7 @@ pub(crate) fn scan_objects(
     if blocks.is_empty() {
         // every object was skipped: read one row group of the first object so the
         // empty result still has the right columns
-        let o = scan_one(&cstore, &objs[0].0, objs[0].1, opts, filter.as_ref(), true, &probe_stats, None)?;
+        let o = one(&cstore, 0, filter.as_ref(), true, &probe_stats, None)?;
         rep.rows_read += o.rows_read;
         blocks.push((0, o.block.ok_or_else(|| KoreError::InvalidArgument(format!("{} has no row groups", objs[0].0)))?));
     }

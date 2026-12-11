@@ -16,6 +16,7 @@ kore-sql     = { workspace = true }
 kore-io      = { workspace = true }
 kore-parquet = { workspace = true }
 kore-coord        = { path = "../kore-coord" }
+kore-iceberg      = { path = "../kore-iceberg" }
 kore-object-store = { path = "../kore-object-store" }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }

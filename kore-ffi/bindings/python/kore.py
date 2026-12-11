@@ -171,6 +171,9 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_load_parquet_prefix_ex", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
           ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_char_p, ctypes.c_int]),
+        ("kore_session_load_iceberg", ctypes.c_void_p,
+         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int64, ctypes.c_int64,
+          ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]),
         ("kore_session_lookup", ctypes.c_void_p,
          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t,
           ctypes.c_char_p]),
@@ -568,6 +571,32 @@ class KoreSession:
             raw_ptr = self._need("kore_session_load_parquet_prefix")(*args)
         if not raw_ptr:
             raise KoreError(_last_error_text(self._lib), context=f"load_parquet_prefix table={table!r} url={url!r}")
+        try:
+            data = ctypes.string_at(raw_ptr)
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+        return json.loads(data)
+
+    def load_iceberg(self, table: str, location: str, *, columns: Optional[List[str]] = None,
+                     where: Optional[str] = None, snapshot_id: int = 0, as_of_ms: int = 0,
+                     threads: int = 0, prune: bool = True, probe: bool = True) -> dict:
+        """Load a snapshot of an Apache Iceberg table and return the read report (docs/ICEBERG.md).
+
+        ``location`` is a ``*.metadata.json`` or the table directory (its newest metadata file is read),
+        ``s3://bucket/..`` (DLL built with ``--features s3``) or a local path. ``snapshot_id`` (non-zero)
+        or ``as_of_ms`` (ms since epoch, the snapshot current then) choose an older snapshot; default is
+        the current one. Position deletes are applied; equality deletes raise an error. ``where`` also
+        skips manifests and data files by partition values and column bounds.
+        """
+        if not location.startswith(("s3://", "s3a://", "s3n://", "file:")):
+            location = str(Path(location).resolve())
+        cols = ",".join(columns) if columns else None
+        raw_ptr = self._need("kore_session_load_iceberg")(
+            self._live(), table.encode(), location.encode(), int(snapshot_id), int(as_of_ms),
+            cols.encode() if cols else None, where.encode("utf-8") if where else None,
+            int(threads), 1 if prune else 0, 0 if probe else 2)
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=f"load_iceberg table={table!r} location={location!r}")
         try:
             data = ctypes.string_at(raw_ptr)
         finally:

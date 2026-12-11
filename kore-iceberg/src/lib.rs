@@ -1,16 +1,14 @@
 //! KORE Layer 60 — Apache Iceberg Table Format
 //!
-//! Iceberg is the open standard for large-scale analytic tables.
-//! Features:
-//! - **Schema evolution** — add/drop/rename columns without rewriting data
-//! - **Hidden partitioning** — auto-partition by date/hash/bucket/truncate
-//! - **Time travel** — query any snapshot by ID or timestamp
-//! - **Incremental reads** — process only new files since last snapshot
-//! - **Row-level deletes** — position/equality delete files
-//! - **ACID transactions** — concurrent writers with optimistic concurrency
+//! Reading tables written by other engines (Spark, Trino, Flink, ...): [`table`] parses
+//! `*.metadata.json`, manifest lists and manifests ([`avro`] decodes the Avro container files) and
+//! returns the live data and delete files of a snapshot; `kore-coord::iceberg` scans them.
 //!
-//! This implementation uses JSON metadata files compatible with the
-//! Iceberg spec (version 2), readable by Spark, Flink, and Trino.
+//! The rest of this file is a small local table writer/reader of its own (JSON manifests, not the
+//! Avro manifests of the spec); other engines cannot read what it writes.
+
+pub mod avro;
+pub mod table;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

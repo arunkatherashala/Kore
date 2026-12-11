@@ -111,6 +111,17 @@ impl LazyParquetTable {
     /// Top-level column names in file order.
     pub fn columns(&self) -> &[String] { &self.columns }
 
+    /// The field id of each top-level column (Parquet `field_id`, as Iceberg writes it), file order.
+    pub fn field_ids(&self) -> Vec<Option<i32>> {
+        self.meta.file_metadata().schema_descr().root_schema().get_fields().iter()
+            .map(|f| { let b = f.get_basic_info(); b.has_id().then(|| b.id()) }).collect()
+    }
+
+    /// Rows in each row group, in order.
+    pub fn row_group_rows(&self) -> Vec<u64> {
+        self.meta.row_groups().iter().map(|g| g.num_rows().max(0) as u64).collect()
+    }
+
     /// Bytes of the cached footer (tail + metadata).
     pub fn footer_len(&self) -> u64 { (self.tail.len() + self.meta_bytes.len()) as u64 }
 
@@ -186,7 +197,7 @@ impl LazyParquetTable {
     }
     /// Index of the column whose chunks are smallest (used when a query names
     /// no column at all, e.g. `SELECT COUNT(*) FROM t`).
-    fn cheapest_column(&self) -> usize {
+    pub(crate) fn cheapest_column(&self) -> usize {
         let sd = self.meta.file_metadata().schema_descr();
         let mut size = vec![0i64; self.columns.len()];
         for rg in self.meta.row_groups() {

@@ -5,6 +5,14 @@ edition = "2021"
 [dependencies]
 kore-core  = { workspace = true }
 kore-store = { path = "../kore-store" }
+kore-object-store = { path = "../kore-object-store" }
 serde      = { workspace = true }
 serde_json = { workspace = true }
+flate2     = "1"
+snap       = "1"
+zstd       = "0.13"
+
+[features]
+# read from AWS S3 in the example (kore-object-store/s3)
+s3 = ["kore-object-store/s3"]
 
