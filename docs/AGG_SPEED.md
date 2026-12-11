@@ -76,6 +76,8 @@ Every new path has its own tests comparing it with the old path (kept, behind an
 | agg-v3 | typed path also for statements without GROUP BY (one group; zero input rows keep the old path, which returns one row of NULLs), for MIN / MAX over text and dictionary columns (`scalar::cmp_str`, the first of equal values stays, as in `aggs::total_cmp`), and for aggregate arguments that are a searched CASE with constant results (`casecol`); COUNT(DISTINCT) of one group counts the value codes without a second hash set | `set_no_typed_agg` / `KORE_NO_TYPED_AGG` |
 | agg-v3 | a boolean column as a condition (`WHERE flag`, `NOT flag`, `CASE WHEN flag`) in the column-at-a-time evaluator (TRUE / FALSE / NULL, as the row evaluator) | `set_no_vecexpr` / `KORE_NO_VECEXPR` |
 | agg-v3 | DISTINCT in the old path (`aggs::aggregate`) hashes a borrowed key with the equality of `key_of` instead of building a text key per row | (none: same answers, checked against the typed path) |
+| window-v4 | windows: partition ids from the typed group ids (`typedagg::group_ids`, same equality and numbering); the partitions of the last window kept as one flat array instead of one list per partition; ROW_NUMBER over that array (an Int64 column, no value per row); when the first PARTITION BY key is an Int64 column (others Int64 / text), partitions built directly in key order (integer sort, then each integer run sorted by the other keys in parallel, partition ends found in parallel), so the output needs no second sort; otherwise the partition order sorted in parallel on (key, key, position) tuples. Two different partition keys that compare equal (`2021-01-01` vs `2021-01-01 00:00:00`) fall back to the hash partitions | `set_no_fast_window` / `KORE_NO_FAST_WINDOW` |
+| window-v4 | the window sort-key stand-in (ordkey.rs) decides before copying: the columns a statement reads are copied only when at least one text key is replaced | (none: same statement, same table) |
 
 Every old path is kept and reachable through its switch. Shapes the new code does not cover fall back to it: several
 grouping sets, FILTER / statistical / ordered aggregates, SUM / AVG over text, keys that are row-evaluated
@@ -158,6 +160,8 @@ final session a sequential before/after would mostly measure the load.
   - q7: the joins.
 - The typed path needs a single grouping set, column keys (or none), and COUNT / COUNT(DISTINCT) / SUM / AVG / MIN / MAX
   over typed columns (MIN / MAX also over text). Everything else runs the old code.
+- ROW_NUMBER is the only window function with the flat path; RANK / DENSE_RANK / aggregates OVER get the faster
+  partition ids and flat partition order but still one value per row.
 - A GROUP BY with HAVING still builds every group and filters afterwards (the HAVING is lifted to an outer
   statement): 22M groups to keep 15K cost about 13 s of the 29 s in the 22.4M-row check below.
 - Accumulation is serial, in row order, per aggregate (different aggregates run in parallel). This keeps the results

@@ -598,6 +598,180 @@ struct NPart {
     peer_hi: Vec<usize>,
 }
 
+/// The rows of every partition in window order, one flat array: partition `p` is `rows[off[p]..off[p + 1]]`
+/// (partitions in order of first appearance). One allocation instead of one list per partition.
+pub(crate) struct FlatParts { pub rows: Vec<usize>, pub off: Vec<usize>, pub key_sorted: bool }
+
+impl FlatParts {
+    fn from_nparts(parts: &[NPart]) -> FlatParts {
+        let mut off = Vec::with_capacity(parts.len() + 1);
+        let mut rows = Vec::with_capacity(parts.iter().map(|p| p.rows.len()).sum());
+        off.push(0);
+        for p in parts { rows.extend_from_slice(&p.rows); off.push(rows.len()); }
+        FlatParts { rows, off, key_sorted: false }
+    }
+    pub(crate) fn len(&self) -> usize { self.off.len().saturating_sub(1) }
+    pub(crate) fn part(&self, p: usize) -> &[usize] { &self.rows[self.off[p]..self.off[p + 1]] }
+}
+
+/// Partition id of every row (order of first appearance) and the partition count, from the typed group ids
+/// (`typedagg::group_ids`: same key equality as `kof`, same first-appearance numbering as the hash maps here).
+/// None unless every PARTITION BY key is a resolved column.
+fn fast_pids(spec: &WindowSpec, n: usize, pcols: &[Option<&ColumnData>]) -> Option<(Vec<u32>, usize)> {
+    if crate::testing::no_fast_window() || crate::testing::no_typed_sort() || spec.partition_by.is_empty() || n >= u32::MAX as usize { return None; }
+    let cols: Vec<&ColumnData> = (0..spec.partition_by.len()).map(|k| pcols.get(k).copied().flatten().filter(|c| c.len() == n)).collect::<Option<_>>()?;
+    Some(crate::typedagg::group_ids(&cols, n))
+}
+
+/// The rows of every partition in row order, partitions by id (a counting sort of the row numbers by `pids`).
+fn flat_by_pid(pids: &[u32], nparts: usize) -> FlatParts {
+    let mut off = vec![0usize; nparts + 1];
+    for &p in pids { off[p as usize + 1] += 1; }
+    for p in 0..nparts { off[p + 1] += off[p]; }
+    let mut next = off.clone();
+    let mut rows = vec![0usize; pids.len()];
+    for (r, &p) in pids.iter().enumerate() { let s = &mut next[p as usize]; rows[*s] = r; *s += 1; }
+    FlatParts { rows, off, key_sorted: false }
+}
+
+/// Stable sort of every segment `rows[off[s]..off[s + 1]]` with `cmp`: about 64 runs of whole segments with similar
+/// row counts, the runs in parallel.
+fn sort_segments(rows: &mut [usize], off: &[usize], cmp: &(dyn Fn(&usize, &usize) -> Ordering + Sync)) {
+    let nseg = off.len().saturating_sub(1);
+    if nseg == 0 { return; }
+    let n = rows.len();
+    let runs = 64usize.min(nseg).max(1);
+    let target = n / runs + 1;
+    let mut cuts = vec![0usize];
+    for p in 1..nseg { if off[p] - off[*cuts.last().unwrap()] >= target { cuts.push(p); } }
+    cuts.push(nseg);
+    let mut slices: Vec<(&mut [usize], usize, usize)> = Vec::with_capacity(cuts.len());
+    let mut rest: &mut [usize] = rows;
+    for w in cuts.windows(2) {
+        let (a, b) = std::mem::take(&mut rest).split_at_mut(off[w[1]] - off[w[0]]);
+        slices.push((a, w[0], w[1]));
+        rest = b;
+    }
+    slices.into_par_iter().for_each(|(s, p0, p1)| {
+        let base = off[p0];
+        for p in p0..p1 {
+            let part = &mut s[off[p] - base..off[p + 1] - base];
+            if part.len() < 2 { continue; }
+            if part.len() >= PAR_SORT_MIN { part.par_sort_by(cmp) } else { part.sort_by(cmp) }
+        }
+    });
+}
+
+/// Partitions already in the order `order_from_parts` gives (partition keys ascending, NULLs first, as the general
+/// path asks for them), each partition's rows in row order: when the first PARTITION BY key is an Int64 column and
+/// the others Int64 / text columns. The rows are sorted by the integer key (ties by row number, so the order is
+/// stable), each run of one integer value by the other keys (stable, in parallel), and a partition ends where two
+/// neighbouring rows differ in a key (`kof` equality). None (use the hash partitions) when switched off, for other
+/// key types, or when two different partitions compare equal (the date / timestamp text rule of `cmp_str`), where
+/// `order_from_parts` would not apply either.
+fn key_sorted_parts(spec: &WindowSpec, n: usize, pcols: &[Option<&ColumnData>]) -> Option<FlatParts> {
+    if crate::testing::no_fast_window() || crate::testing::no_typed_sort() || crate::testing::no_window_order()
+        || spec.partition_by.is_empty() || n >= u32::MAX as usize { return None; }
+    let cols: Vec<&ColumnData> = (0..spec.partition_by.len()).map(|k| pcols.get(k).copied().flatten().filter(|c| c.len() == n)).collect::<Option<_>>()?;
+    let ColumnData::Int64(first) = cols[0] else { return None };
+    if cols[1..].iter().any(|c| !matches!(c, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })) { return None; }
+    let asc = OrderByItem { expr: Expr::Int(0), col: String::new(), desc: false, nulls_first: None };
+    let __tk = std::time::Instant::now();
+    let kp = |w: &str| if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms    key_sorted_parts {w}", __tk.elapsed().as_secs_f64() * 1000.0); };
+    // NULL first (ascending default), then the value; the order-preserving bits of an i64
+    let mut t: Vec<(u8, u64, u32)> = first.par_iter().enumerate()
+        .map(|(r, x)| match x { None => (0, 0, r as u32), Some(v) => (1, (*v as u64) ^ (1 << 63), r as u32) }).collect();
+    t.par_sort_unstable();
+    let mut rows: Vec<usize> = t.par_iter().map(|x| x.2 as usize).collect();
+    let mut runs: Vec<usize> = vec![0];
+    for i in 1..n { if (t[i].0, t[i].1) != (t[i - 1].0, t[i - 1].1) { runs.push(i); } }
+    runs.push(n);
+    drop(t);
+    kp(&format!("integer key sorted, {} runs", runs.len() - 1));
+    let rest = &cols[1..];
+    let cmp_rest = |a: &usize, b: &usize| -> Ordering {
+        for c in rest {
+            let o = cmp_cell(cell(c, *a).unwrap_or(Cell::Null), cell(c, *b).unwrap_or(Cell::Null), &asc);
+            if o != Ordering::Equal { return o; }
+        }
+        Ordering::Equal
+    };
+    if !rest.is_empty() { sort_segments(&mut rows, &runs, &cmp_rest); }
+    kp("other keys sorted");
+    // partition ends: a key differs (exact equality of `kof`); keys that differ but compare equal: not covered
+    let same = |a: usize, b: usize| -> bool {
+        rest.iter().all(|c| match (cell(c, a).unwrap_or(Cell::Null), cell(c, b).unwrap_or(Cell::Null)) {
+            (Cell::Null, Cell::Null) => true,
+            (Cell::I(x), Cell::I(y)) => x == y,
+            (Cell::S(x), Cell::S(y)) => x == y,
+            _ => false,
+        })
+    };
+    // boundary flags in parallel: 1 = a new partition starts here, 2 = two different keys compare equal (not covered)
+    let mut is_run = vec![false; n];
+    for &r in &runs[..runs.len() - 1] { is_run[r] = true; }
+    let flags: Vec<u8> = (0..n).into_par_iter().with_min_len(1 << 14).map(|i| {
+        if i == 0 || is_run[i] { return 1; }
+        if same(rows[i - 1], rows[i]) { return 0; }
+        if cmp_rest(&rows[i - 1], &rows[i]) == Ordering::Equal { 2 } else { 1 }
+    }).collect();
+    if flags.par_iter().any(|&f| f == 2) { return None; }
+    let mut off: Vec<usize> = flags.iter().enumerate().filter(|(_, &f)| f == 1).map(|(i, _)| i).collect();
+    off.push(n);
+    kp("partition ends");
+    Some(FlatParts { rows, off, key_sorted: true })
+}
+
+/// `ROW_NUMBER() OVER (spec)` as an Int64 column, without one value or one list per row / partition (the same numbers
+/// as `evaluate_cols_keep`: rows of a partition in row order, stably sorted by the ORDER BY keys). Hands the
+/// partitions back in `keep` like `evaluate_cols_keep`. None (use `evaluate_cols_keep`) when switched off, when a
+/// PARTITION BY key is not a resolved column, or for no rows.
+pub(crate) fn row_number_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
+                               pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], keep: &mut Option<FlatParts>) -> Option<ColumnData> {
+    *keep = None;
+    if crate::testing::slow_window() || crate::testing::no_fast_window() || crate::testing::no_typed_sort() || n == 0 { return None; }
+    let __tw = std::time::Instant::now();
+    macro_rules! wprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  row_number: {}", __tw.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
+    let mut fp = match key_sorted_parts(spec, n, pcols) {
+        Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
+        None => {
+            let (pids, nparts) = if spec.partition_by.is_empty() { (vec![0u32; n], 1) } else { fast_pids(spec, n, pcols)? };
+            wprof!("partition ids n={nparts}");
+            flat_by_pid(&pids, nparts)
+        }
+    };
+    let nparts = fp.len();
+    wprof!("flat partitions");
+    if !spec.order_by.is_empty() {
+        // ORDER BY keys as in `sorted_parts_p`: a resolved column in place, anything else one value per row
+        let ocol = |k: usize| -> Option<&ColumnData> {
+            if spec.frame.is_some() { return None; }
+            ocols.get(k).copied().flatten().filter(|c| c.len() == n && !matches!(c, ColumnData::Bool(_)))
+        };
+        let okeys: Vec<Vec<V>> = spec.order_by.iter().enumerate().map(|(k, o)| if ocol(k).is_some() { Vec::new() } else { (0..n).map(|r| ev(&o.expr, r)).collect() }).collect();
+        let kcols: Vec<KCol> = okeys.iter().zip(spec.order_by.iter()).enumerate().map(|(k, (c, it))| match ocol(k).and_then(|col| KCol::from_col(col, it)) {
+            Some(kc) => kc,
+            None => KCol::new(c, it),
+        }).collect();
+        let cmp = |a: &usize, b: &usize| -> Ordering {
+            for k in &kcols { let o = k.cmp(*a, *b); if o != Ordering::Equal { return o; } }
+            Ordering::Equal
+        };
+        // every partition sorted in place (stable, like `build` in `sorted_parts_p`)
+        let FlatParts { rows, off, .. } = &mut fp;
+        sort_segments(rows, off, &cmp);
+    }
+    wprof!("partitions sorted");
+    let mut out: Vec<Option<i64>> = vec![None; n];
+    for p in 0..nparts {
+        let (lo, hi) = (fp.off[p], fp.off[p + 1]);
+        for (i, &r) in fp.rows[lo..hi].iter().enumerate() { out[r] = Some(i as i64 + 1); }
+    }
+    if !crate::testing::no_window_order() { *keep = Some(fp); }
+    crate::testing::FAST_WINDOW_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(ColumnData::Int64(out))
+}
+
 /// Per-partition lookup tables for RANGE-with-offset and GROUPS frames.
 #[derive(Default)]
 struct Ctx {
@@ -662,7 +836,7 @@ pub(crate) fn evaluate_cols(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &m
 /// `evaluate_cols` that also hands back, in `keep`, the rows of every partition in window order (partitions in
 /// order of first appearance), for `order_from_parts`. `keep` stays None on the reference path.
 pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
-                            pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], keep: &mut Option<Vec<Vec<usize>>>) -> Result<Vec<V>, KoreError> {
+                            pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], keep: &mut Option<FlatParts>) -> Result<Vec<V>, KoreError> {
     *keep = None;
     if crate::testing::slow_window() { return evaluate_slow(func, spec, n, ev); }
     let (parts, okeys) = sorted_parts(spec, n, ev, pcols, ocols);
@@ -670,7 +844,7 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
     let __tw = std::time::Instant::now();
     macro_rules! wprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  window: {}", __tw.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
     let _ = || wprof!("");
-    if !crate::testing::no_window_order() { *keep = Some(parts.iter().map(|p| p.rows.clone()).collect()); }
+    if !crate::testing::no_window_order() { *keep = Some(FlatParts::from_nparts(&parts)); }
 
     let mut out: Vec<V> = vec![V::Null; n];
 
@@ -1145,7 +1319,7 @@ fn sorted_parts_p(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) 
 
     // ── partitions: typed dictionary codes, first-appearance order ──
     let __tw = std::time::Instant::now();
-    let (pids, nparts): (Vec<u32>, usize) = if spec.partition_by.is_empty() { (Vec::new(), usize::from(n > 0)) } else {
+    let (pids, nparts): (Vec<u32>, usize) = if spec.partition_by.is_empty() { (Vec::new(), usize::from(n > 0)) } else if let Some(x) = fast_pids(spec, n, pcols) { x } else {
         let mut cols: Vec<Vec<V>> = spec.partition_by.iter().map(|_| Vec::with_capacity(n)).collect();
         for r in 0..n { for (k, e) in spec.partition_by.iter().enumerate() { if pcol(k).is_none() { cols[k].push(ev(e, r)); } } }
         let codes_of = |k: usize| -> (Vec<u32>, usize) { match pcol(k) { Some(c) => col_codes(c), None => dict_codes(&cols[k]) } };
@@ -1216,7 +1390,7 @@ fn sorted_parts_p(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) 
 /// as the column `general::vals_to_column(.., None)` would build from `evaluate_cols_keep`'s values.
 pub(crate) fn lag_lead_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
                              pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], arg: &ColumnData, k: i64, lag: bool,
-                             keep: &mut Option<Vec<Vec<usize>>>) -> Option<ColumnData> {
+                             keep: &mut Option<FlatParts>) -> Option<ColumnData> {
     *keep = None;
     if crate::testing::slow_window() || arg.len() != n { return None; }
     fn shift<T: Copy + Send + Sync>(parts: &[NPart], n: usize, v: &[Option<T>], k: i64, lag: bool) -> Vec<Option<T>> {
@@ -1234,13 +1408,13 @@ pub(crate) fn lag_lead_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Ex
         ColumnData::Int64(v) => {
             let (parts, _) = sorted_parts_p(spec, n, ev, pcols, ocols, false);
             let o = shift(&parts, n, v, k, lag);
-            if !crate::testing::no_window_order() { *keep = Some(parts.into_iter().map(|p| p.rows).collect()); }
+            if !crate::testing::no_window_order() { *keep = Some(FlatParts::from_nparts(&parts)); }
             if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Int64(o) }
         }
         ColumnData::Float64(v) => {
             let (parts, _) = sorted_parts_p(spec, n, ev, pcols, ocols, false);
             let o = shift(&parts, n, v, k, lag);
-            if !crate::testing::no_window_order() { *keep = Some(parts.into_iter().map(|p| p.rows).collect()); }
+            if !crate::testing::no_window_order() { *keep = Some(FlatParts::from_nparts(&parts)); }
             if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Float64(o) }
         }
         _ => return None,
@@ -1255,12 +1429,21 @@ pub type WindowAggInput = AggInput;
 /// followed by its ORDER BY keys and `parts` are that window's partitions (rows already in window order): the
 /// partitions sorted by their key, concatenated. None (sort instead) unless every partition key is an integer or
 /// text column read in place, so that rows of one partition compare equal, and no two partitions compare equal.
-pub(crate) fn order_from_parts(parts: &[Vec<usize>], keys: &[KeyIn], items: &[OrderByItem], np: usize, n: usize) -> Option<Vec<usize>> {
-    if np == 0 || keys.len() < np || parts.iter().map(|p| p.len()).sum::<usize>() != n { return None; }
+pub(crate) fn order_from_parts(parts: &FlatParts, keys: &[KeyIn], items: &[OrderByItem], np: usize, n: usize) -> Option<Vec<usize>> {
+    if np == 0 || keys.len() < np || parts.rows.len() != n { return None; }
+    let fast = !crate::testing::no_fast_window();
+    // partitions built in key order (key_sorted_parts): already the order this function gives; `np` is the window's
+    // PARTITION BY count and every key was an Int64 / text column there
+    if fast && parts.key_sorted
+        && keys[..np].iter().all(|k| matches!(k, KeyIn::Col(ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })))
+        && items[..np].iter().all(|it| !it.desc && it.nulls_first.is_none()) {
+        return Some(parts.rows.clone());
+    }
+    let firsts: Vec<usize> = (0..parts.len()).filter(|&p| parts.off[p] < parts.off[p + 1]).map(|p| parts.rows[parts.off[p]]).collect();
     // only the first row of every partition is compared: with `small` the key columns are cut down to those rows
-    // first (the same values, so the same comparisons) instead of building a key per row of the whole input
-    let small = !crate::testing::no_window_cols();
-    let firsts: Vec<usize> = parts.iter().map(|p| p.first().copied().unwrap_or(0)).collect();
+    // first (the same values, so the same comparisons) instead of building a key per row of the whole input. When
+    // most rows are partitions of their own, the cut copies nearly every text value, so the columns are read in place.
+    let small = !crate::testing::no_window_cols() && !(fast && firsts.len() * 2 > n);
     let mut cut: Vec<ColumnData> = Vec::new();
     for k in &keys[..np] {
         match k {
@@ -1273,15 +1456,89 @@ pub(crate) fn order_from_parts(parts: &[Vec<usize>], keys: &[KeyIn], items: &[Or
         let KeyIn::Col(c) = key else { return None };
         kcols.push(if small { KCol::from_col(&cut[k], it)? } else { KCol::from_col(c, it)? });
     }
+    // `a`, `b`: positions in `firsts`
     let cmp = |a: usize, b: usize| -> Ordering {
-        let (a, b) = if small { (a, b) } else { (parts[a][0], parts[b][0]) };
+        let (a, b) = if small { (a, b) } else { (firsts[a], firsts[b]) };
         for k in &kcols { let o = k.cmp(a, b); if o != Ordering::Equal { return o; } }
         Ordering::Equal
     };
-    let mut idx: Vec<usize> = (0..parts.len()).filter(|&p| !parts[p].is_empty()).collect();
-    idx.sort_by(|&a, &b| cmp(a, b));
-    if idx.windows(2).any(|w| cmp(w[0], w[1]) != Ordering::Less) { return None; }
+    let mut idx: Vec<usize> = (0..firsts.len()).collect();
+    if fast && idx.len() >= PAR_SORT_MIN && !small && np <= 2 {
+        if let Some(v) = sort_part_keys(&keys[..np], &items[..np], &firsts) {
+            idx = v?;
+            let nonempty: Vec<usize> = (0..parts.len()).filter(|&p| parts.off[p] < parts.off[p + 1]).collect();
+            let mut out = Vec::with_capacity(n);
+            for i in idx { out.extend_from_slice(parts.part(nonempty[i])); }
+            return Some(out);
+        }
+    }
+    if fast && idx.len() >= PAR_SORT_MIN {
+        idx.par_sort_by(|&a, &b| cmp(a, b));
+        if idx.par_windows(2).any(|w| cmp(w[0], w[1]) != Ordering::Less) { return None; }
+    } else {
+        idx.sort_by(|&a, &b| cmp(a, b));
+        if idx.windows(2).any(|w| cmp(w[0], w[1]) != Ordering::Less) { return None; }
+    }
+    // position in `firsts` -> partition number (empty partitions skipped)
+    let nonempty: Vec<usize> = (0..parts.len()).filter(|&p| parts.off[p] < parts.off[p + 1]).collect();
     let mut out = Vec::with_capacity(n);
-    for p in idx { out.extend_from_slice(&parts[p]); }
+    for i in idx { out.extend_from_slice(parts.part(nonempty[i])); }
     Some(out)
+}
+
+/// One partition key value for `sort_part_keys` (an Int64 column read as `KData::IntCol`, text as `KData::Txt`).
+#[derive(Clone, Copy)]
+enum Cell<'a> { Null, I(i64), S(&'a str) }
+
+fn cell<'a>(c: &'a ColumnData, r: usize) -> Option<Cell<'a>> {
+    Some(match c {
+        ColumnData::Int64(v) => v[r].map_or(Cell::Null, Cell::I),
+        ColumnData::Str(v) => v[r].as_deref().map_or(Cell::Null, Cell::S),
+        ColumnData::StrDict { codes, dict } => {
+            let k = codes[r];
+            if k == u32::MAX { Cell::Null } else { dict.get(k as usize).map_or(Cell::Null, |s| Cell::S(s.as_str())) }
+        }
+        _ => return None,
+    })
+}
+
+/// `KCol::cmp` of two cells of one key (NULL placement first, then the value order, then DESC).
+#[inline]
+fn cmp_cell(a: Cell, b: Cell, it: &OrderByItem) -> Ordering {
+    let nulls_first = it.nulls_first.unwrap_or(!it.desc);
+    let o = match (a, b) {
+        (Cell::Null, Cell::Null) => return Ordering::Equal,
+        (Cell::Null, _) => return if nulls_first { Ordering::Less } else { Ordering::Greater },
+        (_, Cell::Null) => return if nulls_first { Ordering::Greater } else { Ordering::Less },
+        (Cell::I(x), Cell::I(y)) => x.cmp(&y),
+        (Cell::S(x), Cell::S(y)) => crate::scalar::cmp_str(x, y),
+        _ => return Ordering::Equal,
+    };
+    if it.desc { o.reverse() } else { o }
+}
+
+/// The partition order of `order_from_parts` for one or two Int64 / text keys, sorting (key, key, position) tuples
+/// instead of positions that point into the key columns (no lookups through two arrays per comparison). The same
+/// comparisons, the same stable order. None: not covered; Some(None): two partitions compare equal (sort instead).
+fn sort_part_keys(keys: &[KeyIn], items: &[OrderByItem], firsts: &[usize]) -> Option<Option<Vec<usize>>> {
+    let cols: Vec<&ColumnData> = keys.iter().map(|k| match k { KeyIn::Col(c) => Some(*c), _ => None }).collect::<Option<_>>()?;
+    let get = |k: usize, r: usize| -> Cell { cell(cols[k], r).unwrap_or(Cell::Null) };
+    if cols.iter().any(|c| cell(c, 0).is_none() && c.len() > 0) || firsts.len() >= u32::MAX as usize { return None; }
+    let idx: Vec<usize> = match cols.len() {
+        1 => {
+            let mut v: Vec<(Cell, u32)> = firsts.par_iter().enumerate().map(|(i, &r)| (get(0, r), i as u32)).collect();
+            v.par_sort_by(|a, b| cmp_cell(a.0, b.0, &items[0]));
+            if v.par_windows(2).any(|w| cmp_cell(w[0].0, w[1].0, &items[0]) != Ordering::Less) { return Some(None); }
+            v.into_iter().map(|x| x.1 as usize).collect()
+        }
+        2 => {
+            let c2 = |a: &(Cell, Cell, u32), b: &(Cell, Cell, u32)| cmp_cell(a.0, b.0, &items[0]).then_with(|| cmp_cell(a.1, b.1, &items[1]));
+            let mut v: Vec<(Cell, Cell, u32)> = firsts.par_iter().enumerate().map(|(i, &r)| (get(0, r), get(1, r), i as u32)).collect();
+            v.par_sort_by(c2);
+            if v.par_windows(2).any(|w| c2(&w[0], &w[1]) != Ordering::Less) { return Some(None); }
+            v.into_iter().map(|x| x.2 as usize).collect()
+        }
+        _ => return None,
+    };
+    Some(Some(idx))
 }

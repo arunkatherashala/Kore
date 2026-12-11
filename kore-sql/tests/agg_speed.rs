@@ -268,3 +268,53 @@ fn boolean_column_condition_vectorized_matches_row_evaluator() {
     assert_eq!(run(&c, "SELECT COUNT(*) AS n FROM t WHERE kb"), ["n".to_string(), format!("i:Some({})", want(&|i| i % 3 == 0))]);
     assert_eq!(run(&c, "SELECT COUNT(*) AS n FROM t WHERE NOT kb"), ["n".to_string(), format!("i:Some({})", want(&|i| i % 3 != 0))]);
 }
+
+/// The fast window path (partition ids from the typed group ids, ROW_NUMBER over one flat array, partitions built in
+/// key order when the first key is an integer, the partition order sorted in parallel) gives the old path's rows in
+/// the old path's order: NULL keys, integer / text / dictionary keys, unique keys, no PARTITION BY, DESC and NULLS
+/// LAST order keys, and `ks` holding `2021-01-01` next to `2021-01-01 00:00:00` (different partitions that compare
+/// equal: the key-sorted build must step aside).
+#[test]
+fn fast_window_row_number_matches_old_path_in_order() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let off = |on: bool| kore_sql::testing::set_no_fast_window(on);
+    let qs = [
+        "SELECT id, ki, ks, ROW_NUMBER() OVER (PARTITION BY ki, ks ORDER BY xf DESC, id) AS rn FROM t",
+        "SELECT id, ki, kd, ROW_NUMBER() OVER (PARTITION BY ki, kd ORDER BY xi NULLS LAST, id DESC) AS rn FROM t",
+        "SELECT id, xi, kd, ROW_NUMBER() OVER (PARTITION BY xi, kd ORDER BY ts DESC) AS rn FROM t",
+        "SELECT id, ki, ROW_NUMBER() OVER (PARTITION BY ki ORDER BY ts, id) AS rn FROM t",
+        "SELECT id, ks, ROW_NUMBER() OVER (PARTITION BY ks ORDER BY id) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY xf) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY xi, id) AS rn FROM t",
+        "SELECT id, ki, ROW_NUMBER() OVER (PARTITION BY ki) AS rn FROM t",
+        "SELECT id, RANK() OVER (PARTITION BY ki, kd ORDER BY xi) AS r, SUM(xf) OVER (PARTITION BY ki) AS s FROM t",
+        "SELECT id, ki, ks, ROW_NUMBER() OVER (PARTITION BY ki, ks ORDER BY xf DESC, id) AS rn FROM t ORDER BY ks, id",
+        "SELECT COUNT(*) AS n, SUM(xf) AS s, MIN(id) AS m FROM (SELECT xf, id, ROW_NUMBER() OVER (PARTITION BY ki, ks ORDER BY ts DESC, xf DESC) AS rn FROM t) x WHERE rn = 1",
+    ];
+    for n in [1usize, 37, 5000, 120_000] {
+        let c = ctx(n);
+        for q in qs {
+            let hits = kore_sql::testing::fast_window_hits();
+            let (a, b) = both(&c, q, &off);
+            assert_eq!(a, b, "{q} n={n}");
+            if q.contains("ROW_NUMBER") { assert!(kore_sql::testing::fast_window_hits() > hits, "fast path not taken: {q} n={n}"); }
+        }
+    }
+    // hand-checked: one row per (k, s) partition is first; `2021-01-01` and `2021-01-01 00:00:00` stay two partitions
+    let mut c = KqlContext::new();
+    c.register("w", DataBlock::new(vec![
+        Column::int64("k", vec![Some(2), Some(1), Some(2), None, Some(1), Some(1)]),
+        Column::str_col("s", vec![Some("b".into()), Some("2021-01-01".into()), Some("b".into()), Some("a".into()),
+                                  Some("2021-01-01 00:00:00".into()), Some("2021-01-01".into())]),
+        Column::int64("v", vec![Some(5), Some(7), Some(9), Some(1), Some(3), Some(8)]),
+    ]).unwrap());
+    let got = run(&c, "SELECT k, s, v, ROW_NUMBER() OVER (PARTITION BY k, s ORDER BY v DESC) AS rn FROM w ORDER BY k NULLS FIRST, s, v DESC");
+    assert_eq!(got[1..].to_vec(), [
+        "i:None|s:Some(\"a\")|i:Some(1)|i:Some(1)",
+        "i:Some(1)|s:Some(\"2021-01-01\")|i:Some(8)|i:Some(1)",
+        "i:Some(1)|s:Some(\"2021-01-01\")|i:Some(7)|i:Some(2)",
+        "i:Some(1)|s:Some(\"2021-01-01 00:00:00\")|i:Some(3)|i:Some(1)",
+        "i:Some(2)|s:Some(\"b\")|i:Some(9)|i:Some(1)",
+        "i:Some(2)|s:Some(\"b\")|i:Some(5)|i:Some(2)",
+    ]);
+}

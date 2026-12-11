@@ -128,22 +128,27 @@ pub(crate) fn try_order_key_shadow(stmt: &SelectStmt, ctx: &KqlContext) -> Optio
         });
     }
     let __t = std::time::Instant::now();
-    let mut columns: Vec<Column> = Vec::new();
-    let mut replaced = 0usize;
+    // decide first: the columns are copied only when at least one of them is replaced
+    let mut codes: Vec<Option<Vec<Option<i64>>>> = Vec::with_capacity(base.columns.len());
     for c in &base.columns {
         let nm = c.name.to_ascii_lowercase();
-        if !used.contains(&nm) { continue; }
+        if !used.contains(&nm) { codes.push(None); continue; }
         let only_sorted = total.get(&nm) == sort_only.get(&nm);
-        let code = match (&c.data, only_sorted) {
+        codes.push(match (&c.data, only_sorted) {
             (ColumnData::Str(v), true) if base.columns.iter().filter(|x| x.name.eq_ignore_ascii_case(&c.name)).count() == 1 => order_codes(v),
             _ => None,
-        };
+        });
+    }
+    let replaced = codes.iter().filter(|c| c.is_some()).count();
+    if replaced == 0 { return None; }
+    let mut columns: Vec<Column> = Vec::new();
+    for (c, code) in base.columns.iter().zip(codes) {
+        if !used.contains(&c.name.to_ascii_lowercase()) { continue; }
         match code {
-            Some(codes) => { replaced += 1; columns.push(Column { name: c.name.clone(), data: ColumnData::Int64(codes) }); }
+            Some(codes) => columns.push(Column { name: c.name.clone(), data: ColumnData::Int64(codes) }),
             None => columns.push(c.clone()),
         }
     }
-    if replaced == 0 { return None; }
     let mut local = ctx.clone();
     local.register_raw(stmt.from.name.clone(), DataBlock { columns, num_rows: n });
     if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  ordkey stand-in table ({replaced} text sort keys as integers)", __t.elapsed().as_secs_f64() * 1000.0); }
