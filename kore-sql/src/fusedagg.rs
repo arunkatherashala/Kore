@@ -780,7 +780,7 @@ pub(crate) fn set_having_hint(inner: &SelectStmt, alias: String, op: BinOpKind, 
     HintGuard(prev)
 }
 
-fn having_hint_for(stmt: &SelectStmt) -> Option<(String, BinOpKind, f64)> {
+pub(crate) fn having_hint_for(stmt: &SelectStmt) -> Option<(String, BinOpKind, f64)> {
     if crate::testing::no_having_push() { return None; }
     HAVING_HINT.with(|h| h.borrow().as_ref().filter(|(s, ..)| s == stmt).map(|(_, a, o, k)| (a.clone(), o.clone(), *k)))
 }
