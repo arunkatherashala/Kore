@@ -98,7 +98,11 @@ fn world_t_digests() -> Vec<String> {
     out
 }
 
-const GOLDEN_WT: [&str; 2] = ["091ce2aa622226d4", "beb34713af0726b8:22847:6000"];
+// Re-pinned 2026-12-10 (owner ok) after the engine sync from master-kore-engine 41b449be: was
+// ["091ce2aa622226d4", "beb34713af0726b8:22847:6000"]. Every SQL query of the two lives was traced with the new engine
+// and compared with DuckDB 1.4.3 (docs/engine_sync_2026-12-10.md, P3.2): 1,488 distinct (table, query) pairs, 0
+// disagreements. World T results measured before this commit used the old engine copy.
+const GOLDEN_WT: [&str; 2] = ["ec3d2552a3291680", "44d774c20f505838:23548:6000"];
 
 #[test]
 fn world_t_default_being_is_byte_identical() {

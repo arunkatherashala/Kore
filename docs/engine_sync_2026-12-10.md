@@ -357,3 +357,49 @@ before this work and after it.
 * master-kore-engine (optional): `kore-sql/tests/order_by_multikey.rs` and the dev NULL-semantics tests were
   brain-only engine tests and are now gone from the brain (still on origin/day6-w3); port them to master if wanted.
 * master-kore-engine: kore-api does not compile (known).
+
+# Part 3 (2026-12-11): master 41b449be, owner-approved re-pin, merge of main-Digital-Life-AI
+
+## P3.1 Re-copy from 41b449be (commit after 45766e7b)
+
+New on master since 981f6f0e: a double-quoted name is an identifier by default (standard SQL / DuckDB), an
+unknown column is an error with hints; Spark reading per session (`KqlContext::set_dquote_strings(true)`,
+`SET dquote = 'string'`), master docs/DQUOTE_IDENT.md. All 57 crates removed and checked out again from 41b449be;
+`git diff --cached 41b449be -- <crate>` empty for all 57 (14 files changed: kore-sql, kore-ffi, kore-coord).
+kore-store unchanged: `git diff abb2697d HEAD -- kore-store conformance` empty, and `origin/fileformat` is now
+db900e5e, whose kore-store equals abb2697d (`git diff abb2697d origin/fileformat -- kore-store` empty; its
+`conformance/` too). kore-self built without new glue.
+
+## P3.2 Re-pin evidence (owner approved re-pinning to the new engine if DuckDB agrees; checked on 41b449be)
+
+**World T golden.** On 41b449be the logged life's digest changed once more (981f6f0e: a0170c83ccaade2f; 41b449be:
+`ec3d2552a3291680`); the measurement life is unchanged (`44d774c20f505838:23548:6000`). What was checked: a
+temporary, uncommitted trace in `world_t::tools::guarded_sql` (removed afterwards) recorded, during the golden
+test on 41b449be, every query's input table (written once per table as text), SQL and result: 1,608 queries,
+1,488 distinct (table, SQL) pairs, 112 tables. **All 1,488 pairs** (not a sample) were run in DuckDB 1.4.3
+(`python -I`, NULL order set to KORE's default `nulls_first_on_asc_last_on_desc`), rows compared cell by cell
+(numbers within 1e-9 relative; row order compared when the query has ORDER BY):
+
+| class | pairs |
+|---|---|
+| same answer as written | 1,021 |
+| same answer when the text column is read as a number, spelled out for DuckDB as `TRY_CAST(col AS DOUBLE)` inside SUM / AVG and numeric comparisons (KORE reads text as a number there, Spark style; DuckDB demands the cast) | 111 |
+| same answer up to ties at the LIMIT cut (`ORDER BY c DESC LIMIT 2` with two groups at the same count; KORE's sort is stable, DuckDB's is not and picks a different tied group from run to run: 1 to 3 pairs per run) | 2 |
+| both refuse: every one is DuckDB "Referenced column ... not found" (the naive loader made one tab-joined header column), KORE errors too | 354 |
+| **different answer** | **0** |
+
+The old engine was not traced again; in November it gave 296 different answers on the same lives, none agreeing
+with DuckDB. Re-pinned: `GOLDEN_WT = ["ec3d2552a3291680", "44d774c20f505838:23548:6000"]`.
+
+**`tests_engine.rs`.** Every item probed on 41b449be (temporary uncommitted test) and in DuckDB 1.4.3 on the same
+4-row table: COUNT / AVG 3, 4, 2.6667 (DuckDB 3, 4); unknown functions error; `REGEXP_LIKE` true, false, true, NULL
+(DuckDB `regexp_matches` the same); **`SELECT "d"` = the column, 1, 2, 3, 4 (DuckDB the same; on 981f6f0e it was
+the text `d`)**; `SELECT "nosuch"` = error "column not found: nosuch ..." (DuckDB: Binder Error, column not
+found); PERCENTILE_CONT 3 (DuckDB 3.0); MEDIAN 3; LAG NULL, 1, NULL, 3; `ORDER BY s DESC` puts the NULL sum last
+(DuckDB the same); self CROSS JOIN 16 rows (DuckDB 16). No disagreement. Re-pinned: the file is main-Digital-Life-AI's
+November version (d9edbcfc) with item 3 changed from the Spark literal to the column, plus the "nosuch" error.
+
+**`engine_sync.expect`.** Regenerated on 41b449be (identical to the 981f6f0e output; the three `.kore` files are
+byte-identical to the old ones and read to the same digests). DuckDB 1.4.3 on the same table: 17 of 17 table
+queries agree. The log queries give the same values as the old engine; only COUNT columns are typed `int` (DuckDB:
+BIGINT). Re-pinned to the new file.
