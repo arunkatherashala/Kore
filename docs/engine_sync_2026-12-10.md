@@ -452,3 +452,10 @@ records the owner's own kore-self watchdog (started 08:45, restarted the daemon 
 holds 79 such starts since 2026-07-25). No command of this work touched that home: every binary run set
 `KORE_SELF_HOME` to a scratch copy, the tests use temp homes, and nothing in this repo writes `watchdog.log`.
 No change between 14:31 and the end of this work.
+
+## Part 4 (2026-12-11): engine 41b449be -> 24ecafea
+
+- master-kore-engine 24ecafea adds HAVING threshold pushdown and window v4 (b2a4e5b9), the Iceberg reader (e0ababc4) and `scripts/scoreboard/guard.py`.
+- Copied from 24ecafea: kore-sql, kore-coord, kore-ffi, kore-iceberg (git trees equal to 24ecafea), plus the changed docs and the script. kore-store is unchanged (abb2697d). Cargo.lock: 7 added lines (kore-iceberg dependencies).
+- Tests (release, CARGO_TARGET_DIR kw/target-brain-sync): kore-self 783 passed, 0 failed, 13 ignored; engine crates (10 incl. kore-iceberg) 759 passed, 0 failed, 14 ignored. The goldens (World T, tests_engine, engine_sync.expect) pass unchanged: no re-pin needed.
+- The real brain home had no file changes during the run.

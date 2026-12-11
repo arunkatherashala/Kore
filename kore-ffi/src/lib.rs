@@ -465,6 +465,123 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_ex(
     }
 }
 
+/// Load a snapshot of an Apache Iceberg table (format v1/v2, Parquet data files) as a named table
+/// (kore-coord `iceberg`, docs/ICEBERG.md). Position deletes are applied; equality deletes are refused.
+/// `location`: a `*.metadata.json` (`s3://bucket/..` with the `s3` feature, or a local path), or the
+/// table directory (its newest metadata file is read; e.g. the location a catalog reports).
+/// `snapshot_id != 0` reads that snapshot; else `as_of_ms > 0` reads the snapshot current at that time
+/// (ms since epoch); else the current snapshot.
+/// `columns` / `filter` / `threads` / `prune` as for kore_session_load_parquet_prefix: a filter also skips
+/// manifests and data files by partition values (identity, bucket, year/month/day/hour, truncate) and
+/// column bounds. `flags`: bit 1 = no probe. Returns a JSON report (free with kore_free_string), NULL on error.
+#[no_mangle]
+pub unsafe extern "C" fn kore_session_load_iceberg(
+    sess:     *mut KoreSession,
+    table:    *const c_char,
+    location: *const c_char,
+    snapshot_id: i64,
+    as_of_ms: i64,
+    columns:  *const c_char,
+    filter:   *const c_char,
+    threads:  c_int,
+    prune:    c_int,
+    flags:    c_int,
+) -> *mut c_char {
+    let (t, loc) = match (ptr_to_str(table), ptr_to_str(location)) {
+        (Some(t), Some(l)) => (t, l.trim()),
+        _ => { set_error("null pointer in kore_session_load_iceberg"); return std::ptr::null_mut(); }
+    };
+    if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
+    let (store, key, key_of, scope) = match iceberg_store(loc) {
+        Ok(x) => x,
+        Err(e) => { set_error(e); return std::ptr::null_mut(); }
+    };
+    let meta_key = if key.ends_with(".metadata.json") { key } else {
+        match kore_iceberg::table::latest_metadata_key(store.as_ref(), &key) {
+            Ok(k) => k,
+            Err(e) => { set_error(format!("{e}")); return std::ptr::null_mut(); }
+        }
+    };
+    let def = kore_coord::iceberg::IcebergScan::default();
+    let opts = kore_coord::iceberg::IcebergScan {
+        snapshot: if snapshot_id != 0 { kore_iceberg::table::SnapshotSel::Id(snapshot_id) }
+                  else if as_of_ms > 0 { kore_iceberg::table::SnapshotSel::AsOfMs(as_of_ms) }
+                  else { kore_iceberg::table::SnapshotSel::Current },
+        columns: ptr_to_str(columns)
+            .map(|c| c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+            .filter(|v| !v.is_empty()),
+        filter: ptr_to_str(filter).map(str::to_string).filter(|f| !f.trim().is_empty()),
+        threads: if threads > 0 { threads as usize } else { def.threads },
+        prune: prune != 0,
+        probe: flags & 2 == 0,
+        tail_guess: def.tail_guess,
+        cache_scope: Some(scope),
+    };
+    match kore_coord::iceberg::scan_iceberg(store, &meta_key, &*key_of, &opts) {
+        Ok((block, r)) => {
+            (*sess).ctx.register(t, block);
+            let s = &r.scan;
+            let json = serde_json::json!({
+                "metadata": meta_key, "snapshot_id": r.snapshot_id, "schema_id": r.schema_id,
+                "manifests": r.manifests, "manifests_skipped": r.manifests_skipped,
+                "data_files": r.data_files, "data_files_skipped": r.data_files_skipped,
+                "delete_files_read": r.delete_files_read, "deleted_positions": r.deleted_positions,
+                "row_groups": s.row_groups, "row_groups_read": s.row_groups_read, "rows_read": s.rows_read, "rows_out": s.rows_out,
+                "objects_skipped": s.objects_skipped, "objects_probe_skipped": s.objects_probe_skipped,
+                "bytes_fetched": s.bytes_fetched, "requests": s.requests,
+                "plan_ms": r.plan_ms, "deletes_ms": r.deletes_ms, "scan_ms": s.scan_ms,
+            }).to_string();
+            CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
+        }
+        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+    }
+}
+
+type KeyOf = Box<dyn Fn(&str) -> Result<String, kore_core::KoreError> + Sync>;
+
+/// The store, the key of `location` in it, and the function turning paths written in the table's
+/// metadata (`s3://`, `s3a://`, `file:` URIs, local paths) into keys of that store.
+fn iceberg_store(location: &str) -> Result<(std::sync::Arc<dyn kore_object_store::ObjectStore>, String, KeyOf, String), String> {
+    let bad = |p: &str, why: &str| kore_core::KoreError::InvalidArgument(format!("{p}: {why}"));
+    for scheme in ["s3://", "s3a://", "s3n://"] {
+        let Some(rest) = location.strip_prefix(scheme) else { continue };
+        let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() { return Err(format!("no bucket in {location}")); }
+        let (store, _) = prefix_store(&format!("s3://{bucket}/"))?;
+        let b = bucket.to_string();
+        let key_of: KeyOf = Box::new(move |p: &str| {
+            ["s3://", "s3a://", "s3n://"].iter().find_map(|s| p.strip_prefix(s))
+                .and_then(|r| r.strip_prefix(&format!("{b}/")))
+                .map(str::to_string)
+                .ok_or_else(|| bad(p, &format!("not an object of bucket {b}")))
+        });
+        return Ok((store, key.trim_end_matches('/').to_string(), key_of, format!("s3://{bucket}")));
+    }
+    // local: one store rooted at the filesystem root, keys are paths below it
+    let local = |p: &str| -> String {
+        let p = p.strip_prefix("file://").or_else(|| p.strip_prefix("file:")).unwrap_or(p);
+        // `/C:/x` (a Windows path written as a URI path)
+        let b = p.as_bytes();
+        let p = if b.len() > 2 && b[0] == b'/' && b[2] == b':' { &p[1..] } else { p };
+        p.replace('\\', "/")
+    };
+    let path = local(location);
+    let root: String = match path.as_bytes() {
+        [d, b':', ..] if d.is_ascii_alphabetic() => format!("{}:/", *d as char),
+        [b'/', ..] => "/".into(),
+        _ => return Err(format!("a local Iceberg location must be an absolute path: {location}")),
+    };
+    let store: std::sync::Arc<dyn kore_object_store::ObjectStore> = std::sync::Arc::new(kore_object_store::LocalStore::new(&root));
+    let r2 = root.clone();
+    let key_of: KeyOf = Box::new(move |p: &str| {
+        let q = local(p);
+        if q.len() >= r2.len() && q[..r2.len()].eq_ignore_ascii_case(&r2) { Ok(q[r2.len()..].to_string()) }
+        else { Err(bad(p, &format!("not under {r2}"))) }
+    });
+    let key = key_of(&path).map_err(|e| e.to_string())?;
+    Ok((store, key.trim_end_matches('/').to_string(), key_of, root))
+}
+
 /// Cache sub-directory of a prefix URL: the bucket name (only `[A-Za-z0-9._-]` kept), or `local`.
 fn cache_subdir(url: &str) -> String {
     let b: String = url.strip_prefix("s3://").and_then(|r| r.split('/').next()).unwrap_or("")

@@ -655,3 +655,18 @@ static OLD_FLOAT_ORDER: AtomicBool = AtomicBool::new(false);
 pub fn set_old_float_order(on: bool) { OLD_FLOAT_ORDER.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn old_float_order() -> bool { OLD_FLOAT_ORDER.load(Ordering::Relaxed) }
+
+static NO_FAST_WINDOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static FAST_WINDOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Window partitions the old way (partition ids from one hash map per key column, a list per partition), ROW_NUMBER
+/// through one value per row, partitions of the output ordered on one thread. Off (default): partition ids from the
+/// typed group ids, ROW_NUMBER over one flat array of rows, the partition order sorted in parallel. Also
+/// `KORE_NO_FAST_WINDOW`.
+pub fn set_no_fast_window(on: bool) { NO_FAST_WINDOW.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fast_window() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FAST_WINDOW.load(Ordering::Relaxed) || env_on("KORE_NO_FAST_WINDOW", &ENV)
+}
+/// Typed ROW_NUMBER evaluations so far.
+pub fn fast_window_hits() -> usize { FAST_WINDOW_HITS.load(Ordering::Relaxed) }

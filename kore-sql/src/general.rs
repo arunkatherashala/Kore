@@ -893,9 +893,11 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         let mut out_keys: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_flags: Vec<Vec<V>> = vec![Vec::new(); nk];
         let mut out_aggs: Vec<Vec<V>> = vec![Vec::new(); aggs_list.len()];
+        // the column type of each aggregate before the HAVING threshold dropped groups (all NULL left otherwise reads as text)
+        let mut agg_hints: Vec<Option<ColumnData>> = Vec::new();
         if let Some((arg_cols, plan)) = &typed_plan {
             let keys: Vec<&ColumnData> = key_srcs.iter().map(|k| match k { crate::rollup::KeySrc::Col(c) => &c.data, _ => unreachable!() }).collect();
-            let (gid, ng) = crate::typedagg::group_ids(&keys, n_in);
+            let (gid, mut ng) = crate::typedagg::group_ids(&keys, n_in);
             gprof!("typed group ids: {}", ng);
             let aggs: Vec<crate::typedagg::TAgg> = plan.iter().map(|(kind, a)| crate::typedagg::TAgg { kind: *kind, col: match a {
                 TArg::Star => None,
@@ -903,8 +905,38 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 TArg::Own(j) => Some(&arg_cols[*j].data),
             } }).collect();
             // the old code this replaces: typed_groups (no merge step) when every key is a plain column, else rollup
-            let vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none());
-            let rep = crate::typedagg::first_rows(&gid, ng);
+            let mut vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none());
+            let mut rep = crate::typedagg::first_rows(&gid, ng);
+            // a lifted `HAVING agg <op> k` (outer WHERE of this statement, executor::having_hint_of): drop the groups that
+            // certainly fail it before their keys and output rows are built. The outer WHERE still runs. Only when the
+            // statement's own output is a plain per-group row (no window, QUALIFY, DISTINCT, LIMIT / OFFSET).
+            if let Some((alias, op, k)) = crate::fusedagg::having_hint_for(stmt) {
+                let windows_absent = !items_exprs.iter().chain(order_exprs.iter()).chain(qualify.iter())
+                    .any(|e| any_node(e, &|x| matches!(x, Expr::Window { .. })));
+                let plain = windows_absent && qualify.is_none() && !stmt.distinct && stmt.limit.is_none() && stmt.offset.is_none();
+                let j = items.iter().position(|it| it.name == alias).and_then(|i| aggs_list.iter().position(|a| *a == items_exprs[i]));
+                if let (true, Some(j)) = (plain, j) {
+                    // drop only on a definite failure: NULL and NaN stay for the outer WHERE to decide
+                    let fails = |v: &V| -> bool {
+                        let x = match v { V::Int(i) => *i as f64, V::Float(f) if !f.is_nan() => *f, _ => return false };
+                        !match op { BinOpKind::Gt => x > k, BinOpKind::Ge => x >= k, BinOpKind::Lt => x < k, BinOpKind::Le => x <= k, _ => true }
+                    };
+                    let keep: Vec<usize> = (0..ng).into_par_iter().filter(|&g| !fails(&vals[j][g])).collect();
+                    if keep.len() < ng {
+                        gprof!("having threshold kept {} of {} groups", keep.len(), ng);
+                        agg_hints = vals.iter().map(|col| col.iter().find(|v| !matches!(v, V::Null)).map(|v| match v {
+                            V::Int(_) => ColumnData::Int64(Vec::new()),
+                            V::Float(_) => ColumnData::Float64(Vec::new()),
+                            V::Bool(_) => ColumnData::Bool(Vec::new()),
+                            _ => ColumnData::Str(Vec::new()),
+                        })).collect();
+                        rep = keep.par_iter().map(|&g| rep[g]).collect();
+                        vals = vals.into_par_iter().map(|col| keep.iter().map(|&g| col[g].clone()).collect()).collect();
+                        ng = keep.len();
+                        crate::testing::HAVING_PUSH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
             for k in 0..nk {
                 out_keys[k] = rep.iter().map(|&r| key_srcs[k].value_at(r)).collect();
                 out_flags[k] = vec![V::Int(0); ng];
@@ -977,7 +1009,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             cols.push(vals_to_column(format!("__k{k}"), std::mem::take(&mut out_keys[k]), hint));
             cols.push(vals_to_column(format!("__gf{k}"), std::mem::take(&mut out_flags[k]), None));
         }
-        for (j, v) in out_aggs.into_iter().enumerate() { cols.push(vals_to_column(format!("__a{j}"), v, None)); }
+        for (j, v) in out_aggs.into_iter().enumerate() { cols.push(vals_to_column(format!("__a{j}"), v, agg_hints.get(j).and_then(|h| h.as_ref()))); }
         let num_rows = cols.first().map(|c| c.data.len()).unwrap_or_else(|| if spec.sets.is_empty() { 0 } else { 1 });
         g_block = DataBlock { columns: cols, num_rows };
         if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  general grouped block rows={}", __tg.elapsed().as_secs_f64()*1000.0, num_rows); }
@@ -1065,7 +1097,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut windows: Vec<Expr> = Vec::new();
     let mut last_window_spec: Option<crate::ast::WindowSpec> = None;
     // partitions of the last window, rows in window order (window::order_from_parts)
-    let mut last_window_parts: Option<Vec<Vec<usize>>> = None;
+    let mut last_window_parts: Option<window::FlatParts> = None;
     {
         let mut collect = |e: &Expr| {
             walk_expr(e, false, &mut |x| { if matches!(x, Expr::Window { .. }) && !windows.contains(x) { windows.push(x.clone()); } });
@@ -1113,6 +1145,11 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 _ => None,
             };
             let typed = typed_arg.and_then(|(arg, off, lag)| window::lag_lead_typed(spec, nrows, &mut ev, &pcols, &ocols, arg, off, lag, &mut last_window_parts));
+            // ROW_NUMBER over a flat array of rows (no value per row, no list per partition)
+            let typed = match (typed, func) {
+                (None, WindowFn::RowNumber) if fast => window::row_number_typed(spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts),
+                (t, _) => t,
+            };
             let col = match typed {
                 Some(data) => {
                     crate::testing::WINDOW_COLS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

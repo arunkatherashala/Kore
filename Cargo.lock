@@ -1412,6 +1412,7 @@ version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
+ "crc32fast",
  "miniz_oxide",
  "zlib-rs",
 ]
@@ -2445,6 +2446,7 @@ dependencies = [
  "kore-catalyst",
  "kore-core",
  "kore-fault",
+ "kore-iceberg",
  "kore-io",
  "kore-metrics",
  "kore-net",
@@ -2549,6 +2551,7 @@ version = "1.0.0"
 dependencies = [
  "kore-coord",
  "kore-core",
+ "kore-iceberg",
  "kore-io",
  "kore-join",
  "kore-ml2",
@@ -2578,10 +2581,14 @@ dependencies = [
 name = "kore-iceberg"
 version = "1.0.0"
 dependencies = [
+ "flate2",
  "kore-core",
+ "kore-object-store",
  "kore-store",
  "serde",
  "serde_json",
+ "snap",
+ "zstd",
 ]
 
 [[package]]
