@@ -98,7 +98,7 @@ impl StageStats {
                 }
                 ColumnData::StrDict { codes, dict } => {
                     for &c in codes {
-                        if c == u8::MAX { cs.null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
+                        if c == kore_core::DICT_NULL { cs.null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
                     }
                 }
             }

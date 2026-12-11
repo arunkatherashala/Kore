@@ -31,7 +31,7 @@ fn col_summary(data: &ColumnData) -> String {
             format!("str nulls={} non_null={nn}", v.len() - nn)
         }
         ColumnData::StrDict { codes, dict } => {
-            let nulls = codes.iter().filter(|&&c| c == u8::MAX).count();
+            let nulls = codes.iter().filter(|&&c| c == kore_core::DICT_NULL).count();
             format!("strdict nulls={nulls} non_null={} dict={}", codes.len() - nulls, dict.len())
         }
     }

@@ -259,7 +259,7 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                         ColumnData::Float64(v) => v.iter().map(|x| x.is_none()).collect(),
                         ColumnData::Bool(v)    => v.iter().map(|x| x.is_none()).collect(),
                         ColumnData::Str(v)     => v.iter().map(|x| x.is_none()).collect(),
-                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c == u8::MAX).collect(),
+                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c == kore_core::DICT_NULL).collect(),
                     };
                 }
             }
@@ -273,7 +273,7 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                         ColumnData::Float64(v) => v.iter().map(|x| x.is_some()).collect(),
                         ColumnData::Bool(v)    => v.iter().map(|x| x.is_some()).collect(),
                         ColumnData::Str(v)     => v.iter().map(|x| x.is_some()).collect(),
-                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c != u8::MAX).collect(),
+                        ColumnData::StrDict { codes, .. } => codes.iter().map(|&c| c != kore_core::DICT_NULL).collect(),
                     };
                 }
             }
@@ -665,8 +665,8 @@ fn get_cell(block: &DataBlock, col_name: &str, row: usize) -> ExprVal {    // Tr
             ColumnData::Bool(v)    => v.get(row).and_then(|x| x.as_ref()).map(|&b| ExprVal::Bool(b)).unwrap_or(ExprVal::Null),
             ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_ref()).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null),
             ColumnData::StrDict { codes, dict } => {
-                let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                if c == u8::MAX { ExprVal::Null } else { dict.get(c as usize).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null) }
+                let c = codes.get(row).copied().unwrap_or(kore_core::DICT_NULL);
+                if c == kore_core::DICT_NULL { ExprVal::Null } else { dict.get(c as usize).map(|s| ExprVal::Str(s.clone())).unwrap_or(ExprVal::Null) }
             }
         }
     }
@@ -1065,8 +1065,8 @@ fn group_by_agg(
                         ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).unwrap_or(false) as u64,
                         ColumnData::Str(v)     => fnv64(v.get(row).and_then(|x| x.as_deref()).unwrap_or("").as_bytes()),
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(row).copied().unwrap_or(u8::MAX);
-                            if c == u8::MAX { 0 } else { fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b"")) }
+                            let c = codes.get(row).copied().unwrap_or(kore_core::DICT_NULL);
+                            if c == kore_core::DICT_NULL { 0 } else { fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b"")) }
                         }
                     };
                     k = k.wrapping_add(v as u128)

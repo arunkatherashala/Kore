@@ -83,7 +83,7 @@ impl ColZone {
                 let mut mn: Option<&String> = None;
                 let mut mx: Option<&String> = None;
                 for &c in codes {
-                    if c == u8::MAX { z.null_count += 1; continue; }
+                    if c == kore_core::DICT_NULL { z.null_count += 1; continue; }
                     if let Some(s) = dict.get(c as usize) {
                         if mn.map(|m| s < m).unwrap_or(true) { mn = Some(s); }
                         if mx.map(|m| s > m).unwrap_or(true) { mx = Some(s); }

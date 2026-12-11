@@ -171,8 +171,8 @@ impl CsvWriter {
                         .map(|s| if s.contains(',') { format!("\"{s}\"") } else { s.to_string() })
                         .unwrap_or_default(),
                     ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(i).copied().unwrap_or(u8::MAX);
-                        if c == u8::MAX { String::new() } else {
+                        let c = codes.get(i).copied().unwrap_or(kore_core::DICT_NULL);
+                        if c == kore_core::DICT_NULL { String::new() } else {
                             let s = dict.get(c as usize).map(|s| s.as_str()).unwrap_or("");
                             if s.contains(',') { format!("\"{}\"", s) } else { s.to_string() }
                         }
@@ -284,8 +284,8 @@ impl NdJsonWriter {
                         ColumnData::Bool(v)    => v.get(i).and_then(|x| *x).map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null),
                         ColumnData::Str(v)     => v.get(i).and_then(|x| x.as_deref()).map(|s| serde_json::Value::String(s.to_string())).unwrap_or(serde_json::Value::Null),
                         ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(i).copied().unwrap_or(u8::MAX);
-                            if c == u8::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
+                            let c = codes.get(i).copied().unwrap_or(kore_core::DICT_NULL);
+                            if c == kore_core::DICT_NULL { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
                         }
                     };
                     (c.name.clone(), val)

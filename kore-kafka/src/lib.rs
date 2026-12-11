@@ -161,6 +161,8 @@ fn datablock_to_ndjson(block: &DataBlock) -> String {
                     .map(JValue::Number).unwrap_or(JValue::Null),
                 Value::Bool(b)  => JValue::Bool(b),
                 Value::Str(s)   => JValue::String(s),
+                Value::Array(a) => JValue::Array(a.into_iter().map(|_| JValue::Null).collect()),
+                Value::Map(_)   => JValue::Object(serde_json::Map::new()),
                 Value::Null     => JValue::Null,
             };
             obj.insert(col.name.clone(), v);

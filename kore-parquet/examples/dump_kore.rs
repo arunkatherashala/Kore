@@ -32,7 +32,7 @@ fn main() {
                 format!("str nulls={} non_null={} values={:?}", v.len() - nn, nn, vals)
             }
             ColumnData::StrDict { codes, dict } => {
-                let nulls = codes.iter().filter(|&&c| c == u8::MAX).count();
+                let nulls = codes.iter().filter(|&&c| c == kore_core::DICT_NULL).count();
                 format!("strdict nulls={} non_null={} dict={}", nulls, codes.len() - nulls, dict.len())
             }
         };

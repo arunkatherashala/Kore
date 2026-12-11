@@ -138,7 +138,7 @@ impl ArrowBlock {
                 ColumnData::Str(v)     => ArrowColumnData::Str(ArrowStringArray::from_option_vec(v)),
                 ColumnData::StrDict { codes, dict } => {
                     let v: Vec<Option<String>> = codes.iter().map(|&c| {
-                        if c == u8::MAX { None } else { dict.get(c as usize).cloned() }
+                        if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).cloned() }
                     }).collect();
                     ArrowColumnData::Str(ArrowStringArray::from_option_vec(&v))
                 }
@@ -296,7 +296,7 @@ mod tests {
             num_rows: 3,
             columns: vec![
                 Column { name: "status".into(), data: ColumnData::StrDict {
-                    codes: vec![0, 1, u8::MAX],
+                    codes: vec![0, 1, kore_core::DICT_NULL],
                     dict: vec!["active".into(), "inactive".into()],
                 }},
             ],
@@ -355,7 +355,7 @@ pub fn datablock_to_record_batch(block: &DataBlock) -> Result<RecordBatch, KoreE
             ColumnData::StrDict { codes, dict } => {
                 fields.push(Field::new(&col.name, ArrowDataType::Utf8, true));
                 let strs: Vec<Option<&str>> = codes.iter().map(|&c| {
-                    if c == u8::MAX { None } else { dict.get(c as usize).map(|s| s.as_str()) }
+                    if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).map(|s| s.as_str()) }
                 }).collect();
                 let arr: StringArray = strs.into_iter().collect();
                 arrays.push(Arc::new(arr));
