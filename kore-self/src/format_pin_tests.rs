@@ -1,15 +1,16 @@
 //! Format pin (docs/format_sync.md, "Project rule"): the brain uses kore-store exactly as on `fileformat`; it never
 //! edits it. This test fails when `kore-store/src` or `kore-store/Cargo.toml` differ from the pinned fileformat commit.
-//! Offline: the expected hash is written here. Tests and fixtures of kore-store are not part of the hash (the brain
-//! keeps extra compatibility fixtures there). Line endings are normalised (`\r` removed) so the checkout setting does
+//! Offline: the expected hash is written here. Tests and fixtures of kore-store are not part of the hash (the brain's own
+//! compatibility fixtures moved to kore-self/tests on 2026-12-10). Line endings are normalised (`\r` removed) so the checkout setting does
 //! not matter.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-/// The fileformat commit the brain's kore-store comes from, and the hash of its `src/` and `Cargo.toml`.
-pub const PIN_COMMIT: &str = "5c17c157";
-pub const PIN_TREE_SHA256: &str = "c809b59ff913c5a1c1faa8548625d714f9208acd61e8ad0e45bc6904b7f63311";
+/// The format-home commit the brain's kore-store comes from (owner 2026-12-10: `format-u32-codes` abb2697d =
+/// fileformat 5c17c157 + u32 dictionary codes; docs/engine_sync_2026-12-10.md), and the hash of its `src/` and `Cargo.toml`.
+pub const PIN_COMMIT: &str = "abb2697d";
+pub const PIN_TREE_SHA256: &str = "0e0be43cd51383fe48a7b96f40acbafb2146aee98249c9a6d71ac2e5d86084f1";
 
 fn tree_hash(root: &Path) -> (usize, String) {
     fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {
@@ -44,6 +45,6 @@ fn kore_store_is_the_pinned_fileformat_copy() {
     assert_eq!(
         got, PIN_TREE_SHA256,
         "kore-store/src or kore-store/Cargo.toml ({n} files) is not fileformat {PIN_COMMIT}: the brain's copy was edited (a fork). \
-         Make the change on fileformat, copy it with `git checkout origin/fileformat -- kore-store`, then update the pin here."
+         Make the change at the format home, copy it with `git checkout <format commit> -- kore-store`, then update the pin here."
     );
 }

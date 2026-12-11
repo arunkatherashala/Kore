@@ -15,6 +15,13 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use kore_core::{ColumnData, DataBlock};
 
+pub mod adaptive;
+pub use adaptive::{
+    SkewSplitter, PartitionCoalescer, CoalesceBucket,
+    ShuffleAdvisor, ShufflePlan, advise_with_stats,
+    DEFAULT_SKEW_SUBPARTS,
+};
+
 // ─── Runtime statistics ───────────────────────────────────────────────────────
 
 /// Per-stage statistics collected after execution.
@@ -98,7 +105,7 @@ impl StageStats {
                 }
                 ColumnData::StrDict { codes, dict } => {
                     for &c in codes {
-                        if c == u8::MAX { cs.null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
+                        if c == u32::MAX { cs.null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
                     }
                 }
             }
@@ -168,7 +175,7 @@ impl AqeOptimizer {
     }
 
     /// Detect skewed partitions (returns indices of skewed ones).
-    pub fn skewed_partitions(&self, stage_id: &str, partition_rows: &[usize]) -> Vec<usize> {
+    pub fn skewed_partitions(&self, _stage_id: &str, partition_rows: &[usize]) -> Vec<usize> {
         if partition_rows.is_empty() { return vec![]; }
         let mut sorted = partition_rows.to_vec();
         sorted.sort_unstable();

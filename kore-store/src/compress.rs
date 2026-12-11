@@ -302,9 +302,37 @@ pub fn dict_decode_f64(data: &[u8], n: usize) -> Vec<Option<f64>> {
 }
 
 // ── Native StrDict encoding ────────────────────────────────────────────────────
-// Format: [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8]
-// 0xFF = null code (same as in-memory representation).
-pub fn encode_strdict(codes: &[u8], dict: &[String]) -> Vec<u8> {
+// Format (unchanged): [dict_count:u16] [entry_len:u16 + entry_bytes]... [codes: n * u8], 0xFF = null.
+// In memory the codes are u32 (`kore_core::DICT_NULL` = u32::MAX = null) since kore-core 2b78aab2;
+// they are narrowed here on write and widened on read (docs/U32_CODES.md).
+
+/// True when a dictionary column can be written as the StrDict block above with exactly the bytes the u8
+/// build wrote: every code is NULL or below 255 (fits one byte that is not the null byte), the dictionary
+/// count and every entry length fit u16. Any column the u8 in-memory type could hold and the block could
+/// frame passes; a column with a code of 255 or more (more than 255 values in use) does not.
+pub fn strdict_fits(codes: &[u32], dict: &[String]) -> bool {
+    dict.len() <= u16::MAX as usize
+        && dict.iter().all(|e| e.len() <= u16::MAX as usize)
+        && codes.iter().all(|&c| c == kore_core::DICT_NULL || c < u8::MAX as u32)
+}
+
+/// The block with every dictionary column that `strdict_fits` rejects replaced by the same values as plain
+/// `Str` (borrowed, no copy, when there is none). Every writer applies this first, so such a column is
+/// written byte for byte as the same column held as plain text would be: no new dtype or codec, and
+/// readers of every version read it back (as plain text, same values).
+pub fn storable(block: &kore_core::DataBlock) -> std::borrow::Cow<'_, kore_core::DataBlock> {
+    use kore_core::ColumnData;
+    let wide = |d: &ColumnData| matches!(d, ColumnData::StrDict { codes, dict } if !strdict_fits(codes, dict));
+    if !block.columns.iter().any(|c| wide(&c.data)) { return std::borrow::Cow::Borrowed(block); }
+    let columns = block.columns.iter().map(|c| if wide(&c.data) {
+        kore_core::Column { name: c.name.clone(), data: ColumnData::Str(c.data.dict_to_str_vec()) }
+    } else { c.clone() }).collect();
+    std::borrow::Cow::Owned(kore_core::DataBlock { columns, num_rows: block.num_rows })
+}
+
+/// Caller checks `strdict_fits` (writers go through `storable`).
+pub fn encode_strdict(codes: &[u32], dict: &[String]) -> Vec<u8> {
+    debug_assert!(strdict_fits(codes, dict));
     let mut out = Vec::new();
     out.extend_from_slice(&(dict.len() as u16).to_le_bytes());
     for entry in dict {
@@ -312,11 +340,11 @@ pub fn encode_strdict(codes: &[u8], dict: &[String]) -> Vec<u8> {
         out.extend_from_slice(&(b.len() as u16).to_le_bytes());
         out.extend_from_slice(b);
     }
-    out.extend_from_slice(codes);
+    out.extend(codes.iter().map(|&c| if c == kore_core::DICT_NULL { u8::MAX } else { c as u8 }));
     out
 }
 
-pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
+pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u32>, Vec<String>) {
     if data.len() < 2 { return (vec![], vec![]); }
     let dict_len = u16::from_le_bytes(data[0..2].try_into().unwrap()) as usize;
     let mut dict = Vec::with_capacity(dict_len);
@@ -327,7 +355,7 @@ pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u8>, Vec<String>) {
         if i + elen > data.len() { break; }
         dict.push(String::from_utf8_lossy(&data[i..i+elen]).into_owned()); i += elen;
     }
-    let codes = data[i..].iter().take(n).copied().collect();
+    let codes = data[i..].iter().take(n).map(|&c| if c == u8::MAX { kore_core::DICT_NULL } else { c as u32 }).collect();
     (codes, dict)
 }
 

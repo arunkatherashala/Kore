@@ -44,7 +44,8 @@ pub struct EncodedGroup {
 pub struct LowCardGroupBy {
     group_cols: Vec<String>,
     agg_col:    String,
-    max_groups: usize,  // product of distinct values per column
+    #[allow(dead_code)]
+    max_groups: usize,
 }
 
 impl LowCardGroupBy {
@@ -56,7 +57,7 @@ impl LowCardGroupBy {
     /// Returns: Vec<(group_keys, sum, count)>
     pub fn execute_sum(&self, block: &DataBlock) -> Vec<(Vec<String>, f64, u64)> {
         // Step 1: Build per-column string → u8 dictionaries
-        let mut dicts: Vec<HashMap<String, u8>> = self.group_cols.iter().map(|col_name| {
+        let dicts: Vec<HashMap<String, u8>> = self.group_cols.iter().map(|col_name| {
             let mut dict: HashMap<String, u8> = HashMap::new();
             if let Some(col) = block.columns.iter().find(|c| c.name == *col_name) {
                 if let ColumnData::Str(v) = &col.data {
@@ -151,7 +152,7 @@ impl LowCardGroupBy {
         }).collect();
 
         let mut result = Vec::new();
-        let mut stride = 1usize;
+        let _stride = 1usize;
         for (gid, (sum, count)) in merged.iter().enumerate() {
             if *count == 0 { continue; }
             // Decode gid to group labels
@@ -291,7 +292,10 @@ pub fn q1_jit(
                 ColumnData::StrDict { codes: c2, dict: d2 }, ColumnData::Float64(av)) =
             (&d.data, &g1.data, &g2.data, &a.data)
         {
+            // the fast path keeps one accumulator per pair of codes: small dictionaries only (u32 codes allow wide ones)
+            if d1.len() < 255 && d2.len() < 255 {
             return q1_jit_strdict(dv, c1, d1, c2, d2, av, shipdate_cutoff, lineitem.num_rows);
+            }
         }
     }
     // SLOW PATH: Vec<Option<String>>
@@ -379,8 +383,8 @@ fn q1_jit_slow(
 /// The hot loop reads only sequential u8/i64/f64 arrays — fully cache-friendly.
 fn q1_jit_strdict(
     dates:  &[Option<i64>],
-    codes1: &[u8], dict1: &[String],
-    codes2: &[u8], dict2: &[String],
+    codes1: &[u32], dict1: &[String],
+    codes2: &[u32], dict2: &[String],
     vals:   &[Option<f64>],
     shipdate_cutoff: i64,
     n: usize,
@@ -503,11 +507,11 @@ mod tests {
                     (0..n).map(|i| Some(19940101 + (i as i64 % 3650))).collect()
                 )},
                 Column { name: "l_returnflag".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 3) as u8).collect(),
+                    codes: (0..n).map(|i| (i % 3) as u32).collect(),
                     dict:  vec!["A".to_string(), "N".to_string(), "R".to_string()],
                 }},
                 Column { name: "l_linestatus".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 2) as u8).collect(),
+                    codes: (0..n).map(|i| (i % 2) as u32).collect(),
                     dict:  vec!["O".to_string(), "F".to_string()],
                 }},
                 Column { name: "l_quantity".into(),   data: ColumnData::Float64(

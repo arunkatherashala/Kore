@@ -279,6 +279,9 @@ impl KoreWriter {
     }
 
     fn write_to_mode<W: Write>(w: &mut W, block: &DataBlock, readable_mode: ReadableMode) -> io::Result<()> {
+        // a dictionary column the StrDict block cannot hold is written as plain text (docs/U32_CODES.md)
+        let storable = compress::storable(block);
+        let block: &DataBlock = &storable;
         let num_cols = block.columns.len() as u32;
         let num_rows = block.num_rows as u64;
 
@@ -463,7 +466,7 @@ fn format_cell(data: &ColumnData, row: usize) -> String {
         ColumnData::Bool(values) => values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string()),
         ColumnData::Str(values) => values.get(row).and_then(|v| v.as_ref()).cloned().unwrap_or_else(|| "NULL".to_string()),
         ColumnData::StrDict { codes, dict } => match codes.get(row).copied() {
-            Some(code) if code != u8::MAX => dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string()),
+            Some(code) if code != kore_core::DICT_NULL => dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string()),
             _ => "NULL".to_string(),
         },
     }
@@ -506,7 +509,7 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
             // If < 255 unique strings and n > 1000, dictionary is 10x faster/smaller.
             if v.len() > 1000 {
                 let mut dict = Vec::new();
-                let mut codes = Vec::with_capacity(v.len());
+                let mut codes: Vec<u32> = Vec::with_capacity(v.len());
                 let mut map = std::collections::HashMap::new();
                 let mut ok = true;
                 for opt_s in v {
@@ -515,16 +518,17 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
                             codes.push(code);
                         } else {
                             if dict.len() >= 254 { ok = false; break; }
-                            let code = dict.len() as u8;
+                            let code = dict.len() as u32;
                             map.insert(s.as_str(), code);
                             dict.push(s.clone());
                             codes.push(code);
                         }
                     } else {
-                        codes.push(u8::MAX);
+                        codes.push(kore_core::DICT_NULL);
                     }
                 }
-                if ok {
+                // (at most 254 values; an entry of 64 KiB or more does not fit the block: plain text below)
+                if ok && compress::strdict_fits(&codes, &dict) {
                     return (Compression::Dict, compress::encode_strdict(&codes, &dict));
                 }
             }
@@ -535,7 +539,8 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
                 (Compression::Raw, compress::encode_strs(v))
             }
         },
-        // StrDict: store codes directly (1 byte/row) + tiny dict — no string explosion.
+        // StrDict: store codes directly (1 byte/row) + tiny dict — no string explosion. Only columns that
+        // fit the block get here (`compress::storable`).
         ColumnData::StrDict { codes, dict } => {
             (Compression::Raw, compress::encode_strdict(codes, dict))
         }

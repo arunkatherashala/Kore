@@ -8,7 +8,7 @@
 //! - Parallel map (apply a closure to every column element)
 
 use rayon::prelude::*;
-use kore_core::{Column, ColumnData, DataBlock, KoreError, Value};
+use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 // ─── Parallel filter ──────────────────────────────────────────────────────────
 
@@ -116,7 +116,7 @@ where
 /// Uses a concurrent thread-local approach: split rows across Rayon threads,
 /// each thread builds a local map, then merge.
 pub fn par_group_by(block: &DataBlock, key_col: &str) -> Vec<(String, Vec<usize>)> {
-    use std::collections::HashMap;
+    
     let col = block.columns.iter().find(|c| {
         c.name == key_col || c.name.ends_with(&format!(".{}", key_col))
     });
@@ -163,14 +163,15 @@ fn cell_to_str(data: &ColumnData, row: usize) -> String {
         ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
         ColumnData::Str(v)     => v.get(row).and_then(|x| x.clone()).unwrap_or_default(),
         ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(row).copied().unwrap_or(u8::MAX);
-            if c == u8::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
+            let c = codes.get(row).copied().unwrap_or(u32::MAX);
+            if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
         }
     }
 }
 
 // ─── ColumnData len helper ────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 trait ColLen { fn len(&self) -> usize; }
 impl ColLen for ColumnData {
     fn len(&self) -> usize {

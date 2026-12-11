@@ -218,7 +218,7 @@ pub fn digest(d: &ColumnData) -> u64 {
         },
         ColumnData::StrDict { codes, dict } => for &c in codes {
             match dict.get(c as usize) {
-                Some(s) if c != u8::MAX => { buf.push(1); put_varint(&mut buf, s.len() as u64); buf.extend_from_slice(s.as_bytes()); }
+                Some(s) if c != kore_core::DICT_NULL => { buf.push(1); put_varint(&mut buf, s.len() as u64); buf.extend_from_slice(s.as_bytes()); }
                 _ => buf.push(0),
             }
             flush(&mut buf, &mut h);

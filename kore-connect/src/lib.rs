@@ -10,8 +10,7 @@
 //! | InMemory      | ✅   | ✅    | DataBlock clone  |
 //! | MultiFile     | ✅   | ❌    | Glob of CSV files|
 
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::io::{BufReader, Read, Write};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 // ─── Connector traits ─────────────────────────────────────────────────────────
@@ -78,8 +77,8 @@ impl DataSink for JsonFileSink {
                     ColumnData::Bool(v)    => v.get(r).and_then(|x| *x).map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null),
                     ColumnData::Str(v)     => v.get(r).and_then(|x| x.as_deref()).map(|s| serde_json::Value::String(s.into())).unwrap_or(serde_json::Value::Null),
                     ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(r).copied().unwrap_or(u8::MAX);
-                        if c == u8::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
+                        let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                        if c == u32::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
                     }
                 };
                 obj.insert(col.name.clone(), v);
@@ -210,7 +209,7 @@ fn csv_to_block(csv: &str) -> Result<DataBlock, KoreError> {
     let headers: Vec<&str> = lines.remove(0).split(',').map(|s| s.trim()).collect();
     let n = lines.len();
     let nc = headers.len();
-    let mut raw: Vec<Vec<String>> = lines.iter().map(|l| {
+    let raw: Vec<Vec<String>> = lines.iter().map(|l| {
         let mut fields: Vec<String> = l.split(',').map(|s| s.trim().to_string()).collect();
         fields.resize(nc, String::new());
         fields

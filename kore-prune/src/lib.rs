@@ -15,7 +15,6 @@
 //! For a table with N partitions and a selective predicate, pruning can
 //! reduce I/O by 90%+ on sorted or range-partitioned data.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use kore_core::{ColumnData, DataBlock};
 
@@ -80,7 +79,7 @@ impl ColZone {
                 }
             }
             ColumnData::StrDict { codes, dict } => {
-                z.null_count = codes.iter().filter(|&&c| c == u8::MAX).count();
+                z.null_count = codes.iter().filter(|&&c| c == u32::MAX).count();
                 let mn = dict.iter().min().cloned();
                 let mx = dict.iter().max().cloned();
                 z.min_str = mn;

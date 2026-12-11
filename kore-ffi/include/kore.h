@@ -104,8 +104,42 @@ char* kore_session_query(KoreSession* sess, const char* sql);
 /** Return row count of a table, or -1 if not found. */
 int64_t kore_session_row_count(const KoreSession* sess, const char* table_name);
 
-/** Free a string returned by kore_session_query. */
+/** Free a string returned by kore_session_query / kore_session_query_columns. */
 void kore_free_string(char* s);
+
+/** Load / save the native .kore format and load Parquet.  0 on success, -1 on error. */
+int kore_session_load_kore(KoreSession* sess, const char* table_name, const char* path);
+int kore_session_save_kore(const KoreSession* sess, const char* table_name, const char* path);
+int kore_session_load_parquet(KoreSession* sess, const char* table_name, const char* path);
+
+/**
+ * Load a CSV with the kore-io RFC 4180 reader (quoted commas / line breaks, "" escapes,
+ * empty = NULL).  strict != 0: a row with the wrong field count is an error.
+ * Returns the number of malformed rows (>= 0), or -1 on error.
+ */
+int64_t kore_session_load_csv_rfc(KoreSession* sess, const char* table_name,
+                                  const char* path, int strict);
+
+/**
+ * Execute a SQL query; column-major JSON, every row, SELECT order, engine names:
+ * {"names":[..],"types":["int64"|"float64"|"bool"|"str",..],"num_rows":N,"columns":[[..],..]}
+ * Floats are full precision; NaN/inf are the tokens NaN, Infinity, -Infinity; NULL is null.
+ * Free with kore_free_string().  NULL on error -- check kore_last_error().
+ */
+char* kore_session_query_columns(KoreSession* sess, const char* sql);
+
+/** Execute a SQL query and return only its row count (no serialisation), or -1 on error. */
+int64_t kore_session_query_num_rows(KoreSession* sess, const char* sql);
+
+/** Rows of `table` whose BIGINT `key_col` is one of keys[0..nkeys] (key index, docs/KEY_INDEX.md).
+ *  `columns`: comma-separated names or NULL for all.  Column-major JSON like
+ *  kore_session_query_columns (free with kore_free_string); NULL on error. */
+char* kore_session_lookup(KoreSession* sess, const char* table, const char* key_col,
+                          const int64_t* keys, size_t nkeys, const char* columns);
+
+/** kore_session_lookup for a text key column; a NULL key matches no row. */
+char* kore_session_lookup_text(KoreSession* sess, const char* table, const char* key_col,
+                               const char* const* keys, size_t nkeys, const char* columns);
 
 #ifdef __cplusplus
 }

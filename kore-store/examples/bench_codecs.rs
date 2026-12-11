@@ -131,7 +131,7 @@ fn main() {
                 for (a, b) in back.columns.into_iter().zip(&block.columns) {
                     let strs = |c: &ColumnData| match c {
                         ColumnData::Str(v) => Some(v.clone()),
-                        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&x| if x == u8::MAX { None } else { Some(dict[x as usize].clone()) }).collect()),
+                        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&x| if x == kore_core::DICT_NULL { None } else { Some(dict[x as usize].clone()) }).collect()),
                         _ => None,
                     };
                     match (strs(&a.data), strs(&b.data)) {

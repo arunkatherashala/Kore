@@ -71,7 +71,7 @@ fn digest(b: &DataBlock) -> String {
             ColumnData::Str(v) => { for x in v { put(&mut h, x.as_deref().map(s)); } "str" }
             ColumnData::StrDict { codes, dict } => {
                 for &code in codes {
-                    put(&mut h, if code == u8::MAX { None } else { Some(s(&dict[code as usize])) });
+                    put(&mut h, if code == kore_core::DICT_NULL { None } else { Some(s(&dict[code as usize])) });
                 }
                 "str"
             }

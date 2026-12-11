@@ -112,6 +112,8 @@ fn value_json(v: Value) -> serde_json::Value {
         Value::Float(f) => serde_json::Number::from_f64(f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
         Value::Bool(b) => serde_json::Value::Bool(b),
         Value::Str(s) => serde_json::Value::String(s),
+        // arrays and maps (kore_core::Value since the engine sync) never come out of a DataBlock column
+        v @ (Value::Array(_) | Value::Map(_)) => serde_json::Value::String(format!("{v:?}")),
     }
 }
 
@@ -302,6 +304,8 @@ pub fn block_to_rows(block: &DataBlock) -> Vec<Vec<String>> {
             Value::Float(f)  => format!("{f:.4}"),
             Value::Bool(b)   => b.to_string(),
             Value::Str(s)    => s,
+            // arrays and maps (kore_core::Value since the engine sync) never come out of a DataBlock column
+            v @ (Value::Array(_) | Value::Map(_)) => format!("{v:?}"),
         }).collect()
     }).collect()
 }
@@ -381,6 +385,7 @@ impl ValueDisplay for Value {
             Value::Float(f)  => format!("{f:.4}"),
             Value::Bool(b)   => b.to_string(),
             Value::Str(s)    => s.clone(),
+            v @ (Value::Array(_) | Value::Map(_)) => format!("{v:?}"),
         }
     }
     fn type_name(&self) -> &str {
@@ -390,6 +395,8 @@ impl ValueDisplay for Value {
             Value::Float(_)=> "float",
             Value::Bool(_) => "bool",
             Value::Str(_)  => "str",
+            Value::Array(_) => "array",
+            Value::Map(_)   => "map",
         }
     }
 }

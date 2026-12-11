@@ -15,7 +15,6 @@
 //!   kore_sample(table, n)        — Return first N rows
 //!   kore_benchmark(sql, iters)   — Time a query N times, return stats
 
-use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -346,7 +345,7 @@ fn tool_schema(args: &Value, session: &mut KoreSession) -> Value {
                     ColumnData::Float64(v)     => v.iter().filter(|x| x.is_none()).count(),
                     ColumnData::Bool(v)        => v.iter().filter(|x| x.is_none()).count(),
                     ColumnData::Str(v)         => v.iter().filter(|x| x.is_none()).count(),
-                    ColumnData::StrDict { codes, .. } => codes.iter().filter(|&&c| c == u8::MAX).count(),
+                    ColumnData::StrDict { codes, .. } => codes.iter().filter(|&&c| c == u32::MAX).count(),
                 };
                 json!({ "name": c.name, "type": dtype, "nulls": nulls })
             }).collect();
@@ -429,8 +428,8 @@ fn block_to_rows(block: &DataBlock) -> Vec<Vec<Value>> {
             ColumnData::Bool(v)    => v.get(r).and_then(|x| *x).map(|b| json!(b)).unwrap_or(Value::Null),
             ColumnData::Str(v)     => v.get(r).and_then(|x| x.as_deref()).map(|s| json!(s)).unwrap_or(Value::Null),
             ColumnData::StrDict { codes, dict } => {
-                let code = codes.get(r).copied().unwrap_or(u8::MAX);
-                if code == u8::MAX { Value::Null } else { dict.get(code as usize).map(|s| json!(s)).unwrap_or(Value::Null) }
+                let code = codes.get(r).copied().unwrap_or(u32::MAX);
+                if code == u32::MAX { Value::Null } else { dict.get(code as usize).map(|s| json!(s)).unwrap_or(Value::Null) }
             }
         }).collect()
     }).collect()

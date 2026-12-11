@@ -2,7 +2,10 @@
 //! KORE's result as TSV, for `kore-sql/tests/oracle_duckdb/compare_order_by.py` to rerun in DuckDB and compare row by
 //! row (order matters).
 //!
-//!   cargo run -p kore-sql --example order_by_oracle_gen --offline -- OUT_DIR
+//!   cargo run -p kore-sql --example order_by_oracle_gen --offline --release -- OUT_DIR [--old-float-order]
+//!
+//! `--old-float-order` runs every query with `kore_sql::testing::set_old_float_order(true)` (the ORDER BY of doubles
+//! before docs/BRAIN_NEEDS.md: -0.0 before 0.0, NaN unordered in some paths), to show that the oracle sees the bug.
 //!
 //! Files in OUT_DIR (created, must not exist):
 //! - `tables.tsv`: `tid \t name:TYPE,name:TYPE,...` (BIGINT / DOUBLE / VARCHAR / BOOLEAN)
@@ -15,14 +18,21 @@
 //!
 //! The DuckDB SQL differs from KORE's only in the ORDER BY: `, id ASC` is appended (`id` is the input row number, so
 //! this is "rows equal on every key keep their input order", the stability KORE promises; DuckDB's sort is not
-//! stable), and in group `rand_orderby` a key without a NULLS clause is rewritten to model KORE's kept legacy NULL
-//! placement (Int64 NULL as i64::MIN, Float64 NULL as f64::MAX, text NULL as ""), which no NULLS clause expresses.
+//! stable), and in group `rand_orderby` a key without a NULLS clause gets KORE's default NULL placement spelled out
+//! for DuckDB: NULL is the smallest value of every type (`ASC NULLS FIRST`, `DESC NULLS LAST`, as Spark; DuckDB's
+//! own default is NULLS LAST). Engine sync (master-kore-engine 236ae86c): before, this modelled the old copy's
+//! legacy placement (Int64 NULL as i64::MIN, Float64 NULL as f64::MAX, text NULL as ""), which master does not have.
 //!
 //! Case groups: `rand_orderby` (1,200 queries, seeds 1..60) and `rand_grouptop3` (200 tables, seeds 1..200) are the
 //! randomized cases of `tests/order_by_multikey.rs` with the same random streams (the ORDER BY queries select every
 //! column instead of `id` only); `ties` (multi-key ties, mixed directions, explicit NULLS FIRST / LAST, non-ASCII and
 //! dictionary-encoded text, bools); `floats` (NaN, +-inf, -0.0); `window` (ROW_NUMBER over multi-key / text
 //! ORDER BY, NULL-free columns); `m3_text` (the M3 group/count top-k shape with a text key).
+//!
+//! Brought from the brain's line (6ff789f9 on main-Digital-Life-AI; first a064aa5e) with docs/BRAIN_NEEDS.md, which
+//! added the `zeros_*` groups: -0.0 / 0.0 / NaN / NULL / +-inf keys through every ORDER BY path (NULL-aware sort,
+//! NULL-free full permutation, top-N on 60,000 rows, ORDER BY expression, the general path with typed and generic
+//! comparators, window ROW_NUMBER / RANK, the external sort under a memory limit). Dictionary codes are u32 here.
 
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::KqlContext;
@@ -51,10 +61,10 @@ impl Table {
             Data::S(v, true) => {
                 let mut dict: Vec<String> = Vec::new();
                 let codes = v.iter().map(|x| match x {
-                    None => u8::MAX,
+                    None => kore_core::DICT_NULL,
                     Some(t) => match dict.iter().position(|y| y == t) {
-                        Some(p) => p as u8,
-                        None => { dict.push(t.clone()); (dict.len() - 1) as u8 }
+                        Some(p) => p as u32,
+                        None => { dict.push(t.clone()); (dict.len() - 1) as u32 }
                     },
                 }).collect();
                 Column::str_dict(name, codes, dict)
@@ -77,11 +87,11 @@ fn cell(d: &ColumnData, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(|x| format!("{x:?}")).unwrap_or("\\N".into()),
         ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("\\N".into()),
         ColumnData::Str(v) => v[r].as_deref().map(esc).unwrap_or("\\N".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u8::MAX { "\\N".into() } else { esc(&dict[codes[r] as usize]) },
+        ColumnData::StrDict { codes, dict } => if codes[r] == kore_core::DICT_NULL { "\\N".into() } else { esc(&dict[codes[r] as usize]) },
     }
 }
 
-struct Out { dir: PathBuf, tables: String, queries: String, tid: usize, qid: usize, ctx: KqlContext }
+struct Out { dir: PathBuf, tables: String, queries: String, tid: usize, qid: usize, ctx: KqlContext, spills: usize }
 
 impl Out {
     fn table(&mut self, t: &Table) {
@@ -104,7 +114,13 @@ impl Out {
 
     fn query(&mut self, group: &str, kore_sql: &str, duck_sql: &str) {
         self.qid += 1;
+        let before = self.ctx.spill_stats().sort_spills;
         let b = self.ctx.query(kore_sql).unwrap_or_else(|e| panic!("{kore_sql}: {e}"));
+        let spilled = self.ctx.spill_stats().sort_spills > before;
+        if group.ends_with("_spill") && !kore_sql.contains("NULLS") {
+            assert!(spilled, "{kore_sql}: the external sort did not run");
+            self.spills += 1;
+        }
         let mut s = String::new();
         for r in 0..b.num_rows {
             s.push_str(&b.columns.iter().map(|c| cell(&c.data, r)).collect::<Vec<_>>().join("\t"));
@@ -154,15 +170,11 @@ fn rand_orderby(o: &mut Out) {
             let kore = keys.iter().map(|&(k, desc, nl)| format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl))).collect::<Vec<_>>().join(", ");
             let duck = keys.iter().map(|&(k, desc, nl)| match nl {
                 Some(_) => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl)),
-                // KORE's legacy NULL placement without a NULLS clause
-                None => format!("{}{} NULLS LAST", match COLS[k] {
-                    "i" | "j" => format!("COALESCE({}, CAST(-9223372036854775808 AS HUGEINT))", COLS[k]),
-                    "f" => "COALESCE(f, 1.7976931348623157e308)".to_string(),
-                    c => format!("COALESCE({c}, '')"),
-                }, dir_s(desc)),
+                // KORE's default NULL placement without a NULLS clause: NULL is the smallest value
+                None => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(Some(!desc))),
             }).collect::<Vec<_>>().join(", ");
-            let legacy = if keys.iter().any(|k| k.2.is_none()) { "rand_orderby_legacy" } else { "rand_orderby" };
-            o.query(legacy, &format!("SELECT id, i, j, f, s, d FROM t ORDER BY {kore}{lim}"),
+            let group = if keys.iter().any(|k| k.2.is_none()) { "rand_orderby_default" } else { "rand_orderby" };
+            o.query(group,&format!("SELECT id, i, j, f, s, d FROM t ORDER BY {kore}{lim}"),
                 &format!("SELECT id, i, j, f, s, d FROM t ORDER BY {duck}, id ASC{lim}"));
         }
     }
@@ -275,18 +287,119 @@ fn m3_text(o: &mut Out) {
     }
 }
 
+// ───────────────────────── -0.0 / 0.0 / NaN / NULL (docs/BRAIN_NEEDS.md) ─────────────────────────
+
+const NZ: f64 = -0.0;
+
+/// One ORDER BY key for KORE and for DuckDB (KORE's default NULL placement spelled out; DuckDB's is NULLS LAST).
+fn key2(e: &str, desc: bool, nulls: Option<bool>) -> (String, String) {
+    (format!("{e}{}{}", dir_s(desc), nulls_s(nulls)), format!("{e}{}{}", dir_s(desc), nulls_s(Some(nulls.unwrap_or(!desc)))))
+}
+
+const NULLS3: [Option<bool>; 3] = [None, Some(true), Some(false)];
+
+/// Every direction / NULLS combination of the key lists, each with each LIMIT. Three keys: the 36 combinations of
+/// the first two, the rest ASC with the default NULL placement.
+fn zero_queries(o: &mut Out, group: &str, sel: &str, keysets: &[&[&str]], limits: &[&str]) {
+    for ks in keysets {
+        let combos: Vec<Vec<(bool, Option<bool>)>> = match ks.len() {
+            1 => [false, true].iter().flat_map(|&d| NULLS3.iter().map(move |&n| vec![(d, n)])).collect(),
+            _ => {
+                let mut v = vec![];
+                for d1 in [false, true] { for n1 in NULLS3 { for d2 in [false, true] { for n2 in NULLS3 {
+                    let mut c = vec![(d1, n1), (d2, n2)];
+                    for _ in 2..ks.len() { c.push((false, None)); }
+                    v.push(c);
+                } } } }
+                v
+            }
+        };
+        for c in combos {
+            let (kore, duck): (Vec<String>, Vec<String>) = ks.iter().zip(&c).map(|(e, &(d, n))| key2(e, d, n)).unzip();
+            for lim in limits {
+                o.query(group, &format!("SELECT {sel} FROM t ORDER BY {}{lim}", kore.join(", ")),
+                    &format!("SELECT {sel} FROM t ORDER BY {}, id ASC{lim}", duck.join(", ")));
+            }
+        }
+    }
+}
+
+fn zero_windows(o: &mut Out, group: &str, keys: &[&str]) {
+    for k in keys { for desc in [false, true] { for n in NULLS3 {
+        let (kk, dk) = key2(k, desc, n);
+        for part in ["", "PARTITION BY g "] {
+            // ROW_NUMBER needs the tie breaker in DuckDB; RANK does not (peers share a rank; -0.0 and 0.0 are peers)
+            o.query(group,
+                &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {kk}) AS rn, RANK() OVER ({part}ORDER BY {kk}) AS rk FROM t ORDER BY id ASC NULLS LAST"),
+                &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {dk}, id ASC) AS rn, RANK() OVER ({part}ORDER BY {dk}) AS rk FROM t ORDER BY id ASC NULLS LAST"));
+        }
+    } } }
+}
+
+fn zero_table(r: &mut Rng, n: usize, cols: &[(&str, &[Option<f64>])]) -> Table {
+    let mut t = Table { cols: vec![("id".into(), Data::I((0..n as i64).map(Some).collect()))] };
+    for (name, pool) in cols {
+        t.cols.push((name.to_string(), Data::F((0..n).map(|_| pool[r.below(pool.len() as u64) as usize]).collect())));
+    }
+    t.cols.push(("g".into(), Data::I((0..n).map(|_| Some(r.below(3) as i64)).collect())));
+    t
+}
+
+fn zeros(o: &mut Out) {
+    let mut r = Rng(271828);
+    let all: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(f64::NAN), None, Some(-1.5), Some(1.5), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(NZ), Some(0.0)];
+    let nonan: &[Option<f64>] = &[Some(NZ), Some(0.0), None, Some(2.0), Some(NZ), Some(0.0)];
+    let plain: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(-1.5), Some(1.5)];
+    let nan_nonull: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(f64::NAN), Some(1.5), Some(f64::NEG_INFINITY)];
+    let lims: &[&str] = &["", " LIMIT 5", " LIMIT 1 OFFSET 3"];
+
+    // NULLs, NaN and both zeros: the NULL-aware sort (small table: full sorts), ORDER BY an expression
+    o.table(&zero_table(&mut r, 400, &[("f", all), ("f2", nonan)]));
+    zero_queries(o, "zeros_mix", "id, f, f2, g", &[&["f"], &["f2"], &["f", "g"], &["g", "f"], &["f", "f2"], &["f2", "f"], &["f * 1.0"]], lims);
+    zero_windows(o, "zeros_mix_window", &["f", "f2"]);
+    // the same shapes on the general path, with its typed comparators and with the generic one
+    kore_sql::testing::set_force_general(true);
+    zero_queries(o, "zeros_mix_general", "id, f, f2, g", &[&["f"], &["f", "g"], &["f2", "f"]], &[""]);
+    kore_sql::testing::set_no_typed_sort(true);
+    zero_queries(o, "zeros_mix_generic", "id, f, f2, g", &[&["f"], &["f", "g"], &["f2", "f"]], &[""]);
+    zero_windows(o, "zeros_mix_generic", &["f"]);
+    kore_sql::testing::set_no_typed_sort(false);
+    kore_sql::testing::set_force_general(false);
+
+    // NULL-free, NaN-free: the full multi-key permutation, the core single-key sort
+    o.table(&zero_table(&mut r, 400, &[("f", plain), ("f2", plain)]));
+    zero_queries(o, "zeros_plain", "id, f, f2, g", &[&["f"], &["f", "g"], &["g", "f"], &["f", "f2"]], lims);
+    zero_windows(o, "zeros_plain_window", &["f"]);
+    // under a memory limit: the external multi-key sort (keys without a NULLS clause only)
+    o.ctx.set_memory_limit(1024);
+    zero_queries(o, "zeros_plain_spill", "id, f, f2, g", &[&["f"], &["f", "g"], &["f", "f2"]], &["", " LIMIT 50"]);
+
+    // NaN without NULL: before, the single-key core sort left NaN unordered, and the external sort too
+    o.table(&zero_table(&mut r, 400, &[("f", nan_nonull), ("f2", plain)]));
+    zero_queries(o, "zeros_nan", "id, f, f2, g", &[&["f"], &["f", "g"], &["g", "f"], &["f2", "f"]], lims);
+    o.ctx.set_memory_limit(1024);
+    zero_queries(o, "zeros_nan_spill", "id, f, f2, g", &[&["f"], &["f", "g"], &["f2", "f"]], &["", " LIMIT 50"]);
+
+    // 60,000 rows: ORDER BY .. LIMIT takes the top-N path (more than 50,000 rows, k <= 100,000)
+    o.table(&zero_table(&mut r, 60_000, &[("f", all), ("f2", nonan), ("f3", plain)]));
+    zero_queries(o, "zeros_big", "id, f, f2, f3, g", &[&["f"], &["f2"], &["f3"], &["f2", "g"], &["g", "f2"], &["f3", "f2"], &["f", "f3"]], &[" LIMIT 10", " LIMIT 200 OFFSET 7"]);
+    zero_queries(o, "zeros_big_full", "id, f, f2, f3, g", &[&["f3", "g", "f2"]], &[""]);
+}
+
 fn main() {
-    let dir = PathBuf::from(std::env::args().nth(1).expect("usage: order_by_oracle_gen OUT_DIR"));
+    let dir = PathBuf::from(std::env::args().nth(1).expect("usage: order_by_oracle_gen OUT_DIR [--old-float-order]"));
+    if std::env::args().skip(2).any(|a| a == "--old-float-order") { kore_sql::testing::set_old_float_order(true); }
     assert!(!Path::new(&dir).exists(), "{} exists", dir.display());
     std::fs::create_dir_all(&dir).unwrap();
-    let mut o = Out { dir: dir.clone(), tables: String::new(), queries: String::new(), tid: 0, qid: 0, ctx: KqlContext::new() };
+    let mut o = Out { dir: dir.clone(), tables: String::new(), queries: String::new(), tid: 0, qid: 0, ctx: KqlContext::new(), spills: 0 };
     rand_orderby(&mut o);
     rand_grouptop3(&mut o);
     ties(&mut o);
     floats(&mut o);
     window(&mut o);
     m3_text(&mut o);
+    zeros(&mut o);
     std::fs::write(dir.join("tables.tsv"), &o.tables).unwrap();
     std::fs::write(dir.join("queries.tsv"), &o.queries).unwrap();
-    println!("tables={} queries={}", o.tid, o.qid);
+    println!("tables={} queries={} external_sorts={}", o.tid, o.qid, o.spills);
 }

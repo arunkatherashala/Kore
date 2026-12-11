@@ -29,6 +29,8 @@ pub fn is_v3(data: &[u8]) -> bool {
 
 pub fn write(block: &DataBlock, opts: &WriteOptions) -> Result<Vec<u8>, KoreError> {
     use rayon::prelude::*;
+    let storable = crate::compress::storable(block);
+    let block: &DataBlock = &storable;
     for col in &block.columns {
         if col.data.len() != block.num_rows {
             return Err(bad(format!("column '{}' has {} values, block has {} rows", col.name, col.data.len(), block.num_rows)));

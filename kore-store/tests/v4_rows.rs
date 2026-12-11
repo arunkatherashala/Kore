@@ -46,7 +46,7 @@ impl Rng {
 fn cell(d: &ColumnData, i: usize) -> String {
     match d {
         ColumnData::Float64(v) => format!("{:?}", v[i].map(f64::to_bits)),
-        ColumnData::StrDict { codes, dict } => format!("{:?}", if codes[i] == u8::MAX { None } else { dict.get(codes[i] as usize) }),
+        ColumnData::StrDict { codes, dict } => format!("{:?}", if codes[i] == kore_core::DICT_NULL { None } else { dict.get(codes[i] as usize) }),
         _ => format!("{:?}", d.get_value(i)),
     }
 }
@@ -545,7 +545,7 @@ fn dictset_iteration_and_hex_ids() {
 #[test]
 fn dtype_of_rows_api_matches_types() {
     // StrDict columns (legacy layout) through the row reader
-    let codes: Vec<u8> = (0..30).map(|i| if i % 7 == 0 { u8::MAX } else { (i % 3) as u8 }).collect();
+    let codes: Vec<u32> = (0..30).map(|i| if i % 7 == 0 { kore_core::DICT_NULL } else { (i % 3) as u32 }).collect();
     let b = DataBlock::new(vec![Column::str_dict("k", codes, vec!["x".into(), "y".into(), "z".into()])]).unwrap();
     for compact in [false, true] {
         let f = v4::write(&b, &CompactOptions::new().with_compact_directory(compact)).unwrap();

@@ -74,7 +74,7 @@ fn digest(b: &DataBlock) -> Vec<(String, &'static str, usize, u64)> {
             }
             ColumnData::StrDict { codes, dict } => {
                 for &code in codes {
-                    let s = if code == u8::MAX { None } else { Some(&dict[code as usize]) };
+                    let s = if code == kore_core::DICT_NULL { None } else { Some(&dict[code as usize]) };
                     put(&mut h, s.map(|s| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()));
                 }
                 "str"

@@ -275,7 +275,8 @@ pub fn encode_transform(data: &ColumnData, t: Transform) -> Result<Vec<u8>, Kore
             for (i, x) in v.iter().enumerate() { if *x == Some(true) { out[start + i / 8] |= 1 << (i % 8); } }
         }
         (ColumnData::StrDict { codes, dict }, _) => {
-            if dict.len() > u16::MAX as usize || dict.iter().any(|s| s.len() > u16::MAX as usize) {
+            // the writers store a column that does not fit as plain text first (`compress::storable`)
+            if !crate::compress::strdict_fits(codes, dict) {
                 return Err(bad("str_dict entry or dictionary too large"));
             }
             out = crate::compress::encode_strdict(codes, dict);

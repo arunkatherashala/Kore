@@ -27,7 +27,7 @@ pub fn lowcard_strs() -> DataBlock {
     let n = 2500usize; // > 1000 and < 255 distinct -> native dictionary path
     let tags = (0..n).map(|k| if k % 97 == 0 { None } else { Some(["alpha", "beta", "gamma", "delta"][k % 4].to_string()) }).collect();
     let dict_vals: Vec<String> = vec!["a".into(), "bb".into(), "ccc".into()];
-    let codes = (0..n).map(|k| if k % 5 == 0 { u8::MAX } else { (k % 3) as u8 }).collect();
+    let codes = (0..n).map(|k| if k % 5 == 0 { kore_core::DICT_NULL } else { (k % 3) as u32 }).collect();
     DataBlock { num_rows: n, columns: vec![
         Column { name: "tag".into(), data: ColumnData::Str(tags) },
         Column { name: "sd".into(), data: ColumnData::StrDict { codes, dict: dict_vals } },

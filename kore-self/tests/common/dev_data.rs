@@ -19,7 +19,7 @@ pub fn all_types() -> DataBlock {
     let strs = (0..n).map(|k| if k % 11 == 0 { None } else if k % 17 == 1 { Some(String::new()) }
         else { Some(format!("row-{k} caf\u{e9} \u{1f600} \"q\" \\ \t {}", "x".repeat(k % 40))) }).collect();
     let lc = ["alpha", "beta", "gamma"];
-    let codes = (0..n).map(|k| if k % 9 == 0 { u8::MAX } else { (k % 3) as u8 }).collect();
+    let codes = (0..n).map(|k| if k % 9 == 0 { kore_core::DICT_NULL } else { (k % 3) as u32 }).collect();
     DataBlock { num_rows: n, columns: vec![
         col("i", ColumnData::Int64(ints)),
         col("f", ColumnData::Float64(floats)),
@@ -137,7 +137,7 @@ pub fn cells(d: &ColumnData) -> Cells {
         ColumnData::Float64(v) => Cells::F(v.iter().map(|x| x.map(|x| if x.is_nan() { NAN_BITS } else { x.to_bits() })).collect()),
         ColumnData::Bool(v) => Cells::B(v.clone()),
         ColumnData::Str(v) => Cells::S(v.clone()),
-        ColumnData::StrDict { codes, dict } => Cells::S(codes.iter().map(|&c| if c == u8::MAX { None } else { Some(dict[c as usize].clone()) }).collect()),
+        ColumnData::StrDict { codes, dict } => Cells::S(codes.iter().map(|&c| if c == kore_core::DICT_NULL { None } else { Some(dict[c as usize].clone()) }).collect()),
     }
 }
 

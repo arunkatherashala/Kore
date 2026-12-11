@@ -1,6 +1,6 @@
 [package]
 name    = "kore-ffi"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [lib]
@@ -15,6 +15,13 @@ kore-ml3     = { workspace = true }
 kore-sql     = { workspace = true }
 kore-io      = { workspace = true }
 kore-parquet = { workspace = true }
+kore-coord        = { path = "../kore-coord" }
+kore-object-store = { path = "../kore-object-store" }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }
 libc         = { workspace = true }
+
+[features]
+# kore_session_load_parquet_prefix over real AWS S3 (s3://bucket/prefix)
+s3 = ["kore-coord/s3", "kore-object-store/s3"]
+
