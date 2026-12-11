@@ -218,3 +218,111 @@ the engine copy (release), NEW = after (release). Both run with `KORE_SELF_HOME`
   `self_sql` (stdio MCP, on a separate copy of the home) `SELECT key, stance FROM beliefs_current WHERE
   entity_type = 'rule' ORDER BY key`, keeping the stances `accepted step N: <code>` (the rule the live fold keeps;
   `retired ...` dropped). Self-check: the count must equal "rules accepted now" (OLD: 84 rows, 81 accepted, 3 retired).
+
+## P2.4 Replacement (commit 5f48dd49)
+
+* 57 crates (every workspace member except kore-self and kore-store) were removed and checked out again from
+  981f6f0e (`git rm -r --cached <c>; rm -rf <c>; git checkout 981f6f0e -- <c>`), so that files master does not
+  have are gone too. `git diff --cached 981f6f0e -- <c>` is empty for all 57. Totals: 255 files, +65,357 / -4,557
+  (kore-sql 99 files +37,430 / -3,341; kore-coord +6,352; kore-parquet +1,681 / -92; kore-delta +1,494 / -272;
+  kore-ffi +1,440 / -84; kore-join +1,049; kore-io +1,011; kore-core +778 / -54; kore-window +484 / -92;
+  kore-object-store +453; kore-distributed +370; kore-tpch +898 / -77).
+* kore-store: `git checkout abb2697d -- kore-store` (17 files, +462 / -27 against fileformat 5c17c157);
+  `git diff abb2697d -- kore-store conformance` is empty (conformance/ was already identical).
+* Brain-only edits in engine crates, against master 981f6f0e:
+  - kore-parquet `meta` / `read_batches`: in master (BRAIN_NEEDS.md section 1, text always plain Str). kore-self
+    compiles against them unchanged; the live Parquet path is exercised by the kore-self live tests and the
+    Day6 replay (12 files re-checked from bytes, 0 mismatches).
+  - ORDER BY -0.0 fix: in master (BRAIN_NEEDS.md section 2, `order_by_zeros.rs`). The DuckDB oracle
+    (`examples/order_by_oracle_gen.rs`, `tests/oracle_duckdb/compare_order_by.py`) is in master.
+  - **Not in master, dropped by the copy:** `kore-sql/tests/order_by_multikey.rs` (dev's stable multi-key ORDER BY
+    test, 267 lines) and the dev content of `kore-sql/tests/null_semantics.rs` (336 lines; the brain's file of
+    that name is now master's, as in the November sync where the dev file was kept as `null_semantics_dev.rs`).
+    They are engine tests, not code kore-self calls; they belong in master if wanted (both are on
+    origin/day6-w3).
+  - kore-window (dev's stable sorts / NULL semantics): master's copy taken. Master's kore-sql does not call
+    kore-window (its windows are `kore-sql/src/window.rs`); only kore-tpch does. Not needed by kore-self.
+  - kore-distributed: master has `distributed_query` and `cluster_query` with the same signatures (kore-self's
+    only calls) plus more; taken.
+  - kore-tpch (+439 brain lines): a benchmark, not used by kore-self; master's taken.
+  - StrDict arms in kore-codegen / optimize / prune / sql-v2 / subquery / mcp: master has its own (u32) arms.
+* Glue in brain code (each one):
+  1. root `Cargo.toml`: `uuid = { version = "1", features = ["v4"] }` in `[workspace.dependencies]` (master's
+     kore-api says `uuid = { workspace = true }`; without it the workspace does not load). `Cargo.lock` re-resolved
+     offline (all new crates were in the local cache).
+  2. `kore-self/src/kore_query.rs` (4 matches) and `kore-self/src/versioned/sql.rs` (1): arms for
+     `kore_core::Value::Array` / `Map` (as the November sync's 1ee55dea; they never come out of a DataBlock column).
+  3. `kore-self/src/format_pin_tests.rs`: pin moved to abb2697d, tree hash 0e0be43c... (method checked: the same
+     code on 5c17c157 gives the old pin c809b59f...).
+  4. `kore-self/tests/common/dev_data.rs`: the StrDict test column built with u32 codes and `DICT_NULL`.
+  No copied engine crate needed a change.
+
+## P2.5 Results
+
+### kore-self tests (release, `--offline --no-fail-fast`)
+
+| build | passed | failed | ignored |
+|---|---|---|---|
+| OLD (after the fixture move, before the copy) | 783 | 0 | 13 |
+| NEW (5f48dd49) | 780 | **3** | 13 |
+
+(Debug run on the merge before the move: 775 / 2 / 12; the 2 were Windows file locks and passed alone. The move
+added `dev_fixtures` (4) and 2 engine-sync tests to kore-self.) The 3 NEW failures, files not edited:
+
+1. **`world_t::tests_golden::world_t_default_being_is_byte_identical`** (golden). Got
+   `["a0170c83ccaade2f", "44d774c20f505838:23548:6000"]`, pinned `["091ce2aa622226d4", "beb34713af0726b8:22847:6000"]`.
+   The new value is **exactly the value the November sync got on master 236ae86c** (`git show
+   53ae6c7e:docs/engine_sync.md`, section 4), where every SQL answer of both golden lives was traced (1,582 / 1,608
+   queries): the 296 differing (input, SQL) pairs were all old-engine wrong answers on tables the naive loader read
+   wrongly (an unknown column read as NULL -> 0; text compared with / summed as a number -> 0 / NULL; MAX over text
+   -> NULL), and in all 296 the synced engine agreed with DuckDB 1.5.6. Not re-traced on 981f6f0e; the identical
+   digest says the World T being takes the same path as on 236ae86c. The measurement life earns more
+   (23,548 vs 22,847 over 6,000 steps).
+2. **`world_t::tests_engine::engine_behaviour_the_world_t_tools_work_around`** (pins the old engine's behaviour
+   on purpose). New engine, probed item by item (temporary uncommitted test, removed), with DuckDB 1.4.3 on the
+   same 4-row table: items 1 (COUNT), 2 except REGEXP_LIKE (unknown function errors), 4b (MEDIAN 3) and 5 (LAG
+   NULLs) unchanged. Changed: `REGEXP_LIKE(g,'a')` is a function: true, false, true, NULL (DuckDB's
+   `regexp_matches`: the same); `SELECT "d" FROM t` returns the text `d` on every row (Spark: a double-quoted string
+   literal; **DuckDB returns the column `d`**, 1..4 - the one item where the new engine differs from DuckDB);
+   `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` = 3 (DuckDB 3.0); `ORDER BY s DESC` puts the NULL sum last
+   (`a`, NULL-group, `b`; DuckDB: same order, its default is NULLS LAST); the self CROSS JOIN works, 16 rows
+   (DuckDB 16). Identical to what the November sync found on 236ae86c.
+3. **`tests_engine_sync::old_engine_files_and_query_results_are_unchanged`** (the new compatibility check).
+   The file part passes: all three old `.kore` files have the same SHA-256 and read to the same value digests,
+   and `current_writer_gives_the_old_bytes` passes (the new writer writes the old bytes). The query part differs
+   (99 diff lines). Evidence: the same table loaded into DuckDB 1.4.3 (`python -I`, NULL placement written out as
+   KORE's default, NULLS FIRST on ASC and LAST on DESC): the NEW answers equal DuckDB on **17 of 17** queries; the
+   OLD answers equal DuckDB on 11 of 17. The 6 OLD/NEW value differences are old-engine bugs or the old NULL
+   placement: `COUNT(DISTINCT g)` 0 (right: 5); `GROUP BY b` merged `false` into NULL (NULL 1,356 vs NULL 69 and
+   false 1,287); `MAX(h)` over text NULL (right: the text maximum); `WHERE b = true` matched nothing (SUM NULL vs
+   17,075); `ORDER BY x DESC` / `ORDER BY x` put NULL first on DESC and last on ASC (the old per-type placement;
+   the new is Spark's default). The other differences are only column types: COUNT and SUM of ints are `int` now
+   (`float` before, same printed values). On the old-written logs (`vlog_v5`, `vlog_v4`, latest and version 10)
+   every value is the same; only `c:float` -> `c:int` for COUNT columns.
+
+Golden digests changed, so per the task the golden files and `engine_sync.expect` were **not** re-pinned and the
+three tests were **not** edited; this is for the owner to decide (as in November). All other kore-self tests pass,
+including the format sync tests (`tests_format_sync` 2, `dev_fixtures` 4, `format_pin_tests` with the abb2697d
+pin) and `tests_b13` golden, `existing_worlds_are_byte_identical_with_world_t_off`, World M3, live, QF.
+
+### Day6 replay check (pre-registered in P2.3)
+
+OLD = `kore-self-old.exe` (release, ad7e6fb7 tree), NEW = `kore-self-new.exe` (release, 5f48dd49), each on its own
+copy of `kw/live-demo-home/day6`; binaries and copies in the scratchpad, never in kw/live-bin.
+- **D6-F1 pass**: NEW `live-replay`: exit 0, 0 mismatches, 126 decisions, 2,386 findings, 60 files against the
+  log, 12 re-checked from bytes, 146 back-checks (= the Day6 after-run numbers); NEW output byte-identical to OLD.
+- **D6-F2**: NEW `live-report --day 2026-12-09`: files checked 12, refused 0, rows checked 36,000 (12 x 3,000);
+  0 mismatches on the 12 re-checked files (D6-F1). Byte comparison with OLD: **fails as written on one line**,
+  `health: ... free disk ... MB now` (25,939 MB when OLD ran, 22,500 MB when NEW ran: the machine's current free
+  disk, read at report time). The other 183 lines are identical.
+- **D6-F4 pass** (extraction as amended in P2.3, before NEW ran): NEW accepted codes 81 (84 rule rows, 3
+  retired), the same list as OLD (byte-identical file). `rules_eval.py` on the held-out (SHA256SUMS 26 OK):
+  rules 81, evaluated 54, fake 0; highest `idea|ne:VendorID:1|sum~total_amount~...` 73 of 27,331 (0.27%), then
+  `idea|out:RatecodeID:3;4;5|thr~tolls_amount~1000` 40 of 35,454 (0.11%); 121 flags in total; output identical to
+  OLD's. Same numbers as the Day6 result.
+- **D6-F5 pass**: NEW `live-replay` and `live-report` exit 0, stderr empty. (The `self_sql` extraction helper of
+  the amendment also exits 0; its stderr holds the 5 usual stdio start/stop lines, the same with OLD.)
+- **D6-A pass**: `rules_eval.py` with the NEW codes on the 5 "wrong" rows (Q2 row 2264 checked: 42.80 / 250.00 /
+  329.70, as in the Day6 text): 0 rules break on any of them (rules 81, evaluated 54).
+- Originals: the SHA-256 list of all 458 files under `kw/live-demo-home/day6` and `kw/live-day6` is identical
+  before and after (the replay read the 12 re-check files from `kw/live-day6/folder`, the controller's folder).
