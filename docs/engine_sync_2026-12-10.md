@@ -418,3 +418,37 @@ BIGINT). Re-pinned to the new file.
   empty stderr); D6-A pass (0 breaks on the 5 rows). Originals (`kw/live-demo-home/day6`, `kw/live-day6`): same
   SHA-256 list before and after.
 * Real brain home: unchanged (18 files, sizes and mtimes).
+
+## P3.4 Merge of origin/main-Digital-Life-AI (4d82d572; merge commit 867ebed3)
+
+main-Digital-Life-AI had 11 commits the brain line lacked (the November engine sync 45dd41a5..d9edbcfc on
+master 236ae86c, and the format sync 9419eecd..4d82d572 on fileformat 5bcb2d41). Conflicts (57 reported) and how
+each was resolved:
+* Engine crates (content / add-add in kore-sql src and tests, kore-core, kore-join, kore-io, kore-parquet,
+  kore-ffi, kore-vectorized; modify/delete of `kore-sql/tests/order_by_multikey.rs`): every one of the 57 crates
+  reset to the exact 41b449be copy (so November's deviations, e.g. its `sql_cmp_f64` and the dev ORDER BY tests,
+  are not kept: master now has the -0.0 fix, BRAIN_NEEDS.md section 2).
+* kore-store (add-add `rules/{cross,mod,stream}.rs`, `tests/old_files.rs`, `tests/v4_rows.rs`, content `v4.rs`, and
+  main's `kore-store/tests/fixtures_dev/**` etc.): reset to the exact abb2697d copy. main's fixture tree is
+  byte-identical to `kore-self/tests/fixtures_dev` (git tree df7b227d), which stays the only copy.
+* `.gitattributes`: ours (the `-text` rules for the fixtures in kore-self).
+* `Cargo.lock`: ours (the build changed nothing).
+* `docs/format_sync.md` (add-add): main's sections 1-6, then this line's section 7, plus a note on the move.
+* `kore-self/src/being/world_t/tests_golden.rs`, `tests_engine.rs`: ours (main's November pins, re-pinned in P3.2).
+* `kore-self/src/kore_query.rs`, `kore-self/src/versioned/sql.rs`: comment wording only; main's wording taken.
+* `kore-self/src/versioned/tests_format_sync.rs` (add-add): ours (fixture paths under kore-self, current
+  `OpenOptions` fields); otherwise the files were identical.
+Brought in unchanged from main: `docs/engine_sync.md`, `docs/engine_sync_probe_cases.md`, `docs/measured.md` rows.
+
+Checks after the merge: `git merge-base --is-ancestor origin/main-Digital-Life-AI HEAD` true (a fast-forward for
+main-Digital-Life-AI); `git diff 41b449be HEAD -- <57 crates>` and `git diff abb2697d HEAD -- kore-store conformance`
+empty. kore-self (release): **783 passed, 0 failed, 13 ignored**. Day6 replay with the merge build on fresh
+copies: identical to P3.3 (D6-F1, F4, F5, A pass; D6-F2 12 files / 36,000 rows, byte comparison differs only on
+the free-disk line, 25,939 vs 41,434 MB). Originals unchanged.
+
+Real brain home: between my check at 08:41 and the next at 14:31 (local, 2026-12-11) five files changed:
+`watchdog.log` (08:49) and `arun/{memories,becoming,learning_history,life_state}.kore` (09:34). The watchdog log
+records the owner's own kore-self watchdog (started 08:45, restarted the daemon on port 7981 at 08:49; the log
+holds 79 such starts since 2026-07-25). No command of this work touched that home: every binary run set
+`KORE_SELF_HOME` to a scratch copy, the tests use temp homes, and nothing in this repo writes `watchdog.log`.
+No change between 14:31 and the end of this work.
