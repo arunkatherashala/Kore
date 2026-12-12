@@ -905,6 +905,8 @@ impl Parser {
     fn parse_projections(&mut self) -> Result<Vec<Projection>, KoreError> {
         let mut projs = vec![self.parse_one_projection()?];
         while self.consume_if(&Token::Comma) {
+            // trailing comma before FROM: SELECT a, b, FROM t
+            if self.peek() == &Token::From { break; }
             projs.push(self.parse_one_projection()?);
         }
         Ok(projs)
@@ -1055,12 +1057,13 @@ impl Parser {
             if col_aliases.is_empty() { col_aliases = vec!["id".into()]; }
             return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases });
         }
-        // schema-qualified names: db.table
-        let name = if self.peek() == &Token::Dot && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(_))) {
+        // qualified names: db.table, catalog.db.table
+        let mut name = name;
+        while self.peek() == &Token::Dot && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(_))) {
             self.pos += 1;
             let t = self.expect_ident()?;
-            format!("{name}.{t}")
-        } else { name };
+            name = format!("{name}.{t}");
+        }
         let sample = self.parse_tablesample()?;
         let alias = if self.consume_if(&Token::As) {
             Some(self.expect_alias()?)
@@ -1241,6 +1244,25 @@ impl Parser {
                 self.pos += 1;
                 let f = self.expect_alias()?;
                 lhs = Expr::FuncCall { name: "__GETFIELD".into(), args: vec![lhs, Expr::Str(f)] };
+                continue;
+            }
+            // postfix cast: expr::type[(p[, s])]  ==  CAST(expr AS type[(p[, s])])
+            if self.peek() == &Token::DoubleColon {
+                self.pos += 1;
+                let ty = self.expect_alias()?.to_ascii_uppercase();
+                let mut args = vec![lhs, Expr::Col(ty)];
+                // `::varchar()`: empty parameter list (Snowflake) is the bare type
+                if self.consume_if(&Token::LParen) && !self.consume_if(&Token::RParen) {
+                    loop {
+                        match self.advance() {
+                            Token::Int(n) => args.push(Expr::Int(n)),
+                            other => return Err(KoreError::InvalidArgument(format!("bad type parameter {:?}", other))),
+                        }
+                        if !self.consume_if(&Token::Comma) { break; }
+                    }
+                    self.expect(&Token::RParen)?;
+                }
+                lhs = Expr::FuncCall { name: "CAST".into(), args };
                 continue;
             }
             // array subscript: Spark's `arr[i]` is 0-based, ELEMENT_AT is 1-based

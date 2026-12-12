@@ -878,6 +878,17 @@ impl KqlContext {
         if in_tables { self.tables.insert(key.to_string(), block); } else { self.mut_tables.insert(key.to_string(), block); }
     }
 
+    fn knows_table(&self, name: &str) -> bool {
+        self.get(name).is_some() || self.views.keys().any(|k| k.eq_ignore_ascii_case(name))
+    }
+
+    /// `catalog.schema.t` / `schema.t` read as the registered `t` when no table carries the full dotted name.
+    pub(crate) fn resolve_dotted(&self, name: &str) -> Option<String> {
+        let last = name.rsplit('.').next()?;
+        if last.len() == name.len() || last.is_empty() || self.knows_table(name) || !self.knows_table(last) { return None; }
+        Some(last.to_string())
+    }
+
     pub fn table_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.tables.keys().chain(self.mut_tables.keys()).cloned().collect();
         names.sort();
@@ -1469,6 +1480,15 @@ fn check_ambiguous_refs(stmt: &SelectStmt, ctx: &KqlContext) -> Result<(), KoreE
 }
 
 pub fn execute_select(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
+    let plain = |t: &TableExpr| t.subquery.is_none() && t.values.is_none();
+    let fix = |t: &TableExpr| if plain(t) { ctx.resolve_dotted(&t.name) } else { None };
+    if fix(&stmt.from).is_some() || stmt.joins.iter().any(|j| fix(&j.table).is_some()) {
+        let mut s = stmt.clone();
+        for t in std::iter::once(&mut s.from).chain(s.joins.iter_mut().map(|j| &mut j.table)) {
+            if let Some(n) = fix(t) { t.name = n; }
+        }
+        return execute_select(&s, ctx);
+    }
     check_ambiguous_refs(stmt, ctx)?;
     let __t0 = std::time::Instant::now();
     let r = execute_select_inner(stmt, ctx);

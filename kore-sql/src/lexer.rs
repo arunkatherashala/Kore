@@ -20,6 +20,7 @@ pub enum Token {
     Eq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Slash, Percent, NullSafeEq, Ampersand, Pipe, Caret, Tilde,
     Concat,  // ||
     LBracket, RBracket,  // [ ]
+    DoubleColon,  // :: (postfix cast)
     // ─── Literals ─────────────────────────────────────────────────
     Ident(String),
     Int(i64),
@@ -130,6 +131,7 @@ impl Lexer {
                     self.pos += 1; Token::Slash
                 }
             }
+            ':' if self.peek2() == Some(':') => { self.pos += 2; Token::DoubleColon }
             '%'  => { self.pos += 1; Token::Percent }
             '['  => { self.pos += 1; Token::LBracket }
             ']'  => { self.pos += 1; Token::RBracket }
