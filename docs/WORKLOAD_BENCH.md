@@ -130,12 +130,22 @@ off-switch in `kore_sql::testing`, also as a `KORE_NO_*` environment variable):
 | `DATE '..'` literals (parsed as `TO_DATE('..')`) are taken by the vectorised evaluators as the ISO text they return | kore-sql `vecexpr.rs` | every predicate / CASE with a DATE literal fell back to the row interpreter (Q12 filter 7 s of 8.8 M rows, Q11, Q8, Q9) | `set_no_date_lit_fold` |
 | WHERE AND-parts that read only the first table of an INNER / LEFT join chain filter it before the joins (kept in WHERE too) | kore-sql `joinpre.rs` | Q10 joined all 8.8 M positions through 12 joins, then kept 600 K | `set_no_join_prefilter` |
 | Projected expressions without a vectorised form (columns, literals, arithmetic, comparisons, CASE, COALESCE, CAST) over >= 65,536 rows are evaluated in parallel chunks of the same row interpreter (errors passed on in row order) | kore-sql `executor.rs` | Q10's 12 COALESCE / CASE / CAST columns ran on one thread | `set_no_par_project` |
+| LN / EXP in the vectorised numeric evaluator (same rules as the row interpreter) | kore-sql `vecexpr.rs` | Q9's `EXP(SUM(LN(1 + r)))` horizons ran through the row interpreter over 20 M rows (150 s, a timeout in AFTER) | `set_no_vec_math` |
 
 Correctness: `kore-sql/tests/workload_paths.rs` runs 13 queries with every switch on and off (same rows in the same
 order, same names); `kore-coord` `test_s10_nested_local_dirs_and_hive_pruning_equal_the_full_filter` compares 8
 filters over a two-level Hive layout with a full read plus the filter. Not done (honest limits): an ASOF / one-pass
 window path for the UNION ALL + `LAST_VALUE IGNORE NULLS` form of Q5 and the 3-key ROW_NUMBER dedup of Q4 (both still
 run through the general row-value window path), and Q7's three windows over 20 M rows.
+
+### Checks
+
+* `scripts/scoreboard/guard.py` (baseline `24ecafea` vs the final engine, both load orders, TPC-H SF1 22 queries +
+  the 14-query synthetic harness): GUARD: PASS, every answer equal, no confirmed slower query; geomean base 14.9 ms,
+  new 14.7 ms over 36 queries (an earlier guard of commit `c6542a75` also passed).
+* `cargo test --offline --release --no-fail-fast -p kore-sql -p kore-core -p kore-join -p kore-coord -p kore-ffi
+  -p kore-io -p kore-parquet -p kore-store -p kore-object-store -p kore-iceberg`: 761 passed, 0 failed, 14 ignored
+  (baseline 759 / 0 / 14; the 2 new tests are `workload_paths` and `test_s10_..`).
 
 ## BEFORE (master-kore-engine 24ecafea engine)
 
@@ -200,3 +210,13 @@ KORE vs DuckDB over the 11 queries where both are verified: KORE 2303.8 ms, Duck
 Winners: duckdb 8, kore 4.
 
 <!-- workload:after:end -->
+
+### Supplementary: Q9 after the LN / EXP change (commit after `c6542a75`)
+
+Measured after the AFTER table with the same harness and method, Q9 only
+(`run.py --tag after_q9 --only Q9`); not part of the pre-registered AFTER run.
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other |
+|---|---:|---:|---:|---:|---|---|---:|
+| Q9 | 200,000 | 3994 | 319 | 1874 | yes | duckdb | 12.52 |
+
