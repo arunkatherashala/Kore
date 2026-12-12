@@ -99,4 +99,52 @@ Anything else is reported as measured (including losses); nothing is re-run to c
 
 ## Results
 
-(filled in after measuring)
+Run 2026-12-12, 8 threads, local files through the counting store (bytes / requests = the ranges an object store
+would be asked for). BEFORE = `5e4915c1`, AFTER = this branch, OFF = this branch with `KORE_NO_PAGE_INDEX=1
+KORE_NO_BLOOM=1`. Medians over the 20 keys (point, range) or 3 lists (in1k); ms = median of 5 timed runs per query.
+The machine was shared with another build during the run; BEFORE and AFTER ran at different times.
+
+| layout | shape | bytes before | bytes after | req b/a | ms before | ms after | ms off | ms duckdb |
+| kd_pi | point | 16.78 MB | 2.095 MB | 11/20 | 166 | 57 | 49 | 37 |
+| kd_pi | range | 16.78 MB | 2.099 MB | 11/20 | 207 | 33 | 49 | 35 |
+| kd_pi | in1k | 399.53 MB | 90.755 MB | 80/2481 | 616 | 786 | 306 | 786 |
+| dk_pi | point | 519.46 MB | 68.803 MB | 80/1144 | 503 | 369 | 246 | 261 |
+| dk_pi | range | 97.45 MB | 11.692 MB | 22/183 | 184 | 131 | 140 | 71 |
+| dk_pi | in1k | 519.46 MB | 520.179 MB | 80/128 | 661 | 645 | 378 | 465 |
+| kd_nopi | point | 16.18 MB | 16.183 MB | 11/11 | 83 | 64 | 58 | 25 |
+| kd_nopi | range | 16.18 MB | 16.183 MB | 11/11 | 63 | 93 | 43 | 24 |
+| kd_nopi | in1k | 384.86 MB | 384.855 MB | 80/80 | 714 | 643 | 353 | 506 |
+
+Correctness: every query (129 non-empty results of 129) returned the same rows in BEFORE, AFTER, OFF and DuckDB
+1.4.3; the KORE full read (`prune=False, probe=False`, page index off) equals AFTER on the 18 queries checked
+(3 point + 3 range per layout). Unit tests: kore-parquet page decoding / paged-vs-chunk reads, kore-coord
+`pageindex::tests` p1..p6 (16 filters x 2 layouts on vs off vs reference, files without page index unchanged,
+position deletes with page selection and probe, bloom filters, compiled IN-lists vs prover, cache fix).
+guard.py (`5e4915c1` vs AFTER, both orders): GUARD: PASS.
+
+### Verdict against the win rule
+
+1. correctness: pass.
+2. `dk_pi` point / range: bytes 13.2 % / 12.0 % of BEFORE (rule <= 10 %): **fail**; wall time below BEFORE: pass.
+   The remaining bytes are dictionary pages (each read column chunk's dictionary page is fetched whole; the
+   double columns' dictionaries are near 1 MB per row group) and one page per date per column for a key spread
+   over 200 dates.
+3. `kd_pi` point / range: 12.5 % of BEFORE (rule <= 25 %): pass.
+4. `kd_nopi`: bytes identical: pass; range wall time 93 vs 63 ms (+48 %, OFF 43 ms): **fail** as measured
+   (same code path as OFF; noise of the shared machine, not re-run per the rule).
+5. in1k: `kd_pi` 23 % of BEFORE, `kd_nopi` equal, `dk_pi` 520.18 vs 519.46 MB (+0.1 %, the page index fetched
+   without gain): **fail**.
+6. guard: pass; cargo test (10 packages): 770 passed, 0 failed, 14 ignored (base 761 / 0 / 14; +9 new tests, no existing test changed).
+
+Not a win by the pre-registered rule; point / range reads now fetch 8x less on files with a page index.
+Not done: the Iceberg layout `ice_dk` was not generated (the same scan path is covered by unit test p3 with
+position deletes); workload Q1/Q2 not re-run (its data has no page index, the read path is the unchanged one, as
+`kd_nopi` shows); no S3-compatible server was available locally.
+
+### Prefix cache finding
+
+Real: with `cache_dir` set, the first request to an object (its footer) made the cache download the whole object
+(up to 64 MiB), so every object of the prefix was fetched whole even when its footer statistics ruled it out. Now the
+footer request of an object without a copy is a plain range read (kept as the copy only when it covers the whole
+object); an object is downloaded whole only when column data is read. Test `pageindex::tests::test_p6_..`;
+`scan::tests::test_s6_..` unchanged and passing. S3 range reads themselves were already `Range:` GETs.
