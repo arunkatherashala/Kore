@@ -46,6 +46,8 @@ pub struct KqlContext {
     pub(crate) laws: crate::laws::LawStore,
     /// `"abc"` = string literal (Spark) instead of quoted identifier (default). docs/DQUOTE_IDENT.md.
     dquote: DquoteFlag,
+    /// Snowflake dialect (docs/SF_COVERAGE.md); off = Spark semantics (default).
+    sf_dialect: DquoteFlag,
 }
 
 /// The session's double-quote reading. Interior mutability so `SET dquote = ...` works through `query(&self)`;
@@ -79,6 +81,18 @@ impl KqlContext {
     /// `testing::set_dquote_string(true)` is on).
     pub fn dquote_strings(&self) -> bool {
         self.dquote.0.load(std::sync::atomic::Ordering::Relaxed) || crate::testing::dquote_string()
+    }
+
+    /// Snowflake syntax (`x::type`) and semantics for this session where they differ from Spark (docs/SF_COVERAGE.md): NULLs sort last
+    /// for ASC / first for DESC, `'M/D/YYYY'` literals compared with dates are dates, DAYOFWEEK is 0 = Sunday,
+    /// DATE_TRUNC keeps a DATE a DATE, REGEXP_LIKE matches the whole string, TO_CHAR takes Snowflake format
+    /// elements, LTRIM / RTRIM take (string, characters), and CAST to an integer rounds half away from zero.
+    /// Same as the statement `SET dialect = 'snowflake'` (`'spark'` turns it off). Default off.
+    pub fn set_sf_dialect(&self, on: bool) { self.sf_dialect.0.store(on, std::sync::atomic::Ordering::Relaxed); }
+
+    /// Whether this session uses the Snowflake dialect (`set_sf_dialect`), unless `testing::set_no_sf_dialect(true)`.
+    pub fn sf_dialect(&self) -> bool {
+        self.sf_dialect.0.load(std::sync::atomic::Ordering::Relaxed) && !crate::testing::no_sf_dialect()
     }
 
     /// Directory where spill files are created (default: OS temp dir).
@@ -239,7 +253,7 @@ impl KqlContext {
         let mut block = self.query_raw(sql)?;
         let lower = sql.to_ascii_lowercase();
         if lower.contains("decimal") || lower.contains("numeric") || lower.contains("dec(") {
-            if let Ok(q) = parse_cached(sql.trim(), self.dquote_strings()) {
+            if let Ok(q) = parse_cached(sql.trim(), self.dquote_strings(), self.sf_dialect()) {
                 apply_decimal_display(&mut block, &q);
             }
         }
@@ -319,7 +333,7 @@ impl KqlContext {
                     break;
                 }
             }
-            let q = crate::parser::parse_query_opts(rest, self.dquote_strings())?;
+            let q = parse_cached(rest, self.dquote_strings(), self.sf_dialect())?;
             let plan = crate::explain::explain(&mode, &q).ok_or_else(|| KoreError::InvalidArgument("EXPLAIN needs a SELECT query".into()))?;
             return DataBlock::new(vec![Column { name: "plan".into(), data: ColumnData::Str(vec![Some(plan)]) }]);
         }
@@ -344,6 +358,18 @@ impl KqlContext {
                 let now = if self.dquote_strings() { "string" } else { "identifier" };
                 return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("dquote".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(now.into())]) }]);
             }
+            // SET dialect = 'snowflake' | 'spark' (docs/SF_COVERAGE.md)
+            if k.eq_ignore_ascii_case("dialect") {
+                let val = v.trim_matches(|c| c == '\'' || c == '"' || c == '`').to_ascii_lowercase();
+                match val.as_str() {
+                    "snowflake" => self.set_sf_dialect(true),
+                    "spark" | "default" => self.set_sf_dialect(false),
+                    "<undefined>" => {}
+                    _ => return Err(KoreError::InvalidArgument(format!("SET dialect: expected 'snowflake' or 'spark', got {v}"))),
+                }
+                let now = if self.sf_dialect() { "snowflake" } else { "spark" };
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("dialect".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(now.into())]) }]);
+            }
             if k.is_empty() { return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![]) }, Column { name: "value".into(), data: ColumnData::Str(vec![]) }]); }
             return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some(k)]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(v)]) }]);
         }
@@ -365,7 +391,7 @@ impl KqlContext {
             ]);
         }
 
-        let query = parse_cached(sql_trim, self.dquote_strings())?;
+        let query = parse_cached(sql_trim, self.dquote_strings(), self.sf_dialect())?;
         validate_functions(&query, self, sql_trim)?;
         if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self, sql_trim)?; }
         // [engine-laws] hook: verified data laws may drop implied WHERE conjuncts, or answer a WHERE that
@@ -393,7 +419,7 @@ impl KqlContext {
     /// as a temporary table, then running the final SELECT in an extended context.
     /// Supports multiple CTEs: `WITH a AS (...), b AS (...) SELECT ...`
     fn execute_cte(&self, sql: &str) -> Result<DataBlock, KoreError> {
-        let query = parse_cached(sql, self.dquote_strings())?;
+        let query = parse_cached(sql, self.dquote_strings(), self.sf_dialect())?;
         validate_functions(&query, self, sql)?;
         if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self, sql)?; }
         CURRENT_UDFS.with(|cell| { *cell.borrow_mut() = self.udfs.clone(); });
@@ -1187,18 +1213,25 @@ pub fn execute(sql: &str, ctx: &KqlContext) -> Result<DataBlock, KoreError> {
 /// catalog (function validation, rewrites, planning) still runs per execution on the immutable AST. The
 /// reading is part of the key: the same text parsed as Spark (`"x"` = string) and as standard SQL (`"x"` =
 /// column) never share an entry (docs/DQUOTE_IDENT.md).
-pub(crate) fn parse_cached(sql: &str, dquote_strings: bool) -> Result<std::sync::Arc<Query>, KoreError> {
+pub(crate) fn parse_cached(sql: &str, dquote_strings: bool, sf_dialect: bool) -> Result<std::sync::Arc<Query>, KoreError> {
     use std::sync::{Arc, Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<(bool, String), Arc<Query>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(u8, String), Arc<Query>>>> = OnceLock::new();
+    // the Snowflake dialect is a rewrite of the parsed statement (sfdialect.rs)
+    let parse = || -> Result<Query, KoreError> {
+        let mut q = crate::parser::parse_query_dialect(sql, dquote_strings, sf_dialect)?;
+        if sf_dialect { crate::sfdialect::apply(&mut q); }
+        Ok(q)
+    };
     if crate::testing::no_stmt_cache() || sql.len() > 32 * 1024 {
-        return crate::parser::parse_query_opts(sql, dquote_strings).map(Arc::new);
+        return parse().map(Arc::new);
     }
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (dquote_strings, sql.to_string());
+    // what the parser reads besides the text: the double-quote reading, the dialect, the SF_COVERAGE syntax switch
+    let key = (dquote_strings as u8 | (sf_dialect as u8) << 1 | (crate::testing::no_sf_syntax() as u8) << 2, sql.to_string());
     if let Ok(g) = cache.lock() {
         if let Some(q) = g.get(&key) { return Ok(q.clone()); }
     }
-    let q = Arc::new(crate::parser::parse_query_opts(sql, dquote_strings)?);
+    let q = Arc::new(parse()?);
     if let Ok(mut g) = cache.lock() {
         if g.len() >= 256 { g.clear(); }
         g.insert(key, q.clone());

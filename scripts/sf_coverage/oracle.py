@@ -1,5 +1,5 @@
 """Generate the synthetic SF_COVERAGE data, run every probe in DuckDB (the oracle) and write
-kore-sql/tests/sf_coverage_data.rs (tables + probes + expected answers).
+kore-sql/tests/sf_cov/data.rs (tables + probes + expected answers).
 
 usage: python -I scripts/sf_coverage/oracle.py [--print]
 """
@@ -10,7 +10,7 @@ import duckdb
 from probes import P, M
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-OUT = os.path.join(ROOT, "kore-sql", "tests", "sf_coverage_data.rs")
+OUT = os.path.join(ROOT, "kore-sql", "tests", "sf_cov", "data.rs")
 D = datetime.date
 
 def gen():
