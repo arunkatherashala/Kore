@@ -16,6 +16,7 @@ pub mod scan;
 pub mod fileindex;
 pub mod iceberg;
 pub mod stats_prune;
+pub mod pageindex;
 pub mod dag;
 mod exec;
 mod plan;

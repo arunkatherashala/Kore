@@ -471,3 +471,8 @@ No change between 14:31 and the end of this work.
 - master-kore-engine eb3bec43 merges the warehouse SQL coverage work (docs/SF_COVERAGE.md: 181/182 probes with the Snowflake dialect, 142 default; MERGE v2, LATERAL, GENERATOR/SEQ4, TRY_TO_NUMBER, CHARINDEX start fix).
 - Copied from eb3bec43: kore-sql (git tree equal), plus the changed docs and scripts. kore-store unchanged (abb2697d).
 - Tests (release): kore-self 783 passed, 0 failed, 13 ignored. Engine crates are byte-identical to eb3bec43, which passed 765/0/14 on master; not re-run here. Goldens pass unchanged.
+
+## Part 7 (2026-12-12): engine eb3bec43 -> 3431260b
+
+- Adds docs/DIRECTION.md and page-index Parquet reads (docs/PAGE_INDEX.md: ~8x fewer bytes on point/range reads of page-indexed files; S3 cache footer bug fixed). Changed crates copied (git trees equal to 3431260b); kore-store unchanged.
+- kore-self 783 passed, 0 failed; engine crates equal to 3431260b (774/0 there). Goldens unchanged.
