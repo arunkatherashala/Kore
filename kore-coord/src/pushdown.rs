@@ -53,6 +53,17 @@ pub struct LazyParquetTable {
     /// Byte ranges of the object already fetched, `(start, bytes)`: the tail read of
     /// [`LazyParquetTable::open_sized`] and the spans of [`LazyParquetTable::prefetch`].
     cache: Vec<(u64, Vec<u8>)>,
+    /// OffsetIndex of column chunks loaded by [`LazyParquetTable::load_page_index`], (row group, leaf) -> pages.
+    /// When it holds every read chunk, [`LazyParquetTable::read_rows`] with a row list fetches only the pages
+    /// holding those rows (docs/PAGE_INDEX.md).
+    pub(crate) offsets: kore_parquet::PageOffsets,
+    /// ColumnIndex of column chunks, (row group, leaf) -> per-page null flags, min / max, null counts.
+    pub(crate) col_pages: std::collections::HashMap<(usize, usize), kore_parquet::ColumnPages>,
+    /// Bloom filters fetched so far, (row group, leaf) -> filter (`None` = none or unreadable).
+    pub(crate) blooms: std::collections::HashMap<(usize, usize), Option<parquet::bloom_filter::Sbbf>>,
+    /// Byte ranges fetched by page-wise reads, kept so a later read of the same pages (the probe's columns, then
+    /// all columns) does not fetch them again.
+    pages_held: Mutex<Vec<(u64, Vec<u8>)>>,
 }
 
 impl LazyParquetTable {
@@ -105,7 +116,9 @@ impl LazyParquetTable {
         let arrow_types = ArrowReaderMetadata::try_new(meta.clone(), ArrowReaderOptions::new()).ok()
             .map(|m| m.schema().fields().iter().map(|f| f.data_type().clone()).collect::<Vec<_>>())
             .filter(|v| v.len() == columns.len());
-        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types, cache })
+        Ok(Self { store, key: key.to_string(), file_len, tail, meta_bytes, meta, columns, arrow_types, cache,
+                  offsets: Default::default(), col_pages: Default::default(), blooms: Default::default(),
+                  pages_held: Mutex::new(Vec::new()) })
     }
 
     /// Top-level column names in file order.
@@ -142,7 +155,10 @@ impl LazyParquetTable {
         let meta_start = self.file_len - self.footer_len();
         let mut fetched = 0u64;
         let names: Option<Vec<&str>> = columns.map(|c| c.iter().map(|s| s.as_str()).collect());
-        let (block, _st) = kore_parquet::read_ranged_rows(
+        let page_mode = !self.offsets.is_empty() && rows.is_some();
+        let in_held = |s: u64, e: u64| self.pages_held.lock().map(|h| h.iter().any(|(cs, b)| s >= *cs && e <= cs + b.len() as u64)).unwrap_or(false);
+        let paged = page_mode.then_some(kore_parquet::PagedRead { offsets: &self.offsets, gap: crate::pageindex::PAGE_GAP, held: Some(&in_held) });
+        let (block, _st) = kore_parquet::read_ranged_rows_paged(
             self.file_len,
             |start, len| {
                 if start == self.file_len - 8 && len == 8 { return Ok(self.tail.clone()); }
@@ -151,14 +167,84 @@ impl LazyParquetTable {
                     let s = (start - cs) as usize;
                     return Ok(b[s..s + len].to_vec());
                 }
+                if page_mode {
+                    if let Ok(h) = self.pages_held.lock() {
+                        if let Some((cs, b)) = h.iter().find(|(cs, b)| start >= *cs && start + len as u64 <= cs + b.len() as u64) {
+                            let s = (start - cs) as usize;
+                            return Ok(b[s..s + len].to_vec());
+                        }
+                    }
+                }
                 fetched += len as u64;
-                self.store.get_range(&self.key, start, len).map_err(|e| e.to_string())
+                let b = self.store.get_range(&self.key, start, len).map_err(|e| e.to_string())?;
+                if page_mode { if let Ok(mut h) = self.pages_held.lock() { h.push((start, b.clone())); } }
+                Ok(b)
             },
             names.as_deref(),
             row_groups,
             rows,
+            paged,
         ).map_err(|e| KoreError::InvalidArgument(format!("parquet range read {}: {e}", self.key)))?;
         Ok((block, fetched))
+    }
+
+    /// `len` bytes at `start`: from the bytes already held (footer tail, prefetched spans), else one range request.
+    pub(crate) fn fetch_range(&self, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        if let Some((cs, b)) = self.cache.iter().find(|(cs, b)| start >= *cs && start + len as u64 <= cs + b.len() as u64) {
+            let s = (start - cs) as usize;
+            return Ok(b[s..s + len].to_vec());
+        }
+        self.store.get_range(&self.key, start, len)
+    }
+
+    /// Load the OffsetIndex of `oi_leaves` and the ColumnIndex of `ci_leaves` in `row_groups` (entries already
+    /// loaded are not fetched again; entries closer than [`crate::pageindex::PAGE_GAP`] are fetched in one request).
+    /// `false` when some OffsetIndex is absent or unreadable (then no OffsetIndex is kept and reads take whole
+    /// chunks). A missing or unreadable ColumnIndex only leaves that chunk without page statistics.
+    pub(crate) fn load_page_index(&mut self, row_groups: &[usize], ci_leaves: &[usize], oi_leaves: &[usize]) -> Result<bool, KoreError> {
+        // (start, end, is offset index, row group, leaf)
+        let mut want: Vec<(u64, u64, bool, usize, usize)> = Vec::new();
+        for &rg in row_groups {
+            let m = self.meta.row_group(rg);
+            for &leaf in oi_leaves {
+                if self.offsets.contains_key(&(rg, leaf)) { continue; }
+                let c = m.column(leaf);
+                match (c.offset_index_offset(), c.offset_index_length()) {
+                    (Some(o), Some(l)) if o >= 0 && l > 0 && (o as u64) + (l as u64) <= self.file_len => want.push((o as u64, o as u64 + l as u64, true, rg, leaf)),
+                    _ => { self.offsets.clear(); return Ok(false); }
+                }
+            }
+            for &leaf in ci_leaves {
+                if self.col_pages.contains_key(&(rg, leaf)) { continue; }
+                let c = m.column(leaf);
+                if let (Some(o), Some(l)) = (c.column_index_offset(), c.column_index_length()) {
+                    if o >= 0 && l > 0 && (o as u64) + (l as u64) <= self.file_len { want.push((o as u64, o as u64 + l as u64, false, rg, leaf)); }
+                }
+            }
+        }
+        want.sort_unstable_by_key(|w| (w.0, w.1));
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+        for w in &want {
+            match spans.last_mut() {
+                Some(last) if w.0 <= last.1 + crate::pageindex::PAGE_GAP => { if w.1 > last.1 { last.1 = w.1; } }
+                _ => spans.push((w.0, w.1)),
+            }
+        }
+        let mut bufs: Vec<(u64, Vec<u8>)> = Vec::with_capacity(spans.len());
+        for (s, e) in spans { bufs.push((s, self.fetch_range(s, (e - s) as usize)?)); }
+        for (s, e, is_oi, rg, leaf) in want {
+            let (bs, b) = bufs.iter().rev().find(|(bs, _)| *bs <= s).expect("span covers entry");
+            let bytes = &b[(s - bs) as usize..(e - bs) as usize];
+            if is_oi {
+                match kore_parquet::decode_offset_index(bytes) {
+                    Ok(v) => { self.offsets.insert((rg, leaf), v); }
+                    Err(_) => { self.offsets.clear(); return Ok(false); }
+                }
+            } else if let Ok(cp) = kore_parquet::decode_column_index(bytes) {
+                self.col_pages.insert((rg, leaf), cp);
+            }
+        }
+        Ok(true)
     }
 
     /// Fetch the column chunks of `columns` in `row_groups` (`None` = all) and keep them, so later reads of those
@@ -565,7 +651,7 @@ pub(crate) fn single_table_stmt(q: &Query) -> Option<&SelectStmt> {
 
 /// Leaf index of a top-level column with exactly one flat leaf, matched by
 /// name case-insensitively and uniquely.
-fn flat_leaf(t: &LazyParquetTable, name: &str) -> Option<(usize, usize)> {
+pub(crate) fn flat_leaf(t: &LazyParquetTable, name: &str) -> Option<(usize, usize)> {
     let hits: Vec<usize> = (0..t.columns.len()).filter(|&i| t.columns[i].eq_ignore_ascii_case(name)).collect();
     if hits.len() != 1 { return None; }
     let root = hits[0];
@@ -586,44 +672,74 @@ const MAX_DAY: i64 = 2_932_896; // 9999-12-31
 /// kore-parquet decodes faithfully, or the statistics are absent. Min/max are
 /// dropped (null count kept) when they are missing, NaN, inexact (truncated),
 /// deprecated (byte arrays), or the column order is not type-defined.
-fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats> {
-    use arrow_schema::DataType as A;
-    use parquet::basic::{ColumnOrder, LogicalType, SortOrder, TimeUnit, Type as Phys};
+pub(crate) fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats> {
     use parquet::file::statistics::Statistics as S;
     let (root, leaf) = flat_leaf(t, name)?;
+    let chunk = t.meta.row_group(rg).column(leaf);
+    let rows = u64::try_from(t.meta.row_group(rg).num_rows()).ok()?;
+    let st = chunk.statistics()?;
+    let nulls = st.null_count_opt();
+    let b = match st {
+        S::Int32(s) => Bounds::I32(s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a, *b))),
+        S::Int64(s) => Bounds::I64(s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a, *b))),
+        S::Float(s) => Bounds::F32(s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a, *b))),
+        S::Double(s) => Bounds::F64(s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a, *b))),
+        S::Boolean(s) => Bounds::Bool(s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a, *b))),
+        S::ByteArray(s) => Bounds::Bytes(s.min_bytes_opt().zip(s.max_bytes_opt()),
+            !st.is_min_max_deprecated() && s.min_is_exact() && s.max_is_exact()),
+        _ => Bounds::Other,
+    };
+    let domain = typed_domain(t, root, leaf, b)?;
+    Some(ColStats { domain, nulls, rows })
+}
+
+/// Min / max of a column in a chunk (row group or page), as stored for the physical type.
+pub(crate) enum Bounds<'a> {
+    I32(Option<(i32, i32)>),
+    I64(Option<(i64, i64)>),
+    F32(Option<(f32, f32)>),
+    F64(Option<(f64, f64)>),
+    Bool(Option<(bool, bool)>),
+    /// byte-array bounds, and whether they may be used (not deprecated / truncated for row-group statistics)
+    Bytes(Option<(&'a [u8], &'a [u8])>, bool),
+    Other,
+}
+
+/// The value domain of leaf `leaf` (root `root`) of `t` for `b`, in the domain the engine compares the decoded
+/// values in. `None` = no statistics may be used for this column at all; `Some(None)` = range unknown (the null
+/// count may still be used). Min/max are dropped when missing, NaN, not usable (byte arrays), or the column order
+/// is not type-defined.
+pub(crate) fn typed_domain(t: &LazyParquetTable, root: usize, leaf: usize, b: Bounds<'_>) -> Option<Option<Domain>> {
+    use arrow_schema::DataType as A;
+    use parquet::basic::{ColumnOrder, LogicalType, SortOrder, TimeUnit, Type as Phys};
     let atype = t.arrow_types.as_ref()?.get(root)?.clone();
     let desc = t.meta.file_metadata().schema_descr().column(leaf);
     let phys = desc.physical_type();
     let logical = desc.logical_type_ref();
     let order = t.meta.file_metadata().column_order(leaf);
     let defined = matches!(order, ColumnOrder::TYPE_DEFINED_ORDER(_));
-    let chunk = t.meta.row_group(rg).column(leaf);
-    let rows = u64::try_from(t.meta.row_group(rg).num_rows()).ok()?;
-    let st = chunk.statistics()?;
-    let nulls = st.null_count_opt();
-    let domain: Option<Domain> = match (&atype, st) {
-        (A::Int8 | A::Int16 | A::Int32 | A::Int64, S::Int32(s)) if phys == Phys::INT32 =>
-            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Int { lo: *a as i64, hi: *b as i64 }),
-        (A::Int64, S::Int64(s)) if phys == Phys::INT64 =>
-            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Int { lo: *a, hi: *b }),
-        (A::Float32, S::Float(s)) if phys == Phys::FLOAT && defined =>
-            s.min_opt().zip(s.max_opt()).filter(|(a, b)| !a.is_nan() && !b.is_nan())
-                .map(|(a, b)| Domain::Float { lo: *a as f64, hi: *b as f64, nan_free: false }),
-        (A::Float64, S::Double(s)) if phys == Phys::DOUBLE && defined =>
-            s.min_opt().zip(s.max_opt()).filter(|(a, b)| !a.is_nan() && !b.is_nan())
-                .map(|(a, b)| Domain::Float { lo: *a, hi: *b, nan_free: false }),
-        (A::Boolean, S::Boolean(s)) if phys == Phys::BOOLEAN =>
-            s.min_opt().zip(s.max_opt()).map(|(a, b)| Domain::Bool { lo: *a, hi: *b }),
-        (A::Utf8 | A::LargeUtf8, S::ByteArray(s)) if phys == Phys::BYTE_ARRAY => {
-            let ok = order == ColumnOrder::TYPE_DEFINED_ORDER(SortOrder::UNSIGNED)
-                && !st.is_min_max_deprecated() && s.min_is_exact() && s.max_is_exact();
-            match (ok, s.min_bytes_opt(), s.max_bytes_opt()) {
-                (true, Some(a), Some(b)) => Some(Domain::Text { lo: a.to_vec(), hi: b.to_vec(), inst: prefix_instants(a, b) }),
+    let domain: Option<Domain> = match (&atype, b) {
+        (A::Int8 | A::Int16 | A::Int32 | A::Int64, Bounds::I32(s)) if phys == Phys::INT32 =>
+            s.map(|(a, b)| Domain::Int { lo: a as i64, hi: b as i64 }),
+        (A::Int64, Bounds::I64(s)) if phys == Phys::INT64 =>
+            s.map(|(a, b)| Domain::Int { lo: a, hi: b }),
+        (A::Float32, Bounds::F32(s)) if phys == Phys::FLOAT && defined =>
+            s.filter(|(a, b)| !a.is_nan() && !b.is_nan())
+                .map(|(a, b)| Domain::Float { lo: a as f64, hi: b as f64, nan_free: false }),
+        (A::Float64, Bounds::F64(s)) if phys == Phys::DOUBLE && defined =>
+            s.filter(|(a, b)| !a.is_nan() && !b.is_nan())
+                .map(|(a, b)| Domain::Float { lo: a, hi: b, nan_free: false }),
+        (A::Boolean, Bounds::Bool(s)) if phys == Phys::BOOLEAN =>
+            s.map(|(a, b)| Domain::Bool { lo: a, hi: b }),
+        (A::Utf8 | A::LargeUtf8, Bounds::Bytes(s, usable)) if phys == Phys::BYTE_ARRAY => {
+            let ok = order == ColumnOrder::TYPE_DEFINED_ORDER(SortOrder::UNSIGNED) && usable;
+            match (ok, s) {
+                (true, Some((a, b))) => Some(Domain::Text { lo: a.to_vec(), hi: b.to_vec(), inst: prefix_instants(a, b) }),
                 _ => None,
             }
         }
-        (A::Date32, S::Int32(s)) if phys == Phys::INT32 && matches!(logical, Some(LogicalType::Date)) => {
-            s.min_opt().zip(s.max_opt()).map(|(a, b)| (*a as i64, *b as i64))
+        (A::Date32, Bounds::I32(s)) if phys == Phys::INT32 && matches!(logical, Some(LogicalType::Date)) => {
+            s.map(|(a, b)| (a as i64, b as i64))
                 .filter(|(a, b)| *a >= MIN_DAY && *b <= MAX_DAY)
                 .map(|(a, b)| Domain::Text {
                     lo: kore_sql::datetime::fmt_date(a).into_bytes(),
@@ -631,7 +747,7 @@ fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats>
                     inst: Some(((a, 0, 0), (b, 0, 0))),
                 })
         }
-        (A::Timestamp(_, _), S::Int64(s)) if phys == Phys::INT64 => {
+        (A::Timestamp(_, _), Bounds::I64(s)) if phys == Phys::INT64 => {
             let Some(LogicalType::Timestamp(ts)) = logical else { return None };
             // the reader converts to the Arrow unit; the instant does not change
             let per_sec: i64 = match ts.unit { TimeUnit::MILLIS => 1_000, TimeUnit::MICROS => 1_000_000, TimeUnit::NANOS => 1_000_000_000 };
@@ -639,7 +755,7 @@ fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats>
                 let secs = v.div_euclid(per_sec);
                 ((secs.div_euclid(86_400)), secs.rem_euclid(86_400), v.rem_euclid(per_sec) * (1_000_000_000 / per_sec))
             };
-            s.min_opt().zip(s.max_opt()).map(|(a, b)| (inst(*a), inst(*b)))
+            s.map(|(a, b)| (inst(a), inst(b)))
                 .filter(|(a, b)| a.0 >= MIN_DAY && b.0 <= MAX_DAY)
                 .map(|(a, b)| {
                     let secs_text = |x: Inst| kore_sql::datetime::fmt_ts(x.0, x.1, 0);
@@ -652,7 +768,7 @@ fn rg_col_stats(t: &LazyParquetTable, rg: usize, name: &str) -> Option<ColStats>
         (A::Timestamp(..), _) if phys == Phys::INT64 => None,
         _ => return None,
     };
-    Some(ColStats { domain, nulls, rows })
+    Some(domain)
 }
 
 /// Row groups of `t` whose statistics allow some row to make `w` TRUE.
