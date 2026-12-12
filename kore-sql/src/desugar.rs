@@ -8,6 +8,7 @@ use kore_core::KoreError;
 use crate::ast::*;
 use crate::ast_walk::{map_expr, map_stmt_exprs, walk_own_exprs};
 use crate::executor::{execute_select, KqlContext};
+use crate::sfdialect::LATERAL_NAME;
 
 fn err(msg: impl Into<String>) -> KoreError { KoreError::InvalidArgument(msg.into()) }
 
@@ -55,8 +56,15 @@ pub fn rewrite_stmt(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<(Selec
     let needs = has_quant
         || stmt.pivot.is_some() || stmt.unpivot.is_some() || !stmt.lateral_views.is_empty()
         || stmt.projections.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Explode(_), .. }))
-        || stmt.joins.iter().any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural);
+        || stmt.joins.iter().any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural)
+        || stmt.from.name == LATERAL_NAME || stmt.joins.iter().any(|j| j.table.name == LATERAL_NAME);
     if !needs { return Ok(None); }
+    // LATERAL (subquery): one at a time, the rewritten statement comes back here for the next one
+    if stmt.from.name == LATERAL_NAME { return Err(err("LATERAL needs a FROM item before it")); }
+    if stmt.joins.iter().any(|j| j.table.name == LATERAL_NAME) {
+        let (s2, c2) = rewrite_lateral_subquery(stmt.clone(), ctx)?;
+        return Ok(Some((s2, Some(c2))));
+    }
 
     let mut cur = stmt.clone();
     let mut changed = false;
@@ -352,6 +360,84 @@ fn generator_kind(e: &Expr) -> (bool, bool, &Expr) {
         }
         other => (false, false, other),
     }
+}
+
+/// `FROM a .. JOIN LATERAL (sub) x ON c` / `FROM a .., LATERAL (sub) x`: the FROM items before the lateral one are
+/// evaluated once and given a row id (`__lat_base`); every arm of `sub` reads those rows (its own FROM items become
+/// further implicit joins) and passes the row id on, so `sub` can refer to the outer columns; `x` is then joined on
+/// the row id (plus `c`). `LIMIT n` inside `sub` keeps n rows per outer row. Not supported: aggregates or `*` in an
+/// arm, ORDER BY / LIMIT on a set operation inside the lateral subquery.
+fn rewrite_lateral_subquery(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, KqlContext), KoreError> {
+    const BASE: &str = "__lat_base";
+    const RID: &str = "__lat_rid";
+    let k = s.joins.iter().position(|j| j.table.name == LATERAL_NAME).unwrap_or(0);
+    let mut base = SelectStmt::star_from(s.from.clone());
+    base.joins = s.joins[..k].to_vec();
+    let mut block = execute_select(&base, ctx)?;
+    if k == 0 {
+        // a single FROM item: its columns are read as `alias.col`
+        let a = alias_of(&s.from);
+        for c in &mut block.columns { if !c.name.contains('.') { c.name = format!("{a}.{}", c.name); } }
+    }
+    block.columns.push(kore_core::Column::int64(&format!("{BASE}.{RID}"), (0..block.num_rows as i64).map(Some).collect()));
+    let mut c2 = ctx.clone();
+    c2.register_raw(BASE, block);
+    let base_te = TableExpr { name: BASE.into(), alias: Some(BASE.into()), subquery: None, values: None, push_filter: None, col_aliases: Vec::new() };
+
+    let mut rest = s.joins.split_off(k);
+    let lj = rest.remove(0);
+    let alias = alias_of(&lj.table);
+    let mut sub = *lj.table.subquery.clone().ok_or_else(|| err("LATERAL needs a subquery"))?;
+    fn arm(a: &mut SelectStmt, base_te: &TableExpr) -> Result<(), KoreError> {
+        if !a.group_by.is_empty() || !a.group_exprs.is_empty() || a.projections.iter().any(|p| match p {
+            Projection::Star => true,
+            Projection::Expr { expr, .. } => matches!(expr, Expr::Star) || crate::rewrite::contains_agg(expr),
+        }) {
+            return Err(err("LATERAL subquery: aggregates, GROUP BY and * are not supported in its SELECT list"));
+        }
+        let own = std::mem::replace(&mut a.from, base_te.clone());
+        if own.name != "__dual__" {
+            a.joins.insert(0, JoinClause { join_type: JoinKind::Implicit, table: own, on: JoinOn { left_col: String::new(), right_col: String::new(), expr: None }, push_filter: None, using: Vec::new(), natural: false });
+        }
+        a.projections.insert(0, Projection::Expr { expr: Expr::QualCol(BASE.into(), RID.into()), alias: Some(RID.into()) });
+        Ok(())
+    }
+    if !sub.set_ops.is_empty() && (sub.limit.is_some() || !sub.order_by.is_empty() || sub.offset.is_some()) {
+        return Err(err("LATERAL subquery: ORDER BY / LIMIT on a set operation is not supported"));
+    }
+    arm(&mut sub, &base_te)?;
+    for (_, a) in sub.set_ops.iter_mut() { arm(a, &base_te)?; }
+    if sub.set_ops.is_empty() && (sub.limit.is_some() || sub.offset.is_some()) {
+        // top-n per outer row
+        let (lim, off) = (sub.limit.take(), sub.offset.take().unwrap_or(0));
+        let rn = Expr::Window { func: WindowFn::RowNumber, spec: WindowSpec { base: None, partition_by: vec![Expr::QualCol(BASE.into(), RID.into())], order_by: std::mem::take(&mut sub.order_by), frame: None } };
+        let mut q = Expr::BinOp { op: BinOpKind::Gt, left: Box::new(rn.clone()), right: Box::new(Expr::Int(off as i64)) };
+        if let Some(l) = lim {
+            q = Expr::BinOp { op: BinOpKind::And, left: Box::new(q), right: Box::new(Expr::BinOp { op: BinOpKind::Le, left: Box::new(rn), right: Box::new(Expr::Int((off + l) as i64)) }) };
+        }
+        sub.qualify = Some(and(sub.qualify.take(), q));
+    }
+    let mut col_aliases = lj.table.col_aliases.clone();
+    if !col_aliases.is_empty() { col_aliases.insert(0, RID.into()); }
+    let table = TableExpr { name: alias.clone(), alias: Some(alias.clone()), subquery: Some(Box::new(sub)), values: None, push_filter: None, col_aliases };
+    let join_type = match lj.join_type {
+        JoinKind::Inner | JoinKind::Cross | JoinKind::Implicit => JoinKind::Inner,
+        JoinKind::Left => JoinKind::Left,
+        _ => return Err(err("LATERAL: only [INNER | LEFT | CROSS] JOIN LATERAL and `, LATERAL` are supported")),
+    };
+    let user_on = match (&lj.on.expr, lj.on.left_col.is_empty()) {
+        (Some(e), _) => Some(e.clone()),
+        (None, false) => Some(Expr::BinOp { op: BinOpKind::Eq, left: Box::new(col_expr(&lj.on.left_col)), right: Box::new(col_expr(&lj.on.right_col)) }),
+        (None, true) => None,
+    };
+    let on = match user_on {
+        None | Some(Expr::Bool(true)) => JoinOn { left_col: format!("{BASE}.{RID}"), right_col: format!("{alias}.{RID}"), expr: None },
+        Some(e) => JoinOn { left_col: String::new(), right_col: String::new(), expr: Some(and(Some(Expr::BinOp {
+            op: BinOpKind::Eq, left: Box::new(Expr::QualCol(BASE.into(), RID.into())), right: Box::new(Expr::QualCol(alias.clone(), RID.into())) }), e)) },
+    };
+    s.from = base_te;
+    s.joins = std::iter::once(JoinClause { join_type, table, on, push_filter: None, using: Vec::new(), natural: false }).chain(rest).collect();
+    Ok((s, c2))
 }
 
 fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, KqlContext), KoreError> {

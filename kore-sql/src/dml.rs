@@ -151,6 +151,7 @@ pub fn execute(ctx: &mut KqlContext, sql: &str) -> Option<Result<(String, usize)
     if let Some(rest) = strip_kw(s, "CREATE") { return create(ctx, rest); }
     if let Some(rest) = strip_kw(s, "DROP") { return Some(drop_stmt(ctx, rest)); }
     if let Some(rest) = strip_kw(s, "ALTER") { return Some(alter(ctx, rest)); }
+    if let Some(rest) = strip_kw(s, "MERGE") { if !crate::testing::no_merge_v2() { return Some(merge(ctx, rest)); } }
     if let Some(r) = session_noop(s) { return Some(Ok(r)); }
     None
 }
@@ -434,4 +435,179 @@ fn alter(ctx: &mut KqlContext, rest: &str) -> Result<(String, usize), KoreError>
         return Ok(("ALTER TABLE".into(), 0));
     }
     Err(err("unsupported ALTER TABLE action (ADD COLUMN, RENAME TO, RENAME COLUMN and DROP COLUMN are supported)"))
+}
+
+// ─── MERGE INTO (SF_COVERAGE, docs/SF_COVERAGE.md; `testing::set_no_merge_v2` restores the old one) ──────────────
+
+/// One `WHEN [NOT] MATCHED [AND pred] THEN ..` clause.
+struct WhenClause {
+    matched: bool,
+    pred: Option<String>,
+    /// UPDATE SET (target column index, expression); empty with `delete` / for INSERT
+    sets: Vec<(usize, String)>,
+    delete: bool,
+    /// INSERT: target column indexes and value expressions
+    insert_cols: Vec<usize>,
+    insert_vals: Vec<String>,
+}
+
+/// `name [[AS] alias]` up to the end of `s`; the alias defaults to the name.
+fn name_and_alias(s: &str) -> Result<(String, Option<String>), KoreError> {
+    let t = s.trim();
+    let (name, rest) = take_ident(t);
+    if name.is_empty() { return Err(err("MERGE: missing table name")); }
+    let rest = strip_kw(rest, "AS").unwrap_or(rest).trim();
+    Ok((name, if rest.is_empty() { None } else { Some(ident(rest)) }))
+}
+
+fn merge(ctx: &mut KqlContext, rest: &str) -> Result<(String, usize), KoreError> {
+    let rest = strip_kw(rest, "INTO").ok_or_else(|| err("MERGE: expected INTO"))?;
+    let using = find_top_kw(rest, "USING").ok_or_else(|| err("MERGE: missing USING"))?;
+    let (tname, talias) = name_and_alias(&rest[..using])?;
+    let after = rest[using + 5..].trim_start();
+    let on = find_top_kw(after, "ON").ok_or_else(|| err("MERGE: missing ON"))?;
+    let src_part = after[..on].trim();
+    let after_on = &after[on + 2..];
+    let first_when = find_top_kw(after_on, "WHEN").ok_or_else(|| err("MERGE: missing WHEN clause"))?;
+    let cond = after_on[..first_when].trim().to_string();
+
+    // source rows: a table / view or a parenthesised query
+    let (source, sname) = if src_part.starts_with('(') {
+        let close = src_part.rfind(')').ok_or_else(|| err("MERGE: unbalanced source subquery"))?;
+        let alias = src_part[close + 1..].trim();
+        let alias = strip_kw(alias, "AS").unwrap_or(alias).trim();
+        (ctx.query_raw(&src_part[1..close])?, if alias.is_empty() { "__src".to_string() } else { ident(alias) })
+    } else {
+        let (n, a) = name_and_alias(src_part)?;
+        let b = match ctx.get(&n) { Some(b) => b.clone(), None => ctx.query_raw(&format!("SELECT * FROM {n}"))? };
+        (b, a.unwrap_or(n))
+    };
+    let target = table_block(ctx, &tname)?;
+    let ta = talias.unwrap_or_else(|| tname.clone());
+
+    // WHEN clauses
+    let mut clauses = Vec::new();
+    let mut w = &after_on[first_when..];
+    loop {
+        let body = strip_kw(w, "WHEN").ok_or_else(|| err("MERGE: expected WHEN"))?;
+        let next = find_top_kw(body, "WHEN");
+        let text = body[..next.unwrap_or(body.len())].trim();
+        let (matched, t) = if let Some(t) = strip_kw(text, "MATCHED") { (true, t) }
+            else if let Some(t) = strip_kw(text, "NOT").and_then(|t| strip_kw(t, "MATCHED")) {
+                let t = strip_kw(t, "BY").and_then(|t| strip_kw(t, "TARGET")).unwrap_or(t);
+                (false, t)
+            } else { return Err(err(format!("MERGE: bad WHEN clause: {}", &text[..text.len().min(30)]))) };
+        let then = find_top_kw(t, "THEN").ok_or_else(|| err("MERGE: WHEN clause without THEN"))?;
+        let pred = strip_kw(&t[..then], "AND").map(|p| p.trim().to_string());
+        let action = t[then + 4..].trim();
+        let mut c = WhenClause { matched, pred, sets: Vec::new(), delete: false, insert_cols: Vec::new(), insert_vals: Vec::new() };
+        if matched {
+            if strip_kw(action, "DELETE").is_some() {
+                c.delete = true;
+            } else {
+                let set = strip_kw(action, "UPDATE").and_then(|a| strip_kw(a, "SET")).ok_or_else(|| err("MERGE: WHEN MATCHED needs UPDATE SET or DELETE"))?;
+                for a in split_top(set, ',') {
+                    let eq = a.find('=').ok_or_else(|| err(format!("MERGE: bad assignment '{}'", a.trim())))?;
+                    let col = ident(&a[..eq]);
+                    let col = col.rsplit('.').next().unwrap_or(&col).to_string();
+                    let idx = target.columns.iter().position(|c| c.name.eq_ignore_ascii_case(&col)).ok_or_else(|| err(format!("MERGE: unknown column {col}")))?;
+                    c.sets.push((idx, a[eq + 1..].trim().to_string()));
+                }
+            }
+        } else {
+            let ins = strip_kw(action, "INSERT").ok_or_else(|| err("MERGE: WHEN NOT MATCHED needs INSERT"))?;
+            let (cols, vals) = match strip_kw(ins, "VALUES") {
+                Some(v) => (None, v),
+                None if ins.starts_with('(') => {
+                    let close = ins.find(')').ok_or_else(|| err("MERGE: unbalanced INSERT column list"))?;
+                    let v = strip_kw(&ins[close + 1..], "VALUES").ok_or_else(|| err("MERGE: INSERT needs VALUES"))?;
+                    (Some(ins[1..close].split(',').map(|x| { let x = ident(x); x.rsplit('.').next().unwrap_or(&x).to_string() }).collect::<Vec<_>>()), v)
+                }
+                None => return Err(err("MERGE: INSERT needs VALUES")),
+            };
+            let v = vals.trim();
+            if !(v.starts_with('(') && v.ends_with(')')) { return Err(err("MERGE: INSERT VALUES needs a parenthesised list")); }
+            c.insert_vals = split_top(&v[1..v.len() - 1], ',').into_iter().map(|x| x.trim().to_string()).collect();
+            c.insert_cols = match cols {
+                Some(cl) => cl.iter().map(|n| target.columns.iter().position(|c| c.name.eq_ignore_ascii_case(n)).ok_or_else(|| err(format!("MERGE: unknown column {n}")))).collect::<Result<_, _>>()?,
+                None => (0..target.columns.len()).collect(),
+            };
+            if c.insert_cols.len() != c.insert_vals.len() { return Err(err("MERGE: INSERT column list and value count differ")); }
+        }
+        clauses.push(c);
+        match next { Some(p) => w = &body[p..], None => break }
+    }
+
+    // matching pairs, and every clause's predicate / values per pair (or per unmatched source row)
+    let mut tmp = ctx.clone();
+    let mut tb = target.clone();
+    tb.columns.push(Column::int64("__mrg_tid", (0..target.num_rows as i64).map(Some).collect()));
+    let mut sb = source.clone();
+    sb.columns.push(Column::int64("__mrg_sid", (0..source.num_rows as i64).map(Some).collect()));
+    tmp.register("__mrg_t", tb);
+    tmp.register("__mrg_s", sb);
+    let from_join = format!("FROM __mrg_t AS {ta} JOIN __mrg_s AS {sname} ON ({cond})");
+    let ints = |c: &Column| -> Vec<i64> { column_values(c).into_iter().map(|v| match v { V::Int(i) => i, _ => -1 }).collect() };
+    let pairs_b = tmp.query_raw(&format!("SELECT {ta}.__mrg_tid, {sname}.__mrg_sid {from_join}"))?;
+    let (ptid, psid) = (ints(&pairs_b.columns[0]), ints(&pairs_b.columns[1]));
+    type Row = (bool, Vec<V>);
+    let mut per_clause: Vec<std::collections::HashMap<(i64, i64), Row>> = Vec::new();
+    for c in &clauses {
+        let exprs: Vec<&String> = if c.matched { c.sets.iter().map(|(_, e)| e).collect() } else { c.insert_vals.iter().collect() };
+        let mut proj = vec![if c.matched { format!("{ta}.__mrg_tid") } else { "-1".to_string() }, format!("{sname}.__mrg_sid")];
+        proj.push(format!("({}) AS __mrg_p", c.pred.as_deref().unwrap_or("TRUE")));
+        for (k, e) in exprs.iter().enumerate() { proj.push(format!("({e}) AS __mrg_v{k}")); }
+        let q = if c.matched { format!("SELECT {} {from_join}", proj.join(", ")) } else { format!("SELECT {} FROM __mrg_s AS {sname}", proj.join(", ")) };
+        let b = tmp.query_raw(&q)?;
+        let (t, s_) = (ints(&b.columns[0]), ints(&b.columns[1]));
+        let p = column_values(&b.columns[2]);
+        let vals: Vec<Vec<V>> = b.columns[3..].iter().map(column_values).collect();
+        let mut m = std::collections::HashMap::new();
+        for r in 0..b.num_rows {
+            m.insert((t[r], s_[r]), (matches!(p[r], V::Bool(true)), vals.iter().map(|c| c[r].clone()).collect()));
+        }
+        per_clause.push(m);
+    }
+
+    let mut cols: Vec<Vec<V>> = target.columns.iter().map(column_values).collect();
+    let mut acted: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut deleted: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut affected = 0usize;
+    for (&tid, &sid) in ptid.iter().zip(&psid) {
+        for (c, m) in clauses.iter().zip(&per_clause) {
+            if !c.matched { continue; }
+            let Some((true, vals)) = m.get(&(tid, sid)) else { continue };
+            if !acted.insert(tid) { return Err(err("MERGE: a target row matches more than one source row")); }
+            affected += 1;
+            if c.delete { deleted.insert(tid as usize); }
+            for ((idx, _), v) in c.sets.iter().zip(vals) {
+                let col = &target.columns[*idx];
+                cols[*idx][tid as usize] = coerce(v.clone(), &col.data, &col.name)?;
+            }
+            break;
+        }
+    }
+    let matched_src: std::collections::HashSet<i64> = psid.iter().copied().collect();
+    let mut inserts: Vec<Vec<V>> = Vec::new();
+    for sid in 0..source.num_rows as i64 {
+        if matched_src.contains(&sid) { continue; }
+        for (c, m) in clauses.iter().zip(&per_clause) {
+            if c.matched { continue; }
+            let Some((true, vals)) = m.get(&(-1, sid)) else { continue };
+            let mut row = vec![V::Null; target.columns.len()];
+            for (idx, v) in c.insert_cols.iter().zip(vals) {
+                let col = &target.columns[*idx];
+                row[*idx] = coerce(v.clone(), &col.data, &col.name)?;
+            }
+            inserts.push(row);
+            affected += 1;
+            break;
+        }
+    }
+    let keep: Vec<usize> = (0..target.num_rows).filter(|r| !deleted.contains(r)).collect();
+    let mut out: Vec<Vec<V>> = cols.into_iter().map(|c| keep.iter().map(|&r| c[r].clone()).collect()).collect();
+    for row in inserts { for (k, v) in row.into_iter().enumerate() { out[k].push(v); } }
+    let block = rebuild(&target, out);
+    set_table(ctx, &tname, block);
+    Ok(("MERGE".into(), affected))
 }

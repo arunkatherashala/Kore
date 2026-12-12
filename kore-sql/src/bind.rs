@@ -231,7 +231,7 @@ impl<'a> Binder<'a> {
         }
         if let Some(sql) = self.ctx.view_sql(name) {
             if self.depth >= 6 { return None; }
-            let q = crate::executor::parse_cached(sql.trim(), self.ctx.dquote_strings()).ok()?;
+            let q = crate::executor::parse_cached(sql.trim(), self.ctx.dquote_strings(), self.ctx.sf_dialect()).ok()?;
             let mut inner = Binder { ctx: self.ctx, ctes: Vec::new(), stack: Vec::new(), lambdas: Vec::new(), depth: self.depth + 1, dq_names: Vec::new() };
             return inner.query(&q).ok().flatten();
         }

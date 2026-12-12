@@ -19,6 +19,8 @@ pub enum Token {
     Star, Comma, Dot, LParen, RParen, Semicolon,
     Eq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Slash, Percent, NullSafeEq, Ampersand, Pipe, Caret, Tilde,
     Concat,  // ||
+    /// `::` (postfix cast, `x::INT`)
+    DoubleColon,
     LBracket, RBracket,  // [ ]
     // ─── Literals ─────────────────────────────────────────────────
     Ident(String),
@@ -38,6 +40,8 @@ pub struct Lexer {
     dquote_strings: bool,
     /// The names read from `"..."` identifiers so far (for error hints, `dquoted_names`).
     dq_names: Vec<String>,
+    /// Lex `::` (the postfix cast of the Snowflake dialect, docs/SF_COVERAGE.md); off by default.
+    double_colon: bool,
 }
 
 /// The identifiers written in double quotes in `sql` (standard reading), in order. Used only to word the
@@ -55,8 +59,11 @@ impl Lexer {
 
     /// `dquote_strings`: read `"abc"` as a string literal (Spark) instead of a quoted identifier (docs/DQUOTE_IDENT.md).
     pub fn with_dquote_strings(input: &str, dquote_strings: bool) -> Self {
-        Self { chars: input.chars().collect(), pos: 0, dquote_strings, dq_names: Vec::new() }
+        Self { chars: input.chars().collect(), pos: 0, dquote_strings, dq_names: Vec::new(), double_colon: false }
     }
+
+    /// Accept `x::type` (Snowflake dialect).
+    pub(crate) fn with_double_colon(mut self, on: bool) -> Self { self.double_colon = on; self }
 
     pub fn tokenize(&mut self) -> Result<Vec<Token>, KoreError> {
         let mut tokens = Vec::new();
@@ -131,6 +138,7 @@ impl Lexer {
                 }
             }
             '%'  => { self.pos += 1; Token::Percent }
+            ':' if self.peek2() == Some(':') && self.double_colon && !crate::testing::no_sf_syntax() => { self.pos += 2; Token::DoubleColon }
             '['  => { self.pos += 1; Token::LBracket }
             ']'  => { self.pos += 1; Token::RBracket }
             '='  => { self.pos += 1; if self.peek() == Some('=') { self.pos += 1; } Token::Eq }

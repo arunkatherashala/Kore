@@ -497,6 +497,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
     macro_rules! get { ($e:expr) => { match $e { Some(v) => v, None => return Some(V::Null) } } }
     macro_rules! math1 { ($fun:expr) => {{ nn!(0); let x = get!(f(0)); V::Float($fun(x)) }} }
 
+    if name.starts_with("__SF_") { return crate::sfdialect::call(name, a); }
     Some(match name {
         // ── strings ──
         "UPPER" | "UCASE" => { nn!(0); V::Str(get!(s(0)).to_uppercase()) }
@@ -554,7 +555,17 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
         "LPAD" => { nn!(0, 1); let p = if n >= 3 { get!(s(2)) } else { " ".into() }; V::Str(pad(&get!(s(0)), get!(k(1)), &p, true)) }
         "RPAD" => { nn!(0, 1); let p = if n >= 3 { get!(s(2)) } else { " ".into() }; V::Str(pad(&get!(s(0)), get!(k(1)), &p, false)) }
         "INSTR" | "STRPOS" => { nn!(0, 1); let h = get!(s(0)); let nd = get!(s(1)); V::Int(h.find(&nd).map(|p| h[..p].chars().count() as i64 + 1).unwrap_or(0)) }
-        "CHARINDEX" => { nn!(0, 1); let nd = get!(s(0)); let h = get!(s(1)); V::Int(h.find(&nd).map(|p| h[..p].chars().count() as i64 + 1).unwrap_or(0)) }
+        "CHARINDEX" => {
+            nn!(0, 1);
+            let nd = get!(s(0)); let h = get!(s(1));
+            // CHARINDEX(sub, s, start): search from character `start` (1-based), the position stays absolute
+            let skip = if n >= 3 && !crate::testing::no_charindex_start() { nn!(2); (get!(k(2)) - 1).max(0) as usize } else { 0 };
+            let off = h.char_indices().nth(skip).map(|(b, _)| b);
+            match off {
+                None => V::Int(0),
+                Some(b) => V::Int(h[b..].find(&nd).map(|p| (skip + h[b..b + p].chars().count()) as i64 + 1).unwrap_or(0)),
+            }
+        }
         "LOCATE" | "POSITION" => {
             nn!(0, 1);
             let nd = get!(s(0));
@@ -945,7 +956,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
 
 /// Names that exist as scalar functions, for "unknown function" detection.
 pub fn is_known(name: &str) -> bool {
-    is_lazy(name) || crate::maps::names().contains(&name) || crate::structs::names().contains(&name) || crate::hof::names().contains(&name) || matches!(name,
+    crate::sfdialect::is_known(name) || is_lazy(name) || crate::maps::names().contains(&name) || crate::structs::names().contains(&name) || crate::hof::names().contains(&name) || matches!(name,
         "CAST" | "TRY_CAST" | "CONVERT" | "MAP" | "UPPER" | "UCASE" | "LOWER" | "LCASE" | "LENGTH" | "CHAR_LENGTH" | "CHARACTER_LENGTH" | "LEN"
         | "OCTET_LENGTH" | "BIT_LENGTH" | "TRIM" | "BTRIM" | "LTRIM" | "RTRIM" | "__TRIM_BOTH" | "__TRIM_LEADING" | "__TRIM_TRAILING"
         | "SUBSTR" | "SUBSTRING" | "MID" | "LEFT" | "RIGHT" | "CONCAT" | "CONCAT_WS" | "REPLACE" | "REPEAT" | "REVERSE" | "LPAD" | "RPAD"
