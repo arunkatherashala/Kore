@@ -117,6 +117,26 @@ plus the synthetic harness are checked with `scripts/scoreboard/guard.py` (old v
   KORE reader cannot list a nested (Hive) directory in this engine: `daily_values` does not load, so Q1, Q2, Q6, Q7
   and Q9 are KORE errors in BEFORE. Nothing else changed.
 
+## Engine work after BEFORE (step 2)
+
+Chosen from the BEFORE table and `KORE_PROF=1` profiles of the losing queries (all general features, each with an
+off-switch in `kore_sql::testing`, also as a `KORE_NO_*` environment variable):
+
+| change | where | BEFORE cause it removes | switch |
+|---|---|---|---|
+| A local prefix lists its sub-directories (as an object-store prefix list does) | kore-coord `scan.rs` | `daily_values` (Hive layout) did not load: Q1, Q2, Q6, Q7, Q9 errored | `set_no_local_recurse` |
+| Hive partition pruning: with `hive_partitions`, the filter may name `name=value` directory columns; directory-only AND-parts skip directories while listing (evaluated once per distinct value tuple) and objects before they are opened; file-only parts go to the reader (statistics, probe); every part naming a directory column is applied again to the final rows | kore-coord `scan.rs` | Q1 / Q2 would read every bucket | `set_no_hive_prune` |
+| Band join: two inputs linked only by `x BETWEEN lo AND hi` (BIGINT, or canonical ISO-date text) are joined by sorting the `x` side and a binary search per row of the other side, in the cross product's row order | kore-sql `bandjoin.rs` | Q8 built a 48 M-row cross product (20,000 accounts x 2,404 days) and filtered it row by row | `set_no_band_join` |
+| `DATE '..'` literals (parsed as `TO_DATE('..')`) are taken by the vectorised evaluators as the ISO text they return | kore-sql `vecexpr.rs` | every predicate / CASE with a DATE literal fell back to the row interpreter (Q12 filter 7 s of 8.8 M rows, Q11, Q8, Q9) | `set_no_date_lit_fold` |
+| WHERE AND-parts that read only the first table of an INNER / LEFT join chain filter it before the joins (kept in WHERE too) | kore-sql `joinpre.rs` | Q10 joined all 8.8 M positions through 12 joins, then kept 600 K | `set_no_join_prefilter` |
+| Projected expressions without a vectorised form (columns, literals, arithmetic, comparisons, CASE, COALESCE, CAST) over >= 65,536 rows are evaluated in parallel chunks of the same row interpreter (errors passed on in row order) | kore-sql `executor.rs` | Q10's 12 COALESCE / CASE / CAST columns ran on one thread | `set_no_par_project` |
+
+Correctness: `kore-sql/tests/workload_paths.rs` runs 13 queries with every switch on and off (same rows in the same
+order, same names); `kore-coord` `test_s10_nested_local_dirs_and_hive_pruning_equal_the_full_filter` compares 8
+filters over a two-level Hive layout with a full read plus the filter. Not done (honest limits): an ASOF / one-pass
+window path for the UNION ALL + `LAST_VALUE IGNORE NULLS` form of Q5 and the 3-key ROW_NUMBER dedup of Q4 (both still
+run through the general row-value window path), and Q7's three windows over 20 M rows.
+
 ## BEFORE (master-kore-engine 24ecafea engine)
 
 <!-- workload:before:begin -->
@@ -151,4 +171,32 @@ Winners: duckdb 8, spark 4.
 ## AFTER
 
 <!-- workload:after:begin -->
+
+Engine at commit `c6542a75` (the changes above). The machine was more loaded during this run than during BEFORE (DuckDB's own medians moved by up to 3x between the two runs, e.g. Q1 637 -> 1741 ms), so compare engines within a table, not one engine across tables. Q9: KORE's round-0 run (with the answer fetch) passed the 600 s limit, so it is a timeout here; its round-1 timed runs had a median of 150.8 s.
+
+Run 2026-12-12 01:02 | commit `c6542a75` | 8 logical CPUs, RAM 31.7 GB (14.4 GB free at start) | Windows-11-10.0.26100-SP0
+
+Versions / threads / load (s, per round): kore (this commit) threads 8 load [31.08, 27.34]; duckdb 1.4.3 threads 8 load [12.15, 15.01]; spark 4.2.0 threads local[8] load [101.37, 124.04] (JVM start 36.08 s, not timed)
+
+Median of 2 rounds x 3 timed runs (1 warm-up per round), ms. equal = all three answers equal. winner = fastest verified answer (tie: within 5 %).
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 32.1 | 1741 | 169 | yes | kore | 0.19 |  |
+| Q2 | 59,816 | 719 | 4307 | 3633 | yes | kore | 0.20 |  |
+| Q3 | 1,520,074 | 667 | 1702 | 5369 | yes | kore | 0.39 |  |
+| Q4 | 927,723 | 3704 | 881 | 4679 | yes | duckdb | 4.21 |  |
+| Q5 | 280,000 | 34791 | 5516 | 15327 | yes | duckdb | 6.31 |  |
+| Q6 | 5,000 | 4259 | 597 | 11560 | yes | duckdb | 7.14 |  |
+| Q7 | 200,000 | 30458 | 12849 | 27924 | yes | duckdb | 2.37 |  |
+| Q8 | 104,907 | 5215 | 3115 | 13391 | yes | duckdb | 1.67 |  |
+| Q9 | 200,000 | - | 1922 | 16632 | NO | duckdb | - | kore: timeout: exit 124:  |
+| Q10 | 599,676 | 4341 | 4671 | 6078 | yes | kore | 0.93 |  |
+| Q11 | 1,232,050 | 1263 | 1032 | 4171 | yes | duckdb | 1.22 |  |
+| Q12 | 599,676 | 1319 | 241 | 2641 | yes | duckdb | 5.47 |  |
+
+Geometric mean over the 11 queries where all three answers are equal: kore 2303.8 ms, duckdb 1968.5 ms, spark 5155.2 ms.
+KORE vs DuckDB over the 11 queries where both are verified: KORE 2303.8 ms, DuckDB 1968.5 ms.
+Winners: duckdb 8, kore 4.
+
 <!-- workload:after:end -->
