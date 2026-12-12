@@ -125,7 +125,9 @@ fn fnv64(s: &str) -> u64 {
 
 /// Serves objects from a local copy when one exists for the listed (size, modified); otherwise fetches a
 /// small object whole once, writes the copy (temp file + rename) and serves from it. Larger objects and
-/// objects without a modified time go to the store as range reads.
+/// objects without a modified time go to the store as range reads. The footer request of an object without a
+/// copy goes to the store as a range read (unless it covers the whole object, which is then kept), so an object
+/// whose row groups / pages are all ruled out by its footer is never downloaded whole.
 struct CacheStore {
     inner: Arc<dyn ObjectStore>,
     dir: std::path::PathBuf,
@@ -143,14 +145,35 @@ impl CacheStore {
         (size <= self.max).then(|| self.dir.join(format!("{:016x}-{size}-{modified}.parquet", fnv64(key))))
     }
 
+    /// The object from memory or from its local copy, if held.
+    fn held(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let path = self.file(key)?;
+        if let Some(b) = self.mem.lock().unwrap().get(key) { return Some(b.clone()); }
+        let size = self.meta[key].0;
+        match std::fs::read(&path) {
+            Ok(b) if b.len() as u64 == size => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                let b = Arc::new(b);
+                self.mem.lock().unwrap().insert(key.to_string(), b.clone());
+                Some(b)
+            }
+            _ => None,
+        }
+    }
+
     fn whole(&self, key: &str) -> Result<Option<Arc<Vec<u8>>>, KoreError> {
+        self.whole_with(key, None)
+    }
+
+    /// [`CacheStore::whole`]; `first`: the whole object as just fetched by a range request covering it.
+    fn whole_with(&self, key: &str, first: Option<Vec<u8>>) -> Result<Option<Arc<Vec<u8>>>, KoreError> {
         let Some(path) = self.file(key) else { return Ok(None) };
         if let Some(b) = self.mem.lock().unwrap().get(key) { return Ok(Some(b.clone())); }
         let size = self.meta[key].0;
         let bytes = match std::fs::read(&path) {
             Ok(b) if b.len() as u64 == size => { self.hits.fetch_add(1, Ordering::Relaxed); b }
             _ => {
-                let b = self.inner.get(key)?;
+                let b = match first { Some(b) => b, None => self.inner.get(key)? };
                 if b.len() as u64 != size {
                     return Err(KoreError::InvalidArgument(format!("{key}: listed {size} bytes, fetched {}", b.len())));
                 }
@@ -177,6 +200,15 @@ impl ObjectStore for CacheStore {
         match self.whole(p)? { Some(b) => Ok(b.to_vec()), None => self.inner.get(p) }
     }
     fn get_range(&self, p: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
+        if let Some((size, _)) = self.meta.get(p).copied() {
+            if self.file(p).is_some() && start + len as u64 == size && self.held(p).is_none() {
+                // the footer request of an object not held: one range request; kept when it is the whole object
+                if start > 0 { return self.inner.get_range(p, start, len); }
+                let b = self.inner.get_range(p, 0, len)?;
+                if let Some(w) = self.whole_with(p, Some(b.clone()))? { return Ok(w[..].to_vec()); }
+                return Ok(b);
+            }
+        }
         match self.whole(p)? {
             Some(b) => {
                 let s = start as usize;
@@ -342,14 +374,13 @@ fn scan_one_mapped(
         Some((_, w, _)) if opts.prune && direct => row_groups_may_match(&t, w),
         _ => (0..n).collect(),
     };
+    if let (Some((_, w, _)), true, true, false) = (filter, opts.prune, direct, force_read) {
+        crate::pageindex::bloom_retain(&mut t, w, &mut keep)?;
+    }
     if let Some(o) = only { keep.retain(|g| o.contains(g)); }
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
     if keep.is_empty() {
         return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
-    }
-    let live = x.deleted.as_deref().and_then(|d| live_rows(&t, &keep, d));
-    if live.as_ref().is_some_and(|l| l.is_empty()) && !force_read {
-        return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: 0, probe_skipped: false });
     }
     let mut read_cols: Vec<String> = Vec::new();
     for s in src.iter().flatten() { if !read_cols.contains(s) { read_cols.push(s.clone()); } }
@@ -360,22 +391,61 @@ fn scan_one_mapped(
             .ok_or_else(|| KoreError::InvalidArgument(format!("{key} has no columns")))?;
         read_cols.push(c);
     }
+    // page index: only the rows (and pages) the filter may match; positions stay counted over the kept groups
+    let mut paged: Option<Vec<usize>> = None;
+    if let (Some((_, w, _)), true, true, false) = (filter, opts.prune, direct, force_read) {
+        if let Some((k2, rows)) = crate::pageindex::page_plan(&mut t, w, &keep, &read_cols)? {
+            if k2.is_empty() {
+                return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
+            }
+            keep = k2;
+            paged = Some(rows);
+        }
+    }
+    let live = x.deleted.as_deref().and_then(|d| live_rows(&t, &keep, d));
+    let page_mode = paged.is_some();
+    let live = match (paged, live) {
+        (Some(p), Some(l)) => Some(intersect_sorted(&p, &l)),
+        (Some(p), None) => Some(p),
+        (None, l) => l,
+    };
+    if live.as_ref().is_some_and(|l| l.is_empty()) && !force_read {
+        return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: 0, probe_skipped: false });
+    }
     let rgs = if keep.len() == n { None } else { Some(&keep[..]) };
     let mut sel: Option<Vec<usize>> = live;
     let mut probed_rows = 0usize;
     if let (Some((_, w, _)), true, false, true) = (filter, opts.probe, force_read, direct) {
         if let Some((pcols, pred)) = probe_plan(&t, w, &read_cols) {
-            if !ps.separate() { t.prefetch(&read_cols, rgs)?; }
-            let (pb, _) = t.read(Some(&pcols), rgs)?;
-            if let Some(ix) = kore_sql::vecexpr::filter_idx(&pred, &pb) {
-                ps.tries.fetch_add(1, Ordering::Relaxed);
-                let ix = match &sel { Some(l) => intersect_sorted(&ix, l), None => ix };
-                if ix.is_empty() {
-                    ps.skips.fetch_add(1, Ordering::Relaxed);
-                    return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
+            if page_mode {
+                // decode the probe columns of the selected rows only; map the passing ones back to positions
+                let s = sel.take().unwrap_or_default();
+                let (pb, _) = t.read_rows(Some(&pcols), rgs, Some(&s))?;
+                match kore_sql::vecexpr::filter_idx(&pred, &pb) {
+                    Some(ix) => {
+                        ps.tries.fetch_add(1, Ordering::Relaxed);
+                        if ix.is_empty() {
+                            ps.skips.fetch_add(1, Ordering::Relaxed);
+                            return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
+                        }
+                        probed_rows = pb.num_rows;
+                        sel = Some(ix.iter().map(|&i| s[i]).collect());
+                    }
+                    None => sel = Some(s),
                 }
-                probed_rows = pb.num_rows;
-                sel = if ix.len() < pb.num_rows { Some(ix) } else { None };
+            } else {
+                if !ps.separate() { t.prefetch(&read_cols, rgs)?; }
+                let (pb, _) = t.read(Some(&pcols), rgs)?;
+                if let Some(ix) = kore_sql::vecexpr::filter_idx(&pred, &pb) {
+                    ps.tries.fetch_add(1, Ordering::Relaxed);
+                    let ix = match &sel { Some(l) => intersect_sorted(&ix, l), None => ix };
+                    if ix.is_empty() {
+                        ps.skips.fetch_add(1, Ordering::Relaxed);
+                        return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
+                    }
+                    probed_rows = pb.num_rows;
+                    sel = if ix.len() < pb.num_rows { Some(ix) } else { None };
+                }
             }
         }
     }
@@ -480,6 +550,9 @@ fn scan_one(
         Some((_, w, _)) if opts.prune => row_groups_may_match(&t, w),
         _ => (0..n).collect(),
     };
+    if let (Some((_, w, _)), true, false) = (filter, opts.prune, force_read) {
+        crate::pageindex::bloom_retain(&mut t, w, &mut keep)?;
+    }
     if let Some(o) = only { keep.retain(|g| o.contains(g)); }
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
     if keep.is_empty() {
@@ -497,14 +570,25 @@ fn scan_one(
             }
         }
     }
+    // page index: only the rows (and pages) the filter may match
+    let mut sel: Option<Vec<usize>> = None;
+    if let (Some((_, w, _)), true, false) = (filter, opts.prune, force_read) {
+        if let Some((k2, rows)) = crate::pageindex::page_plan(&mut t, w, &keep, &read_cols)? {
+            if k2.is_empty() {
+                return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
+            }
+            keep = k2;
+            sel = Some(rows);
+        }
+    }
+    let page_mode = sel.is_some();
     let rgs = if keep.len() == n { None } else { Some(&keep[..]) };
     // probe: decode the filter's integer columns, then the other columns only for the rows that pass them
-    let mut sel: Option<Vec<usize>> = None;
     let mut probed_rows = 0usize;
     if let (Some((_, w, _)), true, false) = (filter, opts.probe, force_read) {
         if let Some((pcols, pred)) = probe_plan(&t, w, &read_cols) {
-            if !ps.separate() { t.prefetch(&read_cols, rgs)?; }
-            let (pb, _) = t.read(Some(&pcols), rgs)?;
+            if !page_mode && !ps.separate() { t.prefetch(&read_cols, rgs)?; }
+            let (pb, _) = t.read_rows(Some(&pcols), rgs, sel.as_deref())?;
             if let Some(ix) = kore_sql::vecexpr::filter_idx(&pred, &pb) {
                 ps.tries.fetch_add(1, Ordering::Relaxed);
                 if ix.is_empty() {
@@ -512,7 +596,10 @@ fn scan_one(
                     return Ok(FileOut { block: None, row_groups: n, row_groups_read: keep.len(), rows_read: pb.num_rows, probe_skipped: true });
                 }
                 probed_rows = pb.num_rows;
-                if ix.len() < pb.num_rows { sel = Some(ix); }
+                sel = match sel.take() {
+                    Some(s) => Some(ix.iter().map(|&i| s[i]).collect()),
+                    None => if ix.len() < pb.num_rows { Some(ix) } else { None },
+                };
             }
         }
     }

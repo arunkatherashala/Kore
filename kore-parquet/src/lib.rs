@@ -29,6 +29,9 @@ use arrow_array::types::{
 
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
+pub mod pageindex;
+pub use pageindex::{decode_column_index, decode_offset_index, ColumnPages, PageLoc, PageOffsets};
+
 // â”€â”€ Error type â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[derive(Debug, thiserror::Error)]
@@ -391,6 +394,8 @@ pub struct RangedReadStats {
     pub row_groups_read: usize,
     /// Top-level columns decoded.
     pub columns_read: usize,
+    /// Data pages fetched by a page-wise read (0 = whole column chunks were read).
+    pub pages_fetched: usize,
 }
 
 fn range_err(msg: impl Into<String>) -> ParquetError {
@@ -464,10 +469,40 @@ where
 /// but values of other rows are skipped instead of decoded and converted. `None` = every row.
 pub fn read_ranged_rows<F>(
     file_len: u64,
+    fetch: F,
+    columns: Option<&[&str]>,
+    row_groups: Option<&[usize]>,
+    rows: Option<&[usize]>,
+) -> Result<(DataBlock, RangedReadStats), ParquetError>
+where
+    F: FnMut(u64, usize) -> Result<Vec<u8>, String>,
+{
+    read_ranged_rows_paged(file_len, fetch, columns, row_groups, rows, None)
+}
+
+/// Page locations for [`read_ranged_rows_paged`]: the OffsetIndex of column chunks and the largest gap between two
+/// needed byte ranges that are still fetched as one request.
+#[derive(Clone, Copy)]
+pub struct PagedRead<'a> {
+    pub offsets: &'a PageOffsets,
+    pub gap: u64,
+    /// `held(start, end)`: the caller already holds these bytes (its `fetch` serves them without a request), so
+    /// they are asked for on their own instead of being merged into a larger range to fetch.
+    pub held: Option<&'a dyn Fn(u64, u64) -> bool>,
+}
+
+/// [`read_ranged_rows`] that, with `paged` and `rows` given and the OffsetIndex of every read column chunk known,
+/// fetches only the data pages holding a selected row (plus each chunk's dictionary page) instead of whole column
+/// chunks, and decodes with the selection (docs/PAGE_INDEX.md). Row groups with no selected row are not touched.
+/// Without page locations for some chunk, with a repeated (nested) column, or if the page-wise decode fails, the
+/// whole chunks are fetched as in [`read_ranged_rows`]; the result is the same either way.
+pub fn read_ranged_rows_paged<F>(
+    file_len: u64,
     mut fetch: F,
     columns: Option<&[&str]>,
     row_groups: Option<&[usize]>,
     rows: Option<&[usize]>,
+    paged: Option<PagedRead<'_>>,
 ) -> Result<(DataBlock, RangedReadStats), ParquetError>
 where
     F: FnMut(u64, usize) -> Result<Vec<u8>, String>,
@@ -529,6 +564,24 @@ where
         }
     };
 
+    if let (Some(pr), Some(rows)) = (paged, rows) {
+        let ok = rgs.iter().all(|&g| (0..schema_descr.num_columns()).all(|leaf| {
+            !roots.contains(&schema_descr.get_column_root_idx(leaf))
+                || (schema_descr.column(leaf).max_rep_level() == 0 && pr.offsets.get(&(g, leaf)).is_some_and(|v| !v.is_empty()))
+        }));
+        if ok {
+            let total_rows: usize = rgs.iter().map(|&g| pq_meta.row_group(g).num_rows() as usize).sum();
+            if rows.windows(2).any(|w| w[0] >= w[1]) || rows.last().is_some_and(|&r| r >= total_rows) {
+                return Err(range_err(format!("range read: rows must be ascending, distinct and < {total_rows}")));
+            }
+            let mut segments = footer_reader.segments.clone();
+            // on any error fall through to whole chunks (what was fetched stays counted)
+            if let Ok(block) = read_pages(&mut get, &mut stats, &mut segments, file_len, &arrow_meta, &roots, &rgs, rows, pr) {
+                return Ok((block, stats));
+            }
+        }
+    }
+
     // 3. Byte ranges of the needed column chunks, merged when adjacent.
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for &rg in &rgs {
@@ -583,7 +636,10 @@ where
     let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
     stats.row_groups_read = rgs.len();
     stats.columns_read = roots.len();
+    Ok((batches_to_block(&batches, &arrow_schema, &roots), stats))
+}
 
+fn batches_to_block(batches: &[RecordBatch], arrow_schema: &arrow_schema::Schema, roots: &[usize]) -> DataBlock {
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut out: Vec<Column> = Vec::with_capacity(roots.len());
     for (ci, &root) in roots.iter().enumerate() {
@@ -591,11 +647,131 @@ where
         let data = if batches.is_empty() {
             build_kore_column(&[], ci, field.data_type(), 0)
         } else {
-            build_kore_column(&batches, ci, field.data_type(), total)
+            build_kore_column(batches, ci, field.data_type(), total)
         };
         out.push(Column { name: field.name().clone(), data });
     }
-    Ok((DataBlock { columns: out, num_rows: total }, stats))
+    DataBlock { columns: out, num_rows: total }
+}
+
+/// The page-wise part of [`read_ranged_rows_paged`]: `rows` are already validated against `rgs`.
+#[allow(clippy::too_many_arguments)]
+fn read_pages(
+    get: &mut dyn FnMut(u64, usize, &mut RangedReadStats) -> Result<bytes::Bytes, ParquetError>,
+    stats: &mut RangedReadStats,
+    segments: &mut Vec<(u64, bytes::Bytes)>,
+    file_len: u64,
+    arrow_meta: &parquet::arrow::arrow_reader::ArrowReaderMetadata,
+    roots: &[usize],
+    rgs: &[usize],
+    rows: &[usize],
+    pr: PagedRead<'_>,
+) -> Result<DataBlock, ParquetError> {
+    use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, RowSelectionPolicy, RowSelection};
+    use parquet::arrow::ProjectionMask;
+    use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
+    use std::ops::Range;
+    let pq_meta = arrow_meta.metadata();
+    let sd = pq_meta.file_metadata().schema_descr_ptr();
+    let n_of = |g: usize| pq_meta.row_group(g).num_rows().max(0) as usize;
+
+    // selected rows of each chosen group, as ranges local to the group
+    let mut per: Vec<Vec<Range<usize>>> = vec![Vec::new(); rgs.len()];
+    let (mut gi, mut base) = (0usize, 0usize);
+    for &r in rows {
+        while r >= base + n_of(rgs[gi]) { base += n_of(rgs[gi]); gi += 1; }
+        let l = r - base;
+        match per[gi].last_mut() {
+            Some(last) if last.end == l => last.end = l + 1,
+            _ => per[gi].push(l..l + 1),
+        }
+    }
+    // groups with a selected row, and the selection over them
+    let mut rgs2: Vec<usize> = Vec::new();
+    let mut sel: Vec<Range<usize>> = Vec::new();
+    let mut base2 = 0usize;
+    for (i, &g) in rgs.iter().enumerate() {
+        if per[i].is_empty() { continue; }
+        rgs2.push(g);
+        sel.extend(per[i].iter().map(|r| base2 + r.start..base2 + r.end));
+        base2 += n_of(g);
+    }
+
+    // byte ranges: each read chunk's dictionary page and the data pages overlapping the selection
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    let mut pages = 0usize;
+    for (i, &g) in rgs.iter().enumerate() {
+        if per[i].is_empty() { continue; }
+        let n = n_of(g) as u64;
+        for leaf in 0..sd.num_columns() {
+            if !roots.contains(&sd.get_column_root_idx(leaf)) { continue; }
+            let locs = &pr.offsets[&(g, leaf)];
+            let (start, len) = pq_meta.row_group(g).column(leaf).byte_range();
+            if locs[0].offset < start || locs.last().is_some_and(|p| p.offset + p.size > start + len) {
+                return Err(range_err("page read: page locations outside the column chunk"));
+            }
+            if locs[0].offset > start { ranges.push((start, locs[0].offset)); }
+            let mut k = 0usize;
+            for (p, loc) in locs.iter().enumerate() {
+                let (lo, hi) = (loc.first_row, locs.get(p + 1).map(|x| x.first_row).unwrap_or(n));
+                while k < per[i].len() && (per[i][k].end as u64) <= lo { k += 1; }
+                if k < per[i].len() && (per[i][k].start as u64) < hi {
+                    ranges.push((loc.offset, loc.offset + loc.size));
+                    pages += 1;
+                }
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    let mut own: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in ranges {
+        if pr.held.is_some_and(|h| h(s, e)) { own.push((s, e)); continue; }
+        match merged.last_mut() {
+            Some(last) if s <= last.1 + pr.gap => { if e > last.1 { last.1 = e; } }
+            _ => merged.push((s, e)),
+        }
+    }
+    merged.extend(own);
+    for (s, e) in merged {
+        if e > file_len { return Err(range_err("page read: page beyond object end")); }
+        if segments.iter().any(|(cs, b)| s >= *cs && e <= cs + b.len() as u64) { continue; }
+        let b = get(s, (e - s) as usize, stats)?;
+        segments.push((s, b));
+    }
+    segments.sort_by_key(|(s, _)| *s);
+    let sparse = SparseChunkReader { len: file_len, segments: std::mem::take(segments) };
+
+    // the metadata with the page locations of the read chunks, so the reader skips unselected pages unread
+    let mut oi: Vec<Vec<OffsetIndexMetaData>> = vec![Vec::new(); pq_meta.num_row_groups()];
+    for &g in &rgs2 {
+        oi[g] = (0..sd.num_columns()).map(|leaf| OffsetIndexMetaData {
+            page_locations: pr.offsets.get(&(g, leaf)).filter(|_| roots.contains(&sd.get_column_root_idx(leaf)))
+                .map(|v| v.iter().map(|p| PageLocation { offset: p.offset as i64, compressed_page_size: p.size as i32, first_row_index: p.first_row as i64 }).collect())
+                .unwrap_or_default(),
+            unencoded_byte_array_data_bytes: None,
+        }).collect();
+    }
+    let meta2 = (**pq_meta).clone().into_builder().set_offset_index(Some(oi)).build();
+    let am2 = ArrowReaderMetadata::try_new(Arc::new(meta2), ArrowReaderOptions::new())?;
+    let arrow_schema = am2.schema().clone();
+    let mask = ProjectionMask::roots(&sd, roots.iter().copied());
+    let selection = RowSelection::from_consecutive_ranges(sel.into_iter(), base2);
+    let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(sparse, am2)
+        .with_projection(mask)
+        .with_row_groups(rgs2.clone())
+        .with_row_selection(selection)
+        .with_row_selection_policy(RowSelectionPolicy::Selectors)
+        .with_batch_size(131_072)
+        .build()?;
+    let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
+    if batches.iter().map(|b| b.num_rows()).sum::<usize>() != rows.len() {
+        return Err(range_err("page read: row count differs from the selection"));
+    }
+    stats.row_groups_read = rgs2.len();
+    stats.columns_read = roots.len();
+    stats.pages_fetched = pages;
+    Ok(batches_to_block(&batches, &arrow_schema, roots))
 }
 
 // ── Capped, batch-wise reading (brain: World M3 / live tables; additive, `read` is unchanged) ──
