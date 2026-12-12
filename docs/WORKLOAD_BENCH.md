@@ -220,3 +220,25 @@ Measured after the AFTER table with the same harness and method, Q9 only
 |---|---:|---:|---:|---:|---|---|---:|
 | Q9 | 200,000 | 3994 | 319 | 1874 | yes | duckdb | 12.52 |
 
+
+## Round 2 (pre-registered 2026-12-12, before any round-2 timing)
+
+Branch `engine-window-v1`, base `eb3bec43` (master-kore-engine `5e4915c1` + engine-sf-coverage merge). Written and
+committed before any round-2 measurement or engine change; not edited afterwards (corrections go under
+"Round 2 amendments" with date and reason).
+
+* Targets: Q4, Q5, Q6, Q7, Q8, Q9, Q11, Q12 (the queries KORE lost in the round-1 AFTER table). Q1, Q2, Q3, Q10 are
+  measured too and must keep correct answers.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in round 1 above
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged; if KORE gains ASOF JOIN syntax, KORE still runs the round-1 window form of Q5.
+* BEFORE = the base `eb3bec43` engine, AFTER = the round-2 engine; both tables are run close in time on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged (lowest median among verified answers; within 5 % = tie; errors,
+  timeouts and unverified answers never win). A target counts as "won" in round 2 when KORE is the winner or part of a
+  tie in the AFTER table; "matched DuckDB" when KORE's median is within 5 % of DuckDB's or lower. Summary: per-engine
+  geometric means as in round 1, for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable). Checks after the change: `scripts/scoreboard/guard.py` base vs new must pass; the SF coverage test must
+  stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass with no existing test or golden
+  changed.
