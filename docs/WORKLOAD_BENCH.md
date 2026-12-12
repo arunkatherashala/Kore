@@ -120,6 +120,32 @@ plus the synthetic harness are checked with `scripts/scoreboard/guard.py` (old v
 ## BEFORE (master-kore-engine 24ecafea engine)
 
 <!-- workload:before:begin -->
+
+Run 2026-12-11 22:54 | commit `b0a4312f` | 8 logical CPUs, RAM 31.7 GB (9.0 GB free at start) | Windows-11-10.0.26100-SP0
+
+Versions / threads / load (s, per round): kore (this commit) threads 8 load [1.87, 3.51] (load errors: {'daily_values': "KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='daily_values' url='C:\\\\Users\\\\skathera\\\\kw\\\\workload-data\\\\full\\\\daily_valu"}); duckdb 1.4.3 threads 8 load [4.07, 5.59]; spark 4.2.0 threads local[8] load [39.87, 49.09] (JVM start 30.24 s, not timed)
+
+Median of 2 rounds x 3 timed runs (1 warm-up per round), ms. equal = all three answers equal. winner = fastest verified answer (tie: within 5 %).
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | - | 637 | 96.7 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='dv_files' url='C:\\Users |
+| Q2 | 59,816 | - | 1904 | 1100 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='dv_files' url='C:\\Users |
+| Q3 | 1,520,074 | 741 | 688 | 2372 | yes | duckdb | 1.08 |  |
+| Q4 | 927,723 | 3973 | 437 | 2629 | yes | duckdb | 9.10 |  |
+| Q5 | 280,000 | 36206 | 3555 | 5531 | yes | duckdb | 10.18 |  |
+| Q6 | 5,000 | - | 848 | 3647 | NO | duckdb | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT v.advisor_id, COUNT(*) AS n, SUM(d.ma |
+| Q7 | 200,000 | - | 12770 | 8831 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT account_id, value_date, market_value, |
+| Q8 | 104,907 | 31420 | 1361 | 5430 | yes | duckdb | 23.09 |  |
+| Q9 | 200,000 | - | 596 | 4544 | NO | duckdb | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT account_id,   SUM(CASE WHEN value_dat |
+| Q10 | 599,676 | 8091 | 3436 | 2297 | yes | spark | 3.52 |  |
+| Q11 | 1,232,050 | 1092 | 790 | 2016 | yes | duckdb | 1.38 |  |
+| Q12 | 599,676 | 2515 | 198 | 712 | yes | duckdb | 12.67 |  |
+
+Geometric mean over the 7 queries where all three answers are equal: kore 4965.5 ms, duckdb 965.7 ms, spark 2504.4 ms.
+KORE vs DuckDB over the 7 queries where both are verified: KORE 4965.5 ms, DuckDB 965.7 ms.
+Winners: duckdb 8, spark 4.
+
 <!-- workload:before:end -->
 
 ## AFTER
