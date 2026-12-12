@@ -773,6 +773,16 @@ fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<
             }
             Some(out)
         }
+        // LN / EXP exactly as the row interpreter (scalar.rs): LN of x <= 0 is NULL
+        Expr::FuncCall { name, args } if args.len() == 1 && !crate::testing::no_vec_math()
+            && (name.eq_ignore_ascii_case("LN") || name.eq_ignore_ascii_case("EXP")) => {
+            let v = num_win(&args[0], block, w, c)?;
+            Some(if name.eq_ignore_ascii_case("LN") {
+                v.into_iter().map(|x| x.and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) })).collect()
+            } else {
+                v.into_iter().map(|x| x.map(f64::exp)).collect()
+            })
+        }
         _ => None,
     }
 }

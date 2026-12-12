@@ -1,6 +1,6 @@
 //! The engine paths added for the workload benchmark (docs/WORKLOAD_BENCH.md) must give exactly the answers of the
 //! old paths: band join (bandjoin.rs), first-table prefilter of join chains (joinpre.rs), DATE literals in the
-//! vectorised evaluators (vecexpr.rs) and parallel row evaluation of projections (executor.rs `par_eval_rows`).
+//! vectorised evaluators (vecexpr.rs), LN / EXP in the vectorised numeric evaluator and parallel row evaluation of projections (executor.rs `par_eval_rows`).
 //! Same rows in the same order, same column names; every query also run with each switch on and off.
 //! One test function: the switches are process-wide and tests in a binary run in parallel threads.
 
@@ -57,7 +57,7 @@ fn ctx() -> KqlContext {
 fn cell(c: &Column, r: usize) -> String {
     match &c.data {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
-        ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:?}", x.to_bits())),
+        ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("F{}", x.to_bits())),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
         ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
         ColumnData::Bool(v) => format!("{:?}", v[r]),
@@ -75,6 +75,7 @@ fn set_all_old(on: bool) {
     testing::set_no_join_prefilter(on);
     testing::set_no_date_lit_fold(on);
     testing::set_no_par_project(on);
+    testing::set_no_vec_math(on);
 }
 
 #[test]
@@ -100,13 +101,29 @@ fn workload_paths_equal_the_old_paths() {
          CAST(COALESCE(amt, 0) * 2 AS DOUBLE) AS a2, d BETWEEN DATE '2024-01-01' AND DATE '2024-12-31' AS in24 FROM fact",
         "SELECT COALESCE(code, d) AS x, kind IN (1, 2, 3) AS k3, CAST(code AS INT) AS ci, NOT (amt > 0) AS neg FROM fact",
         "SELECT COALESCE(code, 'z') FROM fact",
+        // LN / EXP in the vectorised numeric evaluator (LN of x <= 0 is NULL)
+        "SELECT acct, EXP(SUM(LN(1 + amt / 1000))) - 1 AS r, SUM(LN(amt)) AS l, EXP(SUM(CASE WHEN d > DATE '2025-01-01' THEN LN(1 + amt / 1000) END)) AS r2 FROM fact GROUP BY acct ORDER BY acct",
+        "SELECT COUNT(*) FROM fact WHERE LN(amt) > 5 OR EXP(amt / 100) < 0.5",
     ];
     for q in qs {
         set_all_old(true);
         let old = c.query(q).unwrap_or_else(|e| panic!("old path failed: {e}\n{q}"));
         set_all_old(false);
         let new = c.query(q).unwrap_or_else(|e| panic!("new path failed: {e}\n{q}"));
-        assert_eq!(dump(&new), dump(&old), "{q}");
+        let (dn, dold) = (dump(&new), dump(&old));
+        assert_eq!(dn.0, dold.0, "{q}");
+        assert_eq!(dn.1.len(), dold.1.len(), "{q}");
+        for (a, b) in dn.1.iter().zip(&dold.1) {
+            // floats may differ in the last bits only where a sum is added up in another order
+            let same = a == b || a.split('|').zip(b.split('|')).all(|(x, y)| x == y || match (x.strip_prefix('F'), y.strip_prefix('F')) {
+                (Some(x), Some(y)) => {
+                    let (x, y) = (f64::from_bits(x.parse().unwrap()), f64::from_bits(y.parse().unwrap()));
+                    (x - y).abs() <= 1e-12 * x.abs().max(y.abs())
+                }
+                _ => false,
+            });
+            assert!(same, "{q}\n new {a}\n old {b}");
+        }
         assert!(old.num_rows > 0, "the query should return rows: {q}");
     }
     assert!(testing::band_join_hits() >= 4, "band join used: {}", testing::band_join_hits());

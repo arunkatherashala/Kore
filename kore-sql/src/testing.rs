@@ -748,3 +748,13 @@ pub(crate) fn no_band_join() -> bool {
 }
 /// Band joins so far.
 pub fn band_join_hits() -> usize { BAND_JOIN_HITS.load(Ordering::Relaxed) }
+
+static NO_VEC_MATH: AtomicBool = AtomicBool::new(false);
+/// LN / EXP are left to the row interpreter (the old way). Off (default): the vectorised numeric evaluator covers
+/// them with the row interpreter's rules (vecexpr.rs). Also `KORE_NO_VEC_MATH`.
+pub fn set_no_vec_math(on: bool) { NO_VEC_MATH.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_vec_math() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_VEC_MATH.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_MATH", &ENV)
+}
