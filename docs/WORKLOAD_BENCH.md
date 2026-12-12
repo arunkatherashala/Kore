@@ -1,0 +1,222 @@
+# Workload benchmark: financial-reporting query shapes, KORE vs DuckDB vs Spark
+
+Status: PRE-REGISTERED. The data spec, queries, method, correctness rule and win rule below were committed before
+any timing was taken, and are not changed after seeing results. Any later correction (a harness bug, a query that
+some engine cannot parse) is listed under "Amendments" with the reason and the date, never silently.
+
+Branch `engine-workload-bench`, from master-kore-engine `24ecafea`.
+
+## Why
+
+TPC-H (docs/SCOREBOARD.md) is star-join and group-by heavy. Reporting pipelines over account / position data run other
+shapes: point and IN-list reads from partitioned Parquet, latest-version-per-key, multi-source dedup with precedence,
+as-of joins to prices with weekend / holiday gaps, interval joins to validity ranges, per-account windows (LAG,
+forward fill, running sums), date spines, multi-horizon return aggregates, wide lookup-join chains, sign-conditional
+flow sums and holdings snapshots. This benchmark measures those shapes on identical synthetic data in three engines,
+checks that all answers agree, and then picks the shapes where KORE loses by most for engine work.
+
+## Data (synthetic only, seeded)
+
+`python -I scripts/workload/gen_data.py --out DIR` (seed 20261211, numpy `default_rng`). Nothing is copied from any
+real system; all names are generated (`branch_00017`, `S000123`). As-of date of the data: 2026-06-30.
+
+| table | rows (about) | content |
+|---|---:|---|
+| holidays | 72 | 9 fixed-rule holidays per year 2019-2026 (no weekend shift) |
+| calendar | 2,404 | every day 2019-12-01..2026-06-30 with `is_business_day` (weekday and not a holiday), `is_month_end` |
+| accounts | 200,000 | random unique ids in [1e6, 1e8), 8 lookup keys, `open_date` (3 % opened 2020-01..2021-06, the rest 2026-02-01..2026-06-15, business days), `close_date` (4 % closed in the last 10 days, else NULL), `end_units` |
+| securities | 20,000 | id, 4 lookup keys, ticker |
+| 12 lookup tables | 4..5,000 each | account_type, branch, advisor, region, currency (with `fx_rate`), risk_level, product, status, security_type, sector, exchange, country; lookups with >= 30 keys miss about 2 % of keys |
+| account_validity | ~400,000 | 1-3 contiguous intervals per account, first from 2019-12-31, last to 9999-12-31; 2 % of boundaries leave a 5-day gap |
+| daily_values | ~20 M | one row per account per business day open..2026-06-30: market_value (random walk), net_flow (5 % non-zero), daily_return, reported_value (30 % NULL) |
+| positions | ~8.8 M | 1-5 securities per account, every calendar day 2026-06-17..2026-06-30 (weekends included), base_qty, override_qty (5 % set), feed_id 1, plus 5 % duplicate rows from feed_id 2 |
+| prices | ~4.7 M | close per (security, business day) 2025-07-01..2026-06-30; 3 % extra random gaps; 1 % of securities have no price at all; 2 % start late |
+| transactions | ~2.4 M | 1.6 M txn ids x 1-3 versions by load_date (60/30/10 %); 5 % of latest versions are tombstones (`is_deleted`); type BUY/SELL/DIV/FEE/DEP/WD, signed amount, quantity |
+| src_custodian / src_ledger / src_manual | ~0.8 M / 0.6 M / 0.1 M | overlapping rows keyed by (account, security, as_of_date) over the last 5 business days |
+
+Layout: `daily_values` is Hive partitioned, `DIR/daily_values/bucket=<account_id % 256>/year=<yyyy>/part-0.parquet`,
+rows sorted by (account_id, value_date) inside each file. Every other table is `DIR/<table>/part-<i>.parquet`. Dates
+are Parquet DATE. The data lives outside git (`C:/Users/skathera/kw/workload-data/full`).
+
+## Queries
+
+The exact SQL is in `scripts/workload/queries.py` (one text for all three engines except the rewrites listed under
+"Dialect"). Parameters: Q1 account = smallest account_id opened before 2021-07-01; Q2 accounts = 1,000 ids drawn by
+`random.Random(7).sample` from the sorted ids. All dates are literals (as-of 2026-06-30).
+
+| # | shape | what it computes |
+|---|---|---|
+| Q1 | point/range read from partitioned Parquet | one account, 2025, `bucket = id % 256 AND year = 2025 AND account_id = .. AND value_date BETWEEN ..` |
+| Q2 | IN-list read from partitioned Parquet | 1,000 accounts (and their buckets), year 2026, date range |
+| Q3 | latest row per key | `QUALIFY ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY load_date DESC) = 1`, then drop tombstones |
+| Q4 | 3-source UNION ALL + dedup with precedence | manual > ledger > custodian per (account, security, as_of_date), ROW_NUMBER = 1 |
+| Q5 | as-of join | each position (incl. weekend dates) gets the last price on or before its date (NULL if none); sum qty x price per (date, security) |
+| Q6 | interval join | daily_values joined to validity intervals by `value_date BETWEEN valid_from AND valid_to`; count and sum per advisor |
+| Q7 | LAG / forward fill / running sum | per account by date: LAG(mv), LAST_VALUE(reported_value IGNORE NULLS), running SUM(net_flow); rows of 2026-06-30 |
+| Q8 | date spine + reverse running sum | accounts of branches 1-50 expanded open..close over the calendar; units = end_units - sum of later daily flows; month-ends and the as-of day |
+| Q9 | multi-horizon aggregate | per account: flow sums and compounded returns EXP(SUM(LN(1+r)))-1 for 1M, 3M, YTD, 1Y, 3Y, 5Y, inception |
+| Q10 | 12-way LEFT JOIN chain | positions of 2026-06-30 (feed 1) to accounts, securities and 10 lookups, COALESCE / CASE / CAST |
+| Q11 | daily flows | per (account, trade_date) since 2026-04-01: sign-conditional CASE sums, non-deleted rows |
+| Q12 | holdings snapshot | positions of 2026-06-30 grouped by (account, security): MAX(COALESCE(override_qty, base_qty)), feed count |
+
+### Dialect (per-engine rewrites)
+
+* DuckDB: `LAST_VALUE(x) IGNORE NULLS OVER` is written `LAST_VALUE(x IGNORE NULLS) OVER` (DuckDB's syntax).
+* Q5: DuckDB supports `ASOF LEFT JOIN`, so its Q5 is
+  `positions p ASOF LEFT JOIN prices pr ON p.security_id = pr.security_id AND p.pos_date >= pr.price_date`.
+  KORE and Spark have no ASOF JOIN; they run the window form: UNION ALL of position and price events, then
+  `LAST_VALUE(px) IGNORE NULLS OVER (PARTITION BY security_id ORDER BY d, ord ROWS UNBOUNDED PRECEDING ..)` with prices
+  ordered before positions of the same day. Same answer by construction.
+* `NVL` is written `COALESCE` (DuckDB has no NVL).
+* Q1 / Q2 read the partitioned Parquet in every engine: DuckDB
+  `read_parquet('<dir>/*/*/*.parquet', hive_partitioning = true)`; Spark a temp view over `spark.read.parquet(<dir>)`
+  (partition discovery happens once when the view is created, before timing); KORE
+  `load_parquet_prefix('dv_files', <dir>, columns=[4 columns], where=<the query's WHERE>, hive_partitions=True)`
+  followed by `SELECT <4 columns> FROM dv_files`, both inside the timed region. KORE has no SQL table function for
+  Parquet, so the WHERE goes to the reader, which applies it exactly.
+* Q3..Q12 run on tables loaded into memory once per process (DuckDB `CREATE TABLE .. AS SELECT * FROM read_parquet`,
+  Spark `CACHE TABLE` on a view, KORE `load_parquet_prefix` of each table directory).
+
+## Method
+
+* Same machine, one engine process at a time. Thread count 8 for all: `RAYON_NUM_THREADS=8` (KORE), `SET threads=8`
+  (DuckDB), `master local[8]` (Spark; driver memory 8g, `spark.sql.shuffle.partitions=16`, AQE default on, UI off).
+* Spark's JVM start and every engine's table load are excluded from the timings and reported separately.
+* Warm runs: per process and query, 1 warm-up run, then 3 timed runs. 2 rounds (two fresh processes per engine).
+  Interleaved order: round 0 runs KORE, DuckDB, Spark with the queries Q1..Q12; round 1 runs Spark, DuckDB, KORE with
+  the queries Q12..Q1. Reported number: median of the 6 timed runs.
+* Timed region: KORE `query_num_rows` (result built in the engine, not sent to Python; Q1/Q2 plus the Parquet load);
+  DuckDB `CREATE OR REPLACE TEMP TABLE __r AS <query>`; Spark `df.write.format("noop").mode("overwrite").save()`.
+* Per-query timeout 600 s (warm-up + timed runs + result fetch); a timeout or engine error is reported as such.
+* Harness: `python -I scripts/workload/run.py --data DIR --tag before|after` (the same command BEFORE and AFTER).
+
+## Correctness rule
+
+Each engine's full result of each query (round 0, after the timed runs) is compared with each other engine's as a row
+multiset: same number of columns and rows; text, integers, booleans and dates exact (dates as ISO text); floating
+point `|a - b| <= 1e-9 * max(|a|, |b|, 1)` (1e-9 relative, with an absolute floor of 1e-9 near zero). Column names
+are not compared. "Answers equal" = all three engines returned a result and every pair is equal. An engine's answer
+is "verified" when it equals at least one other engine's answer.
+
+## Win rule
+
+Per query the winner is the engine with the lowest median among engines with a verified answer; if the second
+lowest is within 5 % of the lowest, the query is a tie (`tie (a~b)`). An error, timeout or unverified answer never
+wins. Summary: geometric mean of medians per engine over the queries where all three answers are equal, and KORE vs
+DuckDB geomean over the queries where both are verified. KORE "loses" a query when it is not the winner or part of a
+tie. Engine work (step 2) targets the 2-3 queries with the largest KORE / best-other ratio (or KORE errors) whose fix
+is a general engine feature; after the change the whole table is measured again with the same command, and TPC-H 22
+plus the synthetic harness are checked with `scripts/scoreboard/guard.py` (old vs new build, both orders).
+
+## Amendments
+
+* 2026-12-11, before the first full-scale timing (found by a smoke run on a 5 % data set): (1) `params()` in
+  queries.py crashed on a pyarrow call, rewritten with the same meaning; (2) the KORE worker loaded the tables in one
+  try block, so one table that the KORE reader cannot load ended the whole worker. Now a table that fails to load is
+  recorded (shown as `load errors` in the result header) and the queries that use it report the engine error. The
+  KORE reader cannot list a nested (Hive) directory in this engine: `daily_values` does not load, so Q1, Q2, Q6, Q7
+  and Q9 are KORE errors in BEFORE. Nothing else changed.
+
+## Engine work after BEFORE (step 2)
+
+Chosen from the BEFORE table and `KORE_PROF=1` profiles of the losing queries (all general features, each with an
+off-switch in `kore_sql::testing`, also as a `KORE_NO_*` environment variable):
+
+| change | where | BEFORE cause it removes | switch |
+|---|---|---|---|
+| A local prefix lists its sub-directories (as an object-store prefix list does) | kore-coord `scan.rs` | `daily_values` (Hive layout) did not load: Q1, Q2, Q6, Q7, Q9 errored | `set_no_local_recurse` |
+| Hive partition pruning: with `hive_partitions`, the filter may name `name=value` directory columns; directory-only AND-parts skip directories while listing (evaluated once per distinct value tuple) and objects before they are opened; file-only parts go to the reader (statistics, probe); every part naming a directory column is applied again to the final rows | kore-coord `scan.rs` | Q1 / Q2 would read every bucket | `set_no_hive_prune` |
+| Band join: two inputs linked only by `x BETWEEN lo AND hi` (BIGINT, or canonical ISO-date text) are joined by sorting the `x` side and a binary search per row of the other side, in the cross product's row order | kore-sql `bandjoin.rs` | Q8 built a 48 M-row cross product (20,000 accounts x 2,404 days) and filtered it row by row | `set_no_band_join` |
+| `DATE '..'` literals (parsed as `TO_DATE('..')`) are taken by the vectorised evaluators as the ISO text they return | kore-sql `vecexpr.rs` | every predicate / CASE with a DATE literal fell back to the row interpreter (Q12 filter 7 s of 8.8 M rows, Q11, Q8, Q9) | `set_no_date_lit_fold` |
+| WHERE AND-parts that read only the first table of an INNER / LEFT join chain filter it before the joins (kept in WHERE too) | kore-sql `joinpre.rs` | Q10 joined all 8.8 M positions through 12 joins, then kept 600 K | `set_no_join_prefilter` |
+| Projected expressions without a vectorised form (columns, literals, arithmetic, comparisons, CASE, COALESCE, CAST) over >= 65,536 rows are evaluated in parallel chunks of the same row interpreter (errors passed on in row order) | kore-sql `executor.rs` | Q10's 12 COALESCE / CASE / CAST columns ran on one thread | `set_no_par_project` |
+| LN / EXP in the vectorised numeric evaluator (same rules as the row interpreter) | kore-sql `vecexpr.rs` | Q9's `EXP(SUM(LN(1 + r)))` horizons ran through the row interpreter over 20 M rows (150 s, a timeout in AFTER) | `set_no_vec_math` |
+
+Correctness: `kore-sql/tests/workload_paths.rs` runs 13 queries with every switch on and off (same rows in the same
+order, same names); `kore-coord` `test_s10_nested_local_dirs_and_hive_pruning_equal_the_full_filter` compares 8
+filters over a two-level Hive layout with a full read plus the filter. Not done (honest limits): an ASOF / one-pass
+window path for the UNION ALL + `LAST_VALUE IGNORE NULLS` form of Q5 and the 3-key ROW_NUMBER dedup of Q4 (both still
+run through the general row-value window path), and Q7's three windows over 20 M rows.
+
+### Checks
+
+* `scripts/scoreboard/guard.py` (baseline `24ecafea` vs the final engine, both load orders, TPC-H SF1 22 queries +
+  the 14-query synthetic harness): GUARD: PASS, every answer equal, no confirmed slower query; geomean base 14.9 ms,
+  new 14.7 ms over 36 queries (an earlier guard of commit `c6542a75` also passed).
+* `cargo test --offline --release --no-fail-fast -p kore-sql -p kore-core -p kore-join -p kore-coord -p kore-ffi
+  -p kore-io -p kore-parquet -p kore-store -p kore-object-store -p kore-iceberg`: 761 passed, 0 failed, 14 ignored
+  (baseline 759 / 0 / 14; the 2 new tests are `workload_paths` and `test_s10_..`).
+
+## BEFORE (master-kore-engine 24ecafea engine)
+
+<!-- workload:before:begin -->
+
+Run 2026-12-11 22:54 | commit `b0a4312f` | 8 logical CPUs, RAM 31.7 GB (9.0 GB free at start) | Windows-11-10.0.26100-SP0
+
+Versions / threads / load (s, per round): kore (this commit) threads 8 load [1.87, 3.51] (load errors: {'daily_values': "KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='daily_values' url='C:\\\\Users\\\\skathera\\\\kw\\\\workload-data\\\\full\\\\daily_valu"}); duckdb 1.4.3 threads 8 load [4.07, 5.59]; spark 4.2.0 threads local[8] load [39.87, 49.09] (JVM start 30.24 s, not timed)
+
+Median of 2 rounds x 3 timed runs (1 warm-up per round), ms. equal = all three answers equal. winner = fastest verified answer (tie: within 5 %).
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | - | 637 | 96.7 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='dv_files' url='C:\\Users |
+| Q2 | 59,816 | - | 1904 | 1100 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: no .parquet objects under  [load_parquet_prefix table='dv_files' url='C:\\Users |
+| Q3 | 1,520,074 | 741 | 688 | 2372 | yes | duckdb | 1.08 |  |
+| Q4 | 927,723 | 3973 | 437 | 2629 | yes | duckdb | 9.10 |  |
+| Q5 | 280,000 | 36206 | 3555 | 5531 | yes | duckdb | 10.18 |  |
+| Q6 | 5,000 | - | 848 | 3647 | NO | duckdb | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT v.advisor_id, COUNT(*) AS n, SUM(d.ma |
+| Q7 | 200,000 | - | 12770 | 8831 | NO | spark | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT account_id, value_date, market_value, |
+| Q8 | 104,907 | 31420 | 1361 | 5430 | yes | duckdb | 23.09 |  |
+| Q9 | 200,000 | - | 596 | 4544 | NO | duckdb | - | kore: error: KoreError: KORE error: invalid argument: unknown table: daily_values   SQL: SELECT account_id,   SUM(CASE WHEN value_dat |
+| Q10 | 599,676 | 8091 | 3436 | 2297 | yes | spark | 3.52 |  |
+| Q11 | 1,232,050 | 1092 | 790 | 2016 | yes | duckdb | 1.38 |  |
+| Q12 | 599,676 | 2515 | 198 | 712 | yes | duckdb | 12.67 |  |
+
+Geometric mean over the 7 queries where all three answers are equal: kore 4965.5 ms, duckdb 965.7 ms, spark 2504.4 ms.
+KORE vs DuckDB over the 7 queries where both are verified: KORE 4965.5 ms, DuckDB 965.7 ms.
+Winners: duckdb 8, spark 4.
+
+<!-- workload:before:end -->
+
+## AFTER
+
+<!-- workload:after:begin -->
+
+Engine at commit `c6542a75` (the changes above). The machine was more loaded during this run than during BEFORE (DuckDB's own medians moved by up to 3x between the two runs, e.g. Q1 637 -> 1741 ms), so compare engines within a table, not one engine across tables. Q9: KORE's round-0 run (with the answer fetch) passed the 600 s limit, so it is a timeout here; its round-1 timed runs had a median of 150.8 s.
+
+Run 2026-12-12 01:02 | commit `c6542a75` | 8 logical CPUs, RAM 31.7 GB (14.4 GB free at start) | Windows-11-10.0.26100-SP0
+
+Versions / threads / load (s, per round): kore (this commit) threads 8 load [31.08, 27.34]; duckdb 1.4.3 threads 8 load [12.15, 15.01]; spark 4.2.0 threads local[8] load [101.37, 124.04] (JVM start 36.08 s, not timed)
+
+Median of 2 rounds x 3 timed runs (1 warm-up per round), ms. equal = all three answers equal. winner = fastest verified answer (tie: within 5 %).
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 32.1 | 1741 | 169 | yes | kore | 0.19 |  |
+| Q2 | 59,816 | 719 | 4307 | 3633 | yes | kore | 0.20 |  |
+| Q3 | 1,520,074 | 667 | 1702 | 5369 | yes | kore | 0.39 |  |
+| Q4 | 927,723 | 3704 | 881 | 4679 | yes | duckdb | 4.21 |  |
+| Q5 | 280,000 | 34791 | 5516 | 15327 | yes | duckdb | 6.31 |  |
+| Q6 | 5,000 | 4259 | 597 | 11560 | yes | duckdb | 7.14 |  |
+| Q7 | 200,000 | 30458 | 12849 | 27924 | yes | duckdb | 2.37 |  |
+| Q8 | 104,907 | 5215 | 3115 | 13391 | yes | duckdb | 1.67 |  |
+| Q9 | 200,000 | - | 1922 | 16632 | NO | duckdb | - | kore: timeout: exit 124:  |
+| Q10 | 599,676 | 4341 | 4671 | 6078 | yes | kore | 0.93 |  |
+| Q11 | 1,232,050 | 1263 | 1032 | 4171 | yes | duckdb | 1.22 |  |
+| Q12 | 599,676 | 1319 | 241 | 2641 | yes | duckdb | 5.47 |  |
+
+Geometric mean over the 11 queries where all three answers are equal: kore 2303.8 ms, duckdb 1968.5 ms, spark 5155.2 ms.
+KORE vs DuckDB over the 11 queries where both are verified: KORE 2303.8 ms, DuckDB 1968.5 ms.
+Winners: duckdb 8, kore 4.
+
+<!-- workload:after:end -->
+
+### Supplementary: Q9 after the LN / EXP change (commit after `c6542a75`)
+
+Measured after the AFTER table with the same harness and method, Q9 only
+(`run.py --tag after_q9 --only Q9`); not part of the pre-registered AFTER run.
+
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other |
+|---|---:|---:|---:|---:|---|---|---:|
+| Q9 | 200,000 | 3994 | 319 | 1874 | yes | duckdb | 12.52 |
+

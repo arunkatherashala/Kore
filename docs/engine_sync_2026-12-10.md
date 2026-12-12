@@ -459,3 +459,9 @@ No change between 14:31 and the end of this work.
 - Copied from 24ecafea: kore-sql, kore-coord, kore-ffi, kore-iceberg (git trees equal to 24ecafea), plus the changed docs and the script. kore-store is unchanged (abb2697d). Cargo.lock: 7 added lines (kore-iceberg dependencies).
 - Tests (release, CARGO_TARGET_DIR kw/target-brain-sync): kore-self 783 passed, 0 failed, 13 ignored; engine crates (10 incl. kore-iceberg) 759 passed, 0 failed, 14 ignored. The goldens (World T, tests_engine, engine_sync.expect) pass unchanged: no re-pin needed.
 - The real brain home had no file changes during the run.
+
+## Part 5 (2026-12-12): engine 24ecafea -> 5e4915c1
+
+- master-kore-engine 5e4915c1 adds the workload round 1 changes (Hive partition pruning, local prefix recursion, band join, join-chain prefilter, DATE literal folding, parallel projection, LN/EXP in vecexpr) and the workload benchmark scripts/doc.
+- Copied from 5e4915c1: kore-sql, kore-coord (git trees equal), plus the changed docs and scripts. kore-store unchanged (abb2697d).
+- Tests (release): kore-self 783 passed, 0 failed, 13 ignored; engine crates 761 passed, 0 failed, 14 ignored. Goldens pass unchanged.

@@ -670,3 +670,91 @@ pub(crate) fn no_fast_window() -> bool {
 }
 /// Typed ROW_NUMBER evaluations so far.
 pub fn fast_window_hits() -> usize { FAST_WINDOW_HITS.load(Ordering::Relaxed) }
+
+static NO_HIVE_PRUNE: AtomicBool = AtomicBool::new(false);
+/// Parquet prefix scans with `hive_partitions` (kore-coord scan.rs) the old way: a filter may not name a `name=value`
+/// directory column, and no directory / object is skipped by its directory values. Off (default): the AND-parts of the
+/// filter that name only directory columns skip whole directories while listing and objects before any byte is read;
+/// the parts that name file columns only are pushed to the file reader (statistics, probe); every part naming a
+/// directory column is applied again to the final rows, so the result equals the filter over the full table.
+/// Also `KORE_NO_HIVE_PRUNE`.
+pub fn set_no_hive_prune(on: bool) { NO_HIVE_PRUNE.store(on, Ordering::Relaxed); }
+#[inline]
+pub fn no_hive_prune() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_HIVE_PRUNE.load(Ordering::Relaxed) || env_on("KORE_NO_HIVE_PRUNE", &ENV)
+}
+
+static NO_LOCAL_RECURSE: AtomicBool = AtomicBool::new(false);
+/// A Parquet prefix scan of a local directory lists only the files directly inside it (the old way). Off (default):
+/// sub-directories are listed too, as an object-store prefix listing does (Hive layouts such as
+/// `bucket=17/year=2025/part-0.parquet`). Also `KORE_NO_LOCAL_RECURSE`.
+pub fn set_no_local_recurse(on: bool) { NO_LOCAL_RECURSE.store(on, Ordering::Relaxed); }
+#[inline]
+pub fn no_local_recurse() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_LOCAL_RECURSE.load(Ordering::Relaxed) || env_on("KORE_NO_LOCAL_RECURSE", &ENV)
+}
+
+static NO_JOIN_PREFILTER: AtomicBool = AtomicBool::new(false);
+pub(crate) static JOIN_PREFILTER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Explicit INNER / LEFT join chains the old way: the whole first table is joined and WHERE runs on the joined rows.
+/// Off (default): WHERE AND-parts that read only the first table's columns filter it before the joins
+/// (joinpre.rs); they are applied again after. Also `KORE_NO_JOIN_PREFILTER`.
+pub fn set_no_join_prefilter(on: bool) { NO_JOIN_PREFILTER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_join_prefilter() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_JOIN_PREFILTER.load(Ordering::Relaxed) || env_on("KORE_NO_JOIN_PREFILTER", &ENV)
+}
+/// Join chains whose first table was filtered before the joins so far.
+pub fn join_prefilter_hits() -> usize { JOIN_PREFILTER_HITS.load(Ordering::Relaxed) }
+
+static NO_DATE_LIT_FOLD: AtomicBool = AtomicBool::new(false);
+/// The vectorised evaluators (vecexpr.rs) give up on `DATE '..'` literals (a `TO_DATE('..')` call), so predicates and
+/// expressions using them run row by row (the old way). Off (default): the call is taken as the ISO text it returns.
+/// Also `KORE_NO_DATE_LIT_FOLD`.
+pub fn set_no_date_lit_fold(on: bool) { NO_DATE_LIT_FOLD.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_date_lit_fold() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_DATE_LIT_FOLD.load(Ordering::Relaxed) || env_on("KORE_NO_DATE_LIT_FOLD", &ENV)
+}
+
+static NO_PAR_PROJECT: AtomicBool = AtomicBool::new(false);
+pub(crate) static PAR_PROJECT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Projected expressions without a vectorised form are evaluated row by row on one thread (the old way). Off
+/// (default): column / literal / arithmetic / comparison / CASE / COALESCE / CAST expressions over at least 65,536
+/// rows run in parallel chunks of the same row interpreter (executor.rs `par_eval_rows`). Also `KORE_NO_PAR_PROJECT`.
+pub fn set_no_par_project(on: bool) { NO_PAR_PROJECT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_par_project() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_PAR_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_PAR_PROJECT", &ENV)
+}
+/// Projections evaluated by `par_eval_rows` so far.
+pub fn par_project_hits() -> usize { PAR_PROJECT_HITS.load(Ordering::Relaxed) }
+
+static NO_BAND_JOIN: AtomicBool = AtomicBool::new(false);
+pub(crate) static BAND_JOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Two join inputs linked only by `x BETWEEN lo AND hi` are joined by their cross product, filtered afterwards (the
+/// old way). Off (default): the side holding `x` is sorted and each row of the other side finds its range by binary
+/// search (bandjoin.rs; BIGINT or canonical ISO-date text only). Also `KORE_NO_BAND_JOIN`.
+pub fn set_no_band_join(on: bool) { NO_BAND_JOIN.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_band_join() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_BAND_JOIN.load(Ordering::Relaxed) || env_on("KORE_NO_BAND_JOIN", &ENV)
+}
+/// Band joins so far.
+pub fn band_join_hits() -> usize { BAND_JOIN_HITS.load(Ordering::Relaxed) }
+
+static NO_VEC_MATH: AtomicBool = AtomicBool::new(false);
+/// LN / EXP are left to the row interpreter (the old way). Off (default): the vectorised numeric evaluator covers
+/// them with the row interpreter's rules (vecexpr.rs). Also `KORE_NO_VEC_MATH`.
+pub fn set_no_vec_math(on: bool) { NO_VEC_MATH.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_vec_math() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_VEC_MATH.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_MATH", &ENV)
+}
