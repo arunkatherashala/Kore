@@ -53,6 +53,7 @@ pub mod laws;
 pub(crate) mod joinchain;
 pub(crate) mod joinpre;
 pub(crate) mod bandjoin;
+pub(crate) mod sfdialect;
 
 pub use ast::*;
 pub use executor::{KqlContext, ExprVal, execute, execute_query};

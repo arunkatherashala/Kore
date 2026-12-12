@@ -758,3 +758,33 @@ pub(crate) fn no_vec_math() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_VEC_MATH.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_MATH", &ENV)
 }
+// ── SF_COVERAGE (docs/SF_COVERAGE.md) ──────────────────────────────────────────────────────────────────────────
+
+static NO_SF_SYNTAX: AtomicBool = AtomicBool::new(false);
+/// Reject the warehouse-dialect syntax added for SF_COVERAGE again, as before: `x::type` (dialect), `IFF`, `ZEROIFNULL`,
+/// `NULLIFZERO`, `TRY_TO_NUMBER|DECIMAL|NUMERIC|TIMESTAMP|DATE`, `TO_NUMBER|DECIMAL|NUMERIC`, `SEQ1/2/4/8()`,
+/// `TABLE(GENERATOR(ROWCOUNT => n))`, `(WITH .. SELECT ..)` as a set-operation arm / FROM subquery, and
+/// `JOIN LATERAL (subquery)` / `, LATERAL (subquery)`. Every one of them was a parse error before.
+pub fn set_no_sf_syntax(on: bool) { NO_SF_SYNTAX.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_sf_syntax() -> bool { NO_SF_SYNTAX.load(Ordering::Relaxed) }
+
+static NO_MERGE_V2: AtomicBool = AtomicBool::new(false);
+/// Run MERGE INTO with the old single-key implementation (one `a = b` key, WHEN MATCHED predicates ignored, SET
+/// values taken as literals, no DELETE) instead of the general one in dml.rs (any ON condition, aliases, source
+/// subqueries, `WHEN [NOT] MATCHED [AND pred]`, UPDATE SET expressions, DELETE, INSERT column lists).
+pub fn set_no_merge_v2(on: bool) { NO_MERGE_V2.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_merge_v2() -> bool { NO_MERGE_V2.load(Ordering::Relaxed) }
+
+static NO_CHARINDEX_START: AtomicBool = AtomicBool::new(false);
+/// Ignore the third (start position) argument of `CHARINDEX(sub, s, start)` as before.
+pub fn set_no_charindex_start(on: bool) { NO_CHARINDEX_START.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_charindex_start() -> bool { NO_CHARINDEX_START.load(Ordering::Relaxed) }
+
+static NO_SF_DIALECT: AtomicBool = AtomicBool::new(false);
+/// Ignore `KqlContext::set_sf_dialect(true)` / `SET dialect = 'snowflake'` everywhere (Spark semantics throughout).
+pub fn set_no_sf_dialect(on: bool) { NO_SF_DIALECT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_sf_dialect() -> bool { NO_SF_DIALECT.load(Ordering::Relaxed) }
