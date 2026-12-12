@@ -110,7 +110,12 @@ plus the synthetic harness are checked with `scripts/scoreboard/guard.py` (old v
 
 ## Amendments
 
-(none)
+* 2026-12-11, before the first full-scale timing (found by a smoke run on a 5 % data set): (1) `params()` in
+  queries.py crashed on a pyarrow call, rewritten with the same meaning; (2) the KORE worker loaded the tables in one
+  try block, so one table that the KORE reader cannot load ended the whole worker. Now a table that fails to load is
+  recorded (shown as `load errors` in the result header) and the queries that use it report the engine error. The
+  KORE reader cannot list a nested (Hive) directory in this engine: `daily_values` does not load, so Q1, Q2, Q6, Q7
+  and Q9 are KORE errors in BEFORE. Nothing else changed.
 
 ## BEFORE (master-kore-engine 24ecafea engine)
 

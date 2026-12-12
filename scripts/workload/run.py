@@ -77,8 +77,13 @@ def worker(a):
         sys.path.insert(0, os.path.join(ROOT, "kore-ffi", "bindings", "python"))
         import kore  # noqa: E402
         s = kore.KoreSession()
-        for tb in TABLES:
-            s.load_parquet_prefix(tb, os.path.join(a.data, tb))
+        load_err = {}
+        for tb in TABLES:  # a table the reader cannot load is recorded; the queries using it then fail
+            try:
+                s.load_parquet_prefix(tb, os.path.join(a.data, tb))
+            except kore.KoreError as e:
+                load_err[tb] = str(e).splitlines()[0][:160]
+        out["_meta"]["load_errors"] = load_err
         scans = {"Q1": q1_where(acct1), "Q2": q2_where(accts2)}
 
         def prep(q):
@@ -355,6 +360,7 @@ def main():
              "Versions / threads / load (s, per round): " + "; ".join(
                  f"{m.get('version', e)} threads {m.get('threads', '?')} load {m.get('load_s')}"
                  + (f" (JVM start {m['jvm_start_s']} s, not timed)" if 'jvm_start_s' in m else "")
+                 + (f" (load errors: {m['load_errors']})" if m.get('load_errors') else "")
                  for e, m in meta.items()), "",
              f"Median of {a.rounds} rounds x {a.runs} timed runs (1 warm-up per round), ms. "
              "equal = all three answers equal. winner = fastest verified answer (tie: within 5 %).", "",

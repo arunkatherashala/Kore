@@ -8,9 +8,9 @@ Q1 / Q2 read the Hive-partitioned Parquet directly (table name `dv_files`):
           columns=...) into a table `dv_files`, then the SQL runs on it; both steps are timed.
 Q3..Q12 run on tables loaded into memory once per process (daily_values without the bucket / year columns).
 """
+import datetime
 import random
 
-import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 AS_OF = "2026-06-30"
@@ -23,8 +23,8 @@ def params(data):
     random.Random(7) from the sorted account ids, sorted."""
     t = pq.read_table(f"{data}/accounts", columns=["account_id", "open_date"])
     ids = sorted(t.column("account_id").to_pylist())
-    old = t.filter(pc.less(t.column("open_date"), pc.cast(pc.scalar("2021-07-01"), t.schema.field("open_date").type)))
-    q1 = min(old.column("account_id").to_pylist())
+    q1 = min(a for a, d in zip(t.column("account_id").to_pylist(), t.column("open_date").to_pylist())
+             if d < datetime.date(2021, 7, 1))
     q2 = sorted(random.Random(7).sample(ids, 1000))
     return q1, q2
 
