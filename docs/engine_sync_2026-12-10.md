@@ -465,3 +465,9 @@ No change between 14:31 and the end of this work.
 - master-kore-engine 5e4915c1 adds the workload round 1 changes (Hive partition pruning, local prefix recursion, band join, join-chain prefilter, DATE literal folding, parallel projection, LN/EXP in vecexpr) and the workload benchmark scripts/doc.
 - Copied from 5e4915c1: kore-sql, kore-coord (git trees equal), plus the changed docs and scripts. kore-store unchanged (abb2697d).
 - Tests (release): kore-self 783 passed, 0 failed, 13 ignored; engine crates 761 passed, 0 failed, 14 ignored. Goldens pass unchanged.
+
+## Part 6 (2026-12-12): engine 5e4915c1 -> eb3bec43
+
+- master-kore-engine eb3bec43 merges the warehouse SQL coverage work (docs/SF_COVERAGE.md: 181/182 probes with the Snowflake dialect, 142 default; MERGE v2, LATERAL, GENERATOR/SEQ4, TRY_TO_NUMBER, CHARINDEX start fix).
+- Copied from eb3bec43: kore-sql (git tree equal), plus the changed docs and scripts. kore-store unchanged (abb2697d).
+- Tests (release): kore-self 783 passed, 0 failed, 13 ignored. Engine crates are byte-identical to eb3bec43, which passed 765/0/14 on master; not re-run here. Goldens pass unchanged.

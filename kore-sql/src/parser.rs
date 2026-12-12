@@ -20,7 +20,12 @@ pub fn parse_query(sql: &str) -> Result<Query, KoreError> {
 /// `parse_query` with the double-quote reading chosen: `dquote_strings = true` reads `"abc"` as a string
 /// literal (Spark), `false` as a quoted identifier (standard SQL, DuckDB). docs/DQUOTE_IDENT.md.
 pub fn parse_query_opts(sql: &str, dquote_strings: bool) -> Result<Query, KoreError> {
-    let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings);
+    parse_query_dialect(sql, dquote_strings, false)
+}
+
+/// `parse_query_opts` that also reads the Snowflake-only syntax (`x::type`) when `sf_dialect` (docs/SF_COVERAGE.md).
+pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: bool) -> Result<Query, KoreError> {
+    let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings).with_double_colon(sf_dialect);
     let tokens = lexer.tokenize()?;
     let stack_marker = 0u8;
     let mut p = Parser::new(tokens, &stack_marker as *const u8 as usize);
@@ -51,12 +56,16 @@ pub fn parse_query_opts(sql: &str, dquote_strings: bool) -> Result<Query, KoreEr
             "unexpected {:?} after the end of the statement", p.peek())));
     }
 
+    let mut ctes = ctes;
+    ctes.extend(std::mem::take(&mut p.hoisted));
     Ok(Query { ctes, body: Some(body), set_ops, order_by: q_order, limit: q_limit, offset: q_offset })
 }
 
 struct Parser {
     tokens: Vec<Token>,
     pos:    usize,
+    /// CTEs of `(WITH .. SELECT ..)` arms / FROM subqueries, renamed apart and lifted to the statement (SF_COVERAGE).
+    hoisted: Vec<CteClause>,
     /// Address of a local in `parse_query`: how much stack the recursive descent has used is measured against it.
     stack_base: usize,
 }
@@ -73,7 +82,7 @@ const MAX_OPERATOR_CHAIN: usize = if cfg!(debug_assertions) { 250 } else { 1000 
 const PARSER_STACK_BUDGET: usize = if cfg!(debug_assertions) { 1_200_000 } else { 400_000 };
 
 impl Parser {
-    fn new(tokens: Vec<Token>, stack_base: usize) -> Self { Self { tokens, pos: 0, stack_base } }
+    fn new(tokens: Vec<Token>, stack_base: usize) -> Self { Self { tokens, pos: 0, stack_base, hoisted: Vec::new() } }
 
     /// Err when the recursion has already consumed `PARSER_STACK_BUDGET` bytes of stack.
     fn check_depth(&self) -> Result<(), KoreError> {
@@ -374,6 +383,27 @@ impl Parser {
 
     /// `SELECT ..` or `( SELECT .. )` as one arm of a set operation / the whole statement.
     fn parse_select_arm(&mut self) -> Result<SelectStmt, KoreError> {
+        // `WITH a AS (..) SELECT ..` inside parentheses (a set-operation arm, a FROM / IN / EXISTS subquery): the CTEs
+        // are renamed apart and lifted to the statement's own WITH list, which every arm can see (SF_COVERAGE)
+        if self.peek() == &Token::With && !crate::testing::no_sf_syntax() {
+            self.pos += 1;
+            if self.peek_ident_upper() == "RECURSIVE" {
+                return Err(KoreError::InvalidArgument("WITH RECURSIVE is only supported at the start of a statement".into()));
+            }
+            let list = self.parse_cte_list()?;
+            let mut body = self.parse_compound()?;
+            let base = self.hoisted.len();
+            let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            for (k, mut c) in list.into_iter().enumerate() {
+                crate::sfdialect::rename_tables(&mut c.body, &map);
+                let new = format!("__wcte{}_{}", base + k, c.name);
+                map.insert(c.name.to_ascii_lowercase(), new.clone());
+                c.name = new;
+                self.hoisted.push(c);
+            }
+            crate::sfdialect::rename_tables(&mut body, &map);
+            return Ok(body);
+        }
         if self.peek() == &Token::LParen {
             self.pos += 1;
             let mut inner = self.parse_compound()?;
@@ -1002,6 +1032,40 @@ impl Parser {
             return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases });
         }
 
+        // LATERAL (subquery) alias: a derived table that may refer to the FROM items before it (desugar.rs)
+        if self.peek() == &Token::Lateral && self.peek2() == &Token::LParen && !crate::testing::no_sf_syntax() {
+            self.pos += 2;
+            let subq = self.parse_compound()?;
+            self.expect(&Token::RParen)?;
+            let (alias, col_aliases) = self.parse_derived_alias("_lateral")?;
+            return Ok(TableExpr { name: crate::sfdialect::LATERAL_NAME.into(), alias: Some(alias), subquery: Some(Box::new(subq)), values: None, push_filter: None, col_aliases });
+        }
+        // TABLE(GENERATOR(ROWCOUNT => n)): n rows; SEQ1/2/4/8() read their row number (0, 1, ..)
+        if self.peek_ident_upper() == "TABLE" && self.peek2() == &Token::LParen && !crate::testing::no_sf_syntax()
+            && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(g)) if g.eq_ignore_ascii_case("GENERATOR")) {
+            self.pos += 3;
+            self.expect(&Token::LParen)?;
+            let mut rows: Option<i64> = None;
+            loop {
+                let key = self.expect_alias()?.to_ascii_uppercase();
+                self.expect(&Token::Eq)?;
+                self.expect(&Token::Gt)?;
+                let v = match self.advance() { Token::Int(n) => n, other => return Err(KoreError::InvalidArgument(format!("GENERATOR: {key} needs an integer literal, got {:?}", other))) };
+                match key.as_str() {
+                    "ROWCOUNT" => rows = Some(v),
+                    "TIMELIMIT" => {}
+                    _ => return Err(KoreError::InvalidArgument(format!("GENERATOR: unknown argument {key}"))),
+                }
+                if !self.consume_if(&Token::Comma) { break; }
+            }
+            self.expect(&Token::RParen)?;
+            self.expect(&Token::RParen)?;
+            let n = rows.ok_or_else(|| KoreError::InvalidArgument("GENERATOR needs ROWCOUNT => n".into()))?;
+            if !(0..=10_000_000).contains(&n) { return Err(KoreError::InvalidArgument("GENERATOR: ROWCOUNT must be between 0 and 10 million".into())); }
+            let rows: Vec<Vec<Expr>> = (0..n).map(|i| vec![Expr::Int(i)]).collect();
+            let (alias, _) = self.parse_derived_alias("generator")?;
+            return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases: vec![crate::sfdialect::SEQ_COL.into()] });
+        }
         // FROM (SELECT ...) alias — subquery as FROM table; also FROM (VALUES ...) and FROM ((SELECT ..) UNION ..)
         if self.peek() == &Token::LParen {
             self.pos += 1; // consume (
@@ -1243,6 +1307,12 @@ impl Parser {
                 lhs = Expr::FuncCall { name: "__GETFIELD".into(), args: vec![lhs, Expr::Str(f)] };
                 continue;
             }
+            // postfix cast `x::type` (binds tighter than every operator)
+            if self.peek() == &Token::DoubleColon {
+                self.pos += 1;
+                lhs = self.parse_cast_type(lhs, "CAST")?;
+                continue;
+            }
             // array subscript: Spark's `arr[i]` is 0-based, ELEMENT_AT is 1-based
             if self.peek() == &Token::LBracket {
                 self.pos += 1;
@@ -1462,6 +1532,35 @@ impl Parser {
         self.parse_primary()
     }
 
+    /// The type of `CAST(e AS type[(p[, s])])` / `e::type[(p[, s])]`, starting at the type name.
+    fn parse_cast_type(&mut self, e: Expr, func: &str) -> Result<Expr, KoreError> {
+        let mut ty = self.expect_alias()?.to_ascii_uppercase();
+        // `DOUBLE PRECISION`
+        if ty == "DOUBLE" && self.peek_ident_upper() == "PRECISION" { self.pos += 1; }
+        let mut params = Vec::new();
+        if self.consume_if(&Token::LParen) {
+            loop {
+                match self.advance() {
+                    Token::Int(n) => params.push(Expr::Int(n)),
+                    other => return Err(KoreError::InvalidArgument(format!("bad type parameter {:?}", other))),
+                }
+                if !self.consume_if(&Token::Comma) { break; }
+            }
+            self.expect(&Token::RParen)?;
+        }
+        // Snowflake's NUMBER is DECIMAL(38, 0) unless given (SF_COVERAGE); the other spellings were rejected before
+        if !crate::testing::no_sf_syntax() {
+            match ty.as_str() {
+                "NUMBER" => { ty = "DECIMAL".into(); if params.is_empty() { params = vec![Expr::Int(38), Expr::Int(0)]; } }
+                "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => ty = "TIMESTAMP".into(),
+                _ => {}
+            }
+        }
+        let mut args = vec![e, Expr::Col(ty)];
+        args.extend(params);
+        Ok(Expr::FuncCall { name: func.to_string(), args })
+    }
+
     /// Function calls with their own syntax (CAST .. AS, TRIM(BOTH .. FROM ..), SUBSTRING(.. FROM .. FOR ..),
     /// POSITION(.. IN ..), OVERLAY(.. PLACING ..)). Called right after the opening parenthesis; returns
     /// None for ordinary calls with nothing consumed.
@@ -1470,20 +1569,9 @@ impl Parser {
             "CAST" | "TRY_CAST" => {
                 let e = self.parse_expr(0)?;
                 self.expect(&Token::As)?;
-                let ty = self.expect_alias()?.to_ascii_uppercase();
-                let mut args = vec![e, Expr::Col(ty)];
-                if self.consume_if(&Token::LParen) {
-                    loop {
-                        match self.advance() {
-                            Token::Int(n) => args.push(Expr::Int(n)),
-                            other => return Err(KoreError::InvalidArgument(format!("bad type parameter {:?}", other))),
-                        }
-                        if !self.consume_if(&Token::Comma) { break; }
-                    }
-                    self.expect(&Token::RParen)?;
-                }
+                let c = self.parse_cast_type(e, up)?;
                 self.expect(&Token::RParen)?;
-                Ok(Some(Expr::FuncCall { name: up.to_string(), args }))
+                Ok(Some(c))
             }
             "TRIM" => {
                 let mode = self.peek_ident_upper();
@@ -1625,7 +1713,7 @@ impl Parser {
             }
             Token::LParen => {
                 // If next token is SELECT → scalar subquery: (SELECT ...)
-                if self.peek() == &Token::Select {
+                if self.peek() == &Token::Select || (self.peek() == &Token::With && !crate::testing::no_sf_syntax()) {
                     let stmt = self.parse_compound()?;
                     self.expect(&Token::RParen)?;
                     return Ok(Expr::ScalarSubquery(Box::new(stmt)));
@@ -1725,6 +1813,9 @@ impl Parser {
                                 if let Expr::Col(c) = &args[0] {
                                     if crate::datetime::norm_unit(c).is_some() { args[0] = Expr::Str(c.clone()); }
                                 }
+                            }
+                            if !crate::testing::no_sf_syntax() {
+                                if let Some(e) = crate::sfdialect::desugar_call(&up, &mut args)? { return Ok(e); }
                             }
                             Ok(Expr::FuncCall { name: up, args })
                         } else if (up == "TRUE" || up == "FALSE") && self.peek() != &Token::Dot {
