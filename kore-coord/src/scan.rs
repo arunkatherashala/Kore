@@ -441,8 +441,15 @@ fn apply_filter(block: DataBlock, text: &str, w: &Expr, key: &str) -> Result<Dat
     }
     let mut ctx = KqlContext::new();
     ctx.register("t", block);
-    let mut b = kore_sql::query(&format!("SELECT * FROM t WHERE {text}"), &ctx)
-        .map_err(|e| KoreError::InvalidArgument(format!("filter on {key}: {e}")))?;
+    let res = if text.is_empty() {
+        // a part of a split filter (Hive layouts): no text of its own, run the parsed expression
+        let mut q = kore_sql::parse_query("SELECT * FROM t")?;
+        if let Some(b) = q.body.as_mut() { b.where_clause = Some(w.clone()); }
+        kore_sql::execute_query(&q, &ctx)
+    } else {
+        kore_sql::query(&format!("SELECT * FROM t WHERE {text}"), &ctx)
+    };
+    let mut b = res.map_err(|e| KoreError::InvalidArgument(format!("filter on {key}: {e}")))?;
     // `SELECT * FROM t` labels columns `t.<name>`; give back the object's own names
     for c in &mut b.columns {
         if let Some(n) = c.name.strip_prefix("t.") { c.name = n.to_string(); }
@@ -534,16 +541,27 @@ fn hive_values(key: &str) -> Vec<(String, String)> {
 }
 
 /// Every `.parquet` object (size > 0) under each prefix: prefixes listed in parallel, duplicates dropped,
-/// prefix order then key order.
+/// prefix order then key order. A local directory is listed with its sub-directories, as an object-store
+/// prefix listing is (unless `kore_sql::testing::no_local_recurse`).
 pub(crate) fn list_prefixes(store: &Arc<dyn ObjectStore>, prefixes: &[String]) -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> {
+    list_prefixes_pruned(store, prefixes, None)
+}
+
+/// A test on directory keys (one answer per key): false = nothing under that directory can be needed.
+type KeepDir<'a> = &'a (dyn Fn(&[String]) -> Vec<bool> + Sync);
+
+/// [`list_prefixes`]; local sub-directories that `keep_dir` rejects are not listed.
+fn list_prefixes_pruned(store: &Arc<dyn ObjectStore>, prefixes: &[String], keep_dir: Option<KeepDir>) -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> {
     let lists: Vec<Result<Vec<kore_object_store::ObjectMeta>, KoreError>> = std::thread::scope(|s| {
         let hs: Vec<_> = prefixes.iter().map(|p| { let st = store.clone(); s.spawn(move || st.list(p)) }).collect();
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(KoreError::InvalidArgument("list thread panicked".into())))).collect()
     });
+    let recurse = store.store_name() == "local" && !kore_sql::testing::no_local_recurse();
     let mut listed: Vec<kore_object_store::ObjectMeta> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for l in lists {
-        let mut part: Vec<kore_object_store::ObjectMeta> = l?.into_iter()
+        let l = if recurse { expand_local_dirs(store, l?, keep_dir)? } else { l? };
+        let mut part: Vec<kore_object_store::ObjectMeta> = l.into_iter()
             .filter(|o| o.path.to_ascii_lowercase().ends_with(".parquet") && o.size_bytes > 0)
             .filter(|o| seen.insert(o.path.clone()))
             .collect();
@@ -553,12 +571,122 @@ pub(crate) fn list_prefixes(store: &Arc<dyn ObjectStore>, prefixes: &[String]) -
     Ok(listed)
 }
 
+/// Replace the directories among `entries` (a local listing) by their contents, level by level, each level's
+/// directories listed in parallel. Directories `keep_dir` rejects are dropped. At most 32 levels.
+fn expand_local_dirs(store: &Arc<dyn ObjectStore>, entries: Vec<kore_object_store::ObjectMeta>, keep_dir: Option<KeepDir>)
+    -> Result<Vec<kore_object_store::ObjectMeta>, KoreError> {
+    let mut out = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
+    let sort = |es: Vec<kore_object_store::ObjectMeta>, dirs: &mut Vec<String>, out: &mut Vec<kore_object_store::ObjectMeta>| {
+        let mut found = Vec::new();
+        for e in es {
+            if std::path::Path::new(&e.path).is_dir() { found.push(e.path); } else { out.push(e); }
+        }
+        match keep_dir {
+            Some(f) => { let k = f(&found); dirs.extend(found.into_iter().zip(k).filter(|x| x.1).map(|x| x.0)); }
+            None => dirs.extend(found),
+        }
+    };
+    sort(entries, &mut dirs, &mut out);
+    for _ in 0..32 {
+        if dirs.is_empty() { break; }
+        let per = dirs.len().div_ceil(16).max(1);
+        let level: Vec<Result<Vec<kore_object_store::ObjectMeta>, KoreError>> = std::thread::scope(|s| {
+            let hs: Vec<_> = dirs.chunks(per).map(|c| s.spawn(move || {
+                let mut v = Vec::new();
+                for d in c { v.extend(store.list(d)?); }
+                Ok(v)
+            })).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(KoreError::InvalidArgument("list thread panicked".into())))).collect()
+        });
+        let mut next = Vec::new();
+        for l in level { sort(l?, &mut next, &mut out); }
+        dirs = next;
+    }
+    Ok(out)
+}
+
+/// The filter of a scan over a Hive layout, split by the `name=value` directory columns it names.
+struct HivePlan {
+    /// AND-parts naming only directory columns, with those names: decided per directory / object.
+    dir_parts: Vec<(Vec<String>, Expr)>,
+    /// AND-parts naming no directory column: given to the file reader (statistics, probe, exact filter).
+    file: Option<Expr>,
+    /// Every AND-part naming a directory column: applied to the final rows (directory columns added).
+    post: Expr,
+    /// File columns `post` reads.
+    post_cols: Vec<String>,
+}
+
+fn bare(c: &str) -> &str { c.rsplit('.').next().unwrap_or(c) }
+
+/// Split `w` by the directory keys `keys` (lower case). None when `w` names none of them, or a part's columns
+/// cannot be listed.
+fn hive_plan(w: &Expr, keys: &HashSet<String>) -> Option<HivePlan> {
+    let mut conj = Vec::new();
+    kore_sql::rewrite::split_conjuncts(w, &mut conj);
+    let (mut dir_parts, mut file, mut post, mut post_cols) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for c in conj {
+        let mut refs = Vec::new();
+        if !kore_sql::rewrite::referenced_cols(&c, &mut refs) { return None; }
+        let refs: Vec<String> = refs.iter().map(|r| bare(r).to_string()).collect();
+        let n_dir = refs.iter().filter(|r| keys.contains(&r.to_lowercase())).count();
+        if n_dir == 0 { file.push(c); continue; }
+        if n_dir == refs.len() {
+            dir_parts.push((refs, c.clone()));
+        } else {
+            for r in refs.iter().filter(|r| !keys.contains(&r.to_lowercase())) {
+                if !post_cols.iter().any(|p: &String| p.eq_ignore_ascii_case(r)) { post_cols.push(r.clone()); }
+            }
+        }
+        post.push(c);
+    }
+    Some(HivePlan { dir_parts, file: kore_sql::rewrite::and_all(file), post: kore_sql::rewrite::and_all(post)?, post_cols })
+}
+
+/// Per key (its `name=value` directories in `vals`): false when a directory-only AND-part whose columns all appear
+/// among them is not TRUE for those values (text, as the added columns hold them). Each AND-part is evaluated once
+/// over the distinct value tuples of all keys. Unknown columns or an evaluation error keep the key.
+fn dirs_may_match(plan: &HivePlan, vals: &[Vec<(String, String)>]) -> Vec<bool> {
+    let mut keep = vec![true; vals.len()];
+    for (refs, c) in &plan.dir_parts {
+        let mut names: Vec<&String> = Vec::new();
+        for r in refs { if !names.iter().any(|n| n.eq_ignore_ascii_case(r)) { names.push(r); } }
+        let mut tuples: Vec<Vec<String>> = Vec::new();
+        let mut index: std::collections::HashMap<Vec<String>, usize> = std::collections::HashMap::new();
+        let mut of_key: Vec<Option<usize>> = Vec::with_capacity(vals.len());
+        for (i, v) in vals.iter().enumerate() {
+            if !keep[i] { of_key.push(None); continue; }
+            let t: Option<Vec<String>> = names.iter().map(|r| v.iter().find(|(k, _)| k.eq_ignore_ascii_case(r)).map(|(_, x)| x.clone())).collect();
+            of_key.push(t.map(|t| { let n = tuples.len(); *index.entry(t.clone()).or_insert_with(|| { tuples.push(t); n }) }));
+        }
+        if tuples.is_empty() { continue; }
+        let mut cols: Vec<Column> = names.iter().enumerate().map(|(j, r)| Column {
+            name: (*r).clone(), data: kore_core::ColumnData::Str(tuples.iter().map(|t| Some(t[j].clone())).collect()) }).collect();
+        cols.push(Column { name: "__kore_tuple".into(), data: kore_core::ColumnData::Int64((0..tuples.len() as i64).map(Some).collect()) });
+        let Ok(b) = apply_filter(DataBlock { columns: cols, num_rows: tuples.len() }, "", c, "directory") else { continue };
+        let mut pass = vec![false; tuples.len()];
+        if let Some(Column { data: kore_core::ColumnData::Int64(ids), .. }) = b.columns.iter().find(|c| c.name.ends_with("__kore_tuple")) {
+            for t in ids.iter().flatten() { if let Some(p) = pass.get_mut(*t as usize) { *p = true; } }
+        } else { continue; }
+        for (i, t) in of_key.iter().enumerate() {
+            if let Some(t) = t { if !pass[*t] { keep[i] = false; } }
+        }
+    }
+    keep
+}
+
 /// Scan every `.parquet` object under each of `prefixes` as one table: the prefixes are listed in parallel and
 /// all their objects share one work queue (no pause between prefixes). Rows come in prefix order, then key order.
 pub fn scan_parquet_prefixes(
     store: Arc<dyn ObjectStore>, prefixes: &[String], opts: &PrefixScan,
 ) -> Result<(DataBlock, PrefixScanReport), KoreError> {
     let t0 = Instant::now();
+    if opts.hive_partitions && !kore_sql::testing::no_hive_prune() {
+        if let Some(f) = opts.filter.as_deref().filter(|f| !f.trim().is_empty()) {
+            return scan_hive(store, prefixes, opts, f, t0);
+        }
+    }
     let listed = list_prefixes(&store, prefixes)?;
     if listed.is_empty() {
         return Err(KoreError::InvalidArgument(format!("no .parquet objects under {}", prefixes.join(", "))));
@@ -566,6 +694,86 @@ pub fn scan_parquet_prefixes(
     let work: Vec<Work> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64, None)).collect();
     let rep = PrefixScanReport { prefixes: prefixes.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
     scan_objects(store, &listed, work, opts, rep)
+}
+
+/// [`scan_parquet_prefixes`] with `hive_partitions` and a filter: the filter may name directory columns. Its
+/// directory-only AND-parts skip directories while listing and objects before they are opened; the parts naming no
+/// directory column go to the file reader; the parts naming a directory column are applied to the final rows. The
+/// result equals the filter applied to the full table with the directory columns (text) added.
+fn scan_hive(store: Arc<dyn ObjectStore>, prefixes: &[String], opts: &PrefixScan, filter: &str, t0: Instant)
+    -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    let w = parse_filter(filter)?;
+    let mut refs = Vec::new();
+    let names: HashSet<String> = if kore_sql::rewrite::referenced_cols(&w, &mut refs) {
+        refs.iter().map(|r| bare(r).to_lowercase()).collect()
+    } else { HashSet::new() };
+    // candidate directory keys: every column the filter names; a directory `k=v` with another k is never pruned
+    let cand = hive_plan(&w, &names);
+    let keep = |keys: &[String]| -> Vec<bool> {
+        match cand.as_ref() {
+            Some(p) => dirs_may_match(p, &keys.iter().map(|k| hive_values(&format!("{k}/x"))).collect::<Vec<_>>()),
+            None => vec![true; keys.len()],
+        }
+    };
+    let mut listed = match &cand {
+        Some(_) => list_prefixes_pruned(&store, prefixes, Some(&keep))?,
+        None => list_prefixes(&store, prefixes)?,
+    };
+    if listed.is_empty() && cand.is_some() {
+        listed = list_prefixes(&store, prefixes)?; // every directory pruned: one object still gives the columns
+    }
+    let mut plan: Option<HivePlan> = None;
+    if let Some(first) = listed.first() {
+        // the directory keys of the layout; a key that is also a file column is the file's (no pruning on it)
+        let mut keys: HashSet<String> = hive_values(&first.path).into_iter().map(|(k, _)| k.to_lowercase()).collect();
+        let t = LazyParquetTable::open_sized(store.clone(), &first.path, first.size_bytes as u64, opts.tail_guess)?;
+        let shadowed = t.columns().iter().any(|c| keys.contains(&c.to_lowercase()) && names.contains(&c.to_lowercase()));
+        keys.retain(|k| !t.columns().iter().any(|c| c.eq_ignore_ascii_case(k)));
+        if shadowed {
+            listed = list_prefixes(&store, prefixes)?; // a pruned directory may hold rows of the file column
+        }
+        plan = hive_plan(&w, &keys);
+    }
+    if listed.is_empty() {
+        return Err(KoreError::InvalidArgument(format!("no .parquet objects under {}", prefixes.join(", "))));
+    }
+    let Some(plan) = plan else {
+        // the filter names no directory column: the ordinary scan
+        let work: Vec<Work> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64, None)).collect();
+        let rep = PrefixScanReport { prefixes: prefixes.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
+        return scan_objects(store, &listed, work, opts, rep);
+    };
+    let n_listed = listed.len();
+    let first = listed[0].clone();
+    let ok = dirs_may_match(&plan, &listed.iter().map(|o| hive_values(&o.path)).collect::<Vec<_>>());
+    let mut ok = ok.into_iter();
+    listed.retain(|_| ok.next().unwrap_or(true));
+    let pruned = n_listed - listed.len();
+    if listed.is_empty() { listed.push(first); } // keeps the columns; `post` drops its rows
+    let work: Vec<Work> = listed.iter().map(|o| (o.path.clone(), o.size_bytes as u64, None)).collect();
+    let rep = PrefixScanReport { prefixes: prefixes.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
+    // read the requested columns plus those `post` needs; the file filter is the parts without directory columns
+    let keys: Vec<String> = hive_values(&listed[0].path).into_iter().map(|(k, _)| k).collect();
+    let is_key = |c: &str| keys.iter().any(|k| k.eq_ignore_ascii_case(c));
+    let mut extra: Vec<String> = Vec::new();
+    let columns = opts.columns.as_ref().map(|cs| {
+        let mut v: Vec<String> = cs.iter().filter(|c| !is_key(c)).cloned().collect();
+        for p in &plan.post_cols {
+            if !v.iter().any(|c| c.eq_ignore_ascii_case(p)) { v.push(p.clone()); extra.push(p.clone()); }
+        }
+        v
+    });
+    let inner = PrefixScan { columns, filter: None, ..opts.clone() };
+    let (block, mut rep) = scan_objects_split(store, &listed, work, &inner, plan.file.as_ref(), rep)?;
+    rep.objects += pruned;
+    rep.objects_skipped += pruned;
+    let block = apply_filter(block, "", &plan.post, "the directory columns")?;
+    let block = if extra.is_empty() { block } else {
+        let keepc: Vec<String> = block.columns.iter().map(|c| c.name.clone()).filter(|n| !extra.contains(n)).collect();
+        project(block, &keepc)
+    };
+    rep.rows_out = block.num_rows;
+    Ok((block, rep))
 }
 
 /// One object to scan: key, size, and the row groups to consider (`None` = all).
@@ -583,7 +791,32 @@ pub(crate) fn scan_objects(
 /// [`scan_objects`] where object `i` is read through `extras[i]` when given ([`scan_one_mapped`]).
 pub(crate) fn scan_objects_ext(
     store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, extras: Option<&[ObjExtra]>,
-    opts: &PrefixScan, mut rep: PrefixScanReport,
+    opts: &PrefixScan, rep: PrefixScanReport,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    let filter = match &opts.filter {
+        Some(f) if !f.trim().is_empty() => Some((f.clone(), parse_filter(f)?, sql_words(f))),
+        _ => None,
+    };
+    scan_objects_inner(store, listed, work, extras, opts, filter, rep)
+}
+
+/// [`scan_objects`] with the filter given as a parsed expression (`opts.filter` is ignored).
+fn scan_objects_split(
+    store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, opts: &PrefixScan,
+    filter: Option<&Expr>, rep: PrefixScanReport,
+) -> Result<(DataBlock, PrefixScanReport), KoreError> {
+    let filter = filter.map(|w| {
+        let mut refs = Vec::new();
+        kore_sql::rewrite::referenced_cols(w, &mut refs);
+        (String::new(), w.clone(), refs.iter().map(|r| bare(r).to_lowercase()).collect::<HashSet<String>>())
+    });
+    scan_objects_inner(store, listed, work, None, opts, filter, rep)
+}
+
+#[allow(clippy::type_complexity)]
+fn scan_objects_inner(
+    store: Arc<dyn ObjectStore>, listed: &[kore_object_store::ObjectMeta], work: Vec<Work>, extras: Option<&[ObjExtra]>,
+    opts: &PrefixScan, filter: Option<(String, Expr, HashSet<String>)>, mut rep: PrefixScanReport,
 ) -> Result<(DataBlock, PrefixScanReport), KoreError> {
     let objs = work;
     if extras.is_some_and(|x| x.len() != objs.len()) {
@@ -601,10 +834,6 @@ pub(crate) fn scan_objects_ext(
     if objs.is_empty() {
         return Err(KoreError::InvalidArgument("no object to scan".into()));
     }
-    let filter = match &opts.filter {
-        Some(f) if !f.trim().is_empty() => Some((f.clone(), parse_filter(f)?, sql_words(f))),
-        _ => None,
-    };
     let counting = Arc::new(Counting { inner: store, requests: AtomicUsize::new(0), bytes: AtomicUsize::new(0) });
     let cache: Option<Arc<CacheStore>> = opts.cache_dir.as_ref().map(|dir| Arc::new(CacheStore {
         inner: counting.clone(),
@@ -990,4 +1219,70 @@ mod tests {
             v
         };
         assert_eq!(text(&b), text(&reference(&dir, "*", None)));
-    }}
+    }
+
+    /// The fixture's 5 objects laid out as `b=<k % 2>/y=<2024 + k>/part.parquet` (two directory levels).
+    fn hive_fixture(tag: &str) -> std::path::PathBuf {
+        let src = fixture(&format!("{tag}src"));
+        let base = std::env::temp_dir().join(format!("kore_scan_{tag}"));
+        std::fs::remove_dir_all(&base).ok();
+        for k in 0..5usize {
+            let d = base.join(format!("b={}", k % 2)).join(format!("y={}", 2024 + k));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::copy(src.join(format!("part-{k:05}.snappy.parquet")), d.join("part.parquet")).unwrap();
+        }
+        base
+    }
+
+    /// Reference: every object read in full, the directory values added as text columns, then the filter.
+    fn hive_reference(base: &std::path::Path, filter: &str) -> DataBlock {
+        let mut parts = Vec::new();
+        for k in 0..5usize {
+            let p = base.join(format!("b={}", k % 2)).join(format!("y={}", 2024 + k)).join("part.parquet");
+            let mut b = kore_parquet::ParquetReader::new(&p).read().unwrap();
+            let n = b.num_rows;
+            b.columns.push(Column { name: "b".into(), data: ColumnData::Str(vec![Some(format!("{}", k % 2)); n]) });
+            b.columns.push(Column { name: "y".into(), data: ColumnData::Str(vec![Some(format!("{}", 2024 + k)); n]) });
+            parts.push(b);
+        }
+        let mut ctx = KqlContext::new();
+        ctx.register("t", DataBlock::concat(parts).unwrap());
+        kore_sql::query(&format!("SELECT * FROM t WHERE {filter}"), &ctx).unwrap()
+    }
+
+    #[test]
+    fn test_s10_nested_local_dirs_and_hive_pruning_equal_the_full_filter() {
+        let base = hive_fixture("s10");
+        let store = || -> Arc<dyn ObjectStore> { Arc::new(LocalStore::new(&base)) };
+        // nested directories are listed (as an object-store prefix list is)
+        let (all, r) = scan_parquet_prefix(store(), "", &PrefixScan { hive_partitions: true, ..Default::default() }).unwrap();
+        assert_eq!((r.objects, all.num_rows), (5, 1000), "{r:?}");
+        assert_eq!(names(&all), vec!["ItemId", "Amount", "EventDate", "b", "y"]);
+        for (f, objs_read) in [
+            ("b = 1", 2),
+            ("b = 0 AND y = 2026 AND ItemId < 2100", 1),
+            ("y IN (2024, 2028) AND Amount IS NULL", 2),
+            ("y BETWEEN 2025 AND 2026 AND ItemId >= 1150", 2),
+            ("b = 1 OR ItemId = 5", 5),
+            ("CAST(y AS BIGINT) - 2024 = ItemId / 1000 AND b = 0", 3),
+            ("b = 7", 0),
+            ("y > '2026' AND b = 0", 1),
+        ] {
+            let o = PrefixScan { filter: Some(f.into()), hive_partitions: true, threads: 4, ..Default::default() };
+            let (got, r) = scan_parquet_prefix(store(), "", &o).unwrap();
+            let want = hive_reference(&base, f);
+            assert_eq!(names(&got), names(&want), "{f}");
+            assert_eq!(rows(&got), rows(&want), "{f}");
+            assert!(r.objects - r.objects_skipped <= objs_read.max(1), "{f}: {r:?}");
+            // the same rows with pruning switched off
+            let (p, _) = scan_parquet_prefix(store(), "", &PrefixScan { prune: false, probe: false, ..o.clone() }).unwrap();
+            assert_eq!(rows(&p), rows(&want), "{f} (no statistics pruning)");
+        }
+        // requested columns: the directory columns are still added after them
+        let o = PrefixScan { filter: Some("b = 1 AND ItemId < 1003".into()), columns: Some(vec!["ItemId".into()]), hive_partitions: true, ..Default::default() };
+        let (got, _) = scan_parquet_prefix(store(), "", &o).unwrap();
+        assert_eq!(names(&got), vec!["ItemId", "b", "y"]);
+        assert_eq!(got.num_rows, 3);
+        std::fs::remove_dir_all(&base).ok();
+    }
+}

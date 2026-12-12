@@ -640,6 +640,26 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
     }
 }
 
+fn is_date_lit(x: &Expr) -> bool {
+    matches!(x, Expr::FuncCall { name, args } if name == "TO_DATE" && args.len() == 1 && matches!(args[0], Expr::Str(_)))
+}
+
+/// `DATE '2026-06-30'` parses to `TO_DATE('2026-06-30')`, whose value is that same ISO text: the evaluators here take
+/// it as the text literal (which they cover) instead of giving up on a function call. Only when the call returns
+/// exactly its argument, so every value is unchanged. Off: `kore_sql::testing::set_no_date_lit_fold`.
+fn date_lits(e: &Expr) -> std::borrow::Cow<'_, Expr> {
+    if crate::testing::no_date_lit_fold() || !crate::ast_walk::any_node(e, &is_date_lit) { return std::borrow::Cow::Borrowed(e); }
+    std::borrow::Cow::Owned(crate::ast_walk::map_expr(e, &mut |x| {
+        let Expr::FuncCall { args, .. } = x else { return None };
+        if !is_date_lit(x) { return None; }
+        let Expr::Str(lit) = &args[0] else { return None };
+        match crate::executor::eval_expr(x, &DataBlock::empty(), 0) {
+            crate::executor::ExprVal::Str(v) if v == *lit => Some(Expr::Str(v)),
+            _ => None,
+        }
+    }))
+}
+
 fn windows(n: usize) -> Vec<Win> {
     (0..n).step_by(CHUNK).map(|lo| Win { lo, hi: (lo + CHUNK).min(n) }).collect()
 }
@@ -647,6 +667,7 @@ fn windows(n: usize) -> Vec<Win> {
 /// Rows for which the predicate is TRUE (NULL counts as not matching), or None when not covered.
 pub fn filter_mask(pred: &Expr, block: &DataBlock) -> Option<Vec<bool>> {
     if crate::testing::no_vecexpr() { return None; }
+    let pred = &*date_lits(pred);
     let n = block.num_rows;
     let wins = windows(n);
     // decide coverage on the first chunk (cheap) before fanning out
@@ -674,6 +695,7 @@ pub fn filter_idx_sets(pred: &Expr, block: &DataBlock, sets: &[(&[Option<i64>], 
 }
 
 fn filter_idx_with(pred: &Expr, block: &DataBlock, sets: Option<&[(&[Option<i64>], &crate::sipset::IntSet)]>) -> Option<Vec<usize>> {
+    let pred = &*date_lits(pred);
     let wins = windows(block.num_rows);
     let pick = |w: Win, v: Vec<u8>| -> Vec<usize> {
         if let Some(sets) = sets {
@@ -759,6 +781,7 @@ fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<
 /// Mirrors the row interpreter: arithmetic yields floats and propagates NULL.
 pub fn num_vec(e: &Expr, block: &DataBlock) -> Option<Vec<Option<f64>>> {
     if crate::testing::no_vecexpr() { return None; }
+    let e = &*date_lits(e);
     let n = block.num_rows;
     let wins = windows(n);
     let c = &Cache::default();
@@ -772,7 +795,7 @@ pub fn num_vec(e: &Expr, block: &DataBlock) -> Option<Vec<Option<f64>>> {
 
 /// Numeric value of `e` for rows `lo..hi` only (NULL = None); None when the expression is not covered.
 pub fn num_range(e: &Expr, block: &DataBlock, lo: usize, hi: usize) -> Option<Vec<Option<f64>>> {
-    num_win(e, block, Win { lo, hi }, &Cache::default())
+    num_win(&date_lits(e), block, Win { lo, hi }, &Cache::default())
 }
 
 #[cfg(test)]
@@ -805,10 +828,10 @@ impl WinCtx {
 /// Three-valued truth of `pred` on rows `lo..hi` (1 = TRUE, 0 = FALSE, 2 = NULL); None when not covered.
 pub(crate) fn tri_window(pred: &Expr, block: &DataBlock, lo: usize, hi: usize, c: &WinCtx) -> Option<Vec<u8>> {
     if crate::testing::no_vecexpr() { return None; }
-    tri(pred, block, Win { lo, hi }, &c.0)
+    tri(&date_lits(pred), block, Win { lo, hi }, &c.0)
 }
 
 /// Numeric value of `e` on rows `lo..hi` (NULL = None); None when not covered.
 pub(crate) fn num_window(e: &Expr, block: &DataBlock, lo: usize, hi: usize, c: &WinCtx) -> Option<Vec<Option<f64>>> {
-    num_win(e, block, Win { lo, hi }, &c.0)
+    num_win(&date_lits(e), block, Win { lo, hi }, &c.0)
 }

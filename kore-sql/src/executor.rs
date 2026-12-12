@@ -24,6 +24,9 @@ thread_local! {
     static CURRENT_UDFS: std::cell::RefCell<HashMap<String, Arc<dyn Fn(&[ExprVal]) -> ExprVal + Send + Sync>>> = std::cell::RefCell::new(HashMap::new());
 }
 
+/// No UDF is registered for the statement running on this thread (UDFs are only visible on this thread).
+pub(crate) fn current_udfs_empty() -> bool { CURRENT_UDFS.with(|u| u.borrow().is_empty()) }
+
 /// Registry of named tables — both read-only and mutable.
 #[derive(Default, Clone)]
 pub struct KqlContext {
@@ -1721,6 +1724,12 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             }
         }
     } else {
+        // WHERE parts on the first table of an INNER / LEFT join chain run before the joins (joinpre.rs)
+        let pre = match &needed {
+            Some(n) if n_implicit == 0 && !use_general => crate::joinpre::prefilter_base(stmt, ctx, base_ref, base_alias, n),
+            _ => None,
+        };
+        let base_ref: &DataBlock = pre.as_ref().unwrap_or(base_ref);
         // explicit equi-join chain on row ids (joinchain.rs): no copy of the base table, typed keys, one gather at the end
         let chained = match &needed {
             Some(n) if n_implicit == 0 && !planned => crate::joinchain::try_join_chain(stmt, ctx, base_ref, base_alias, n)?,
@@ -2038,7 +2047,10 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                         if lcols.is_empty() {
                             // nothing could be evaluated as a key: plain cross product (the conjuncts filter afterwards)
                             let pbx = match lz { Some(lz) => finish_lazy(pb, lz), None => pb };
-                            result = cross_join(&result, &pbx);
+                            result = match crate::bandjoin::try_band_join(&result, &pbx, &mut conjuncts) {
+                                Some(b) => b,
+                                None => cross_join(&result, &pbx),
+                            };
                         } else {
                         add_composite_key(&mut result, &lcols, "__jkL");
                         add_composite_key(&mut pb, &rcols, "__jkR");
@@ -2054,7 +2066,11 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                     let pi = pending.iter().enumerate().min_by_key(|(_, b)| b.num_rows).map(|(i, _)| i).unwrap();
                     let mut pb = pending.remove(pi);
                     if let Some(lz) = lazies.remove(pi) { pb = finish_lazy(fill_keys(pb, &lz), lz); }
-                    result = cross_join(&result, &pb);
+                    // `x BETWEEN lo AND hi` across the two sides: a sorted range search instead of the product
+                    result = match crate::bandjoin::try_band_join(&result, &pb, &mut conjuncts) {
+                        Some(b) => { prof!(__tf, "    band join rows={}", b.num_rows); b }
+                        None => cross_join(&result, &pb),
+                    };
                 }
             }
             result = push_down_conjuncts(&mut conjuncts, result, ctx)?;
@@ -7094,7 +7110,10 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                             continue;
                         }
                         let n = block.num_rows;
-                        let vals: Vec<ExprVal> = (0..n).map(|r| eval_expr(expr, &block, r)).collect();
+                        let vals: Vec<ExprVal> = match par_eval_rows(expr, &block) {
+                            Some(v) => v,
+                            None => (0..n).map(|r| eval_expr(expr, &block, r)).collect(),
+                        };
                         new_cols.push(exprvals_to_column(out_name(), vals));
                     }
                 }
@@ -7104,6 +7123,56 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
     let num_rows = nrows_in;
     if let Some(m) = crate::scalar::take_error() { return Err(KoreError::InvalidArgument(m)); }
     Ok(DataBlock { columns: new_cols, num_rows })
+}
+
+/// Expressions whose row interpreter reads only the row and the literals (no subquery, UDF, array or other
+/// thread-local state; failures only through `scalar::set_error`): column references, literals, arithmetic,
+/// comparisons, AND / OR / NOT, IS [NOT] NULL, IN (literals), BETWEEN, CASE, COALESCE / NVL / IFNULL, CAST, TO_DATE.
+fn par_safe(e: &Expr) -> bool {
+    match e {
+        Expr::Col(_) | Expr::QualCol(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null => true,
+        Expr::BinOp { op, left, right } => !matches!(op, BinOpKind::Concat) && par_safe(left) && par_safe(right),
+        Expr::Not(x) | Expr::IsNull(x) | Expr::IsNotNull(x) => par_safe(x),
+        Expr::In { expr, values, .. } => par_safe(expr) && values.iter().all(|v| matches!(v, Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Null)),
+        Expr::Between { expr, low, high, .. } => par_safe(expr) && par_safe(low) && par_safe(high),
+        Expr::Case { operand, branches, else_val } => operand.as_deref().map_or(true, par_safe)
+            && branches.iter().all(|(c, v)| par_safe(c) && par_safe(v)) && else_val.as_deref().map_or(true, par_safe),
+        Expr::FuncCall { name, args } => {
+            let up = name.to_ascii_uppercase();
+            match up.as_str() {
+                "COALESCE" | "NVL" | "IFNULL" => args.iter().all(par_safe),
+                // CAST(x AS type): the type is the second argument
+                "CAST" | "TRY_CAST" => args.len() == 2 && par_safe(&args[0]) && matches!(&args[1], Expr::Col(_) | Expr::Str(_)),
+                "TO_DATE" => args.len() == 1 && matches!(args[0], Expr::Str(_)),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The row interpreter over every row of `block` in parallel chunks (same values, row order kept) for `par_safe`
+/// expressions over at least 65,536 rows; a failure raised in a chunk is passed on (the first in row order). None =
+/// not applicable (the caller evaluates on this thread). Off: `kore_sql::testing::set_no_par_project`.
+fn par_eval_rows(expr: &Expr, block: &DataBlock) -> Option<Vec<ExprVal>> {
+    use rayon::prelude::*;
+    const CHUNK: usize = 16_384;
+    let n = block.num_rows;
+    if n < 4 * CHUNK || crate::testing::no_par_project() || !par_safe(expr) { return None; }
+    if !crate::executor::current_udfs_empty() { return None; }
+    let prior = crate::scalar::take_error();
+    let parts: Vec<(Vec<ExprVal>, Option<String>)> = (0..n.div_ceil(CHUNK)).into_par_iter().map(|c| {
+        let v: Vec<ExprVal> = (c * CHUNK..((c + 1) * CHUNK).min(n)).map(|r| eval_expr(expr, block, r)).collect();
+        (v, crate::scalar::take_error())
+    }).collect();
+    if let Some(p) = prior { crate::scalar::set_error(p); }
+    let mut out = Vec::with_capacity(n);
+    for (v, e) in parts {
+        if let Some(e) = e { crate::scalar::set_error(e); }
+        out.extend(v);
+    }
+    crate::testing::PAR_PROJECT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(out)
 }
 
 /// Column `i` of `block`: moved out (leaving an empty placeholder of the same name) when `take`, cloned otherwise.
