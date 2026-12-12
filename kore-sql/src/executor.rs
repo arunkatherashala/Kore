@@ -7143,6 +7143,12 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                             continue;
                         }
                         let n = block.num_rows;
+                        // an expression that reads no column (`CAST(NULL AS DOUBLE)`, `3`): evaluated once, repeated
+                        if n > 1 && !crate::testing::no_const_project() && par_safe(expr) && !reads_any_col(expr) {
+                            let v = eval_expr(expr, &block, 0);
+                            new_cols.push(exprvals_to_column(out_name(), vec![v; n]));
+                            continue;
+                        }
                         let vals: Vec<ExprVal> = match par_eval_rows(expr, &block) {
                             Some(v) => v,
                             None => (0..n).map(|r| eval_expr(expr, &block, r)).collect(),
@@ -10142,5 +10148,23 @@ mod like_repro {
         let s = "a".repeat(n);
         println!("old matcher on {n} bytes: {}", old_recursive(s.as_bytes(), b"%b"));
         println!("new matcher on {n} bytes: {}", super::like_match(&s, "%b"));
+    }
+}
+
+/// Whether a `par_safe` expression reads a column (the type argument of CAST is not a column read).
+fn reads_any_col(e: &Expr) -> bool {
+    match e {
+        Expr::Col(_) | Expr::QualCol(..) | Expr::Star => true,
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null => false,
+        Expr::BinOp { left, right, .. } => reads_any_col(left) || reads_any_col(right),
+        Expr::Not(x) | Expr::IsNull(x) | Expr::IsNotNull(x) => reads_any_col(x),
+        Expr::In { expr, values, .. } => reads_any_col(expr) || values.iter().any(reads_any_col),
+        Expr::Between { expr, low, high, .. } => reads_any_col(expr) || reads_any_col(low) || reads_any_col(high),
+        Expr::Case { operand, branches, else_val } => operand.as_deref().map_or(false, reads_any_col)
+            || branches.iter().any(|(c, v)| reads_any_col(c) || reads_any_col(v)) || else_val.as_deref().map_or(false, reads_any_col),
+        Expr::FuncCall { name, args } if name.eq_ignore_ascii_case("CAST") || name.eq_ignore_ascii_case("TRY_CAST") =>
+            args.first().map_or(true, reads_any_col),
+        Expr::FuncCall { args, .. } => args.iter().any(reads_any_col),
+        _ => true,
     }
 }

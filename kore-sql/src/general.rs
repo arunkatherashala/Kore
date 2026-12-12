@@ -1144,7 +1144,22 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 }
                 _ => None,
             };
-            let typed = typed_arg.and_then(|(arg, off, lag)| window::lag_lead_typed(spec, nrows, &mut ev, &pcols, &ocols, arg, off, lag, &mut last_window_parts));
+            // typed one-pass windows; the partitions of the previous window are reused when its PARTITION BY / ORDER BY
+            // are the same (window::window_typed)
+            let wt_arg: Option<&ColumnData> = match func {
+                WindowFn::Lag { expr, .. } | WindowFn::Lead { expr, .. } | WindowFn::FirstValue(expr) | WindowFn::LastValue(expr)
+                | WindowFn::FirstValueIgnoreNulls(expr) | WindowFn::LastValueIgnoreNulls(expr) | WindowFn::Agg { expr, .. } => match expr.as_ref() {
+                    Expr::Col(name) if fast && name != "*" => crate::executor::cell_col(gb, name).map(|c| &c.data),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let same_parts = last_window_spec.as_ref().map_or(false, |s| s.partition_by == spec.partition_by && s.order_by == spec.order_by);
+            let typed = if fast { window::window_typed(func, spec, nrows, &mut ev, &pcols, &ocols, wt_arg, &mut last_window_parts, same_parts) } else { None };
+            let typed = match typed {
+                Some(t) => Some(t),
+                None => typed_arg.and_then(|(arg, off, lag)| window::lag_lead_typed(spec, nrows, &mut ev, &pcols, &ocols, arg, off, lag, &mut last_window_parts)),
+            };
             // ROW_NUMBER over a flat array of rows (no value per row, no list per partition)
             let typed = match (typed, func) {
                 (None, WindowFn::RowNumber) if fast => window::row_number_typed(spec, nrows, &mut ev, &pcols, &ocols, &mut last_window_parts),
@@ -1385,13 +1400,39 @@ pub fn apply_set_op(left: DataBlock, right: DataBlock, kind: &SetOpKind) -> Resu
     if left.columns.len() != right.columns.len() {
         return Err(err(format!("set operation arms have different column counts ({} vs {})", left.columns.len(), right.columns.len())));
     }
+    // an all-NULL column (`CAST(NULL AS DOUBLE)` in one arm) takes the other arm's type: through rows of values it
+    // would only contribute NULLs to that column too
+    let (mut left, mut right) = (left, right);
+    if matches!(kind, SetOpKind::UnionAll) && !crate::testing::no_union_text() && left.num_rows > 0 && right.num_rows > 0 {
+        let all_null = |c: &Column| (0..c.data.len()).all(|r| crate::executor::is_null_at(c, r));
+        let typed_null = |like: &ColumnData, n: usize| match like {
+            ColumnData::Int64(_) => ColumnData::Int64(vec![None; n]),
+            ColumnData::Float64(_) => ColumnData::Float64(vec![None; n]),
+            ColumnData::Bool(_) => ColumnData::Bool(vec![None; n]),
+            _ => ColumnData::Str(vec![None; n]),
+        };
+        for i in 0..left.columns.len() {
+            let (l, r) = (&left.columns[i], &right.columns[i]);
+            if std::mem::discriminant(&l.data) == std::mem::discriminant(&r.data) { continue; }
+            if all_null(l) && !all_null(r) { let d = typed_null(&r.data, left.num_rows); left.columns[i].data = d; }
+            else if all_null(r) && !all_null(l) { let d = typed_null(&l.data, right.num_rows); right.columns[i].data = d; }
+        }
+    }
     // identical column types: plain concatenation keeps the representation (UNION ALL is common and can be large)
     let same_types = left.columns.iter().zip(&right.columns).all(|(a, b)| std::mem::discriminant(&a.data) == std::mem::discriminant(&b.data)
         && !matches!(a.data, ColumnData::StrDict { .. }));
-    if matches!(kind, SetOpKind::UnionAll) && same_types && left.num_rows > 0 && right.num_rows > 0 {
-        let mut r = right.clone();
+    // text columns: plain text and dictionary text in either arm concatenate too (DataBlock::concat merges
+    // dictionaries or falls back to plain text); the values read back are the same as through rows of values
+    let is_text = |c: &ColumnData| matches!(c, ColumnData::Str(_) | ColumnData::StrDict { .. });
+    let same_or_text = !crate::testing::no_union_text() && left.columns.iter().zip(&right.columns).all(|(a, b)|
+        (is_text(&a.data) && is_text(&b.data)) || (std::mem::discriminant(&a.data) == std::mem::discriminant(&b.data)));
+    if matches!(kind, SetOpKind::UnionAll) && (same_types || same_or_text) && left.num_rows > 0 && right.num_rows > 0 {
+        let mut r = right;
         for (c, l) in r.columns.iter_mut().zip(&left.columns) { c.name = l.name.clone(); }
-        return DataBlock::concat(vec![left, r]);
+        let __tu = std::time::Instant::now();
+        let out = if crate::testing::no_union_text() { DataBlock::concat(vec![left, r]) } else { Ok(concat_owned(left, r)) };
+        if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  union all: columns concatenated", __tu.elapsed().as_secs_f64() * 1000.0); }
+        return out;
     }
     // UNION (distinct) of identically typed arms: concatenate, keep the first row of every distinct row (typed codes)
     if matches!(kind, SetOpKind::Union) && same_types && left.num_rows + right.num_rows > 0 && !crate::testing::no_typed_groups() && !crate::testing::no_union_cols() && !left.columns.is_empty() {
@@ -1466,6 +1507,8 @@ pub fn combine_set_ops(first: DataBlock, arms: Vec<(SetOpKind, DataBlock)>) -> R
 /// ORDER BY / OFFSET / LIMIT on an already computed result (set operations): columns are found by name,
 /// ordinals are positions, anything else is evaluated against the result's columns.
 pub fn order_limit(block: DataBlock, order_by: &[OrderByItem], limit: Option<u64>, offset: Option<u64>) -> Result<DataBlock, KoreError> {
+    // nothing to do: the block as it is (select_rows of every row in order would copy the same values)
+    if order_by.is_empty() && limit.is_none() && offset.unwrap_or(0) == 0 && !crate::testing::no_union_text() { return Ok(block); }
     let n = block.num_rows;
     let mut order: Vec<usize> = (0..n).collect();
     if !order_by.is_empty() {
@@ -1514,7 +1557,9 @@ pub fn execute_compound(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     let first = execute_select(&head, ctx)?;
     let mut arms = Vec::with_capacity(stmt.set_ops.len());
     for (kind, arm) in &stmt.set_ops { arms.push((kind.clone(), execute_select(arm, ctx)?)); }
+    let __tc = std::time::Instant::now();
     let acc = combine_set_ops(first, arms)?;
+    if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  set operations combined", __tc.elapsed().as_secs_f64() * 1000.0); }
     order_limit(acc, &stmt.order_by, stmt.limit, stmt.offset)
 }
 
@@ -1535,4 +1580,47 @@ pub fn name_unaliased_aggregates(s: &SelectStmt) -> Option<SelectStmt> {
         }
     }
     Some(out)
+}
+
+/// `DataBlock::concat(vec![left, right])` for two blocks with the same column count whose columns pair up as equal
+/// types or text with text (the same values): the owned vectors are appended column by column, columns in parallel.
+fn concat_owned(left: DataBlock, right: DataBlock) -> DataBlock {
+    let n = left.num_rows + right.num_rows;
+    let pairs: Vec<(Column, Column)> = left.columns.into_iter().zip(right.columns).collect();
+    let columns: Vec<Column> = pairs.into_par_iter().map(|(l, r)| {
+        let data = match (l.data, r.data) {
+            (ColumnData::Int64(mut a), ColumnData::Int64(mut b)) => { a.append(&mut b); ColumnData::Int64(a) }
+            (ColumnData::Float64(mut a), ColumnData::Float64(mut b)) => { a.append(&mut b); ColumnData::Float64(a) }
+            (ColumnData::Bool(mut a), ColumnData::Bool(mut b)) => { a.append(&mut b); ColumnData::Bool(a) }
+            (ColumnData::Str(mut a), ColumnData::Str(mut b)) => { a.append(&mut b); ColumnData::Str(a) }
+            (ColumnData::StrDict { codes: mut ca, dict: mut da }, ColumnData::StrDict { codes: cb, dict: db }) => {
+                if da == db {
+                    ca.extend_from_slice(&cb);
+                } else {
+                    // the right dictionary's entries mapped into the left one (new entries appended)
+                    let mut index: HashMap<String, u32> = HashMap::with_capacity(da.len() + db.len());
+                    for (k, s) in da.iter().enumerate() { index.entry(s.clone()).or_insert(k as u32); }
+                    let remap: Vec<u32> = db.iter().map(|s| match index.get(s) {
+                        Some(&k) => k,
+                        None => { let k = da.len() as u32; da.push(s.clone()); index.insert(s.clone(), k); k }
+                    }).collect();
+                    ca.extend(cb.iter().map(|&c| if c == kore_core::DICT_NULL { kore_core::DICT_NULL } else { remap.get(c as usize).copied().unwrap_or(kore_core::DICT_NULL) }));
+                }
+                ColumnData::StrDict { codes: ca, dict: da }
+            }
+            (a, b) => {
+                // text meeting dictionary text: plain text
+                let txt = |c: ColumnData| -> Vec<Option<String>> { match c {
+                    ColumnData::Str(v) => v,
+                    ColumnData::StrDict { codes, dict } => codes.iter().map(|&k| if k == kore_core::DICT_NULL { None } else { dict.get(k as usize).cloned() }).collect(),
+                    other => (0..other.len()).map(|r| match crate::executor::cell_of_data(&other, r) { V::Null => None, v => to_str(&v) }).collect(),
+                } };
+                let mut a = txt(a);
+                a.extend(txt(b));
+                ColumnData::Str(a)
+            }
+        };
+        Column { name: l.name, data }
+    }).collect();
+    DataBlock { columns, num_rows: n }
 }

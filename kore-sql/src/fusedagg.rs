@@ -147,7 +147,15 @@ fn key_hash(k: &Key) -> u64 {
 
 // ─── expression plan with shared sub-expressions ───────────────────────────────────────────────
 
-enum PN<'a> { ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), Const(f64), Bin(BinOpKind, usize, usize), Opaque(&'a Expr) }
+enum PN<'a> {
+    ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), Const(f64), Bin(BinOpKind, usize, usize), Opaque(&'a Expr),
+    /// LN (true) / EXP (false) of a node, as `vecexpr::num_win` computes them (LN of x <= 0 is NULL)
+    Un(bool, usize),
+    /// `CASE WHEN c1 THEN n1 .. [ELSE ne] END`: the first TRUE condition's node, else `ne` (or NULL)
+    Case(Vec<(&'a Expr, usize)>, Option<usize>),
+    /// COALESCE / NVL / IFNULL of nodes: the first non-NULL one
+    Coalesce(Vec<usize>),
+}
 
 /// A node's values for one window.
 enum R<'a> { B(&'a [Option<f64>]), O(Vec<Option<f64>>), C(f64) }
@@ -179,6 +187,28 @@ impl<'a> Plan<'a> {
             Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Mod), left, right } => {
                 let (a, b) = (self.intern(left, block)?, self.intern(right, block)?);
                 (format!("b:{op:?}:{a}:{b}"), PN::Bin(op.clone(), a, b))
+            }
+            Expr::FuncCall { name, args } if args.len() == 1 && !crate::testing::no_vec_math() && !crate::testing::no_fused_case()
+                && (name.eq_ignore_ascii_case("LN") || name.eq_ignore_ascii_case("EXP")) => {
+                let ln = name.eq_ignore_ascii_case("LN");
+                let a = self.intern(&args[0], block)?;
+                (format!("u:{ln}:{a}"), PN::Un(ln, a))
+            }
+            Expr::FuncCall { name, args } if !args.is_empty() && !crate::testing::no_vec_coalesce()
+                && (name.eq_ignore_ascii_case("COALESCE") || name.eq_ignore_ascii_case("NVL") || name.eq_ignore_ascii_case("IFNULL")) => {
+                let ks: Vec<usize> = args.iter().map(|a| self.intern(a, block)).collect::<Option<_>>()?;
+                (format!("co:{ks:?}"), PN::Coalesce(ks))
+            }
+            Expr::Case { operand: None, branches, else_val } if !crate::testing::no_fused_case() && !branches.is_empty() => {
+                let wc = WinCtx::new();
+                let mut bs: Vec<(&'a Expr, usize)> = Vec::with_capacity(branches.len());
+                for (c, v) in branches {
+                    tri_window(c, block, 0, 1.min(block.num_rows), &wc)?;
+                    bs.push((c, self.intern(v, block)?));
+                }
+                let el = match else_val { Some(e) => Some(self.intern(e, block)?), None => None };
+                let key = format!("case:{:?}:{:?}:{:?}", branches.iter().map(|b| &b.0).collect::<Vec<_>>(), bs.iter().map(|b| b.1).collect::<Vec<_>>(), el);
+                (key, PN::Case(bs, el))
             }
             other => {
                 num_window(other, block, 0, 1.min(block.num_rows), &WinCtx::new())?;
@@ -236,7 +266,9 @@ fn node_at(nodes: &[PN<'_>], k: usize, r: usize) -> Option<f64> {
             (Some(x), Some(y)) => apply(op, x, y),
             _ => None,
         },
-        PN::Opaque(_) => None,
+        PN::Un(ln, a) => node_at(nodes, *a, r).and_then(|x| if *ln { if x <= 0.0 { None } else { Some(x.ln()) } } else { Some(x.exp()) }),
+        PN::Coalesce(ks) => ks.iter().find_map(|&k| node_at(nodes, k, r)),
+        PN::Opaque(_) | PN::Case(..) => None,
     }
 }
 
@@ -250,6 +282,26 @@ fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc:
             PN::Const(c) => R::C(*c),
             PN::Bin(op, a, b) => R::O(bin(op, &res[*a], &res[*b], n)),
             PN::Opaque(e) => R::O(num_window(e, block, lo, hi, wc)?),
+            PN::Un(ln, a) => {
+                let x = &res[*a];
+                R::O(if *ln { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) })).collect() }
+                     else { (0..n).map(|i| x.at(i).map(f64::exp)).collect() })
+            }
+            PN::Coalesce(ks) => R::O((0..n).map(|i| ks.iter().find_map(|&k| res[k].at(i))).collect()),
+            PN::Case(bs, el) => {
+                let mut out: Vec<Option<f64>> = vec![None; n];
+                let mut decided = vec![false; n];
+                for (c, k) in bs {
+                    let cv = tri_window(c, block, lo, hi, wc)?;
+                    let v = &res[*k];
+                    for i in 0..n { if !decided[i] && cv[i] == 1 { decided[i] = true; out[i] = v.at(i); } }
+                }
+                if let Some(k) = el {
+                    let v = &res[*k];
+                    for i in 0..n { if !decided[i] { out[i] = v.at(i); } }
+                }
+                R::O(out)
+            }
         };
         res.push(r);
     }
@@ -407,7 +459,7 @@ impl<'a> Job<'a> {
             }
         }
         // few rows pass the filter: evaluate the input expressions for those rows only, not for the whole window
-        let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !self.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_)));
+        let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !self.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_) | PN::Case(..)));
         let res = if self.nodes.is_empty() || sparse { Vec::new() } else { eval_nodes(&self.nodes, self.block, lo, hi, wc)? };
         for (si, s) in self.specs.iter().enumerate() {
             let (acc, cnt) = (&mut l.acc[si], &mut l.cnt[si]);
@@ -520,6 +572,7 @@ impl WinOut {
 
 /// Many groups: partition rows by key hash, then one thread per partition builds that partition's groups.
 fn run_partitioned(job: &Job) -> Option<Groups> {
+    let __t = std::time::Instant::now();
     let n = job.block.num_rows;
     let nspecs = job.specs.len();
     let nwin = n.div_ceil(WIN);
@@ -563,7 +616,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 pos[p] += 1;
             }
             // values of the computed aggregate inputs, one per selected row in `rows` order (not per window row)
-            let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !job.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_)));
+            let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !job.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_) | PN::Case(..)));
             let vals = if node_specs.is_empty() || sel.is_empty() { vec![Vec::new(); node_specs.len()] } else if sparse {
                 // few rows pass the filter: evaluate the expression for those rows only
                 node_specs.iter().map(|&si| {
@@ -580,6 +633,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
             Some(WinOut { lo, rows, off, vals })
         }).collect();
     let outs: Vec<WinOut> = outs.into_iter().collect::<Option<Vec<_>>>()?;
+    pr(&__t, "partitioned: windows split");
 
     struct PartAgg { first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>> }
     // fold row `r` (window output `wo`) into group `g`
@@ -657,6 +711,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
         pa
     }).collect();
 
+    pr(&__t, "partitioned: partitions aggregated");
     // restore first-appearance order: scatter every group to the row where it first appeared, then sweep the rows
     let mut slot: Vec<u64> = vec![u64::MAX; n];
     for (pi, pa) in parts.iter().enumerate() {
