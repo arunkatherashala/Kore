@@ -400,3 +400,66 @@ engine change; not edited afterwards (corrections go under "Round 4 amendments" 
   variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
   pass; the SF coverage test must stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass
   with no existing test or golden changed.
+
+## Round 4 results (2026-12-13, incomplete: stopped at low disk space)
+
+BEFORE = base `84074278` engine (copy of its kore_ffi), AFTER = `41e2419d`; same harness command, all 12 answers equal
+in every completed run. The machine was shared and noisy; the runs and what happened to them:
+
+* AFTER 14:06-14:41 completed (table below). The BEFORE run started right after crashed in Spark round 0 after the
+  machine slept (14:41 -> 16:48; empty worker result file); discarded.
+* BEFORE 16:49-17:18 completed (table below), followed directly by AFTER 17:18-17:47, whose KORE round 1 ran 3-10x
+  slower on every query including the unchanged Q1 / Q7 (Q1 35 ms in round 0, 358 ms in round 1): external load,
+  table not used (KORE geomean 990.7 ms; its round-0 KORE medians: Q3 667, Q4 463, Q5 3367, Q6 263, Q9 703, Q10 659,
+  Q11 513, Q12 81 ms).
+* A third AFTER run (17:47) crashed in DuckDB round 0 with C: down to 9.6 GB free (the stop rule is 16 GB). Work
+  stopped there: guard.py, the SF coverage test and the full suite were not run in round 4.
+
+### AFTER (14:41)
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 31.2 | 636 | 87.3 | yes | kore | 0.36 |  |
+| Q2 | 59,816 | 768 | 1810 | 1149 | yes | kore | 0.67 |  |
+| Q3 | 1,520,074 | 543 | 846 | 1979 | yes | kore | 0.64 |  |
+| Q4 | 927,723 | 387 | 557 | 2111 | yes | kore | 0.69 |  |
+| Q5 | 280,000 | 4107 | 3388 | 4194 | yes | duckdb | 1.21 |  |
+| Q6 | 5,000 | 287 | 270 | 2753 | yes | duckdb | 1.06 |  |
+| Q7 | 200,000 | 4083 | 8723 | 6824 | yes | kore | 0.60 |  |
+| Q8 | 104,907 | 1480 | 1762 | 3595 | yes | kore | 0.84 |  |
+| Q9 | 200,000 | 1302 | 791 | 3083 | yes | duckdb | 1.65 |  |
+| Q10 | 599,676 | 881 | 3531 | 1559 | yes | kore | 0.57 |  |
+| Q11 | 1,232,050 | 1127 | 566 | 1244 | yes | duckdb | 1.99 |  |
+| Q12 | 599,676 | 142 | 148 | 560 | yes | tie (kore~duckdb) | 0.96 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 657.9 ms, duckdb 1048.9 ms, spark 1646.8 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 657.9 ms, DuckDB 1048.9 ms.
+Winners: duckdb 4, kore 7, tie (kore~duckdb) 1.
+
+### BEFORE (17:18)
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 48.7 | 692 | 85.5 | yes | kore | 0.57 |  |
+| Q2 | 59,816 | 761 | 2057 | 817 | yes | kore | 0.93 |  |
+| Q3 | 1,520,074 | 998 | 787 | 1492 | yes | duckdb | 1.27 |  |
+| Q4 | 927,723 | 425 | 449 | 1847 | yes | kore | 0.95 |  |
+| Q5 | 280,000 | 3322 | 2807 | 3593 | yes | duckdb | 1.18 |  |
+| Q6 | 5,000 | 1220 | 213 | 2233 | yes | duckdb | 5.72 |  |
+| Q7 | 200,000 | 3924 | 6941 | 5842 | yes | kore | 0.67 |  |
+| Q8 | 104,907 | 1240 | 1173 | 2954 | yes | duckdb | 1.06 |  |
+| Q9 | 200,000 | 915 | 495 | 2887 | yes | duckdb | 1.85 |  |
+| Q10 | 599,676 | 1782 | 2731 | 1360 | yes | spark | 1.31 |  |
+| Q11 | 1,232,050 | 815 | 434 | 991 | yes | duckdb | 1.88 |  |
+| Q12 | 599,676 | 183 | 115 | 500 | yes | duckdb | 1.59 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 806.3 ms, duckdb 860.9 ms, spark 1389.8 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 806.3 ms, DuckDB 860.9 ms.
+Winners: duckdb 7, kore 4, spark 1.
+
+Engine changes (profiled first; each with an off-switch in `kore_sql::testing` and a `KORE_NO_*` variable): GROUP BY
+over an equality-plus-BETWEEN join of two stored tables aggregated per matched bounds row without materialising the
+join (`KORE_NO_BAND_GROUPJOIN`, Q6: in-process 1950 -> 245 ms; DOUBLE sums differ from the old path only in rounding,
+within 1e-9 relative), vectorised QUALIFY with the kept rows ordered from the last window's partitions
+(`KORE_NO_QUALIFY_FAST`, Q3), column-wise `COALESCE(text, 'lit')`, text-literal CASE, `CAST(BIGINT AS STRING)` and
+`CAST(DOUBLE arithmetic AS DOUBLE)` projections (`KORE_NO_VEC_TEXT_PROJECT`, Q10: projection 1.3 s -> 0.13 s),
+sorted-run fused GROUP BY over two or three sorted integer keys (`KORE_NO_SORTED_MULTI`, Q12). New test:
+`kore-sql/tests/workload_round4.rs` (passes; `workload_round3.rs` passes). Small-query overhead: a GROUP BY over a
+12-row table took 0.0-0.2 ms and a 20 K-row filtered GROUP BY 1.2-2 ms in process: no fixed overhead found to remove.
+Not changed: Q5 (window over 13.6 M rows), Q9 (fused aggregate over 20 M rows), Q11 (unsorted 2-key GROUP BY).
