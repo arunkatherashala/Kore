@@ -312,3 +312,71 @@ engine change; not edited afterwards (corrections go under "Round 3 amendments" 
   variable). Checks after the change: `scripts/scoreboard/guard.py` base vs new must pass; the SF coverage test must
   stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass with no existing test or golden
   changed.
+
+## Round 3 amendments (2026-12-13)
+
+* The first AFTER run (engine `9660d19b`, 00:46) showed Q12 slower than BEFORE (83 -> 156 ms): fused aggregation
+  over function calls also took single-table queries whose WHERE has a DATE literal, replacing the narrowing table
+  load by a full scan. Fixed in `91bee6d9` (function calls only outside WHERE). Both tables were then run again with
+  the same command; a first re-run overlapped with the next one after the machine slept (discarded). The tables below
+  are AFTER (12:00) followed directly by BEFORE (12:31), nothing else of this work running in between; the machine had
+  other load (DuckDB's own medians moved up to 2x against the 00:30 run).
+
+## Round 3 results (2026-12-13)
+
+BEFORE = base `95a5f7be` engine (copy of its kore_ffi), AFTER = `91bee6d9`; same harness command (the header prints
+the checked-out commit for both). All 12 answers equal in both runs.
+
+### AFTER (12:00)
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+| Q1 | 252 | 33.1 | 597 | 74.2 | yes | kore | 0.45 |  |
+| Q2 | 59,816 | 745 | 1855 | 1048 | yes | kore | 0.71 |  |
+| Q3 | 1,520,074 | 1157 | 635 | 1665 | yes | duckdb | 1.82 |  |
+| Q4 | 927,723 | 470 | 446 | 1930 | yes | duckdb | 1.05 |  |
+| Q5 | 280,000 | 3464 | 2665 | 4392 | yes | duckdb | 1.30 |  |
+| Q6 | 5,000 | 1208 | 210 | 2565 | yes | duckdb | 5.74 |  |
+| Q7 | 200,000 | 4366 | 6586 | 6577 | yes | kore | 0.66 |  |
+| Q8 | 104,907 | 1324 | 1300 | 2781 | yes | tie (duckdb~kore) | 1.02 |  |
+| Q9 | 200,000 | 972 | 681 | 2953 | yes | duckdb | 1.43 |  |
+| Q10 | 599,676 | 1805 | 2715 | 1206 | yes | spark | 1.50 |  |
+| Q11 | 1,232,050 | 645 | 446 | 1057 | yes | duckdb | 1.44 |  |
+| Q12 | 599,676 | 166 | 119 | 449 | yes | duckdb | 1.40 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 791.9 ms, duckdb 852.6 ms, spark 1450.9 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 791.9 ms, DuckDB 852.6 ms.
+Winners: duckdb 7, kore 3, spark 1, tie (duckdb~kore) 1.
+
+### BEFORE (12:31)
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+| Q1 | 252 | 36.7 | 550 | 90.6 | yes | kore | 0.40 |  |
+| Q2 | 59,816 | 837 | 1562 | 924 | yes | kore | 0.91 |  |
+| Q3 | 1,520,074 | 1106 | 555 | 1973 | yes | duckdb | 1.99 |  |
+| Q4 | 927,723 | 659 | 389 | 2073 | yes | duckdb | 1.70 |  |
+| Q5 | 280,000 | 5472 | 2095 | 4935 | yes | duckdb | 2.61 |  |
+| Q6 | 5,000 | 3027 | 212 | 2787 | yes | duckdb | 14.29 |  |
+| Q7 | 200,000 | 5211 | 6206 | 9345 | yes | kore | 0.84 |  |
+| Q8 | 104,907 | 3442 | 1329 | 3659 | yes | duckdb | 2.59 |  |
+| Q9 | 200,000 | 2445 | 607 | 4122 | yes | duckdb | 4.03 |  |
+| Q10 | 599,676 | 2052 | 2536 | 1532 | yes | spark | 1.34 |  |
+| Q11 | 1,232,050 | 633 | 421 | 1513 | yes | duckdb | 1.50 |  |
+| Q12 | 599,676 | 225 | 121 | 769 | yes | duckdb | 1.87 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 1138.7 ms, duckdb 782.9 ms, spark 1803.3 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 1138.7 ms, DuckDB 782.9 ms.
+Winners: duckdb 8, kore 3, spark 1.
+
+Round-3 targets: Q8 won (tie with DuckDB, 1.02x; was 2.6x). Still lost: Q6 5.7x (was 14.3x), Q9 1.43x (was 4.0x),
+Q5 1.30x (was 2.6x), Q11 1.44x (unchanged), Q12 1.40x (was 1.9x in this BEFORE run). Kept: Q1, Q2, Q7. Q4 1.05x
+DuckDB in this AFTER run (just outside the 5 % tie; KORE 470 ms vs 659 ms BEFORE). KORE's geometric mean is below
+DuckDB's in the AFTER table (791.9 vs 852.6 ms; BEFORE 1138.7 vs 782.9 ms).
+
+Engine changes (each with an off-switch in `kore_sql::testing` and a `KORE_NO_*` variable): keyed band join for an
+equality plus BETWEEN (`KORE_NO_KEYED_BAND`, Q6), dictionary text out of band joins (`KORE_NO_BAND_DICT`, Q8),
+fused aggregation over function calls outside WHERE (`KORE_NO_FUSED_FUNC`, Q9), shared CASE conditions and pooled
+buffers in the fused aggregate (`KORE_NO_FUSED_CASE_FAST`), run reuse of the previous group
+(`KORE_NO_FUSED_RUN_CACHE`), sort-ordered merge of partitioned groups (`KORE_NO_PART_SORT_ORDER`), column-wise
+general-path projections, bare-name and parallel column copies, repeated one-row constants
+(`KORE_NO_GEN_VEC_PROJECT`, Q5 / Q8 / Q9). New test: `kore-sql/tests/workload_round3.rs`.
+
+Checks: `scripts/scoreboard/guard.py` base `95a5f7be` vs `91bee6d9` (TPC-H SF1 22 + synthetic 14, both orders):
+GUARD: PASS, geomean base 21.7 ms, new 21.9 ms over 36 queries.
+SF coverage test passes at 142 (default) / 181 (Snowflake dialect) of 182 probes (floors 142 / 181). Full suite
+(10 crates, one run at the end): 776 passed, 0 failed, 14 ignored (base 775 / 0 / 14 plus the new round-3 test).
