@@ -380,3 +380,23 @@ Checks: `scripts/scoreboard/guard.py` base `95a5f7be` vs `91bee6d9` (TPC-H SF1 2
 GUARD: PASS, geomean base 21.7 ms, new 21.9 ms over 36 queries.
 SF coverage test passes at 142 (default) / 181 (Snowflake dialect) of 182 probes (floors 142 / 181). Full suite
 (10 crates, one run at the end): 776 passed, 0 failed, 14 ignored (base 775 / 0 / 14 plus the new round-3 test).
+
+## Round 4 (pre-registered 2026-12-13, before any round-4 timing)
+
+Branch `engine-round4`, base `84074278` (master-kore-engine). Written and committed before any round-4 measurement or
+engine change; not edited afterwards (corrections go under "Round 4 amendments" with date and reason).
+
+* Targets: Q6, Q3, Q11, Q12, Q9, Q5, Q4 (lost to DuckDB in the round-3 AFTER table) and Q10 (lost to Spark). Q1, Q2,
+  Q7, Q8 are measured too; they must keep correct answers and should be at least as fast as BEFORE. Also checked:
+  fixed per-query overhead of a small (about 1k-row) GROUP BY.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in rounds 1 to 3
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged.
+* BEFORE = the base `84074278` engine, AFTER = the round-4 engine; both tables are run back to back on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged (lowest median among verified answers; within 5 % = tie; errors,
+  timeouts and unverified answers never win). Summary: per-engine geometric means for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
+  pass; the SF coverage test must stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass
+  with no existing test or golden changed.
