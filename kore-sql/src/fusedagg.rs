@@ -124,6 +124,29 @@ fn sorted_non_null(v: &[Option<i64>]) -> bool {
     (0..v.len().div_ceil(CH)).into_par_iter().all(|c| ok(&v[c * CH..(c * CH + CH + 1).min(v.len())]))
 }
 
+/// Several NULL-free integer key columns whose rows are in lexicographic order (equal keys adjacent, every group one
+/// run); each column is checked NULL-free first.
+fn sorted_multi(parts: &[KeyPart]) -> bool {
+    const CH: usize = 1 << 16;
+    let cols: Vec<&[Option<i64>]> = match parts.iter().map(|p| match p { KeyPart::I(v) => Some(*v), _ => None }).collect::<Option<Vec<_>>>() {
+        Some(c) if c.len() >= 2 && c.len() <= 3 => c,
+        _ => return false,
+    };
+    let n = cols[0].len();
+    let ok = |lo: usize, hi: usize| -> bool {
+        let mut prev: Option<[i64; 3]> = None;
+        for r in lo..hi {
+            let mut k = [0i64; 3];
+            for (i, c) in cols.iter().enumerate() { match c[r] { Some(x) => k[i] = x, None => return false } }
+            if let Some(p) = prev { if k < p { return false; } }
+            prev = Some(k);
+        }
+        true
+    };
+    if !ok(0, n.min(CH)) { return false; }
+    (0..n.div_ceil(CH)).into_par_iter().all(|c| ok(c * CH, (c * CH + CH + 1).min(n)))
+}
+
 #[inline(always)]
 fn key_of(parts: &[KeyPart], r: usize) -> Key {
     let mut key: Key = (0, 0, 0, 0);
@@ -450,6 +473,9 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
+    /// Rows `a` and `b` carry the same group key.
+    #[inline(always)]
+    fn same_key(&self, a: usize, b: usize) -> bool { self.parts.iter().all(|p| p.get(a) == p.get(b)) }
     /// Selected rows of window lo..hi (offsets relative to lo); None when the predicate is not covered.
     fn select(&self, lo: usize, hi: usize, wc: &WinCtx, sel: &mut Vec<u32>) -> Option<()> {
         sel.clear();
@@ -471,6 +497,13 @@ impl<'a> Job<'a> {
         if self.parts.is_empty() {
             if l.keys.is_empty() { l.new_group((0, 0, 0, 0), lo + sel[0] as usize, &self.specs); }
             gid.resize(sel.len(), 0);
+        } else if self.sorted && self.parts.len() > 1 {
+            // several key columns: a run is identified by its first row (first_key / last_key hold row numbers)
+            for &i in sel.iter() {
+                let r = lo + i as usize;
+                if l.first.is_empty() || !self.same_key(l.last_key as usize, r) { l.new_run(r as i64, r, &self.specs); }
+                gid.push((l.first.len() - 1) as u32);
+            }
         } else if self.sorted {
             let KeyPart::I(kv) = &self.parts[0] else { return None };
             for &i in sel.iter() {
@@ -578,7 +611,12 @@ fn merge_sorted(job: &Job, locals: Vec<Local>) -> Groups {
     for l in &locals {
         if l.first.is_empty() { continue; }
         let mut start = 0;
-        if prev_last == Some(l.first_key) {
+        let cont = match prev_last {
+            Some(p) if job.parts.len() > 1 => job.same_key(p as usize, l.first_key as usize),
+            Some(p) => p == l.first_key,
+            None => false,
+        };
+        if cont {
             let gi = g.first.len() - 1;
             fold_group(job, &mut g, gi, l, 0);
             start = 1;
@@ -946,7 +984,8 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
     pr(&__t, &format!("keys interned ({} parts, fd={fd})", parts.len()));
     let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
     let sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
-        && matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v));
+        && (matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v))
+            || (!crate::testing::no_sorted_multi() && req.pred.is_none() && sorted_multi(&parts)));
 
     let mut plan = Plan { nodes: Vec::new(), memo: HashMap::new() };
     let mut outs: Vec<Out> = Vec::new();

@@ -931,3 +931,51 @@ pub(crate) fn no_part_sort_order() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_PART_SORT_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_PART_SORT_ORDER", &ENV)
 }
+
+static NO_QUALIFY_FAST: AtomicBool = AtomicBool::new(false);
+/// QUALIFY is evaluated row by row and, without an outer ORDER BY, the kept rows are sorted again by the last
+/// window's keys (the old way). Off (default): a vectorised QUALIFY predicate, and the kept rows take their order
+/// from the last window's partitions (the same order restricted to the kept rows; general.rs). Also
+/// `KORE_NO_QUALIFY_FAST`.
+pub fn set_no_qualify_fast(on: bool) { NO_QUALIFY_FAST.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_qualify_fast() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_QUALIFY_FAST.load(Ordering::Relaxed) || env_on("KORE_NO_QUALIFY_FAST", &ENV)
+}
+
+static NO_BAND_GROUPJOIN: AtomicBool = AtomicBool::new(false);
+pub(crate) static BAND_GROUPJOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A GROUP BY over an equality-plus-BETWEEN join of two stored tables materialises the keyed band join and then
+/// groups it (the old way). Off (default): each x row adds itself to partial aggregates per matched bounds row and
+/// only those are grouped (bandjoin.rs `try_band_group_join`). Also `KORE_NO_BAND_GROUPJOIN`.
+pub fn set_no_band_groupjoin(on: bool) { NO_BAND_GROUPJOIN.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_band_groupjoin() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_BAND_GROUPJOIN.load(Ordering::Relaxed) || env_on("KORE_NO_BAND_GROUPJOIN", &ENV)
+}
+/// Band group joins so far.
+pub fn band_groupjoin_hits() -> usize { BAND_GROUPJOIN_HITS.load(Ordering::Relaxed) }
+
+static NO_VEC_TEXT_PROJECT: AtomicBool = AtomicBool::new(false);
+/// `COALESCE(text, 'lit')`, CASE with text-literal results, `CAST(BIGINT AS STRING)` and `CAST(<DOUBLE arithmetic>
+/// AS DOUBLE)` projections are evaluated one value per row (the old way). Off (default): column-wise
+/// (executor.rs `text_project`). Also `KORE_NO_VEC_TEXT_PROJECT`.
+pub fn set_no_vec_text_project(on: bool) { NO_VEC_TEXT_PROJECT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_vec_text_project() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_VEC_TEXT_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_TEXT_PROJECT", &ENV)
+}
+
+static NO_SORTED_MULTI: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY takes the sorted-run mode only for one integer key column (the old way). Off (default): also
+/// for two or three NULL-free integer key columns whose rows are in key order (fusedagg.rs `sorted_multi`). Also
+/// `KORE_NO_SORTED_MULTI`.
+pub fn set_no_sorted_multi(on: bool) { NO_SORTED_MULTI.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_sorted_multi() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_SORTED_MULTI.load(Ordering::Relaxed) || env_on("KORE_NO_SORTED_MULTI", &ENV)
+}

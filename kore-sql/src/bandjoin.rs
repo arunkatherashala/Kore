@@ -292,3 +292,259 @@ pub(crate) fn try_keyed_band(left: &DataBlock, right: &DataBlock, lk: &str, rk: 
     }
     None
 }
+
+/// Partial aggregate of one x-side column per bounds row (`try_band_group_join`).
+#[derive(Clone, Copy)]
+enum PAgg<'a> { CountStar, CountF(&'a [Option<f64>]), CountI(&'a [Option<i64>]), SumF(&'a [Option<f64>]), SumI(&'a [Option<i64>]),
+    MinF(&'a [Option<f64>]), MaxF(&'a [Option<f64>]), MinI(&'a [Option<i64>]), MaxI(&'a [Option<i64>]) }
+
+/// One partial state: `f` / `i` the running value, `n` the number of non-NULL inputs (rows for COUNT(*)).
+#[derive(Clone, Copy, Default)]
+struct St { f: f64, i: i64, n: u64 }
+
+impl PAgg<'_> {
+    /// Adds row `r`; false = not covered (an integer SUM overflow or a NaN under MIN / MAX).
+    #[inline]
+    fn add(&self, s: &mut St, r: usize) -> bool {
+        match *self {
+            PAgg::CountStar => s.n += 1,
+            PAgg::CountF(v) => if v[r].is_some() { s.n += 1 },
+            PAgg::CountI(v) => if v[r].is_some() { s.n += 1 },
+            PAgg::SumF(v) => if let Some(x) = v[r] { s.f += x; s.n += 1 },
+            PAgg::SumI(v) => if let Some(x) = v[r] { match s.i.checked_add(x) { Some(y) => s.i = y, None => return false }; s.n += 1 },
+            PAgg::MinF(v) | PAgg::MaxF(v) => if let Some(x) = v[r] {
+                if x.is_nan() { return false; }
+                let min = matches!(self, PAgg::MinF(_));
+                if s.n == 0 || (min && x < s.f) || (!min && x > s.f) { s.f = x; }
+                s.n += 1;
+            },
+            PAgg::MinI(v) | PAgg::MaxI(v) => if let Some(x) = v[r] {
+                let min = matches!(self, PAgg::MinI(_));
+                if s.n == 0 || (min && x < s.i) || (!min && x > s.i) { s.i = x; }
+                s.n += 1;
+            },
+        }
+        true
+    }
+    /// Folds a later partial state `b` into `a`; false = not covered.
+    #[inline]
+    fn merge(&self, a: &mut St, b: &St) -> bool {
+        if b.n == 0 { return true; }
+        match self {
+            PAgg::CountStar | PAgg::CountF(_) | PAgg::CountI(_) => {}
+            PAgg::SumF(_) => a.f = if a.n == 0 { b.f } else { a.f + b.f },
+            PAgg::SumI(_) => match a.i.checked_add(b.i) { Some(y) => a.i = y, None => return false },
+            PAgg::MinF(_) => if a.n == 0 || b.f < a.f { a.f = b.f },
+            PAgg::MaxF(_) => if a.n == 0 || b.f > a.f { a.f = b.f },
+            PAgg::MinI(_) => if a.n == 0 || b.i < a.i { a.i = b.i },
+            PAgg::MaxI(_) => if a.n == 0 || b.i > a.i { a.i = b.i },
+        }
+        a.n += b.n;
+        true
+    }
+}
+
+/// GROUP BY over a keyed band join without materialising the join (docs/WORKLOAD_BENCH.md, round 4):
+/// `SELECT <b columns>, <aggregates of x columns> FROM .. JOIN .. ON x.k = b.k AND x.v BETWEEN b.lo AND b.hi
+/// GROUP BY <b columns>` with two stored tables, no other clause, and every aggregate COUNT(*) or COUNT / SUM / MIN /
+/// MAX of a BIGINT or DOUBLE x-side column, under an alias. Each x row finds its intervals as `try_keyed_band` does
+/// and adds itself to a partial state per matched bounds row; the result is the bounds rows that matched (in the
+/// order their first pair appears in the join's pair order), their group columns and the partial states, with
+/// the projections rewritten to re-aggregate them (COUNT -> SUM of counts, SUM -> SUM, MIN -> MIN, MAX -> MAX). The
+/// caller groups that block with the unchanged GROUP BY. None = not covered; nothing changed.
+pub(crate) fn try_band_group_join(stmt: &SelectStmt, ctx: &crate::executor::KqlContext) -> Option<(DataBlock, Vec<Projection>)> {
+    use rayon::prelude::*;
+    if crate::testing::no_band_groupjoin() || crate::testing::no_keyed_band() { return None; }
+    if stmt.joins.len() != 1 || stmt.where_clause.is_some() || stmt.having.is_some() || stmt.qualify.is_some() || stmt.distinct
+        || !stmt.windows.is_empty() || stmt.grouping != Grouping::Plain || !stmt.group_sets.is_empty() || stmt.group_by.is_empty()
+        || !stmt.order_by.is_empty() || stmt.limit.is_some() || stmt.offset.is_some() || stmt.scan_limit.is_some()
+        || !stmt.lateral_views.is_empty() || stmt.pivot.is_some() || stmt.unpivot.is_some() || !stmt.set_ops.is_empty()
+        || !stmt.hints.is_empty() || stmt.group_exprs.iter().any(|e| !matches!(e, Expr::Col(_) | Expr::QualCol(..))) {
+        return None;
+    }
+    let j = &stmt.joins[0];
+    if j.join_type != JoinKind::Inner || j.push_filter.is_some() || !j.using.is_empty() || j.natural { return None; }
+    let base = |t: &TableExpr| -> Option<(&DataBlock, String)> {
+        if t.subquery.is_some() || t.values.is_some() || t.push_filter.is_some() || !t.col_aliases.is_empty() || ctx.view_sql(&t.name).is_some() { return None; }
+        Some((ctx.get(&t.name)?, t.alias.clone().unwrap_or_else(|| t.name.clone())))
+    };
+    let sides = [base(&stmt.from)?, base(&j.table)?];
+    if sides[0].1.eq_ignore_ascii_case(&sides[1].1) || sides.iter().any(|s| s.0.num_rows >= u32::MAX as usize) { return None; }
+    let pos = |b: &DataBlock, n: &str| -> Option<usize> {
+        let mut it = b.columns.iter().enumerate().filter(|(_, c)| c.name.eq_ignore_ascii_case(n));
+        let f = it.next()?.0;
+        if it.next().is_some() { None } else { Some(f) }
+    };
+    // a plain column -> (side, column index)
+    let res = |e: &Expr| -> Option<(usize, usize)> {
+        let (q, c) = match e {
+            Expr::QualCol(t, c) => (Some(t.as_str()), c.as_str()),
+            Expr::Col(c) => match c.split_once('.') { Some((t, b)) => (Some(t), b), None => (None, c.as_str()) },
+            _ => return None,
+        };
+        match q {
+            Some(t) => { let s = sides.iter().position(|x| x.1.eq_ignore_ascii_case(t))?; Some((s, pos(sides[s].0, c)?)) }
+            None => match (pos(sides[0].0, c), pos(sides[1].0, c)) { (Some(i), None) => Some((0, i)), (None, Some(i)) => Some((1, i)), _ => None },
+        }
+    };
+    // ON: exactly one equality of two plain columns across the sides and one BETWEEN of plain columns
+    let mut conj: Vec<&Expr> = Vec::new();
+    fn split<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match e { Expr::BinOp { op: BinOpKind::And, left, right } => { split(left, out); split(right, out); } _ => out.push(e) }
+    }
+    split(j.on.expr.as_ref()?, &mut conj);
+    if conj.len() != 2 { return None; }
+    let (mut eq, mut bt) = (None, None);
+    for c in conj {
+        match c {
+            Expr::BinOp { op: BinOpKind::Eq, left, right } => { let (a, b) = (res(left)?, res(right)?); if a.0 == b.0 { return None; } eq = Some(if a.0 == 0 { (a, b) } else { (b, a) }); }
+            Expr::Between { expr, low, high, negated: false } => bt = Some((res(expr)?, res(low)?, res(high)?)),
+            _ => return None,
+        }
+    }
+    let (((_, k0), (_, k1)), (xc, loc, hic)) = (eq?, bt?);
+    if loc.0 != hic.0 || xc.0 == loc.0 { return None; }
+    let (xs, bs) = (xc.0, loc.0);
+    let col = |s: usize, i: usize| &sides[s].0.columns[i].data;
+    let (ColumnData::Int64(k0v), ColumnData::Int64(k1v)) = (col(0, k0), col(1, k1)) else { return None };
+    let (xkv, bkv) = if xs == 0 { (k0v, k1v) } else { (k1v, k0v) };
+    // group columns: bounds-side columns
+    let mut gcols: Vec<usize> = Vec::new();
+    for g in &stmt.group_by {
+        let (s, i) = res(&Expr::Col(g.clone()))?;
+        if s != bs { return None; }
+        if !gcols.contains(&i) { gcols.push(i); }
+    }
+    let mut aggs: Vec<PAgg<'_>> = Vec::new();
+    let mut projs: Vec<Projection> = Vec::new();
+    for p in &stmt.projections {
+        let Projection::Expr { expr, alias } = p else { return None };
+        match expr {
+            Expr::Col(_) | Expr::QualCol(..) => {
+                let (s, i) = res(expr)?;
+                if s != bs || !gcols.contains(&i) { return None; }
+                projs.push(p.clone());
+            }
+            Expr::Agg { func, expr: arg } => {
+                alias.as_ref()?;
+                let a = match (func, arg.as_ref()) {
+                    (AggFunc::Count, Expr::Star) => PAgg::CountStar,
+                    (AggFunc::Count, Expr::Col(c)) if c == "*" => PAgg::CountStar,
+                    (f, e) => {
+                        let (s, i) = res(e)?;
+                        if s != xs { return None; }
+                        match (f, col(s, i)) {
+                            (AggFunc::Count, ColumnData::Float64(v)) => PAgg::CountF(v),
+                            (AggFunc::Count, ColumnData::Int64(v)) => PAgg::CountI(v),
+                            (AggFunc::Sum, ColumnData::Float64(v)) => PAgg::SumF(v),
+                            (AggFunc::Sum, ColumnData::Int64(v)) => PAgg::SumI(v),
+                            (AggFunc::Min, ColumnData::Float64(v)) => PAgg::MinF(v),
+                            (AggFunc::Max, ColumnData::Float64(v)) => PAgg::MaxF(v),
+                            (AggFunc::Min, ColumnData::Int64(v)) => PAgg::MinI(v),
+                            (AggFunc::Max, ColumnData::Int64(v)) => PAgg::MaxI(v),
+                            _ => return None,
+                        }
+                    }
+                };
+                let refunc = match func { AggFunc::Min => AggFunc::Min, AggFunc::Max => AggFunc::Max, _ => AggFunc::Sum };
+                projs.push(Projection::Expr { expr: Expr::Agg { func: refunc, expr: Box::new(Expr::Col(format!("__gj{}", aggs.len()))) }, alias: alias.clone() });
+                aggs.push(a);
+            }
+            _ => return None,
+        }
+    }
+    let (Some(xk), Some(lok), Some(hik)) = (Keyer::new(col(xs, xc.1)), Keyer::new(col(bs, loc.1)), Keyer::new(col(bs, hic.1))) else { return None };
+    if xk.int() != lok.int() || xk.int() != hik.int() { return None; }
+    let (xn, bn) = (sides[xs].0.num_rows, sides[bs].0.num_rows);
+    let t0 = std::time::Instant::now();
+    let pr = |w: &str| if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  band group join {w}", t0.elapsed().as_secs_f64() * 1000.0); };
+    // bounds: (key, lo, hi, row) sorted by key, lo, row; per key its slice; running max of hi within the slice
+    let bad = std::sync::atomic::AtomicBool::new(false);
+    let mut iv: Vec<(i64, K, K, u32)> = (0..bn).into_par_iter().filter_map(|r| {
+        let k = bkv[r]?;
+        let (a, b) = match (lok.key(r), hik.key(r)) {
+            (Ok(a), Ok(b)) => (a?, b?),
+            _ => { bad.store(true, std::sync::atomic::Ordering::Relaxed); return None; }
+        };
+        if a <= b { Some((k, a, b, r as u32)) } else { None }
+    }).collect();
+    if bad.load(std::sync::atomic::Ordering::Relaxed) { return None; }
+    iv.par_sort_unstable_by(|a, b| (a.0, a.1, a.3).cmp(&(b.0, b.1, b.3)));
+    let mut maxhi: Vec<K> = Vec::with_capacity(iv.len());
+    let mut slot: std::collections::HashMap<i64, (u32, u32), std::hash::BuildHasherDefault<IdHash>> = Default::default();
+    slot.reserve(iv.len());
+    let mut s = 0usize;
+    while s < iv.len() {
+        let mut e = s;
+        while e < iv.len() && iv[e].0 == iv[s].0 {
+            maxhi.push(if e == s { iv[e].2 } else { maxhi[e - 1].max(iv[e].2) });
+            e += 1;
+        }
+        slot.insert(iv[s].0, (s as u32, e as u32));
+        s = e;
+    }
+    pr("built");
+    // x side in chunks: runs of consecutive contributions to one bounds row (row, first x row, states)
+    const CH: usize = 1 << 16;
+    let na = aggs.len();
+    type Runs = (Vec<u32>, Vec<u32>, Vec<St>);
+    let parts: Vec<Option<Runs>> = (0..xn.div_ceil(CH)).into_par_iter().map(|c| {
+        let (mut rb, mut rf, mut st): Runs = (Vec::new(), Vec::new(), Vec::new());
+        let mut last: Option<(i64, Option<(u32, u32)>)> = None;
+        for r in c * CH..((c + 1) * CH).min(xn) {
+            let Some(k) = xkv[r] else { continue };
+            let hit = match last { Some((lk, h)) if lk == k => h, _ => { let h = slot.get(&k).copied(); last = Some((k, h)); h } };
+            let Some((a, z)) = hit else { continue };
+            let x = match xk.key(r) { Ok(Some(x)) => x, Ok(None) => continue, Err(()) => return None };
+            let (a, z) = (a as usize, z as usize);
+            let mut i = a + iv[a..z].partition_point(|e| e.1 <= x);
+            while i > a {
+                i -= 1;
+                if maxhi[i] < x { break; }
+                if iv[i].2 < x { continue; }
+                let b = iv[i].3;
+                if rb.last() != Some(&b) {
+                    rb.push(b); rf.push(r as u32);
+                    st.extend(std::iter::repeat(St::default()).take(na));
+                }
+                let base = st.len() - na;
+                for (ai, ag) in aggs.iter().enumerate() { if !ag.add(&mut st[base + ai], r) { return None; } }
+            }
+        }
+        Some((rb, rf, st))
+    }).collect();
+    pr("probed");
+    let mut first = vec![u32::MAX; bn];
+    let mut acc = vec![St::default(); bn * na];
+    let mut cnt = vec![false; bn];
+    for p in parts {
+        let (rb, rf, st) = p?;
+        for (q, (&b, &f)) in rb.iter().zip(&rf).enumerate() {
+            let b = b as usize;
+            if !cnt[b] { cnt[b] = true; first[b] = f; }
+            for (ai, ag) in aggs.iter().enumerate() { if !ag.merge(&mut acc[b * na + ai], &st[q * na + ai]) { return None; } }
+        }
+    }
+    // the join's pair order: by x row when x is the FROM table, by bounds row otherwise
+    let mut rows: Vec<u32> = (0..bn as u32).filter(|&b| cnt[b as usize]).collect();
+    if xs == 0 { rows.sort_unstable_by_key(|&b| (first[b as usize], b)); }
+    let alias = &sides[bs].1;
+    let mut columns: Vec<Column> = gcols.iter().map(|&i| {
+        let c = &sides[bs].0.columns[i];
+        Column { name: format!("{alias}.{}", c.name), data: kore_join::gather_rows(&c.data, &rows) }
+    }).collect();
+    for (ai, ag) in aggs.iter().enumerate() {
+        let get = |b: u32| acc[b as usize * na + ai];
+        let data = match ag {
+            PAgg::CountStar | PAgg::CountF(_) | PAgg::CountI(_) => ColumnData::Int64(rows.iter().map(|&b| Some(get(b).n as i64)).collect()),
+            PAgg::SumF(_) | PAgg::MinF(_) | PAgg::MaxF(_) => ColumnData::Float64(rows.iter().map(|&b| { let s = get(b); (s.n > 0).then_some(s.f) }).collect()),
+            PAgg::SumI(_) | PAgg::MinI(_) | PAgg::MaxI(_) => ColumnData::Int64(rows.iter().map(|&b| { let s = get(b); (s.n > 0).then_some(s.i) }).collect()),
+        };
+        columns.push(Column { name: format!("__gj{ai}"), data });
+    }
+    pr("partials");
+    crate::testing::BAND_GROUPJOIN_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // it is a keyed band join evaluation too (its pairs are aggregated instead of materialised)
+    crate::testing::KEYED_BAND_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some((DataBlock { columns, num_rows: rows.len() }, projs))
+}
