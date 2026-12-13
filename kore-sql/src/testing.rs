@@ -849,3 +849,85 @@ pub(crate) fn no_vec_coalesce() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_VEC_COALESCE.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_COALESCE", &ENV)
 }
+
+static NO_KEYED_BAND: AtomicBool = AtomicBool::new(false);
+pub(crate) static KEYED_BAND_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// A join on one equality plus `x BETWEEN lo AND hi` across the two sides is a hash join on the equality whose
+/// result is filtered by the BETWEEN afterwards (the old way). Off (default): the bounds side is grouped by key and
+/// sorted by `lo`, and each row of the other side checks only its key's intervals; non-matching pairs are never
+/// materialised (bandjoin.rs `try_keyed_band`; BIGINT keys, BIGINT or canonical ISO-date text bounds). Also
+/// `KORE_NO_KEYED_BAND`.
+pub fn set_no_keyed_band(on: bool) { NO_KEYED_BAND.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_keyed_band() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_KEYED_BAND.load(Ordering::Relaxed) || env_on("KORE_NO_KEYED_BAND", &ENV)
+}
+/// Keyed band joins so far.
+pub fn keyed_band_hits() -> usize { KEYED_BAND_HITS.load(Ordering::Relaxed) }
+
+static NO_BAND_DICT: AtomicBool = AtomicBool::new(false);
+/// A band join copies the text of its small side once per output row (the old way). Off (default): a text column
+/// of an input of at most 65,536 rows repeated at least 4x in the result comes out dictionary-encoded (bandjoin.rs
+/// `take_small`). Also `KORE_NO_BAND_DICT`.
+pub fn set_no_band_dict(on: bool) { NO_BAND_DICT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_band_dict() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_BAND_DICT.load(Ordering::Relaxed) || env_on("KORE_NO_BAND_DICT", &ENV)
+}
+
+static NO_GEN_VEC_PROJECT: AtomicBool = AtomicBool::new(false);
+/// General-path projection items are evaluated row by row (the old way). Off (default): DOUBLE arithmetic over
+/// numeric columns (`+ - *`, COALESCE, integer literals) is computed column-wise (general.rs `vec_float`). Also
+/// `KORE_NO_GEN_VEC_PROJECT`. The same switch keeps LN / EXP operands out of the column-wise DOUBLE projection of
+/// the main path (executor.rs `fast_project_expr`).
+pub fn set_no_gen_vec_project(on: bool) { NO_GEN_VEC_PROJECT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_gen_vec_project() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_GEN_VEC_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_GEN_VEC_PROJECT", &ENV)
+}
+
+static NO_FUSED_RUN_CACHE: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY probes its hash table for every row (the old way). Off (default): a row whose key equals the
+/// previous selected row's key reuses that group (fusedagg.rs). Also `KORE_NO_FUSED_RUN_CACHE`.
+pub fn set_no_fused_run_cache(on: bool) { NO_FUSED_RUN_CACHE.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fused_run_cache() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FUSED_RUN_CACHE.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_RUN_CACHE", &ENV)
+}
+
+static NO_FUSED_FUNC: AtomicBool = AtomicBool::new(false);
+/// A single-table aggregate whose expressions contain a function call (a DATE literal, LN, ..) copies the table
+/// before aggregating (the old way). Off (default): it is aggregated straight off the stored table when the fused
+/// evaluator covers the call (fusedagg.rs `unq`). Also `KORE_NO_FUSED_FUNC`.
+pub fn set_no_fused_func(on: bool) { NO_FUSED_FUNC.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fused_func() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FUSED_FUNC.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_FUNC", &ENV)
+}
+
+static NO_FUSED_CASE_FAST: AtomicBool = AtomicBool::new(false);
+/// The fused aggregate evaluates every CASE's WHEN separately and allocates fresh value buffers per window (the old
+/// way). Off (default): a WHEN shared by several CASEs is evaluated once per window and value buffers are reused
+/// per thread (fusedagg.rs `eval_nodes`). Also `KORE_NO_FUSED_CASE_FAST`.
+pub fn set_no_fused_case_fast(on: bool) { NO_FUSED_CASE_FAST.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fused_case_fast() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FUSED_CASE_FAST.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_CASE_FAST", &ENV)
+}
+
+static NO_PART_SORT_ORDER: AtomicBool = AtomicBool::new(false);
+/// The partitioned fused GROUP BY restores first-appearance order with one slot per input row (the old way). Off
+/// (default): when there are far fewer groups than rows, the groups are sorted by their first row instead
+/// (fusedagg.rs `run_partitioned`; same order). Also `KORE_NO_PART_SORT_ORDER`.
+pub fn set_no_part_sort_order(on: bool) { NO_PART_SORT_ORDER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_part_sort_order() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_PART_SORT_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_PART_SORT_ORDER", &ENV)
+}

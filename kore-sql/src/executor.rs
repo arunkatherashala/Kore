@@ -1989,6 +1989,26 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                     conjuncts.remove(ci);
                     let cfg = JoinConfig { left_key: lk, right_key: rk, join_type: JoinType::Inner };
                     let left = std::mem::replace(&mut result, DataBlock::empty());
+                    // an equality plus `x BETWEEN lo AND hi` across the two sides: keyed band join (bandjoin.rs)
+                    let band_shape = !crate::testing::no_keyed_band() && ctx.memory_limit.is_none() && conjuncts.iter().any(|c| matches!(c,
+                        Expr::Between { expr, low, high, negated: false } if [expr, low, high].iter().all(|e| matches!(e.as_ref(), Expr::Col(_) | Expr::QualCol(..)))));
+                    let (pb, lz) = if band_shape {
+                        let pbx = match lz { Some(lz) => finish_lazy(fill_keys(pb, &lz), lz), None => pb };
+                        // payload columns of deferred left tables, reachable through their row ids
+                        let defs: Vec<crate::bandjoin::Deferred<'_>> = deferred_lz.iter().filter_map(|dl| {
+                            let Some(ColumnData::Int64(rv)) = left.columns.iter().find(|c| c.name == dl.rid).map(|c| &c.data) else { return None };
+                            Some(dl.cols.iter().map(move |(ci, name)| crate::bandjoin::Deferred { name: name.clone(), src: &dl.src.columns[*ci].data, rid: rv.as_slice(), idx: dl.idx.as_deref() }).collect::<Vec<_>>())
+                        }).flatten().collect();
+                        let hit = crate::bandjoin::try_keyed_band(&left, &pbx, &cfg.left_key, &cfg.right_key, &defs, &mut conjuncts);
+                        drop(defs);
+                        if let Some(b) = hit {
+                            result = b;
+                            prof!(__tf, "    keyed band join {} = {} rows={}", cfg.left_key, cfg.right_key, result.num_rows);
+                            result = push_down_conjuncts(&mut conjuncts, result, ctx)?;
+                            continue;
+                        }
+                        (pbx, None)
+                    } else { (pb, lz) };
                     result = match lz {
                         Some(lz) if ctx.memory_limit.is_none() => match lazy_inner_join(left, &cfg.left_key, &lz, &cfg.right_key, plan_defer) {
                             Ok(b) => { if plan_defer && !lz.cols.is_empty() { { crate::testing::PLAN_DEFERRED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); deferred_lz.push(lz) }; } b }
@@ -7146,6 +7166,18 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                         // an expression that reads no column (`CAST(NULL AS DOUBLE)`, `3`): evaluated once, repeated
                         if n > 1 && !crate::testing::no_const_project() && par_safe(expr) && !reads_any_col(expr) {
                             let v = eval_expr(expr, &block, 0);
+                            // a number, boolean or NULL: the one-row column repeated (no per-row value list)
+                            if !crate::testing::no_gen_vec_project() {
+                                let one = exprvals_to_column(out_name(), vec![v.clone()]);
+                                let rep = match &one.data {
+                                    ColumnData::Int64(x) => Some(ColumnData::Int64(vec![x[0]; n])),
+                                    ColumnData::Float64(x) => Some(ColumnData::Float64(vec![x[0]; n])),
+                                    ColumnData::Bool(x) => Some(ColumnData::Bool(vec![x[0]; n])),
+                                    ColumnData::Str(x) if x[0].is_none() => Some(ColumnData::Str(vec![None; n])),
+                                    _ => None,
+                                };
+                                if let Some(data) = rep { new_cols.push(Column { name: one.name, data }); continue; }
+                            }
                             new_cols.push(exprvals_to_column(out_name(), vec![v; n]));
                             continue;
                         }
@@ -7237,6 +7269,9 @@ pub(crate) fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) ->
                     Expr::Col(c) => match &find_col(block, c)?.data { ColumnData::Float64(_) => Some(true), ColumnData::Int64(_) => Some(false), _ => None },
                     Expr::QualCol(t, c) => match &find_col(block, &format!("{t}.{c}"))?.data { ColumnData::Float64(_) => Some(true), ColumnData::Int64(_) => Some(false), _ => None },
                     Expr::Int(_) => Some(false),
+                    // LN / EXP are DOUBLE-valued (vecexpr computes them with the row interpreter's rules)
+                    Expr::FuncCall { name, args } if args.len() == 1 && !crate::testing::no_gen_vec_project()
+                        && (name.eq_ignore_ascii_case("LN") || name.eq_ignore_ascii_case("EXP")) => { floaty(&args[0], block)?; Some(true) }
                     Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div, left, right } => {
                         let (l, r) = (floaty(left, block)?, floaty(right, block)?);
                         if l || r { Some(true) } else { None }

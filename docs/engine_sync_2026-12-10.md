@@ -481,3 +481,8 @@ No change between 14:31 and the end of this work.
 
 - Window round 2 (typed one-pass windows, column-wise UNION ALL, fused GROUP BY expressions). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 783/0; engine crates equal to 95a5f7be (775/0 there). Goldens unchanged.
+
+## Part 9 (2026-12-13): engine 95a5f7be -> 84074278
+
+- Workload round 3 (workload geomean KORE 792 vs DuckDB 853 ms). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783/0; engine crates equal to 84074278 (776/0 there). Goldens unchanged.
