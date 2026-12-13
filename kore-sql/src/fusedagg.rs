@@ -1166,6 +1166,9 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
         if !cols.iter().all(|n| match n.strip_prefix(&prefix) { Some(b) => find_col(src, b).is_some(), None => !n.contains('.') && find_col(src, n).is_some() }) {
             return None;
         }
+        // WHERE conjuncts with function calls (a DATE literal) keep the old route: the ordinary table load can narrow
+        // the rows first (pruning, filter index), which a full fused scan would not
+        if !crate::testing::no_fused_func() && crate::ast_walk::any_node(c, &|x| matches!(x, Expr::FuncCall { .. })) { return None; }
         preds.push(unq(c, alias)?);
     }
     let pred = crate::rewrite::and_all(preds);
