@@ -291,3 +291,24 @@ GUARD: PASS, every answer equal, geomean base 25.9 ms, new 24.5 ms over 36 queri
 (`agg_speed::fast_window_row_number_matches_old_path_in_order`, which asserts that its ROW_NUMBER takes
 `row_number_typed`) was fixed by leaving a non-shared ROW_NUMBER to that path; agg_speed, workload_paths and
 workload_round2 then pass (766 passed, 0 failed, 14 ignored in total). New test: `kore-sql/tests/workload_round2.rs`.
+
+## Round 3 (pre-registered 2026-12-12, before any round-3 timing)
+
+Branch `engine-round3`, base `95a5f7be` (master-kore-engine). Written and committed before any round-3 measurement or
+engine change; not edited afterwards (corrections go under "Round 3 amendments" with date and reason).
+
+* Targets: Q6, Q9, Q8, Q5, Q11, Q12 (the queries KORE still lost to DuckDB in the round-2 AFTER table). Q1, Q2, Q3,
+  Q4, Q7, Q10 are measured too; they must keep correct answers and should keep their round-2 standing.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in rounds 1 and 2
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged.
+* BEFORE = the base `95a5f7be` engine, AFTER = the round-3 engine; both tables are run back to back on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged (lowest median among verified answers; within 5 % = tie; errors,
+  timeouts and unverified answers never win). A target counts as "won" when KORE is the winner or part of a tie in
+  the AFTER table; "matched DuckDB" when KORE's median is within 5 % of DuckDB's or lower. Summary: per-engine
+  geometric means for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable). Checks after the change: `scripts/scoreboard/guard.py` base vs new must pass; the SF coverage test must
+  stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass with no existing test or golden
+  changed.
