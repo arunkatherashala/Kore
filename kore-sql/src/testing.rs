@@ -788,3 +788,64 @@ static NO_SF_DIALECT: AtomicBool = AtomicBool::new(false);
 pub fn set_no_sf_dialect(on: bool) { NO_SF_DIALECT.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_sf_dialect() -> bool { NO_SF_DIALECT.load(Ordering::Relaxed) }
+
+// ── WORKLOAD round 2 (docs/WORKLOAD_BENCH.md, "Round 2") ───────────────────────────────────────────────────────
+
+static NO_UNION_TEXT: AtomicBool = AtomicBool::new(false);
+/// UNION ALL of two arms whose text columns are dictionary / plain text in either arm goes through rows of values (the
+/// old way). Off (default): such arms are concatenated column by column like identically typed arms (text with text,
+/// dictionaries merged). Also `KORE_NO_UNION_TEXT`.
+pub fn set_no_union_text(on: bool) { NO_UNION_TEXT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_union_text() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_UNION_TEXT.load(Ordering::Relaxed) || env_on("KORE_NO_UNION_TEXT", &ENV)
+}
+
+static NO_TYPED_WINDOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static TYPED_WINDOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Window functions go through the earlier paths only (one value per row for most functions). Off (default):
+/// ROW_NUMBER / RANK / DENSE_RANK, LAG / LEAD, FIRST_VALUE / LAST_VALUE (also IGNORE NULLS) and running SUM / AVG /
+/// COUNT / MIN / MAX over typed columns are computed in one pass over typed arrays, and windows with the same
+/// PARTITION BY / ORDER BY as the previous one reuse its sorted partitions (window.rs `window_typed`).
+/// Also `KORE_NO_TYPED_WINDOW`.
+pub fn set_no_typed_window(on: bool) { NO_TYPED_WINDOW.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_typed_window() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_TYPED_WINDOW.load(Ordering::Relaxed) || env_on("KORE_NO_TYPED_WINDOW", &ENV)
+}
+/// Windows computed by `window_typed` so far.
+pub fn typed_window_hits() -> usize { TYPED_WINDOW_HITS.load(Ordering::Relaxed) }
+
+static NO_CONST_PROJECT: AtomicBool = AtomicBool::new(false);
+/// A projected expression that reads no column (`CAST(NULL AS DOUBLE)`) is evaluated once per row (the old way). Off
+/// (default): it is evaluated once and repeated. Also `KORE_NO_CONST_PROJECT`.
+pub fn set_no_const_project(on: bool) { NO_CONST_PROJECT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_const_project() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_CONST_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_CONST_PROJECT", &ENV)
+}
+
+static NO_FUSED_CASE: AtomicBool = AtomicBool::new(false);
+/// The fused aggregation (fusedagg.rs) evaluates `CASE WHEN .. THEN .. END` and LN / EXP inputs as opaque
+/// expressions, each on its own (the old way). Off (default): they are plan nodes, so a sub-expression shared by
+/// several aggregates (`LN(1 + r)` under six CASEs) is computed once per window. Also `KORE_NO_FUSED_CASE`.
+pub fn set_no_fused_case(on: bool) { NO_FUSED_CASE.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fused_case() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FUSED_CASE.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_CASE", &ENV)
+}
+
+static NO_VEC_COALESCE: AtomicBool = AtomicBool::new(false);
+/// An aggregate over COALESCE / NVL / IFNULL makes the fused aggregation give up (the old way). Off (default): they
+/// are plan nodes of fusedagg.rs (the first non-NULL numeric operand), so such aggregates run there.
+/// Also `KORE_NO_VEC_COALESCE`.
+pub fn set_no_vec_coalesce(on: bool) { NO_VEC_COALESCE.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_vec_coalesce() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_VEC_COALESCE.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_COALESCE", &ENV)
+}

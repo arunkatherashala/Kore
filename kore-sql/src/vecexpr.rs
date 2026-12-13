@@ -417,6 +417,9 @@ type FxSet<T> = std::collections::HashSet<T, std::hash::BuildHasherDefault<crate
 struct Cache {
     ints: std::sync::Mutex<std::collections::HashMap<usize, std::sync::Arc<FxSet<i64>>>>,
     nums: std::sync::Mutex<std::collections::HashMap<usize, std::sync::Arc<FxSet<u64>>>>,
+    /// dictionary column vs text literal: the truth value of every dictionary entry, decided once per call
+    /// (key: dictionary address and length, operator, literal)
+    dict_cmp: std::sync::Mutex<std::collections::HashMap<(usize, usize, u8, String), std::sync::Arc<Vec<u8>>>>,
 }
 
 /// LIKE pattern made only of literal text and `%` (no `_`, no escapes): matched with substring search
@@ -499,6 +502,17 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
         Expr::BinOp { op: op @ (BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge), left, right } => {
             if let Some(v) = date_cmp(op, left, right, block, w) { return Some(v); }
             let (l, r) = (operand(left, block, w, c)?, operand(right, block, w, c)?);
+            if let (Val::D(codes, dict), Val::Text(t)) = (&l, &r) {
+                if !crate::testing::no_fused_case() {
+                    let opk = match op { BinOpKind::Eq => 0u8, BinOpKind::Ne => 1, BinOpKind::Lt => 2, BinOpKind::Le => 3, BinOpKind::Gt => 4, _ => 5 };
+                    let key = (dict.as_ptr() as usize, dict.len(), opk, t.to_string());
+                    let table = {
+                        let mut g = c.dict_cmp.lock().unwrap();
+                        g.entry(key).or_insert_with(|| std::sync::Arc::new(dict.iter().map(|s| cmp_text(op, s, t) as u8).collect())).clone()
+                    };
+                    return Some(codes.iter().map(|&k| if k == u32::MAX { NULL } else { table.get(k as usize).copied().unwrap_or(NULL) }).collect());
+                }
+            }
             compare(op, &l, &r, n)
         }
         Expr::Between { expr, low, high, negated } => {

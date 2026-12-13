@@ -1542,3 +1542,352 @@ fn sort_part_keys(keys: &[KeyIn], items: &[OrderByItem], firsts: &[usize]) -> Op
     };
     Some(Some(idx))
 }
+
+// ───────────────────────── typed one-pass windows (docs/WORKLOAD_BENCH.md, round 2) ─────────────────────────
+
+/// Where the frame of position `p` ends (the frame always starts at the partition's first row here).
+#[derive(Clone, Copy)]
+enum FrameEnd { Cur, Prec(usize), Foll(usize), All, Peer }
+
+/// The frame end of `spec` for a function that reads its frame, when the frame starts at UNBOUNDED PRECEDING and ends
+/// at a constant (ROWS) / peer (RANGE) position; None for anything else (the general path takes it).
+fn frame_end(spec: &WindowSpec) -> Option<FrameEnd> {
+    let ordered = !spec.order_by.is_empty();
+    let Some(f) = &spec.frame else { return Some(if ordered { FrameEnd::Peer } else { FrameEnd::All }) };
+    if !matches!(f.start, FrameBound::UnboundedPreceding) { return None; }
+    let k = |e: &Expr| match e { Expr::Int(k) if *k >= 0 => Some(*k as usize), _ => None };
+    match f.mode {
+        FrameMode::Rows => match &f.end {
+            FrameBound::CurrentRow => Some(FrameEnd::Cur),
+            FrameBound::Preceding(e) => k(e).map(FrameEnd::Prec),
+            FrameBound::Following(e) => k(e).map(FrameEnd::Foll),
+            FrameBound::UnboundedFollowing => Some(FrameEnd::All),
+            FrameBound::UnboundedPreceding => None,
+        },
+        FrameMode::Range => match &f.end {
+            FrameBound::CurrentRow => Some(if ordered { FrameEnd::Peer } else { FrameEnd::All }),
+            FrameBound::UnboundedFollowing => Some(FrameEnd::All),
+            _ => None,
+        },
+        FrameMode::Groups => None,
+    }
+}
+
+/// What a typed window computes.
+#[derive(Clone, Copy, PartialEq)]
+enum TFn { RowNumber, Rank, DenseRank, Lag(i64), Lead(i64), First(bool), Last(bool), Sum, Avg, Count, CountStar, Min, Max }
+
+/// The partitions of `spec` with every partition's rows in window order (the rows `evaluate_cols_keep` gives each
+/// partition: row order, stably sorted by the ORDER BY keys). None unless every PARTITION BY key is a resolved column.
+fn typed_parts(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
+               pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>]) -> Option<FlatParts> {
+    let mut fp = match key_sorted_parts(spec, n, pcols) {
+        Some(fp) => fp,
+        None => {
+            let (pids, nparts) = if spec.partition_by.is_empty() { (vec![0u32; n], 1) } else { fast_pids(spec, n, pcols)? };
+            flat_by_pid(&pids, nparts)
+        }
+    };
+    if !spec.order_by.is_empty() {
+        let okeys = order_values(spec, n, ev, ocols);
+        let kcols = order_kcols(spec, n, ocols, &okeys);
+        let cmp = |a: &usize, b: &usize| -> Ordering {
+            for k in &kcols { let o = k.cmp(*a, *b); if o != Ordering::Equal { return o; } }
+            Ordering::Equal
+        };
+        // a partition already in order stays as it is (the stable sort would not move it either)
+        let FlatParts { rows, off, .. } = &mut fp;
+        let sorted = (0..off.len().saturating_sub(1)).into_par_iter().all(|p| rows[off[p]..off[p + 1]].windows(2).all(|w| cmp(&w[0], &w[1]) != Ordering::Greater));
+        if !sorted { sort_segments(rows, off, &cmp); }
+    }
+    Some(fp)
+}
+
+/// ORDER BY keys that are not resolved columns, one value per row (empty for column keys).
+fn order_values(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, ocols: &[Option<&ColumnData>]) -> Vec<Vec<V>> {
+    spec.order_by.iter().enumerate().map(|(k, o)| if ocol_of(n, ocols, k).is_some() { Vec::new() } else { (0..n).map(|r| ev(&o.expr, r)).collect() }).collect()
+}
+
+fn ocol_of<'a>(n: usize, ocols: &[Option<&'a ColumnData>], k: usize) -> Option<&'a ColumnData> {
+    ocols.get(k).copied().flatten().filter(|c| c.len() == n && !matches!(c, ColumnData::Bool(_)))
+}
+
+fn order_kcols<'a>(spec: &WindowSpec, n: usize, ocols: &[Option<&'a ColumnData>], okeys: &'a [Vec<V>]) -> Vec<KCol<'a>> {
+    okeys.iter().zip(spec.order_by.iter()).enumerate().map(|(k, (c, it))| match ocol_of(n, ocols, k).and_then(|col| KCol::from_col(col, it)) {
+        Some(kc) => kc,
+        None => KCol::new(c, it),
+    }).collect()
+}
+
+/// Run `f(partition, positions)` for every partition, partitions in parallel (about 64 runs of whole partitions);
+/// `res` holds one slot per position of `fp.rows`.
+fn per_part<T: Send>(fp: &FlatParts, res: &mut [T], f: &(dyn Fn(usize, &mut [T]) + Sync)) {
+    let off = &fp.off;
+    let nseg = off.len().saturating_sub(1);
+    if nseg == 0 { return; }
+    let n = res.len();
+    if n < PAR_MIN_ROWS {
+        for p in 0..nseg { f(p, &mut res[off[p]..off[p + 1]]); }
+        return;
+    }
+    let target = n / 64 + 1;
+    let mut cuts = vec![0usize];
+    for p in 1..nseg { if off[p] - off[*cuts.last().unwrap()] >= target { cuts.push(p); } }
+    cuts.push(nseg);
+    let mut slices: Vec<(&mut [T], usize, usize)> = Vec::with_capacity(cuts.len());
+    let mut rest: &mut [T] = res;
+    for w in cuts.windows(2) {
+        let (a, b) = std::mem::take(&mut rest).split_at_mut(off[w[1]] - off[w[0]]);
+        slices.push((a, w[0], w[1]));
+        rest = b;
+    }
+    slices.into_par_iter().for_each(|(s, p0, p1)| {
+        let base = off[p0];
+        for p in p0..p1 { f(p, &mut s[off[p] - base..off[p + 1] - base]); }
+    });
+}
+
+/// `res[position]` moved to `out[row]` (positions in `fp.rows` order).
+fn scatter_pos<T: Default + Clone + Send>(fp: &FlatParts, mut res: Vec<T>, n: usize) -> Vec<T> {
+    let mut out: Vec<T> = vec![T::default(); n];
+    for (i, &r) in fp.rows.iter().enumerate() { out[r] = std::mem::take(&mut res[i]); }
+    out
+}
+
+/// A window function over typed columns in one pass: ROW_NUMBER, RANK, DENSE_RANK, LAG / LEAD (constant offset, no
+/// default), FIRST_VALUE / LAST_VALUE (also IGNORE NULLS), SUM / AVG / COUNT / COUNT(*) / MIN / MAX over a frame that
+/// starts at the partition's first row and ends at a constant ROWS offset, the current row's last peer (RANGE / the
+/// default frame) or the partition's end. The argument is an Int64 / Float64 column (text too for the value functions
+/// and COUNT) read in place, no value per row. `parts` may hold the partitions of an earlier window with the same
+/// PARTITION BY / ORDER BY (`reuse`); on success it holds this window's partitions (the `keep` of
+/// `evaluate_cols_keep`). Returns the column `general::vals_to_column(.., None)` builds from `evaluate_cols_keep`'s
+/// values, or None (nothing changed) when not covered or switched off (`testing::set_no_typed_window`).
+pub(crate) fn window_typed(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V,
+                           pcols: &[Option<&ColumnData>], ocols: &[Option<&ColumnData>], arg: Option<&ColumnData>,
+                           parts: &mut Option<FlatParts>, reuse: bool) -> Option<ColumnData> {
+    if crate::testing::no_typed_window() || crate::testing::slow_window() || crate::testing::no_fast_window()
+        || crate::testing::no_typed_sort() || n == 0 || n >= u32::MAX as usize { return None; }
+    let num_arg = matches!(arg, Some(ColumnData::Int64(_) | ColumnData::Float64(_)));
+    let txt_arg = matches!(arg, Some(ColumnData::Str(_) | ColumnData::StrDict { .. }));
+    if arg.map_or(false, |a| a.len() != n) { return None; }
+    let int_lit = |e: &Expr| match e { Expr::Int(k) => Some(*k), _ => None };
+    let tf = match func {
+        WindowFn::RowNumber => TFn::RowNumber,
+        WindowFn::Rank => TFn::Rank,
+        WindowFn::DenseRank => TFn::DenseRank,
+        WindowFn::Lag { offset, default: None, .. } if num_arg || txt_arg => TFn::Lag(int_lit(offset)?),
+        WindowFn::Lead { offset, default: None, .. } if num_arg || txt_arg => TFn::Lead(int_lit(offset)?),
+        WindowFn::FirstValue(_) if num_arg || txt_arg => TFn::First(false),
+        WindowFn::FirstValueIgnoreNulls(_) if num_arg || txt_arg => TFn::First(true),
+        WindowFn::LastValue(_) if num_arg || txt_arg => TFn::Last(false),
+        WindowFn::LastValueIgnoreNulls(_) if num_arg || txt_arg => TFn::Last(true),
+        WindowFn::Agg { func: crate::ast::AggFunc::Count, expr } if matches!(expr.as_ref(), Expr::Star) || matches!(expr.as_ref(), Expr::Col(c) if c == "*") => TFn::CountStar,
+        WindowFn::Agg { func, .. } => match func {
+            crate::ast::AggFunc::Count if num_arg || txt_arg => TFn::Count,
+            crate::ast::AggFunc::Sum if num_arg => TFn::Sum,
+            crate::ast::AggFunc::Avg if num_arg => TFn::Avg,
+            crate::ast::AggFunc::Min if num_arg => TFn::Min,
+            crate::ast::AggFunc::Max if num_arg => TFn::Max,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // a ROW_NUMBER that cannot reuse earlier partitions is left to row_number_typed (the same numbers)
+    if tf == TFn::RowNumber && !(reuse && parts.is_some()) { return None; }
+    let reads_frame = matches!(tf, TFn::First(_) | TFn::Last(_) | TFn::Sum | TFn::Avg | TFn::Count | TFn::CountStar | TFn::Min | TFn::Max);
+    let fe = if reads_frame { frame_end(spec)? } else { FrameEnd::All };
+    let needs_peers = matches!(tf, TFn::Rank | TFn::DenseRank) || (reads_frame && matches!(fe, FrameEnd::Peer));
+    let __tw = std::time::Instant::now();
+    macro_rules! wprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  typed window: {}", __tw.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
+    let fp = match (reuse, parts.take()) {
+        (true, Some(fp)) if fp.rows.len() == n => { wprof!("partitions reused"); fp }
+        _ => { let fp = typed_parts(spec, n, ev, pcols, ocols)?; wprof!("partitions built n={}", fp.len()); fp }
+    };
+    // peer starts (a position whose ORDER BY keys differ from the previous one's, or a partition start)
+    let newpeer: Vec<bool> = if needs_peers && !spec.order_by.is_empty() {
+        let okeys = order_values(spec, n, ev, ocols);
+        let kcols = order_kcols(spec, n, ocols, &okeys);
+        let mut starts = vec![false; n];
+        for p in 0..fp.len() { if fp.off[p] < n { starts[fp.off[p]] = true; } }
+        let rows = &fp.rows;
+        (0..n).into_par_iter().with_min_len(1 << 14).map(|i| {
+            starts[i] || kcols.iter().map(|k| k.cmp(rows[i - 1], rows[i])).find(|o| *o != Ordering::Equal).is_some()
+        }).collect()
+    } else if needs_peers {
+        // no ORDER BY: every row of a partition is a peer of every other
+        let mut s = vec![false; n];
+        for p in 0..fp.len() { if fp.off[p] < n { s[fp.off[p]] = true; } }
+        s
+    } else { Vec::new() };
+    let off = &fp.off;
+    // frame end (position inside the partition) of position `p` of a partition of `m` rows; None = empty frame
+    let peer_hi = |lo: usize, m: usize| -> Vec<usize> {
+        let mut h = vec![m.saturating_sub(1); m];
+        for p in (0..m.saturating_sub(1)).rev() { h[p] = if newpeer[lo + p + 1] { p } else { h[p + 1] }; }
+        h
+    };
+    let hi_of = |p: usize, m: usize, ph: &[usize]| -> Option<usize> {
+        match fe {
+            FrameEnd::Cur => Some(p),
+            FrameEnd::Prec(k) => p.checked_sub(k),
+            FrameEnd::Foll(k) => Some(p.saturating_add(k).min(m - 1)),
+            FrameEnd::All => Some(m - 1),
+            FrameEnd::Peer => Some(ph[p]),
+        }
+    };
+    let rows = &fp.rows;
+    const NONE: u32 = u32::MAX;
+    let is_null = |r: usize| -> bool {
+        match arg {
+            Some(ColumnData::Int64(v)) => v[r].is_none(),
+            Some(ColumnData::Float64(v)) => v[r].is_none(),
+            Some(ColumnData::Str(v)) => v[r].is_none(),
+            Some(ColumnData::StrDict { codes, dict }) => codes[r] == u32::MAX || (codes[r] as usize) >= dict.len(),
+            _ => true,
+        }
+    };
+    let out: ColumnData = match tf {
+        TFn::RowNumber | TFn::Rank | TFn::DenseRank | TFn::Count | TFn::CountStar => {
+            let mut res: Vec<Option<i64>> = vec![None; n];
+            per_part(&fp, &mut res, &|p, s| {
+                let lo = off[p];
+                let m = s.len();
+                match tf {
+                    TFn::RowNumber => for (i, x) in s.iter_mut().enumerate() { *x = Some(i as i64 + 1); },
+                    TFn::Rank => { let mut r = 0usize; for i in 0..m { if newpeer[lo + i] { r = i; } s[i] = Some(r as i64 + 1); } }
+                    TFn::DenseRank => { let mut d = 0i64; for i in 0..m { if newpeer[lo + i] { d += 1; } s[i] = Some(d); } }
+                    _ => {
+                        let ph = if matches!(fe, FrameEnd::Peer) { peer_hi(lo, m) } else { Vec::new() };
+                        let (mut upto, mut cnt) = (0usize, 0i64);
+                        for i in 0..m {
+                            s[i] = Some(match hi_of(i, m, &ph) {
+                                None => 0,
+                                Some(h) => {
+                                    while upto <= h { if tf == TFn::CountStar || !is_null(rows[lo + upto]) { cnt += 1; } upto += 1; }
+                                    cnt
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            ColumnData::Int64(scatter_pos(&fp, res, n))
+        }
+        TFn::Sum | TFn::Avg => {
+            // prefix sums in window order, exactly as `evaluate_cols_keep` forms them (a NULL adds 0.0, wrapping BIGINT sums)
+            let mut res: Vec<(Option<i64>, Option<f64>)> = vec![(None, None); n];
+            let avg = tf == TFn::Avg;
+            per_part(&fp, &mut res, &|p, s| {
+                let lo = off[p];
+                let m = s.len();
+                let ph = if matches!(fe, FrameEnd::Peer) { peer_hi(lo, m) } else { Vec::new() };
+                let (mut upto, mut cnt, mut isum, mut fsum, mut nonint) = (0usize, 0usize, 0i64, 0.0f64, 0usize);
+                for i in 0..m {
+                    let Some(h) = hi_of(i, m, &ph) else { s[i] = (None, None); continue };
+                    while upto <= h {
+                        let r = rows[lo + upto];
+                        match arg {
+                            Some(ColumnData::Int64(v)) => { let x = v[r]; isum = isum.wrapping_add(x.unwrap_or(0)); fsum += x.map_or(0.0, |i| i as f64); cnt += x.is_some() as usize; }
+                            Some(ColumnData::Float64(v)) => { let x = v[r]; fsum += x.unwrap_or(0.0); cnt += x.is_some() as usize; nonint += x.is_some() as usize; }
+                            _ => {}
+                        }
+                        upto += 1;
+                    }
+                    s[i] = if cnt == 0 { (None, None) }
+                        else if avg { (None, Some((fsum - 0.0) / cnt as f64)) }
+                        else if nonint == 0 { (Some(isum), None) }
+                        else { (None, Some(fsum - 0.0)) };
+                }
+            });
+            let res = scatter_pos(&fp, res, n);
+            if avg || matches!(arg, Some(ColumnData::Float64(_))) {
+                let o: Vec<Option<f64>> = res.into_iter().map(|x| x.1).collect();
+                if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Float64(o) }
+            } else {
+                let o: Vec<Option<i64>> = res.into_iter().map(|x| x.0).collect();
+                if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Int64(o) }
+            }
+        }
+        _ => {
+            // value functions: the source row of every position (NONE = NULL), then the values gathered by type
+            let mut res: Vec<u32> = vec![NONE; n];
+            let better = |a: usize, b: usize| -> bool {
+                match (arg, tf) {
+                    (Some(ColumnData::Int64(v)), TFn::Min) => v[a].unwrap() < v[b].unwrap(),
+                    (Some(ColumnData::Int64(v)), _) => v[a].unwrap() > v[b].unwrap(),
+                    (Some(ColumnData::Float64(v)), TFn::Min) => v[a].unwrap().total_cmp(&v[b].unwrap()) == Ordering::Less,
+                    (Some(ColumnData::Float64(v)), _) => v[a].unwrap().total_cmp(&v[b].unwrap()) == Ordering::Greater,
+                    _ => false,
+                }
+            };
+            per_part(&fp, &mut res, &|p, s| {
+                let lo = off[p];
+                let m = s.len();
+                let at = |i: usize| rows[lo + i];
+                match tf {
+                    TFn::Lag(k) | TFn::Lead(k) => {
+                        let lag = matches!(tf, TFn::Lag(_));
+                        for i in 0..m {
+                            let q = if lag { (i as i64).saturating_sub(k) } else { (i as i64).saturating_add(k) };
+                            s[i] = if q >= 0 && q < m as i64 { at(q as usize) as u32 } else { NONE };
+                        }
+                    }
+                    _ => {
+                        let ph = if matches!(fe, FrameEnd::Peer) { peer_hi(lo, m) } else { Vec::new() };
+                        let first_nn = if matches!(tf, TFn::First(true)) { (0..m).find(|&i| !is_null(at(i))) } else { None };
+                        let (mut upto, mut best): (usize, Option<usize>) = (0, None);
+                        for i in 0..m {
+                            let Some(h) = hi_of(i, m, &ph) else { s[i] = NONE; continue };
+                            s[i] = match tf {
+                                TFn::First(false) => at(0) as u32,
+                                TFn::First(true) => match first_nn { Some(j) if j <= h => at(j) as u32, _ => NONE },
+                                TFn::Last(false) => at(h) as u32,
+                                _ => {
+                                    // LAST_VALUE IGNORE NULLS: the last non-NULL position so far; MIN / MAX: the first extreme
+                                    while upto <= h {
+                                        let r = at(upto);
+                                        if !is_null(r) {
+                                            best = match (tf, best) {
+                                                (TFn::Last(true), _) | (_, None) => Some(r),
+                                                (_, Some(b)) => if better(r, b) { Some(r) } else { Some(b) },
+                                            };
+                                        }
+                                        upto += 1;
+                                    }
+                                    best.map_or(NONE, |r| r as u32)
+                                }
+                            };
+                        }
+                    }
+                }
+            });
+            let src = scatter_pos(&fp, res.into_iter().map(SrcRow).collect(), n);
+            let pick = |x: &SrcRow| if x.0 == NONE { None } else { Some(x.0 as usize) };
+            match arg {
+                Some(ColumnData::Int64(v)) => {
+                    let o: Vec<Option<i64>> = src.par_iter().map(|x| pick(x).and_then(|r| v[r])).collect();
+                    if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Int64(o) }
+                }
+                Some(ColumnData::Float64(v)) => {
+                    let o: Vec<Option<f64>> = src.par_iter().map(|x| pick(x).and_then(|r| v[r])).collect();
+                    if o.iter().all(|x| x.is_none()) { ColumnData::Str(vec![None; n]) } else { ColumnData::Float64(o) }
+                }
+                Some(ColumnData::Str(v)) => ColumnData::Str(src.par_iter().map(|x| pick(x).and_then(|r| v[r].clone())).collect()),
+                Some(ColumnData::StrDict { codes, dict }) => ColumnData::Str(src.par_iter().map(|x| pick(x).and_then(|r| {
+                    let k = codes[r];
+                    if k == u32::MAX { None } else { dict.get(k as usize).cloned() }
+                })).collect()),
+                _ => return None,
+            }
+        }
+    };
+    wprof!("computed");
+    if !crate::testing::no_window_order() { *parts = Some(fp); }
+    crate::testing::TYPED_WINDOW_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(out)
+}
+
+/// A source row index (u32::MAX = none) with a NULL default for `scatter_pos`.
+#[derive(Clone, Copy)]
+struct SrcRow(u32);
+impl Default for SrcRow { fn default() -> Self { SrcRow(u32::MAX) } }

@@ -220,3 +220,74 @@ Measured after the AFTER table with the same harness and method, Q9 only
 |---|---:|---:|---:|---:|---|---|---:|
 | Q9 | 200,000 | 3994 | 319 | 1874 | yes | duckdb | 12.52 |
 
+
+## Round 2 (pre-registered 2026-12-12, before any round-2 timing)
+
+Branch `engine-window-v1`, base `eb3bec43` (master-kore-engine `5e4915c1` + engine-sf-coverage merge). Written and
+committed before any round-2 measurement or engine change; not edited afterwards (corrections go under
+"Round 2 amendments" with date and reason).
+
+* Targets: Q4, Q5, Q6, Q7, Q8, Q9, Q11, Q12 (the queries KORE lost in the round-1 AFTER table). Q1, Q2, Q3, Q10 are
+  measured too and must keep correct answers.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in round 1 above
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged; if KORE gains ASOF JOIN syntax, KORE still runs the round-1 window form of Q5.
+* BEFORE = the base `eb3bec43` engine, AFTER = the round-2 engine; both tables are run close in time on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged (lowest median among verified answers; within 5 % = tie; errors,
+  timeouts and unverified answers never win). A target counts as "won" in round 2 when KORE is the winner or part of a
+  tie in the AFTER table; "matched DuckDB" when KORE's median is within 5 % of DuckDB's or lower. Summary: per-engine
+  geometric means as in round 1, for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable). Checks after the change: `scripts/scoreboard/guard.py` base vs new must pass; the SF coverage test must
+  stay at >= 181 (Snowflake dialect) / >= 142 (default); the full test suite must pass with no existing test or golden
+  changed.
+
+## Round 2 results (2026-12-12)
+
+BEFORE = base `eb3bec43` engine (copy of its kore_ffi), AFTER = `186e0370`; same harness command, run back to back (BEFORE 18:12, AFTER 18:39; the harness header prints the checked-out commit for both). Same machine, other work running on it (free RAM 12.5 / 15.9 GB at start). All 12 answers equal in both runs.
+
+### BEFORE
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+| Q1 | 252 | 58.6 | 534 | 83.9 | yes | kore | 0.70 |  |
+| Q2 | 59,816 | 923 | 1588 | 815 | yes | spark | 1.13 |  |
+| Q3 | 1,520,074 | 1094 | 632 | 1252 | yes | duckdb | 1.73 |  |
+| Q4 | 927,723 | 6785 | 433 | 1795 | yes | duckdb | 15.68 |  |
+| Q5 | 280,000 | 47705 | 2460 | 3292 | yes | duckdb | 19.39 |  |
+| Q6 | 5,000 | 2913 | 170 | 2236 | yes | duckdb | 17.13 |  |
+| Q7 | 200,000 | 20350 | 6102 | 5623 | yes | spark | 3.62 |  |
+| Q8 | 104,907 | 4085 | 1196 | 2717 | yes | duckdb | 3.42 |  |
+| Q9 | 200,000 | 7668 | 511 | 3782 | yes | duckdb | 14.99 |  |
+| Q10 | 599,676 | 1727 | 2300 | 1551 | yes | spark | 1.11 |  |
+| Q11 | 1,232,050 | 1094 | 401 | 1361 | yes | duckdb | 2.73 |  |
+| Q12 | 599,676 | 786 | 163 | 904 | yes | duckdb | 4.82 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 2475.0 ms, duckdb 784.6 ms, spark 1495.1 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 2475.0 ms, DuckDB 784.6 ms.
+Winners: duckdb 8, kore 1, spark 3.
+
+### AFTER
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+| Q1 | 252 | 45.9 | 473 | 90.7 | yes | kore | 0.51 |  |
+| Q2 | 59,816 | 693 | 1578 | 831 | yes | kore | 0.83 |  |
+| Q3 | 1,520,074 | 873 | 570 | 1459 | yes | duckdb | 1.53 |  |
+| Q4 | 927,723 | 384 | 490 | 1813 | yes | kore | 0.78 |  |
+| Q5 | 280,000 | 3280 | 2815 | 3380 | yes | duckdb | 1.16 |  |
+| Q6 | 5,000 | 2227 | 177 | 2092 | yes | duckdb | 12.60 |  |
+| Q7 | 200,000 | 3348 | 6209 | 6007 | yes | kore | 0.56 |  |
+| Q8 | 104,907 | 2665 | 1147 | 3255 | yes | duckdb | 2.32 |  |
+| Q9 | 200,000 | 2203 | 532 | 2299 | yes | duckdb | 4.14 |  |
+| Q10 | 599,676 | 1903 | 2314 | 1226 | yes | spark | 1.55 |  |
+| Q11 | 1,232,050 | 553 | 470 | 1349 | yes | duckdb | 1.18 |  |
+| Q12 | 599,676 | 147 | 127 | 607 | yes | duckdb | 1.16 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 887.1 ms, duckdb 784.6 ms, spark 1413.4 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 887.1 ms, DuckDB 784.6 ms.
+Winners: duckdb 7, kore 4, spark 1.
+
+Round-2 targets won by KORE: Q4, Q7 (and Q1, Q2 kept). Matched DuckDB within 5 %: none further; Q5 1.16x, Q11 1.18x, Q12 1.16x, Q8 2.3x, Q9 4.1x, Q6 12.6x DuckDB. Not done: an equi-key + band join for Q6 (the join still materialises 40 M pairs before the BETWEEN filter), a separate top-k operator (Q4 now runs through the typed window), more for Q8 / Q9. Small GROUP BY (1,004 rows) measured 0.8 ms in KORE on the synthetic calendar: no fixed-cost change made.
+
+Checks: `scripts/scoreboard/guard.py` base `eb3bec43` vs `186e0370` (TPC-H SF1 22 + synthetic 14, both orders):
+GUARD: PASS, every answer equal, geomean base 25.9 ms, new 24.5 ms over 36 queries. SF coverage test passes (floors
+181 / 142). Full suite (10 crates): 765 passed, 1 failed, 14 ignored on the first run; the failure
+(`agg_speed::fast_window_row_number_matches_old_path_in_order`, which asserts that its ROW_NUMBER takes
+`row_number_typed`) was fixed by leaving a non-shared ROW_NUMBER to that path; agg_speed, workload_paths and
+workload_round2 then pass (766 passed, 0 failed, 14 ignored in total). New test: `kore-sql/tests/workload_round2.rs`.

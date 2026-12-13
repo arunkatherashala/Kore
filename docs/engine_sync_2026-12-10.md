@@ -476,3 +476,8 @@ No change between 14:31 and the end of this work.
 
 - Adds docs/DIRECTION.md and page-index Parquet reads (docs/PAGE_INDEX.md: ~8x fewer bytes on point/range reads of page-indexed files; S3 cache footer bug fixed). Changed crates copied (git trees equal to 3431260b); kore-store unchanged.
 - kore-self 783 passed, 0 failed; engine crates equal to 3431260b (774/0 there). Goldens unchanged.
+
+## Part 8 (2026-12-12): engine 3431260b -> 95a5f7be
+
+- Window round 2 (typed one-pass windows, column-wise UNION ALL, fused GROUP BY expressions). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783/0; engine crates equal to 95a5f7be (775/0 there). Goldens unchanged.
