@@ -272,10 +272,58 @@ fn node_at(nodes: &[PN<'_>], k: usize, r: usize) -> Option<f64> {
     }
 }
 
+thread_local! {
+    /// value buffers of finished windows, reused by the next window on this thread (fewer large allocations)
+    static POOL: std::cell::RefCell<Vec<Vec<Option<f64>>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An empty buffer from this thread's pool (or a new one).
+fn pooled() -> Vec<Option<f64>> {
+    POOL.with(|p| p.borrow_mut().pop()).map(|mut v| { v.clear(); v }).unwrap_or_default()
+}
+
+/// Return the owned value buffers of a window to this thread's pool.
+fn give_back(res: Vec<R<'_>>) {
+    POOL.with(|p| {
+        let mut p = p.borrow_mut();
+        for r in res { if let R::O(v) = r { if p.len() < 64 { p.push(v); } } }
+    });
+}
+
 fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc: &WinCtx) -> Option<Vec<R<'a>>> {
     let n = hi - lo;
     let mut res: Vec<R<'a>> = Vec::with_capacity(nodes.len());
+    let fast = !crate::testing::no_fused_case_fast();
+    // conditions already evaluated for this window (the same WHEN in several CASEs is evaluated once)
+    let mut conds: Vec<(&Expr, Vec<u8>)> = Vec::new();
     for node in nodes {
+        if fast {
+            if let PN::Case(bs, el) = node {
+                let mut out = pooled();
+                out.resize(n, None);
+                let mut decided: Vec<bool> = if bs.len() > 1 || el.is_some() { vec![false; n] } else { Vec::new() };
+                for (bi, (c, k)) in bs.iter().enumerate() {
+                    let ci = match conds.iter().position(|(e, _)| std::ptr::eq(*e, *c) || *e == *c) {
+                        Some(i) => i,
+                        None => { conds.push((c, tri_window(c, block, lo, hi, wc)?)); conds.len() - 1 }
+                    };
+                    let cv = &conds[ci].1;
+                    let v = &res[*k];
+                    if decided.is_empty() {
+                        for i in 0..n { if cv[i] == 1 { out[i] = v.at(i); } }
+                    } else {
+                        for i in 0..n { if !decided[i] && cv[i] == 1 { decided[i] = true; out[i] = v.at(i); } }
+                    }
+                    let _ = bi;
+                }
+                if let Some(k) = el {
+                    let v = &res[*k];
+                    for i in 0..n { if !decided[i] { out[i] = v.at(i); } }
+                }
+                res.push(R::O(out));
+                continue;
+            }
+        }
         let r = match node {
             PN::ColF(v) => R::B(&v[lo..hi]),
             PN::ColI(v) => R::O(v[lo..hi].iter().map(|x| x.map(|i| i as f64)).collect()),
@@ -446,6 +494,21 @@ impl<'a> Job<'a> {
                 }
                 gid.push(g);
             }
+        } else if !crate::testing::no_fused_run_cache() {
+            // rows clustered by key (runs of one key): the previous row's group is reused without a hash probe
+            let mut last: Option<(Key, u32)> = None;
+            for &i in sel.iter() {
+                let r = lo + i as usize;
+                let key = key_of(&self.parts, r);
+                if let Some((k, g)) = last { if k == key { gid.push(g); continue; } }
+                let next = l.keys.len() as u32;
+                let g = match l.index.get(&key) {
+                    Some(&g) => g,
+                    None => { l.new_group(key, r, &self.specs); l.index.insert(key, next); next }
+                };
+                last = Some((key, g));
+                gid.push(g);
+            }
         } else {
             for &i in sel.iter() {
                 let r = lo + i as usize;
@@ -461,6 +524,8 @@ impl<'a> Job<'a> {
         // few rows pass the filter: evaluate the input expressions for those rows only, not for the whole window
         let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !self.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_) | PN::Case(..)));
         let res = if self.nodes.is_empty() || sparse { Vec::new() } else { eval_nodes(&self.nodes, self.block, lo, hi, wc)? };
+        let res = ResGuard(Some(res));
+        let res: &Vec<R<'_>> = res.0.as_ref().unwrap();
         for (si, s) in self.specs.iter().enumerate() {
             let (acc, cnt) = (&mut l.acc[si], &mut l.cnt[si]);
             match &s.src {
@@ -478,6 +543,12 @@ impl<'a> Job<'a> {
         }
         Some(())
     }
+}
+
+/// Gives a window's value buffers back to the pool when the window is done.
+struct ResGuard<'a>(Option<Vec<R<'a>>>);
+impl Drop for ResGuard<'_> {
+    fn drop(&mut self) { if let Some(r) = self.0.take() { if !crate::testing::no_fused_case_fast() { give_back(r); } } }
 }
 
 /// Final per-group state, groups ordered by first appearance.
@@ -713,15 +784,26 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
 
     pr(&__t, "partitioned: partitions aggregated");
     // restore first-appearance order: scatter every group to the row where it first appeared, then sweep the rows
-    let mut slot: Vec<u64> = vec![u64::MAX; n];
-    for (pi, pa) in parts.iter().enumerate() {
-        for (gi, &f) in pa.first.iter().enumerate() { slot[f] = ((pi as u64) << 32) | gi as u64; }
-    }
-    let chunks: Vec<Vec<(u32, u64)>> = slot.par_chunks(1 << 16).enumerate().map(|(ci, c)| {
-        c.iter().enumerate().filter(|(_, &v)| v != u64::MAX).map(|(i, &v)| (((ci << 16) + i) as u32, v)).collect()
-    }).collect();
-    drop(slot);
-    let entries: Vec<(u32, u64)> = chunks.concat();
+    let ng: usize = parts.iter().map(|pa| pa.first.len()).sum();
+    let entries: Vec<(u32, u64)> = if !crate::testing::no_part_sort_order() && ng * 4 < n {
+        // far fewer groups than rows: sort the groups by first row (first rows are distinct) instead of sweeping
+        // a slot per input row
+        let mut e: Vec<(u32, u64)> = parts.par_iter().enumerate().flat_map_iter(|(pi, pa)| {
+            pa.first.iter().enumerate().map(move |(gi, &f)| (f as u32, ((pi as u64) << 32) | gi as u64))
+        }).collect();
+        e.par_sort_unstable_by_key(|x| x.0);
+        e
+    } else {
+        let mut slot: Vec<u64> = vec![u64::MAX; n];
+        for (pi, pa) in parts.iter().enumerate() {
+            for (gi, &f) in pa.first.iter().enumerate() { slot[f] = ((pi as u64) << 32) | gi as u64; }
+        }
+        let chunks: Vec<Vec<(u32, u64)>> = slot.par_chunks(1 << 16).enumerate().map(|(ci, c)| {
+            c.iter().enumerate().filter(|(_, &v)| v != u64::MAX).map(|(i, &v)| (((ci << 16) + i) as u32, v)).collect()
+        }).collect();
+        drop(slot);
+        chunks.concat()
+    };
     let first: Vec<usize> = entries.par_iter().map(|e| e.0 as usize).collect();
     let acc: Vec<Vec<f64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| parts[(v >> 32) as usize].acc[si][(v & 0xFFFF_FFFF) as usize]).collect()).collect();
     let cnt: Vec<Vec<u64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| parts[(v >> 32) as usize].cnt[si][(v & 0xFFFF_FFFF) as usize]).collect()).collect();
@@ -1021,6 +1103,10 @@ fn unq(e: &Expr, alias: &str) -> Option<Expr> {
         Expr::Col(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Star => e.clone(),
         Expr::BinOp { op, left, right } => Expr::BinOp { op: op.clone(), left: u(left)?, right: u(right)? },
         Expr::Not(x) => Expr::Not(u(x)?),
+        // function calls (DATE literals, LN, COALESCE, ..): the fused planner still accepts only what its vectorised
+        // evaluators cover, and gives up otherwise
+        Expr::FuncCall { name, args } if !crate::testing::no_fused_func() =>
+            Expr::FuncCall { name: name.clone(), args: args.iter().map(|a| unq(a, alias)).collect::<Option<Vec<_>>>()? },
         Expr::IsNull(x) => Expr::IsNull(u(x)?),
         Expr::IsNotNull(x) => Expr::IsNotNull(u(x)?),
         Expr::Case { operand, branches, else_val } => Expr::Case {

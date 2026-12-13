@@ -723,7 +723,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                     });
                 }
                 let name = alias.clone().unwrap_or_else(|| default_name(&e, &input));
-                let src_col = match &e { Expr::Col(c) => input.columns.iter().position(|x| &x.name == c), _ => None };
+                // (a bare name of a qualified input column too: the evaluator resolves it the same way)
+                let src_col = match &e { Expr::Col(c) => input.columns.iter().position(|x| &x.name == c)
+                    .or_else(|| if crate::testing::no_gen_vec_project() { None } else { find_col_idx(&input, c) }), _ => None };
                 if let Some(a) = alias { proj_alias.push((a.clone(), items.len())); }
                 items.push(Item { expr: e, name, src_col });
             }
@@ -1205,8 +1207,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         // a plain input column is copied as is so its type survives (also when every value is NULL)
         if let (Some(ci), false) = (it.src_col, grouped) {
             if let Expr::Col(c) = e {
-                if let Some(gi) = g_block.columns.iter().position(|x| &x.name == c) {
-                    let mut col = g_block.columns[gi].clone();
+                if let Some(gi) = g_block.columns.iter().position(|x| &x.name == c)
+                    .or_else(|| if crate::testing::no_gen_vec_project() { None } else { find_col_idx(&g_block, c) }) {
+                    let mut col = par_clone(&g_block.columns[gi]);
                     let _ = ci;
                     col.name = it.name.clone();
                     out_cols.push(col);
@@ -1220,11 +1223,15 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             if c.starts_with("__w") && windows.iter().enumerate().any(|(k, _)| *c == format!("__w{k}")) {
                 if let Some(col) = g_block.columns.iter().find(|x| &x.name == c) {
                     if !matches!(col.data, ColumnData::StrDict { .. }) {
-                        out_cols.push(Column { name: it.name.clone(), data: col.data.clone() });
+                        out_cols.push(Column { name: it.name.clone(), data: par_clone(col).data });
                         continue;
                     }
                 }
             }
+        }
+        if let Some(v) = vec_float(e, &g_block) {
+            out_cols.push(Column { name: it.name.clone(), data: ColumnData::Float64(v) });
+            continue;
         }
         let vals: Vec<V> = evaluator.eval_all(e, &g_block, n);
         let hint = column_hint_g(e, &g_block);
@@ -1318,6 +1325,63 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     drop(g_block);
     gprof!("intermediate freed");
     Ok(result)
+}
+
+/// DOUBLE arithmetic of a projection item column-wise: `+ - *` over BIGINT / DOUBLE columns, integer literals and
+/// COALESCE of those, where every operation involves a DOUBLE (integer arithmetic stays exact in the row
+/// interpreter). The same f64 operations as the row interpreter, so the same values. None = not covered.
+fn vec_float(e: &Expr, block: &DataBlock) -> Option<Vec<Option<f64>>> {
+    enum N<'a> { F(&'a [Option<f64>]), I(&'a [Option<i64>]), K(i64), Op(BinOpKind, Box<N<'a>>, Box<N<'a>>), Co(Vec<N<'a>>) }
+    // (node, is DOUBLE)
+    fn plan<'a>(e: &Expr, block: &'a DataBlock) -> Option<(N<'a>, bool)> {
+        match e {
+            Expr::Col(_) | Expr::QualCol(..) => {
+                let name = match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => unreachable!() };
+                let i = find_col_idx(block, &name)?;
+                match &block.columns[i].data { ColumnData::Float64(v) => Some((N::F(v), true)), ColumnData::Int64(v) => Some((N::I(v), false)), _ => None }
+            }
+            Expr::Int(k) => Some((N::K(*k), false)),
+            Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul), left, right } => {
+                let ((a, fa), (b, fb)) = (plan(left, block)?, plan(right, block)?);
+                if !(fa || fb) { return None; }
+                Some((N::Op(op.clone(), Box::new(a), Box::new(b)), true))
+            }
+            Expr::FuncCall { name, args } if args.len() >= 2 && name.eq_ignore_ascii_case("COALESCE") => {
+                let ps: Vec<(N<'a>, bool)> = args.iter().map(|a| plan(a, block)).collect::<Option<_>>()?;
+                let f = ps.iter().any(|p| p.1);
+                if !f { return None; }
+                Some((N::Co(ps.into_iter().map(|p| p.0).collect()), true))
+            }
+            _ => None,
+        }
+    }
+    fn at(n: &N<'_>, r: usize) -> Option<f64> {
+        match n {
+            N::F(v) => v[r], N::I(v) => v[r].map(|x| x as f64), N::K(k) => Some(*k as f64),
+            N::Op(op, a, b) => match (at(a, r), at(b, r)) {
+                (Some(x), Some(y)) => Some(match op { BinOpKind::Add => x + y, BinOpKind::Sub => x - y, _ => x * y }),
+                _ => None,
+            },
+            N::Co(ks) => ks.iter().find_map(|k| at(k, r)),
+        }
+    }
+    if crate::testing::no_gen_vec_project() || !matches!(e, Expr::BinOp { .. }) { return None; }
+    let (node, float) = plan(e, block)?;
+    if !float { return None; }
+    Some((0..block.num_rows).into_par_iter().with_min_len(1 << 14).map(|r| at(&node, r)).collect())
+}
+
+/// A copy of a column; long columns are copied by all threads (the copy is bound by first-touch page faults).
+fn par_clone(c: &Column) -> Column {
+    if c.data.len() < 1 << 20 || crate::testing::no_gen_vec_project() { return c.clone(); }
+    let data = match &c.data {
+        ColumnData::Int64(v) => ColumnData::Int64(v.par_iter().with_min_len(1 << 16).copied().collect()),
+        ColumnData::Float64(v) => ColumnData::Float64(v.par_iter().with_min_len(1 << 16).copied().collect()),
+        ColumnData::Bool(v) => ColumnData::Bool(v.par_iter().with_min_len(1 << 16).copied().collect()),
+        ColumnData::Str(v) => ColumnData::Str(v.par_iter().with_min_len(1 << 14).cloned().collect()),
+        ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: codes.par_iter().with_min_len(1 << 16).copied().collect(), dict: dict.clone() },
+    };
+    Column { name: c.name.clone(), data }
 }
 
 /// `data.take_rows(idx)` with the rows gathered in parallel.
