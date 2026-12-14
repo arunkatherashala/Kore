@@ -474,3 +474,21 @@ Not changed: Q5 (window over 13.6 M rows), Q9 (fused aggregate over 20 M rows), 
   1.41x; q5 alone kept showing it, but q5 run with q4 / q6 showed 0.99x, and the full guard run afterwards passed.
 * Full suite (10 crates, one run): 777 passed, 0 failed, 14 ignored (base 776 / 0 / 14 plus `workload_round4`); the
   SF coverage test is part of it and passes at its floors (142 / 181).
+
+## Round 5 (pre-registered 2026-12-13, before any round-5 timing)
+
+Branch `engine-round5`, base `f3d85b8e` (master-kore-engine). Written and committed before any round-5 measurement or
+engine change; not edited afterwards (corrections go under "Round 5 amendments" with date and reason).
+
+* Targets: Q5 (as-of), Q9 (multi-horizon) and Q11 (daily flows), lost to DuckDB in the round-4 AFTER table; Q6 and
+  Q12 (near ties) are improved only if cheap. The other queries are measured too; they must keep correct answers and
+  should be at least as fast as BEFORE.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in rounds 1 to 4
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged.
+* BEFORE = the base `f3d85b8e` engine, AFTER = the round-5 engine; both tables are run back to back on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged. Summary: per-engine geometric means for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
+  pass; the full test suite (10 crates, one run) must pass with no existing test or golden changed.
