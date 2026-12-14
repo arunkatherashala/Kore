@@ -463,3 +463,14 @@ sorted-run fused GROUP BY over two or three sorted integer keys (`KORE_NO_SORTED
 `kore-sql/tests/workload_round4.rs` (passes; `workload_round3.rs` passes). Small-query overhead: a GROUP BY over a
 12-row table took 0.0-0.2 ms and a 20 K-row filtered GROUP BY 1.2-2 ms in process: no fixed overhead found to remove.
 Not changed: Q5 (window over 13.6 M rows), Q9 (fused aggregate over 20 M rows), Q11 (unsorted 2-key GROUP BY).
+
+### Round 4 checks (2026-12-13, after disk space came back)
+
+* `58f1cde6`: the column-wise text projections run only in the final projection. The GROUP BY key paths try
+  `fast_project_expr` and then `casecol::case_column`; the text-literal CASE form took that CASE key column away
+  (existing test `agg_speed` `case_key_column_matches_row_path` failed in the full suite).
+* `scripts/scoreboard/guard.py` base `84074278` vs `58f1cde6` (TPC-H SF1 22 + synthetic 14, both orders): GUARD:
+  PASS, geomean base 19.8 ms, new 19.9 ms over 36 queries. A first guard run (of `84279f54`) flagged synthetic q5 at
+  1.41x; q5 alone kept showing it, but q5 run with q4 / q6 showed 0.99x, and the full guard run afterwards passed.
+* Full suite (10 crates, one run): 777 passed, 0 failed, 14 ignored (base 776 / 0 / 14 plus `workload_round4`); the
+  SF coverage test is part of it and passes at its floors (142 / 181).
