@@ -563,3 +563,20 @@ DuckDB: Q9 (20 M LN evaluations over 200 K groups) and Q11 (2 M rows into 1.2 M 
   geomean base 18.2 ms, new 18.3 ms over 36 queries.
 * Full suite (10 crates, one run): 779 passed, 0 failed, 14 ignored (base 777 / 0 / 14 plus `workload_round5` and the
   `fast_ln` unit test).
+
+## Round 6 (pre-registered 2026-12-14, before any round-6 timing)
+
+Branch `engine-round6`, base `e13419d3` (master-kore-engine). Written and committed before any round-6 measurement or
+engine change; not edited afterwards (corrections go under "Round 6 amendments" with date and reason).
+
+* Targets: Q9 (multi-horizon) and Q11 (daily flows), the two queries lost to DuckDB in the round-5 AFTER table. The
+  other ten queries are measured too; they must keep correct answers and should be at least as fast as BEFORE.
+* Data, queries, dialect rewrites, method, timed region, timeout and correctness rule: exactly as in rounds 1 to 5
+  (same data directory, same `scripts/workload/run.py` command for BEFORE and AFTER). The KORE text of every query is
+  unchanged.
+* BEFORE = the base `e13419d3` engine, AFTER = the round-6 engine; both tables are run back to back on the same
+  machine, and the machine load is noted with each.
+* Win rule: the round-1 win rule, unchanged. Summary: per-engine geometric means for BEFORE and AFTER.
+* Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
+  variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
+  pass; the full test suite (10 crates, one run) must pass with no existing test or golden changed.
