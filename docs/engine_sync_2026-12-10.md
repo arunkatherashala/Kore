@@ -486,3 +486,8 @@ No change between 14:31 and the end of this work.
 
 - Workload round 3 (workload geomean KORE 792 vs DuckDB 853 ms). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 783/0; engine crates equal to 84074278 (776/0 there). Goldens unchanged.
+
+## Part 10 (2026-12-13): engine 84074278 -> f3d85b8e
+
+- Workload round 4 (band group-join, fast QUALIFY, column-wise text projections, sorted multi-key GROUP BY). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783 passed, 0 failed; engine crates equal to f3d85b8e (777/0 there). Goldens unchanged.

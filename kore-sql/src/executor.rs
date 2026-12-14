@@ -1521,6 +1521,16 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     if let Some((rewritten, local)) = crate::desugar::rewrite_stmt(stmt, ctx)? {
         return execute_select(&rewritten, local.as_ref().unwrap_or(ctx));
     }
+    // GROUP BY over an equality-plus-BETWEEN join of two stored tables: partial aggregates per bounds row (bandjoin.rs)
+    if ctx.memory_limit.is_none() {
+        if let Some((block, projs)) = crate::bandjoin::try_band_group_join(stmt, ctx) {
+            let __tb = std::time::Instant::now();
+            let r = group_by_agg(block, &stmt.group_by, &projs)?;
+            let r = project(r, &projs)?;
+            prof!(__tb, "band group join grouped rows={}", r.num_rows);
+            return Ok(r);
+        }
+    }
     if !crate::testing::no_inner_implicit() && stmt.set_ops.is_empty() {
         if let Some(r) = crate::rewrite::inner_joins_to_implicit(stmt) {
             crate::testing::INNER_IMPLICIT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -7157,7 +7167,13 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                             }
                         }
                         let __tpj = std::time::Instant::now();
-                        if let Some(c) = fast_project_expr(expr, &block, out_name()) {
+                        // column-wise text / cast forms only here (the GROUP BY paths try `casecol::case_column` after
+                        // `fast_project_expr`, which builds the CASE key column they need)
+                        let fast = fast_project_expr(expr, &block, out_name()).or_else(|| {
+                            if crate::testing::no_vec_text_project() || block.num_rows < 4096 { return None; }
+                            text_project(expr, &block).map(|data| Column { name: out_name(), data })
+                        });
+                        if let Some(c) = fast {
                             prof!(__tpj, "project fast expr {}", out_name());
                             new_cols.push(c);
                             continue;
@@ -7253,6 +7269,90 @@ fn grab_col(block: &mut DataBlock, i: usize, take: bool) -> Column {
         std::mem::replace(&mut block.columns[i], Column { name, data: ColumnData::Int64(Vec::new()) })
     } else {
         block.columns[i].clone()
+    }
+}
+
+/// Column-wise forms of a few projections the row interpreter evaluated one value per row (round 4, Q10):
+/// `COALESCE(text column, 'literal')` (also NVL / IFNULL), a searched CASE whose results are all text literals
+/// (conditions through `vecexpr::tri_window`, first TRUE wins, no ELSE = NULL), `CAST(BIGINT column AS
+/// STRING / VARCHAR)` (decimal digits), and `CAST(e AS DOUBLE)` of `+ - *` over DOUBLE columns, decimal literals and
+/// COALESCE of those (IEEE operations in the row interpreter's order). Text results are plain `Str` columns, as
+/// the row interpreter builds them. None = not covered.
+fn text_project(expr: &Expr, block: &DataBlock) -> Option<ColumnData> {
+    use rayon::prelude::*;
+    let n = block.num_rows;
+    let colref = |e: &Expr| -> Option<&Column> {
+        match e { Expr::Col(c) => find_col(block, c), Expr::QualCol(t, c) => find_col(block, &format!("{t}.{c}")), _ => None }
+    };
+    let text_at = |d: &ColumnData| -> Option<Vec<Option<String>>> {
+        match d {
+            ColumnData::Str(v) => Some(v.clone()),
+            ColumnData::StrDict { codes, dict } => Some(codes.par_iter().map(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).cloned() }).collect()),
+            _ => None,
+        }
+    };
+    match expr {
+        Expr::FuncCall { name, args } if args.len() == 2
+            && (name.eq_ignore_ascii_case("COALESCE") || name.eq_ignore_ascii_case("NVL") || name.eq_ignore_ascii_case("IFNULL")) => {
+            let Expr::Str(lit) = &args[1] else { return None };
+            let c = colref(&args[0])?;
+            let out: Vec<Option<String>> = match &c.data {
+                ColumnData::Str(v) => v.par_iter().map(|x| Some(x.clone().unwrap_or_else(|| lit.clone()))).collect(),
+                ColumnData::StrDict { codes, dict } => codes.par_iter().map(|&k| Some(dict.get(k as usize).cloned().unwrap_or_else(|| lit.clone()))).collect(),
+                _ => return None,
+            };
+            Some(ColumnData::Str(out))
+        }
+        Expr::Case { operand: None, branches, else_val } if !branches.is_empty()
+            && branches.iter().all(|(_, v)| matches!(v.as_ref(), Expr::Str(_)))
+            && else_val.as_ref().map_or(true, |e| matches!(e.as_ref(), Expr::Str(_))) => {
+            let wc = crate::vecexpr::WinCtx::new();
+            let conds: Vec<Vec<u8>> = branches.iter().map(|(c, _)| crate::vecexpr::tri_window(c, block, 0, n, &wc)).collect::<Option<_>>()?;
+            let lit = |e: &Expr| match e { Expr::Str(s) => s.clone(), _ => unreachable!() };
+            let vals: Vec<String> = branches.iter().map(|(_, v)| lit(v)).collect();
+            let el: Option<String> = else_val.as_ref().map(|e| lit(e));
+            Some(ColumnData::Str((0..n).into_par_iter().map(|r| match conds.iter().position(|c| c[r] == 1) {
+                Some(b) => Some(vals[b].clone()),
+                None => el.clone(),
+            }).collect()))
+        }
+        Expr::FuncCall { name, args } if args.len() == 2 && name.eq_ignore_ascii_case("CAST") => {
+            let Expr::Col(ty) = &args[1] else { return None };
+            let ty = ty.to_ascii_uppercase();
+            if ty == "STRING" || ty == "VARCHAR" || ty == "TEXT" {
+                let c = colref(&args[0])?;
+                let ColumnData::Int64(v) = &c.data else { return None };
+                return Some(ColumnData::Str(v.par_iter().map(|x| x.map(|i| i.to_string())).collect()));
+            }
+            if ty != "DOUBLE" { return None; }
+            // DOUBLE-only operands: the row interpreter's IEEE operations, value for value
+            enum F<'a> { C(&'a [Option<f64>]), K(f64), Co(Vec<F<'a>>), B(BinOpKind, Box<F<'a>>, Box<F<'a>>) }
+            fn plan<'a>(e: &Expr, block: &'a DataBlock) -> Option<F<'a>> {
+                match e {
+                    Expr::Float(f) => Some(F::K(*f)),
+                    Expr::Col(_) | Expr::QualCol(..) => {
+                        let name = match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => unreachable!() };
+                        match &find_col(block, &name)?.data { ColumnData::Float64(v) => Some(F::C(v)), _ => None }
+                    }
+                    Expr::FuncCall { name, args } if !args.is_empty()
+                        && (name.eq_ignore_ascii_case("COALESCE") || (args.len() == 2 && (name.eq_ignore_ascii_case("NVL") || name.eq_ignore_ascii_case("IFNULL")))) =>
+                        Some(F::Co(args.iter().map(|a| plan(a, block)).collect::<Option<_>>()?)),
+                    Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul), left, right } =>
+                        Some(F::B(op.clone(), Box::new(plan(left, block)?), Box::new(plan(right, block)?))),
+                    _ => None,
+                }
+            }
+            fn at(f: &F<'_>, r: usize) -> Option<f64> {
+                match f {
+                    F::C(v) => v[r], F::K(k) => Some(*k),
+                    F::Co(xs) => xs.iter().find_map(|x| at(x, r)),
+                    F::B(op, a, b) => { let (a, b) = (at(a, r)?, at(b, r)?); Some(match op { BinOpKind::Add => a + b, BinOpKind::Sub => a - b, _ => a * b }) }
+                }
+            }
+            let f = plan(&args[0], block)?;
+            Some(ColumnData::Float64((0..n).into_par_iter().map(|r| at(&f, r)).collect()))
+        }
+        _ => None,
     }
 }
 

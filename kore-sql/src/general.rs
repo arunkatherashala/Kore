@@ -1194,9 +1194,35 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
 
     gprof!("windows done");
     // ── QUALIFY ──
+    // the order the last window's partitions give (see the sort below), taken before QUALIFY drops rows
+    let parts_order = |g_block: &DataBlock| -> Option<Vec<usize>> {
+        let (spec, parts) = last_window_spec.as_ref().zip(last_window_parts.as_ref())?;
+        let items: Vec<OrderByItem> = spec.partition_by.iter()
+            .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
+        let pkeys: Vec<window::KeyIn> = items.iter().map(|it| match &it.expr {
+            Expr::Col(name) => crate::executor::cell_col(g_block, name).map(|c| window::KeyIn::Col(&c.data)),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        window::order_from_parts(parts, &pkeys, &items, items.len(), g_block.num_rows)
+    };
+    let mut qualified_order: Option<Vec<usize>> = None;
     if let Some(q) = &qualify_g {
-        let keep: Vec<usize> = (0..g_block.num_rows).filter(|&r| matches!(evaluator.eval(q, &g_block, r), V::Bool(true))).collect();
-        evaluator.check()?;
+        let fast = !crate::testing::no_qualify_fast();
+        let pre = if fast && stmt.order_by.is_empty() && !crate::testing::no_typed_sort() { parts_order(&g_block) } else { None };
+        let keep: Vec<usize> = match if fast { crate::vecexpr::filter_idx(q, &g_block) } else { None } {
+            Some(k) => k,
+            None => {
+                let k = (0..g_block.num_rows).filter(|&r| matches!(evaluator.eval(q, &g_block, r), V::Bool(true))).collect();
+                evaluator.check()?;
+                k
+            }
+        };
+        if let Some(pre) = pre {
+            // a stable sort restricted to a subset kept in input order is the stable sort of that subset
+            let mut new_idx = vec![u32::MAX; g_block.num_rows];
+            for (i, &r) in keep.iter().enumerate() { new_idx[r] = i as u32; }
+            qualified_order = Some(pre.into_iter().filter_map(|r| { let v = new_idx[r]; (v != u32::MAX).then_some(v as usize) }).collect());
+        }
         g_block = g_block.select_rows(&keep);
     }
     let n = g_block.num_rows;
@@ -1271,16 +1297,13 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut order: Vec<usize> = (0..n).collect();
     if !stmt.order_by.is_empty() {
         window::sort_rows(&mut order, &keys, &stmt.order_by);
-    } else if let Some(o) = last_window_spec.as_ref().zip(last_window_parts.as_ref()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|(spec, parts)| {
+    } else if let Some(o) = qualified_order.take().filter(|o| o.len() == n) {
+        crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        order = o;
+    } else if let Some(o) = Some(()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|_| {
         // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
         // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
-        let items: Vec<OrderByItem> = spec.partition_by.iter()
-            .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
-        let pkeys: Vec<window::KeyIn> = items.iter().map(|it| match &it.expr {
-            Expr::Col(name) => crate::executor::cell_col(&g_block, name).map(|c| window::KeyIn::Col(&c.data)),
-            _ => None,
-        }).collect::<Option<_>>()?;
-        window::order_from_parts(parts, &pkeys, &items, items.len(), n)
+        parts_order(&g_block)
     }) {
         crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order = o;
