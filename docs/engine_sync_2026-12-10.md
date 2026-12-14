@@ -491,3 +491,8 @@ No change between 14:31 and the end of this work.
 
 - Workload round 4 (band group-join, fast QUALIFY, column-wise text projections, sorted multi-key GROUP BY). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 783 passed, 0 failed; engine crates equal to f3d85b8e (777/0 there). Goldens unchanged.
+
+## Part 11 (2026-12-13): engine f3d85b8e -> e13419d3
+
+- Workload round 5 (packed keys, parallel group order, conditional accumulators, fast LN, typed NULL casts, dictionary-rank sort). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783 passed, 0 failed; engine crates equal to e13419d3 (779/0 there). Goldens unchanged.

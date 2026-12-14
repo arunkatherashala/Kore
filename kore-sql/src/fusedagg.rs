@@ -289,10 +289,48 @@ fn node_at(nodes: &[PN<'_>], k: usize, r: usize) -> Option<f64> {
             (Some(x), Some(y)) => apply(op, x, y),
             _ => None,
         },
-        PN::Un(ln, a) => node_at(nodes, *a, r).and_then(|x| if *ln { if x <= 0.0 { None } else { Some(x.ln()) } } else { Some(x.exp()) }),
+        PN::Un(ln, a) => node_at(nodes, *a, r).and_then(|x| if *ln { if x <= 0.0 { None } else { Some(ln_of(x)) } } else { Some(x.exp()) }),
         PN::Coalesce(ks) => ks.iter().find_map(|&k| node_at(nodes, k, r)),
         PN::Opaque(_) | PN::Case(..) => None,
     }
+}
+
+#[inline(always)]
+fn ln_of(x: f64) -> f64 { if crate::testing::no_fast_ln() { x.ln() } else { fast_ln(x) } }
+
+/// Natural logarithm by the fdlibm / musl algorithm (`e_log.c`) in plain arithmetic: within 1 ulp of the exact value
+/// (the platform `ln` is too, so the two may differ in the last bit). Zero, negative, subnormal, infinite and NaN
+/// inputs take the platform `ln`.
+#[inline]
+pub(crate) fn fast_ln(x: f64) -> f64 {
+    const LN2_HI: f64 = 6.931_471_803_691_238_164_90e-01;
+    const LN2_LO: f64 = 1.908_214_929_270_587_700_02e-10;
+    const LG1: f64 = 6.666_666_666_666_735_130e-01;
+    const LG2: f64 = 3.999_999_999_940_941_908e-01;
+    const LG3: f64 = 2.857_142_874_366_239_149e-01;
+    const LG4: f64 = 2.222_219_843_214_978_396e-01;
+    const LG5: f64 = 1.818_357_216_161_805_012e-01;
+    const LG6: f64 = 1.531_383_769_920_937_332e-01;
+    const LG7: f64 = 1.479_819_860_511_658_591e-01;
+    let ui = x.to_bits();
+    let mut hx = (ui >> 32) as u32;
+    if !(0x0010_0000..0x7ff0_0000).contains(&hx) { return x.ln(); }
+    if ui == 0x3ff0_0000_0000_0000 { return 0.0; }
+    // x = 2^k * (1 + f) with sqrt(2)/2 < 1 + f < sqrt(2)
+    hx += 0x3ff0_0000 - 0x3fe6_a09e;
+    let k = (hx >> 20) as i32 - 0x3ff;
+    hx = (hx & 0x000f_ffff) + 0x3fe6_a09e;
+    let m = f64::from_bits(((hx as u64) << 32) | (ui & 0xffff_ffff));
+    let f = m - 1.0;
+    let hfsq = 0.5 * f * f;
+    let s = f / (2.0 + f);
+    let z = s * s;
+    let w = z * z;
+    let t1 = w * (LG2 + w * (LG4 + w * LG6));
+    let t2 = z * (LG1 + w * (LG3 + w * (LG5 + w * LG7)));
+    let r = t2 + t1;
+    let dk = k as f64;
+    s * (hfsq + r) + dk * LN2_LO - hfsq + f + dk * LN2_HI
 }
 
 thread_local! {
@@ -314,12 +352,29 @@ fn give_back(res: Vec<R<'_>>) {
 }
 
 fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc: &WinCtx) -> Option<Vec<R<'a>>> {
+    eval_nodes_c(nodes, &[], block, lo, hi, wc).map(|x| x.0)
+}
+
+/// Conditions of one window: (WHEN expression, 1 = TRUE per row).
+type Conds<'a> = Vec<(&'a Expr, Vec<u8>)>;
+
+/// `eval_nodes`, except that a node with `skip[k]` (a one-branch CASE without ELSE, see `direct_cases`) is not built:
+/// only its condition is evaluated into the returned conditions and its slot holds a placeholder.
+fn eval_nodes_c<'a>(nodes: &[PN<'a>], skip: &[bool], block: &DataBlock, lo: usize, hi: usize, wc: &WinCtx) -> Option<(Vec<R<'a>>, Conds<'a>)> {
     let n = hi - lo;
     let mut res: Vec<R<'a>> = Vec::with_capacity(nodes.len());
     let fast = !crate::testing::no_fused_case_fast();
     // conditions already evaluated for this window (the same WHEN in several CASEs is evaluated once)
-    let mut conds: Vec<(&Expr, Vec<u8>)> = Vec::new();
-    for node in nodes {
+    let mut conds: Conds<'a> = Vec::new();
+    for (ni, node) in nodes.iter().enumerate() {
+        if skip.get(ni).copied().unwrap_or(false) {
+            if let PN::Case(bs, None) = node {
+                let c = bs[0].0;
+                if !conds.iter().any(|(e, _)| std::ptr::eq(*e, c) || *e == c) { conds.push((c, tri_window(c, block, lo, hi, wc)?)); }
+                res.push(R::C(0.0));
+                continue;
+            }
+        }
         if fast {
             if let PN::Case(bs, el) = node {
                 let mut out = pooled();
@@ -355,7 +410,8 @@ fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc:
             PN::Opaque(e) => R::O(num_window(e, block, lo, hi, wc)?),
             PN::Un(ln, a) => {
                 let x = &res[*a];
-                R::O(if *ln { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) })).collect() }
+                R::O(if *ln && !crate::testing::no_fast_ln() { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(fast_ln(x)) })).collect() }
+                     else if *ln { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) })).collect() }
                      else { (0..n).map(|i| x.at(i).map(f64::exp)).collect() })
             }
             PN::Coalesce(ks) => R::O((0..n).map(|i| ks.iter().find_map(|&k| res[k].at(i))).collect()),
@@ -376,7 +432,24 @@ fn eval_nodes<'a>(nodes: &[PN<'a>], block: &DataBlock, lo: usize, hi: usize, wc:
         };
         res.push(r);
     }
-    Some(res)
+    Some((res, conds))
+}
+
+/// Nodes that are a one-branch `CASE WHEN c THEN v END` read by aggregates only (no other node uses them): the
+/// aggregate reads `v` where `c` is TRUE directly instead of a materialised CASE column (same values).
+fn direct_cases(nodes: &[PN<'_>]) -> Vec<bool> {
+    if crate::testing::no_cond_accum() || crate::testing::no_fused_case_fast() { return Vec::new(); }
+    let mut used = vec![false; nodes.len()];
+    for nd in nodes {
+        match nd {
+            PN::Bin(_, a, b) => { used[*a] = true; used[*b] = true; }
+            PN::Un(_, a) => used[*a] = true,
+            PN::Case(bs, el) => { for (_, k) in bs { used[*k] = true; } if let Some(k) = el { used[*k] = true; } }
+            PN::Coalesce(ks) => for k in ks { used[*k] = true; },
+            _ => {}
+        }
+    }
+    nodes.iter().enumerate().map(|(k, nd)| !used[k] && matches!(nd, PN::Case(bs, None) if bs.len() == 1)).collect()
 }
 
 // ─── aggregate specification ───────────────────────────────────────────────────────────────────
@@ -470,6 +543,8 @@ struct Job<'a> {
     dict_keys: bool,
     /// one integer key column, non-decreasing and NULL-free: groups are runs of equal keys
     sorted: bool,
+    /// per plan node: a one-branch CASE the window path aggregates without building it (`direct_cases`)
+    direct: Vec<bool>,
 }
 
 impl<'a> Job<'a> {
@@ -556,7 +631,7 @@ impl<'a> Job<'a> {
         }
         // few rows pass the filter: evaluate the input expressions for those rows only, not for the whole window
         let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !self.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_) | PN::Case(..)));
-        let res = if self.nodes.is_empty() || sparse { Vec::new() } else { eval_nodes(&self.nodes, self.block, lo, hi, wc)? };
+        let (res, conds) = if self.nodes.is_empty() || sparse { (Vec::new(), Vec::new()) } else { eval_nodes_c(&self.nodes, &self.direct, self.block, lo, hi, wc)? };
         let res = ResGuard(Some(res));
         let res: &Vec<R<'_>> = res.0.as_ref().unwrap();
         for (si, s) in self.specs.iter().enumerate() {
@@ -567,6 +642,16 @@ impl<'a> Job<'a> {
                 Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt) }
                 Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt) }
                 Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt) }
+                Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
+                    let PN::Case(bs, _) = &self.nodes[*k] else { return None };
+                    let (c, vk) = bs[0];
+                    let cv = &conds.iter().find(|(e, _)| std::ptr::eq(*e, c) || *e == c)?.1;
+                    match &res[vk] {
+                        R::B(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
+                        R::O(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
+                        R::C(x) => { let x = *x; accum(s.func, sel, gid, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt) }
+                    }
+                }
                 Src::Node(k) => match &res[*k] {
                     R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
                     R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
@@ -687,7 +772,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
     let nwin = n.div_ceil(WIN);
     // which node feeds each Node spec, and where its window values go in WinOut::vals
     // a single integer key with a moderate value range and no NULLs: groups are addressed directly by key value
-    let single_int: Option<&[Option<i64>]> = match job.parts.as_slice() { [KeyPart::I(v)] => Some(v), _ => None };
+    let single_int: Option<&[Option<i64>]> = match job.parts.as_slice() { [KeyPart::I(v)] => Some(v), [KeyPart::O(v)] => Some(v.as_slice()), _ => None };
     let dense: Option<(i64, usize)> = single_int.and_then(|kv| {
         let (mn, mx, nulls) = kv.par_chunks(1 << 16).map(|c| {
             let (mut mn, mut mx, mut nl) = (i64::MAX, i64::MIN, 0usize);
@@ -831,6 +916,24 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
         }).collect();
         e.par_sort_unstable_by_key(|x| x.0);
         e
+    } else if !crate::testing::no_par_group_order() && parts.par_iter().all(|pa| pa.first.windows(2).all(|w| w[0] < w[1])) {
+        // every partition lists its groups in first-row order: merge the partitions per row range, ranges in parallel
+        const NCH: usize = 512;
+        let span = n.div_ceil(NCH).max(1);
+        let chunks: Vec<Vec<(u32, u64)>> = (0..n.div_ceil(span)).into_par_iter().map(|c| {
+            let (lo, hi) = (c * span, ((c + 1) * span).min(n));
+            let mut e: Vec<(u32, u64)> = Vec::new();
+            for (pi, pa) in parts.iter().enumerate() {
+                let a = pa.first.partition_point(|&f| f < lo);
+                let b = pa.first.partition_point(|&f| f < hi);
+                e.extend((a..b).map(|gi| (pa.first[gi] as u32, ((pi as u64) << 32) | gi as u64)));
+            }
+            e.sort_unstable_by_key(|x| x.0);
+            e
+        }).collect();
+        let mut e: Vec<(u32, u64)> = Vec::with_capacity(ng);
+        for c in chunks { e.extend_from_slice(&c); }
+        e
     } else {
         let mut slot: Vec<u64> = vec![u64::MAX; n];
         for (pi, pa) in parts.iter().enumerate() {
@@ -891,6 +994,43 @@ fn make_parts<'a>(cols: &[&'a Column], n: usize, wide: bool, skip_str: bool) -> 
         parts.push(KeyPart::U(ids));
     }
     Some((parts, strs))
+}
+
+/// Two or three key parts (integers, dictionary codes or interned ids) packed into one integer per row, injectively:
+/// part i contributes `value - min_i + 1` (0 for NULL) in its own bit field, the first part in the highest bits.
+/// None when a part is of another kind or the fields need more than 62 bits.
+fn pack_parts(parts: &[KeyPart], n: usize) -> Option<Vec<Option<i64>>> {
+    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|p| matches!(p, KeyPart::I(_) | KeyPart::D(..) | KeyPart::U(_))) { return None; }
+    let mut fields: Vec<(i64, u32)> = Vec::with_capacity(parts.len()); // (min, shift)
+    let mut bits_total = 0u32;
+    let mut mins = Vec::new();
+    let mut widths = Vec::new();
+    for p in parts {
+        let (mn, mx) = (0..n).into_par_iter().with_min_len(1 << 15).fold(|| (i64::MAX, i64::MIN), |(mn, mx), r| {
+            let (v, null) = p.get(r);
+            if null { (mn, mx) } else { (mn.min(v), mx.max(v)) }
+        }).reduce(|| (i64::MAX, i64::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let mn = if mn > mx { 0 } else { mn };
+        let range = if mx < mn { 0u128 } else { (mx as i128 - mn as i128) as u128 } + 2; // + NULL slot
+        let w = 128 - (range - 1).leading_zeros();
+        bits_total += w;
+        if bits_total > 62 { return None; }
+        mins.push(mn);
+        widths.push(w);
+    }
+    let mut shift = bits_total;
+    for (i, &w) in widths.iter().enumerate() { shift -= w; fields.push((mins[i], shift)); }
+    let mut out: Vec<Option<i64>> = Vec::with_capacity(n);
+    out.par_extend((0..n).into_par_iter().with_min_len(1 << 14).map(|r| {
+        let mut k = 0u64;
+        for (p, &(mn, sh)) in parts.iter().zip(&fields) {
+            let (v, null) = p.get(r);
+            let f = if null { 0 } else { (v.wrapping_sub(mn) as u64).wrapping_add(1) };
+            k |= f << sh;
+        }
+        Some(k as i64)
+    }));
+    Some(out)
 }
 
 /// Every row carries the same text values as the first row of its group (groups identified by the numeric key).
@@ -980,12 +1120,20 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
     let is_str = |c: &Column| matches!(c.data, ColumnData::Str(_));
     let fd = wide && req.pred.is_none() && n >= 20_000 && !crate::testing::no_fd_agg()
         && key_cols.iter().any(|c| is_str(c)) && key_cols.iter().any(|c| !is_str(c));
-    let (parts, fd_strs) = make_parts(&key_cols, n, wide, fd)?;
+    let (mut parts, fd_strs) = make_parts(&key_cols, n, wide, fd)?;
     pr(&__t, &format!("keys interned ({} parts, fd={fd})", parts.len()));
     let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
     let sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
         && (matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v))
             || (!crate::testing::no_sorted_multi() && req.pred.is_none() && sorted_multi(&parts)));
+    // two or three key columns whose value ranges fit in 62 bits: one packed integer key (one 8-byte hash probe)
+    if wide && !fd && !sorted && !dict_keys && n >= MIN_ROWS && !crate::testing::no_packed_keys() {
+        if let Some(p) = pack_parts(&parts, n) {
+            parts = vec![KeyPart::O(p)];
+            crate::testing::PACKED_KEY_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            pr(&__t, "keys packed");
+        }
+    }
 
     let mut plan = Plan { nodes: Vec::new(), memo: HashMap::new() };
     let mut outs: Vec<Out> = Vec::new();
@@ -1042,7 +1190,8 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
     if wide && (req.group_cols.len() > 3 || key_cols.iter().any(|c| matches!(c.data, ColumnData::Float64(_)))) {
         crate::testing::WIDE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    let mut job = Job { block, pred: req.pred, parts, specs, nodes: plan.nodes, dict_keys, sorted };
+    let direct = direct_cases(&plan.nodes);
+    let mut job = Job { block, pred: req.pred, parts, specs, nodes: plan.nodes, dict_keys, sorted, direct };
     let mut groups = aggregate(&job)?;
     pr(&__t, &format!("groups aggregated sorted={sorted}"));
     if fd {
@@ -1221,4 +1370,34 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
     };
     if crate::general::block_needs_general(stmt, &sample) { return None; }
     run(Request { block: src, pred: pred.as_ref(), group_cols: &group_cols, projections: &projections, key_prefix: Some(alias), having: having_hint_for(stmt) })
+}
+
+#[cfg(test)]
+mod fast_ln_tests {
+    #[test]
+    fn fast_ln_matches_platform_ln() {
+        let mut s = 0x1234_5678_9abc_def0u64;
+        let mut worst = 0f64;
+        for i in 0..2_000_000u64 {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let x = match i % 4 {
+                0 => 1.0 + ((s >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.2, // near 1 (1 + daily return)
+                1 => f64::from_bits((s >> 2) | 0x0010_0000_0000_0000).abs(),     // any normal positive
+                2 => (s >> 11) as f64 / 1e3,
+                _ => 1.0 + (i as f64) * 1e-12,
+            };
+            if !(x > 0.0) || !x.is_finite() { continue; }
+            let (a, b) = (super::fast_ln(x), x.ln());
+            let ulp = f64::from_bits(b.abs().to_bits() + 1) - b.abs();
+            let d = (a - b).abs() / ulp.max(f64::MIN_POSITIVE);
+            if b != 0.0 { worst = worst.max(d); }
+            assert!(d <= 2.0, "x={x:e} fast={a:e} ln={b:e}");
+        }
+        for x in [1.0, 2.0, 0.5, f64::MIN_POSITIVE, f64::MAX, 1e-310, 0.0, -1.0, f64::INFINITY] {
+            let (a, b) = (super::fast_ln(x), x.ln());
+            assert!(a == b || (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-15 * b.abs(), "x={x:e}");
+        }
+        assert!(super::fast_ln(f64::NAN).is_nan());
+        let _ = worst;
+    }
 }

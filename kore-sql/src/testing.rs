@@ -979,3 +979,74 @@ pub(crate) fn no_sorted_multi() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_SORTED_MULTI.load(Ordering::Relaxed) || env_on("KORE_NO_SORTED_MULTI", &ENV)
 }
+
+// ─── round 5 (docs/WORKLOAD_BENCH.md, "Round 5") ───────────────────────────────────────────────
+
+static NO_FAST_LN: AtomicBool = AtomicBool::new(false);
+/// The fused aggregation computes LN with the platform `ln` (the old way). Off (default): with the fdlibm algorithm
+/// in plain arithmetic (fusedagg.rs `fast_ln`, within 1 ulp of the exact value). Also `KORE_NO_FAST_LN`.
+pub fn set_no_fast_ln(on: bool) { NO_FAST_LN.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fast_ln() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FAST_LN.load(Ordering::Relaxed) || env_on("KORE_NO_FAST_LN", &ENV)
+}
+
+static NO_TYPED_NULL_CAST: AtomicBool = AtomicBool::new(false);
+/// A projected `CAST(NULL AS DOUBLE)` / `CAST(NULL AS BIGINT)` column is an untyped (text) all-NULL column (the old
+/// way). Off (default): a DOUBLE / BIGINT column of NULLs, filled in parallel (executor.rs projection). Also
+/// `KORE_NO_TYPED_NULL_CAST`.
+pub fn set_no_typed_null_cast(on: bool) { NO_TYPED_NULL_CAST.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_typed_null_cast() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_TYPED_NULL_CAST.load(Ordering::Relaxed) || env_on("KORE_NO_TYPED_NULL_CAST", &ENV)
+}
+
+static NO_DICT_RANK_SORT: AtomicBool = AtomicBool::new(false);
+/// A dictionary text sort key (window ORDER BY, ORDER BY) is compared as text per row pair (the old way). Off
+/// (default): when every dictionary value has the same length (ISO dates), by the rank of its dictionary entry
+/// (window.rs `KCol::from_col`). Also `KORE_NO_DICT_RANK_SORT`.
+pub fn set_no_dict_rank_sort(on: bool) { NO_DICT_RANK_SORT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_dict_rank_sort() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_DICT_RANK_SORT.load(Ordering::Relaxed) || env_on("KORE_NO_DICT_RANK_SORT", &ENV)
+}
+
+static NO_PACKED_KEYS: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY hashes two or three key columns as a tuple (the old way). Off (default): when their value
+/// ranges fit in 62 bits, they are packed into one integer key first (fusedagg.rs `pack_parts`). Also
+/// `KORE_NO_PACKED_KEYS`.
+pub fn set_no_packed_keys(on: bool) { NO_PACKED_KEYS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_packed_keys() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_PACKED_KEYS.load(Ordering::Relaxed) || env_on("KORE_NO_PACKED_KEYS", &ENV)
+}
+
+pub(crate) static PACKED_KEY_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Fused GROUP BYs whose key columns were packed into one integer so far.
+pub fn packed_key_hits() -> usize { PACKED_KEY_HITS.load(Ordering::Relaxed) }
+
+static NO_PAR_GROUP_ORDER: AtomicBool = AtomicBool::new(false);
+/// The partitioned fused GROUP BY restores first-appearance order with one serial pass (the old way). Off
+/// (default): by merging the partitions' (already ordered) group lists per row range in parallel. Also
+/// `KORE_NO_PAR_GROUP_ORDER`.
+pub fn set_no_par_group_order(on: bool) { NO_PAR_GROUP_ORDER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_par_group_order() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_PAR_GROUP_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_PAR_GROUP_ORDER", &ENV)
+}
+
+static NO_COND_ACCUM: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY builds every `CASE WHEN c THEN v END` aggregate input as a column first (the old way). Off
+/// (default): `SUM / COUNT / MIN / MAX / AVG` of a one-branch CASE without ELSE read `v` where `c` holds directly
+/// (fusedagg.rs `direct_cases`). Also `KORE_NO_COND_ACCUM`.
+pub fn set_no_cond_accum(on: bool) { NO_COND_ACCUM.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_cond_accum() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_COND_ACCUM.load(Ordering::Relaxed) || env_on("KORE_NO_COND_ACCUM", &ENV)
+}
