@@ -257,25 +257,31 @@ fn apply(op: &BinOpKind, a: f64, b: f64) -> Option<f64> {
     }
 }
 
-fn bin_loop(a: &R, b: &R, n: usize, f: impl Fn(f64, f64) -> Option<f64>) -> Vec<Option<f64>> {
+fn bin_loop(a: &R, b: &R, n: usize, mut out: Vec<Option<f64>>, f: impl Fn(f64, f64) -> Option<f64>) -> Vec<Option<f64>> {
     fn sl<'x>(r: &'x R) -> Option<&'x [Option<f64>]> { match r { R::B(v) => Some(v), R::O(v) => Some(v), R::C(_) => None } }
     match (sl(a), sl(b)) {
-        (Some(x), Some(y)) => x.iter().zip(y).map(|(p, q)| match (p, q) { (Some(p), Some(q)) => f(*p, *q), _ => None }).collect(),
-        (Some(x), None) => { let c = if let R::C(c) = b { *c } else { 0.0 }; x.iter().map(|p| p.and_then(|p| f(p, c))).collect() }
-        (None, Some(y)) => { let c = if let R::C(c) = a { *c } else { 0.0 }; y.iter().map(|q| q.and_then(|q| f(c, q))).collect() }
+        (Some(x), Some(y)) => out.extend(x.iter().zip(y).map(|(p, q)| match (p, q) { (Some(p), Some(q)) => f(*p, *q), _ => None })),
+        (Some(x), None) => { let c = if let R::C(c) = b { *c } else { 0.0 }; out.extend(x.iter().map(|p| p.and_then(|p| f(p, c)))) }
+        (None, Some(y)) => { let c = if let R::C(c) = a { *c } else { 0.0 }; out.extend(y.iter().map(|q| q.and_then(|q| f(c, q)))) }
         (None, None) => {
             let (R::C(p), R::C(q)) = (a, b) else { unreachable!() };
-            vec![f(*p, *q); n]
+            out.resize(n, f(*p, *q));
         }
     }
+    out
 }
 
+/// An empty value buffer for a computed node: from this thread's pool (`KORE_NO_POOLED_NODES` off), else new.
+#[inline]
+fn node_buf() -> Vec<Option<f64>> { if crate::testing::no_pooled_nodes() { Vec::new() } else { pooled() } }
+
 fn bin(op: &BinOpKind, a: &R, b: &R, n: usize) -> Vec<Option<f64>> {
+    let out = node_buf();
     match op {
-        BinOpKind::Add => bin_loop(a, b, n, |x, y| Some(x + y)),
-        BinOpKind::Sub => bin_loop(a, b, n, |x, y| Some(x - y)),
-        BinOpKind::Mul => bin_loop(a, b, n, |x, y| Some(x * y)),
-        _ => bin_loop(a, b, n, |x, y| apply(op, x, y)),
+        BinOpKind::Add => bin_loop(a, b, n, out, |x, y| Some(x + y)),
+        BinOpKind::Sub => bin_loop(a, b, n, out, |x, y| Some(x - y)),
+        BinOpKind::Mul => bin_loop(a, b, n, out, |x, y| Some(x * y)),
+        _ => bin_loop(a, b, n, out, |x, y| apply(op, x, y)),
     }
 }
 
@@ -404,17 +410,19 @@ fn eval_nodes_c<'a>(nodes: &[PN<'a>], skip: &[bool], block: &DataBlock, lo: usiz
         }
         let r = match node {
             PN::ColF(v) => R::B(&v[lo..hi]),
-            PN::ColI(v) => R::O(v[lo..hi].iter().map(|x| x.map(|i| i as f64)).collect()),
+            PN::ColI(v) => { let mut o = node_buf(); o.extend(v[lo..hi].iter().map(|x| x.map(|i| i as f64))); R::O(o) }
             PN::Const(c) => R::C(*c),
             PN::Bin(op, a, b) => R::O(bin(op, &res[*a], &res[*b], n)),
             PN::Opaque(e) => R::O(num_window(e, block, lo, hi, wc)?),
             PN::Un(ln, a) => {
                 let x = &res[*a];
-                R::O(if *ln && !crate::testing::no_fast_ln() { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(fast_ln(x)) })).collect() }
-                     else if *ln { (0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) })).collect() }
-                     else { (0..n).map(|i| x.at(i).map(f64::exp)).collect() })
+                let mut o = node_buf();
+                if *ln && !crate::testing::no_fast_ln() { o.extend((0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(fast_ln(x)) }))) }
+                else if *ln { o.extend((0..n).map(|i| x.at(i).and_then(|x| if x <= 0.0 { None } else { Some(x.ln()) }))) }
+                else { o.extend((0..n).map(|i| x.at(i).map(f64::exp))) }
+                R::O(o)
             }
-            PN::Coalesce(ks) => R::O((0..n).map(|i| ks.iter().find_map(|&k| res[k].at(i))).collect()),
+            PN::Coalesce(ks) => { let mut o = node_buf(); o.extend((0..n).map(|i| ks.iter().find_map(|&k| res[k].at(i)))); R::O(o) }
             PN::Case(bs, el) => {
                 let mut out: Vec<Option<f64>> = vec![None; n];
                 let mut decided = vec![false; n];
@@ -476,7 +484,28 @@ enum Out<'a> {
 fn init(f: &AggFunc) -> f64 { match f { AggFunc::Min => f64::INFINITY, AggFunc::Max => f64::NEG_INFINITY, _ => 0.0 } }
 
 #[inline(always)]
-fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64]) {
+fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64], long_runs: bool) {
+    if long_runs && !sel.is_empty() {
+        // consecutive rows of one group (clustered keys) add into registers and store once per run: no dependency
+        // through memory from one row's update to the next; same additions in the same order
+        #[inline(always)]
+        fn runs(sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64], f: impl Fn(f64, f64) -> f64) {
+            let mut g = gid[0] as usize;
+            let (mut a, mut c) = (acc[g], cnt[g]);
+            for (j, &i) in sel.iter().enumerate() {
+                let gj = gid[j] as usize;
+                if gj != g { acc[g] = a; cnt[g] = c; g = gj; a = acc[g]; c = cnt[g]; }
+                if let Some(x) = get(i as usize) { c += 1; a = f(a, x); }
+            }
+            acc[g] = a; cnt[g] = c;
+        }
+        match func {
+            AggFunc::Min => runs(sel, gid, get, acc, cnt, |a, x| if x < a { x } else { a }),
+            AggFunc::Max => runs(sel, gid, get, acc, cnt, |a, x| if x > a { x } else { a }),
+            _ => runs(sel, gid, get, acc, cnt, |a, x| a + x),
+        }
+        return;
+    }
     match func {
         AggFunc::Min => for (j, &i) in sel.iter().enumerate() {
             if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; if x < acc[g] { acc[g] = x } }
@@ -634,28 +663,38 @@ impl<'a> Job<'a> {
         let (res, conds) = if self.nodes.is_empty() || sparse { (Vec::new(), Vec::new()) } else { eval_nodes_c(&self.nodes, &self.direct, self.block, lo, hi, wc)? };
         let res = ResGuard(Some(res));
         let res: &Vec<R<'_>> = res.0.as_ref().unwrap();
+        // run-wise accumulation only pays when groups come in runs (clustered keys): with a change of group on most
+        // rows its run checks cost more than they save
+        let long_runs = !crate::testing::no_run_accum() && gid.len() >= 64
+            && gid.windows(2).filter(|w| w[0] != w[1]).count() * 8 < gid.len();
         for (si, s) in self.specs.iter().enumerate() {
             let (acc, cnt) = (&mut l.acc[si], &mut l.cnt[si]);
             match &s.src {
+                Src::Star if long_runs && !gid.is_empty() => {
+                    let mut g = gid[0] as usize;
+                    let mut c = cnt[g];
+                    for &gj in gid.iter() { let gj = gj as usize; if gj != g { cnt[g] = c; g = gj; c = cnt[g]; } c += 1; }
+                    cnt[g] = c;
+                }
                 Src::Star => for &g in gid.iter() { cnt[g as usize] += 1; },
                 Src::NonNull(c) => for (j, &i) in sel.iter().enumerate() { if !is_null_at(c, lo + i as usize) { cnt[gid[j] as usize] += 1; } },
-                Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt) }
-                Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt) }
-                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt) }
+                Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs) }
+                Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt, long_runs) }
+                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt, long_runs) }
                 Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
                     let PN::Case(bs, _) = &self.nodes[*k] else { return None };
                     let (c, vk) = bs[0];
                     let cv = &conds.iter().find(|(e, _)| std::ptr::eq(*e, c) || *e == c)?.1;
                     match &res[vk] {
-                        R::B(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
-                        R::O(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
-                        R::C(x) => { let x = *x; accum(s.func, sel, gid, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt) }
+                        R::B(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt, long_runs),
+                        R::O(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt, long_runs),
+                        R::C(x) => { let x = *x; accum(s.func, sel, gid, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt, long_runs) }
                     }
                 }
                 Src::Node(k) => match &res[*k] {
-                    R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
-                    R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
-                    R::C(c) => { let c = *c; accum(s.func, sel, gid, |_| Some(c), acc, cnt) }
+                    R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs),
+                    R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs),
+                    R::C(c) => { let c = *c; accum(s.func, sel, gid, |_| Some(c), acc, cnt, long_runs) }
                 },
             }
         }
@@ -670,7 +709,43 @@ impl Drop for ResGuard<'_> {
 }
 
 /// Final per-group state, groups ordered by first appearance.
-struct Groups { first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>> }
+struct Groups { first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>>, split: Option<Split> }
+
+/// Partitioned result left in place (`KORE_NO_LAZY_GROUPS` off): per partition, per aggregate, the accumulators of the
+/// partition's groups, and per output group (first-appearance order) its first row and `partition << 32 | index`.
+/// The output columns are built straight from it instead of first copying every accumulator into group order.
+struct Split { parts: Vec<SplitPart>, nspecs: usize, at: Vec<(u32, u64)> }
+
+/// One partition's accumulators: row mode `st` (pairs side by side per group), else `acc` / `cnt` per aggregate.
+struct SplitPart { acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>>, st: Vec<(f64, u64)> }
+
+impl SplitPart {
+    #[inline(always)]
+    fn get(&self, si: usize, i: usize, nspecs: usize) -> (f64, u64) {
+        if self.st.is_empty() { (self.acc[si][i], self.cnt[si][i]) } else { self.st[i * nspecs + si] }
+    }
+}
+
+impl Groups {
+    fn plain(first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>>) -> Groups { Groups { first, acc, cnt, split: None } }
+    /// (accumulator, count) of aggregate `si` for output group `g`
+    #[inline(always)]
+    fn val(&self, si: usize, g: usize) -> (f64, u64) {
+        match &self.split {
+            None => (self.acc[si][g], self.cnt[si][g]),
+            Some(sp) => { let v = sp.at[g].1; sp.parts[(v >> 32) as usize].get(si, (v & 0xFFFF_FFFF) as usize, sp.nspecs) }
+        }
+    }
+    /// Copy a split result into the flat per-aggregate arrays (for code that edits them).
+    fn materialize(&mut self) {
+        let Some(sp) = self.split.take() else { return };
+        let nspecs = sp.nspecs;
+        let at = |v: u64, si: usize| sp.parts[(v >> 32) as usize].get(si, (v & 0xFFFF_FFFF) as usize, nspecs);
+        self.acc = (0..nspecs).map(|si| sp.at.par_iter().map(|&(_, v)| at(v, si).0).collect()).collect();
+        self.cnt = (0..nspecs).map(|si| sp.at.par_iter().map(|&(_, v)| at(v, si).1).collect()).collect();
+        drop_later(sp);
+    }
+}
 
 /// Fold group `lg` of `l` into group `gi` of `g`.
 fn fold_group(job: &Job, g: &mut Groups, gi: usize, l: &Local, lg: usize) {
@@ -691,7 +766,7 @@ fn fold_group(job: &Job, g: &mut Groups, gi: usize, l: &Local, lg: usize) {
 fn merge_sorted(job: &Job, locals: Vec<Local>) -> Groups {
     let nspecs = job.specs.len();
     let total: usize = locals.iter().map(|l| l.first.len()).sum();
-    let mut g = Groups { first: Vec::with_capacity(total), acc: vec![Vec::with_capacity(total); nspecs], cnt: vec![Vec::with_capacity(total); nspecs] };
+    let mut g = Groups::plain(Vec::with_capacity(total), vec![Vec::with_capacity(total); nspecs], vec![Vec::with_capacity(total); nspecs]);
     let mut prev_last: Option<i64> = None;
     for l in &locals {
         if l.first.is_empty() { continue; }
@@ -719,7 +794,7 @@ fn merge_sorted(job: &Job, locals: Vec<Local>) -> Groups {
 fn merge_locals(job: &Job, locals: Vec<Local>) -> Groups {
     let nspecs = job.specs.len();
     let mut global: KeyMap = HashMap::default();
-    let mut g = Groups { first: Vec::new(), acc: vec![Vec::new(); nspecs], cnt: vec![Vec::new(); nspecs] };
+    let mut g = Groups::plain(Vec::new(), vec![Vec::new(); nspecs], vec![Vec::new(); nspecs]);
     for l in &locals {
         for (lg, key) in l.keys.iter().enumerate() {
             let next = g.first.len() as u32;
@@ -757,7 +832,9 @@ fn run_local(job: &Job) -> Option<Groups> {
 }
 
 /// Selected rows of one window grouped by key partition, plus the values of the computed aggregate inputs.
-struct WinOut { lo: usize, rows: Vec<u32>, off: [u32; NPART + 1], vals: Vec<Vec<Option<f64>>> }
+/// `key1` / `keym`: the group key of every row in `rows` order (single integer key / several parts), so the partition
+/// pass reads keys sequentially instead of at random rows of the key columns (empty with `KORE_NO_PART_KEYS`).
+struct WinOut { lo: usize, rows: Vec<u32>, off: [u32; NPART + 1], vals: Vec<Vec<Option<f64>>>, key1: Vec<Option<i64>>, keym: Vec<Key> }
 
 impl WinOut {
     #[inline]
@@ -784,6 +861,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
         if range <= (1u128 << 25) && range <= 8 * n as u128 { Some((mn, range as usize)) } else { None }
     });
     let node_specs: Vec<usize> = job.specs.iter().enumerate().filter_map(|(i, s)| if matches!(s.src, Src::Node(_)) { Some(i) } else { None }).collect();
+    let part_keys = !crate::testing::no_part_keys();
     let outs: Vec<Option<WinOut>> = (0..nwin).into_par_iter().map_init(
         || (WinCtx::new(), Vec::with_capacity(WIN)),
         |(wc, sel), wi| {
@@ -819,20 +897,55 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 }).collect()
             } else {
                 let res = eval_nodes(&job.nodes, job.block, lo, hi, wc)?;
-                node_specs.iter().map(|&si| {
+                let vals = node_specs.iter().map(|&si| {
                     let Src::Node(k) = job.specs[si].src else { unreachable!() };
                     rows.iter().map(|&r| res[k].at(r as usize - lo)).collect()
-                }).collect()
+                }).collect();
+                if !crate::testing::no_pooled_nodes() && !crate::testing::no_fused_case_fast() { give_back(res); }
+                vals
             };
-            Some(WinOut { lo, rows, off, vals })
+            let (mut key1, mut keym) = (Vec::new(), Vec::new());
+            if part_keys {
+                match single_int {
+                    Some(kv) => key1.extend(rows.iter().map(|&r| kv[r as usize])),
+                    None => keym.extend(rows.iter().map(|&r| key_of(&job.parts, r as usize))),
+                }
+            }
+            Some(WinOut { lo, rows, off, vals, key1, keym })
         }).collect();
     let outs: Vec<WinOut> = outs.into_iter().collect::<Option<Vec<_>>>()?;
     pr(&__t, "partitioned: windows split");
 
-    struct PartAgg { first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>> }
+    struct PartAgg { first: Vec<usize>, acc: Vec<Vec<f64>>, cnt: Vec<Vec<u64>>, st: Vec<(f64, u64)> }
+    // row mode (`KORE_NO_ROW_ACC` off): one (accumulator, count) pair per aggregate, a group's pairs side by side in
+    // `st` (one or two cache lines per group instead of two per aggregate); otherwise one array per aggregate
+    let row = !crate::testing::no_row_acc();
+    let tmpl: Vec<(f64, u64)> = job.specs.iter().map(|s| (init(s.func), 0)).collect();
     // fold row `r` (window output `wo`) into group `g`
     let update = |pa: &mut PartAgg, g: usize, r: usize, pos: usize, wo: &WinOut| {
         let mut nk = 0usize;
+        if row {
+            let st = &mut pa.st[g * nspecs..(g + 1) * nspecs];
+            for (si, s) in job.specs.iter().enumerate() {
+                let x: Option<f64> = match &s.src {
+                    Src::Star => { st[si].1 += 1; continue }
+                    Src::NonNull(c) => { if !is_null_at(c, r) { st[si].1 += 1; } continue }
+                    Src::ColF(v) => v[r],
+                    Src::ColI(v) => v[r].map(|x| x as f64),
+                    Src::Node(_) => { let x = wo.vals[nk][pos]; nk += 1; x }
+                };
+                if let Some(x) = x {
+                    let e = &mut st[si];
+                    e.1 += 1;
+                    match s.func {
+                        AggFunc::Min => if x < e.0 { e.0 = x },
+                        AggFunc::Max => if x > e.0 { e.0 = x },
+                        _ => e.0 += x,
+                    }
+                }
+            }
+            return;
+        }
         for (si, s) in job.specs.iter().enumerate() {
             let x: Option<f64> = match &s.src {
                 Src::Star => { pa.cnt[si][g] += 1; continue }
@@ -859,26 +972,35 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
             let i0 = (p * range).div_ceil(NPART);
             let size = ((p + 1) * range).div_ceil(NPART) - i0;
             let off = base.wrapping_add(i0 as i64);
-            let mut pa = PartAgg { first: vec![usize::MAX; size], acc: job.specs.iter().map(|s| vec![init(s.func); size]).collect(), cnt: vec![vec![0u64; size]; nspecs] };
+            let mut pa = if row { PartAgg { first: vec![usize::MAX; size], acc: Vec::new(), cnt: Vec::new(), st: tmpl.repeat(size) } }
+                else { PartAgg { first: vec![usize::MAX; size], acc: job.specs.iter().map(|s| vec![init(s.func); size]).collect(), cnt: vec![vec![0u64; size]; nspecs], st: Vec::new() } };
             for wo in &outs {
                 let base = wo.off[p] as usize;
                 for (jj, &r32) in wo.list(p).iter().enumerate() {
                     let r = r32 as usize;
-                    let g = kv[r].unwrap().wrapping_sub(off) as usize;
+                    let k = if part_keys { wo.key1[base + jj] } else { kv[r] };
+                    let g = k.unwrap().wrapping_sub(off) as usize;
                     if pa.first[g] == usize::MAX { pa.first[g] = r; }
                     update(&mut pa, g, r, base + jj, wo);
                 }
             }
             // compact to the groups that occurred
             let live: Vec<usize> = (0..size).filter(|&g| pa.first[g] != usize::MAX).collect();
+            if row {
+                let mut st = Vec::with_capacity(live.len() * nspecs);
+                for &g in &live { st.extend_from_slice(&pa.st[g * nspecs..(g + 1) * nspecs]); }
+                return PartAgg { first: live.iter().map(|&g| pa.first[g]).collect(), acc: Vec::new(), cnt: Vec::new(), st };
+            }
             return PartAgg {
                 first: live.iter().map(|&g| pa.first[g]).collect(),
                 acc: pa.acc.iter().map(|a| live.iter().map(|&g| a[g]).collect()).collect(),
                 cnt: pa.cnt.iter().map(|c| live.iter().map(|&g| c[g]).collect()).collect(),
+                st: Vec::new(),
             };
         }
         let cap = rows / 4 + 16;
-        let mut pa = PartAgg { first: Vec::with_capacity(cap), acc: vec![Vec::with_capacity(cap); nspecs], cnt: vec![Vec::with_capacity(cap); nspecs] };
+        let mut pa = if row { PartAgg { first: Vec::with_capacity(cap), acc: Vec::new(), cnt: Vec::new(), st: Vec::with_capacity(cap * nspecs) } }
+            else { PartAgg { first: Vec::with_capacity(cap), acc: vec![Vec::with_capacity(cap); nspecs], cnt: vec![Vec::with_capacity(cap); nspecs], st: Vec::new() } };
         let mut index: KeyMap = HashMap::default();
         let mut index1: HashMap<i64, u32, BuildHasherDefault<FxHasher>> = HashMap::default();
         if single_int.is_some() { index1.reserve(cap); } else { index.reserve(cap); }
@@ -889,15 +1011,16 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 let r = r32 as usize;
                 let next = pa.first.len() as u32;
                 let g = match single_int {
-                    Some(kv) => match kv[r] {
+                    Some(kv) => match if part_keys { wo.key1[base + jj] } else { kv[r] } {
                         Some(k) => *index1.entry(k).or_insert(next),
                         None => { if null_gid == u32::MAX { null_gid = next; } null_gid }
                     },
-                    None => *index.entry(key_of(&job.parts, r)).or_insert(next),
+                    None => *index.entry(if part_keys { wo.keym[base + jj] } else { key_of(&job.parts, r) }).or_insert(next),
                 };
                 if g == next {
                     pa.first.push(r);
-                    for (si, s) in job.specs.iter().enumerate() { pa.acc[si].push(init(s.func)); pa.cnt[si].push(0); }
+                    if row { pa.st.extend_from_slice(&tmpl); }
+                    else { for (si, s) in job.specs.iter().enumerate() { pa.acc[si].push(init(s.func)); pa.cnt[si].push(0); } }
                 }
                 update(&mut pa, g as usize, r, base + jj, wo);
             }
@@ -946,9 +1069,44 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
         chunks.concat()
     };
     let first: Vec<usize> = entries.par_iter().map(|e| e.0 as usize).collect();
-    let acc: Vec<Vec<f64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| parts[(v >> 32) as usize].acc[si][(v & 0xFFFF_FFFF) as usize]).collect()).collect();
-    let cnt: Vec<Vec<u64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| parts[(v >> 32) as usize].cnt[si][(v & 0xFFFF_FFFF) as usize]).collect()).collect();
-    Some(Groups { first, acc, cnt })
+    if !crate::testing::no_lazy_groups() {
+        let mut sparts = Vec::with_capacity(parts.len());
+        for pa in parts { drop_later(pa.first); sparts.push(SplitPart { acc: pa.acc, cnt: pa.cnt, st: pa.st }); }
+        drop_later(outs);
+        return Some(Groups { first, acc: Vec::new(), cnt: Vec::new(), split: Some(Split { parts: sparts, nspecs, at: entries }) });
+    }
+    let pv = |v: u64, si: usize| -> (f64, u64) {
+        let (pa, i) = (&parts[(v >> 32) as usize], (v & 0xFFFF_FFFF) as usize);
+        if row { pa.st[i * nspecs + si] } else { (pa.acc[si][i], pa.cnt[si][i]) }
+    };
+    let acc: Vec<Vec<f64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| pv(v, si).0).collect()).collect();
+    let cnt: Vec<Vec<u64>> = (0..nspecs).map(|si| entries.par_iter().map(|&(_, v)| pv(v, si).1).collect()).collect();
+    drop_later((parts, outs, entries));
+    Some(Groups::plain(first, acc, cnt))
+}
+
+/// Drops `x` on a background thread (`KORE_NO_BG_DROP` off): freeing hundreds of MB of intermediate buffers returns
+/// their pages to the OS, which costs tens of ms that the query result does not need to wait for. Values are dropped in
+/// the order they were handed over; with the switch on (or if the thread cannot start) they are dropped here.
+pub(crate) fn drop_later<T: Send + 'static>(x: T) {
+    use std::sync::{mpsc, Mutex, OnceLock};
+    type Job = Box<dyn FnOnce() + Send>;
+    static TX: OnceLock<Option<Mutex<mpsc::Sender<Job>>>> = OnceLock::new();
+    if crate::testing::no_bg_drop() { drop(x); return; }
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new().name("kore-bg-drop".into())
+            .spawn(move || { while let Ok(f) = rx.recv() { f(); } })
+            .ok().map(|_| Mutex::new(tx))
+    });
+    let job: Job = Box::new(move || drop(x));
+    match tx {
+        Some(m) => match m.lock() {
+            Ok(g) => if let Err(e) = g.send(job) { (e.0)(); },
+            Err(_) => job(),
+        },
+        None => job(),
+    }
 }
 
 /// `data.take_rows(idx)`, spread over the threads for many rows.
@@ -1210,6 +1368,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
     }
     if job.sorted { crate::testing::SORTED_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     if let Some((alias, op, k)) = &req.having {
+        groups.materialize();
         let aggs: Vec<(&AggFunc, &String)> = outs.iter().filter_map(|o| match o { Out::Agg { func, name, .. } => Some((*func, name)), _ => None }).collect();
         if let Some(si) = aggs.iter().position(|(_, n)| *n == alias) {
             let func = aggs[si].0;
@@ -1257,15 +1416,23 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
                 columns.push(Column { name, data: key_data.pop_front()? });
             }
             Out::Agg { func, name, integral } => {
-                let (acc, cnt) = (&groups.acc[si], &groups.cnt[si]);
-                let one = |g: usize| -> Option<f64> { match func {
-                    AggFunc::Count => Some(cnt[g] as f64),
-                    _ if cnt[g] == 0 => None,
-                    AggFunc::Avg => Some(acc[g] / cnt[g] as f64),
-                    _ => Some(acc[g]),
+                let gr = &groups;
+                let sj = si;
+                si += 1;
+                if matches!(func, AggFunc::Count) && gr.split.is_some() {
+                    // straight to integers (no float column in between)
+                    let cnt1 = |g: usize| Some(gr.val(sj, g).1 as i64);
+                    let data: Vec<Option<i64>> = if ng >= 100_000 { (0..ng).into_par_iter().map(cnt1).collect() } else { (0..ng).map(cnt1).collect() };
+                    columns.push(Column { name: name.clone(), data: ColumnData::Int64(data) });
+                    continue;
+                }
+                let one = |g: usize| -> Option<f64> { let (acc, cnt) = gr.val(sj, g); match func {
+                    AggFunc::Count => Some(cnt as f64),
+                    _ if cnt == 0 => None,
+                    AggFunc::Avg => Some(acc / cnt as f64),
+                    _ => Some(acc),
                 } };
                 let data: Vec<Option<f64>> = if ng >= 100_000 { (0..ng).into_par_iter().map(one).collect() } else { (0..ng).map(one).collect() };
-                si += 1;
                 if matches!(func, AggFunc::Count) {
                     columns.push(Column { name: name.clone(), data: ColumnData::Int64(data.into_iter().map(|v| v.map(|x| x as i64)).collect()) });
                 } else if *integral {
@@ -1278,6 +1445,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
             }
         }
     }
+    if ng >= 100_000 { drop_later(groups); }
     Some(DataBlock { columns, num_rows: ng })
 }
 
@@ -1314,6 +1482,38 @@ fn unq(e: &Expr, alias: &str) -> Option<Expr> {
 
 /// Single-table SELECT <keys, aggregates> FROM t [WHERE ...] [GROUP BY keys], run without materialising the
 /// filtered table. `conjuncts` are the WHERE conjuncts (the caller has not consumed them yet).
+/// On a sample (two windows of `WIN` rows: the first one and one in the middle) at least half of the rows pass
+/// `pred` and the kept rows fall into many groups (as `looks_high_cardinality` judges it). With few groups the
+/// ordinary route (filter index, then the aggregate) stays: there the copy of the kept rows is not the cost.
+fn dense_filter(pred: &Expr, src: &DataBlock, group_cols: &[String]) -> bool {
+    let n = src.num_rows;
+    if group_cols.is_empty() { return false; }
+    let mut cols: Vec<&ColumnData> = Vec::new();
+    for g in group_cols { match find_col(src, g) { Some(c) => cols.push(&c.data), None => return false } }
+    let wc = WinCtx::new();
+    let (mut rows, mut kept) = (0usize, 0usize);
+    let mut seen: std::collections::HashSet<Vec<u64>, BuildHasherDefault<FxHasher>> = Default::default();
+    for lo in [0, (n / 2) / WIN * WIN] {
+        let hi = (lo + WIN).min(n);
+        let Some(m) = tri_window(pred, src, lo, hi, &wc) else { return false };
+        rows += m.len();
+        for (i, &x) in m.iter().enumerate() {
+            if x != 1 { continue; }
+            kept += 1;
+            let r = lo + i;
+            let key: Option<Vec<u64>> = cols.iter().map(|c| match c {
+                ColumnData::Int64(v) => Some(v[r].map_or(u64::MAX, |x| x as u64)),
+                ColumnData::StrDict { codes, .. } => Some(codes[r] as u64),
+                ColumnData::Float64(v) => Some(v[r].map_or(u64::MAX, f64::to_bits)),
+                ColumnData::Str(v) => Some(v[r].as_ref().map_or(u64::MAX, |s| { use std::hash::{Hash, Hasher}; let mut h = WHasher::default(); s.hash(&mut h); h.finish() })),
+                _ => None,
+            }).collect();
+            match key { Some(k) => { seen.insert(k); } None => return false }
+        }
+    }
+    rows > 0 && kept * 2 >= rows && seen.len() > 3000 && seen.len() * 6 > kept
+}
+
 pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
     if src.num_rows < MIN_ROWS || crate::testing::no_vecexpr() || crate::testing::no_fused() { return None; }
     if !stmt.joins.is_empty() || stmt.grouping != Grouping::Plain || stmt.distinct || !stmt.group_exprs.is_empty() { return None; }
@@ -1347,6 +1547,7 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
     }
     // every conjunct must only use this table's columns and be one the vectorised evaluator covers
     let mut preds: Vec<Expr> = Vec::new();
+    let mut has_func = false;
     for c in conjuncts {
         let mut cols = Vec::new();
         if !crate::rewrite::referenced_cols(c, &mut cols) || cols.is_empty() { return None; }
@@ -1356,12 +1557,18 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
         }
         // WHERE conjuncts with function calls (a DATE literal) keep the old route: the ordinary table load can narrow
         // the rows first (pruning, filter index), which a full fused scan would not
-        if !crate::testing::no_fused_func() && crate::ast_walk::any_node(c, &|x| matches!(x, Expr::FuncCall { .. })) { return None; }
+        if !crate::testing::no_fused_func() && crate::ast_walk::any_node(c, &|x| matches!(x, Expr::FuncCall { .. })) {
+            if crate::testing::no_fused_dense_filter() { return None; }
+            has_func = true;
+        }
         preds.push(unq(c, alias)?);
     }
     let pred = crate::rewrite::and_all(preds);
     if let Some(p) = &pred {
         tri_window(p, src, 0, 2.min(src.num_rows), &WinCtx::new())?;
+        // ... unless a sample (the first window and one in the middle) shows that the filter keeps most rows: then
+        // narrowing first saves nothing and copying the kept rows out is pure cost
+        if has_func && !dense_filter(p, src, &group_cols) { return None; }
     }
     // the same "does the fast path apply" check the ordinary path makes, on a small sample of the table
     let sample = DataBlock {

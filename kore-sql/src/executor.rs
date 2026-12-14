@@ -7915,7 +7915,12 @@ fn group_by_agg(
     projections: &[Projection],
 ) -> Result<DataBlock, KoreError> {
     let __tg = std::time::Instant::now();
-    if let Some(done) = group_by_fast(&block, group_cols, projections) { prof!(__tg, "group_by_fast hit"); return Ok(done); }
+    if let Some(done) = group_by_fast(&block, group_cols, projections) {
+        prof!(__tg, "group_by_fast hit");
+        // the input is no longer needed: a large one is freed in the background (fusedagg::drop_later)
+        if block.num_rows >= 100_000 { crate::fusedagg::drop_later(block); }
+        return Ok(done);
+    }
     prof!(__tg, "group_by_fast miss");
     group_by_agg_ex(block, group_cols, projections).map(|r| r.0)
 }
