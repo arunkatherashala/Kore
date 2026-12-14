@@ -492,3 +492,74 @@ engine change; not edited afterwards (corrections go under "Round 5 amendments" 
 * Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
   variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
   pass; the full test suite (10 crates, one run) must pass with no existing test or golden changed.
+
+## Round 5 results (2026-12-13)
+
+BEFORE = base `f3d85b8e` engine (target built from a detached `f3d85b8e` worktree), AFTER = `5b179803`; same harness
+command (`scripts/workload/run.py --data <full>`), run back to back (BEFORE then AFTER); all 12 answers equal in both.
+The machine was shared and under outside load (50-70 % CPU busy before the runs), so single numbers move by tens of
+percent between runs (DuckDB's own Q11 went 480 -> 556 ms between the two tables).
+
+### BEFORE
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 67.1 | 756 | 102 | yes | kore | 0.66 |  |
+| Q2 | 59,816 | 1086 | 2244 | 911 | yes | spark | 1.19 |  |
+| Q3 | 1,520,074 | 1074 | 822 | 1825 | yes | duckdb | 1.31 |  |
+| Q4 | 927,723 | 777 | 478 | 2126 | yes | duckdb | 1.63 |  |
+| Q5 | 280,000 | 4675 | 3161 | 4859 | yes | duckdb | 1.48 |  |
+| Q6 | 5,000 | 403 | 272 | 2732 | yes | duckdb | 1.48 |  |
+| Q7 | 200,000 | 6336 | 7040 | 6100 | yes | tie (spark~kore) | 1.04 |  |
+| Q8 | 104,907 | 1764 | 1342 | 3386 | yes | duckdb | 1.31 |  |
+| Q9 | 200,000 | 1180 | 690 | 3262 | yes | duckdb | 1.71 |  |
+| Q10 | 599,676 | 1002 | 2308 | 1611 | yes | kore | 0.62 |  |
+| Q11 | 1,232,050 | 702 | 480 | 1208 | yes | duckdb | 1.46 |  |
+| Q12 | 599,676 | 132 | 134 | 585 | yes | tie (kore~duckdb) | 0.99 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 849.3 ms, duckdb 951.8 ms, spark 1635.4 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 849.3 ms, DuckDB 951.8 ms.
+Winners: duckdb 7, kore 2, spark 1, tie (kore~duckdb) 1, tie (spark~kore) 1.
+
+### AFTER
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 30.9 | 771 | 88.5 | yes | kore | 0.35 |  |
+| Q2 | 59,816 | 731 | 2308 | 1277 | yes | kore | 0.57 |  |
+| Q3 | 1,520,074 | 488 | 817 | 2736 | yes | kore | 0.60 |  |
+| Q4 | 927,723 | 342 | 522 | 2392 | yes | kore | 0.65 |  |
+| Q5 | 280,000 | 2580 | 3550 | 6246 | yes | kore | 0.73 |  |
+| Q6 | 5,000 | 228 | 348 | 3083 | yes | kore | 0.66 |  |
+| Q7 | 200,000 | 3272 | 8689 | 8622 | yes | kore | 0.38 |  |
+| Q8 | 104,907 | 1466 | 1675 | 5123 | yes | kore | 0.88 |  |
+| Q9 | 200,000 | 1035 | 793 | 4518 | yes | duckdb | 1.30 |  |
+| Q10 | 599,676 | 1119 | 3541 | 1658 | yes | kore | 0.67 |  |
+| Q11 | 1,232,050 | 757 | 556 | 1700 | yes | duckdb | 1.36 |  |
+| Q12 | 599,676 | 88.4 | 159 | 1012 | yes | kore | 0.56 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 553.3 ms, duckdb 1106.7 ms, spark 2117.0 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 553.3 ms, DuckDB 1106.7 ms.
+Winners: duckdb 2, kore 10.
+
+Engine changes (profiled first with `KORE_PROF`; each with an off-switch in `kore_sql::testing` and a `KORE_NO_*`
+variable; with all six switched off the answers of Q3-Q7, Q9, Q11, Q12 were identical to the new ones):
+* `KORE_NO_TYPED_NULL_CAST`: a projected `CAST(NULL AS DOUBLE / BIGINT)` is a typed NULL column (it was an all-NULL
+  text column, 24 bytes per row, which the UNION ALL then rescanned and retyped), and large constant columns are filled
+  in parallel (Q5: the `ev` UNION ALL).
+* `KORE_NO_DICT_RANK_SORT`: a dictionary text sort key whose values all have one length (ISO dates) compares by the
+  rank of its dictionary entry instead of text per row pair (Q5 window ORDER BY d, also Q7 / Q3 / Q8 windows).
+* `KORE_NO_PACKED_KEYS`: two or three GROUP BY key columns (integers, dictionary codes, interned ids) whose ranges fit
+  in 62 bits are packed into one integer key in the fused GROUP BY (Q11, Q5's final GROUP BY d, security_id).
+* `KORE_NO_PAR_GROUP_ORDER`: the partitioned fused GROUP BY restores first-appearance order by merging the
+  partitions' ordered group lists per row range in parallel instead of one serial pass over a slot per row (Q11).
+* `KORE_NO_COND_ACCUM`: `SUM / COUNT / MIN / MAX / AVG(CASE WHEN c THEN v END)` reads `v` where `c` holds, without
+  building the CASE column (Q9).
+* `KORE_NO_FAST_LN`: LN in the fused GROUP BY by the fdlibm algorithm in plain arithmetic (within 1 ulp; unit test
+  `fast_ln_matches_platform_ln`) (Q9).
+
+New test: `kore-sql/tests/workload_round5.rs` (all switches on vs off, same rows in the same order). Still lost to
+DuckDB: Q9 (20 M LN evaluations over 200 K groups) and Q11 (2 M rows into 1.2 M groups).
+
+### Round 5 checks
+
+* `scripts/scoreboard/guard.py` base `f3d85b8e` vs `5b179803` (TPC-H SF1 22 + synthetic 14, both orders): GUARD: PASS,
+  geomean base 18.2 ms, new 18.3 ms over 36 queries.
+* Full suite (10 crates, one run): 779 passed, 0 failed, 14 ignored (base 777 / 0 / 14 plus `workload_round5` and the
+  `fast_ln` unit test).
