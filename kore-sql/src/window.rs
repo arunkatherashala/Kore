@@ -466,7 +466,7 @@ fn dict_codes(col: &[V]) -> (Vec<u32>, usize) {
     (codes, map.len())
 }
 
-enum KData<'a> { Int(Vec<i64>), Flt(Vec<f64>), Txt(Vec<&'a str>), Gen(&'a [V]), IntCol(&'a [Option<i64>]) }
+enum KData<'a> { Int(Vec<i64>), Flt(Vec<f64>), Txt(Vec<&'a str>), Gen(&'a [V]), IntCol(&'a [Option<i64>]), Rank(Vec<u32>) }
 
 /// One ORDER BY key with a typed comparator (NULL placement and DESC identical to `cmp_keys`).
 pub(crate) struct KCol<'a> { d: KData<'a>, nulls: Option<Vec<bool>>, desc: bool, nulls_first: bool }
@@ -500,6 +500,23 @@ impl<'a> KCol<'a> {
             ColumnData::Int64(v) => (KData::Int(v.iter().map(|x| x.unwrap_or(0)).collect()), v.iter().map(|x| x.is_none()).collect()),
             ColumnData::Float64(v) => (KData::Flt(v.iter().map(|x| x.unwrap_or(0.0)).collect()), v.iter().map(|x| x.is_none()).collect()),
             ColumnData::Str(v) => (KData::Txt(v.iter().map(|x| x.as_deref().unwrap_or("")).collect()), v.iter().map(|x| x.is_none()).collect()),
+            // every dictionary value the same length (ISO dates): `cmp_str` is the byte order, so rows compare by
+            // the rank of their dictionary entry (equal texts share a rank)
+            ColumnData::StrDict { codes, dict } if !crate::testing::no_dict_rank_sort() && dict.len() >= 2
+                && dict.iter().all(|s| s.len() == dict[0].len()) => {
+                let mut ix: Vec<u32> = (0..dict.len() as u32).collect();
+                ix.sort_unstable_by(|&a, &b| dict[a as usize].as_bytes().cmp(dict[b as usize].as_bytes()));
+                let mut rank = vec![0u32; dict.len()];
+                let mut cur = 0u32;
+                for (i, &e) in ix.iter().enumerate() {
+                    if i > 0 && dict[e as usize] != dict[ix[i - 1] as usize] { cur += 1; }
+                    rank[e as usize] = cur;
+                }
+                let nd = dict.len();
+                let r: Vec<u32> = codes.par_iter().with_min_len(1 << 14).map(|&k| if (k as usize) < nd { rank[k as usize] } else { 0 }).collect();
+                let nl: Vec<bool> = codes.par_iter().with_min_len(1 << 14).map(|&k| (k as usize) >= nd).collect();
+                (KData::Rank(r), nl)
+            }
             ColumnData::StrDict { codes, dict } => (
                 KData::Txt(codes.iter().map(|&k| if k == u32::MAX { "" } else { dict.get(k as usize).map_or("", |s| s.as_str()) }).collect()),
                 codes.iter().map(|&k| k == u32::MAX || dict.get(k as usize).is_none()).collect(),
@@ -530,6 +547,7 @@ impl<'a> KCol<'a> {
             KData::Int(v) => v[a].cmp(&v[b]),
             KData::Flt(v) => aggs::order_cmp_f64(v[a], v[b]),
             KData::Txt(v) => crate::scalar::cmp_str(v[a], v[b]),
+            KData::Rank(v) => v[a].cmp(&v[b]),
             KData::Gen(v) => aggs::order_cmp(&v[a], &v[b]),
         };
         if self.desc { o.reverse() } else { o }

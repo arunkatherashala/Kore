@@ -7182,6 +7182,29 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                         // an expression that reads no column (`CAST(NULL AS DOUBLE)`, `3`): evaluated once, repeated
                         if n > 1 && !crate::testing::no_const_project() && par_safe(expr) && !reads_any_col(expr) {
                             let v = eval_expr(expr, &block, 0);
+                            // `CAST(NULL AS DOUBLE)` / `CAST(NULL AS BIGINT)`: a typed column of NULLs (a UNION ALL arm
+                            // then has the other arm's type), and large constant columns are filled in parallel
+                            if !crate::testing::no_typed_null_cast() && !crate::testing::no_gen_vec_project() {
+                                let typed = match (&v, expr) {
+                                    (ExprVal::Null, Expr::FuncCall { name, args }) if args.len() == 2
+                                        && (name.eq_ignore_ascii_case("CAST") || name.eq_ignore_ascii_case("TRY_CAST")) => {
+                                        let ty = match &args[1] { Expr::Col(t) | Expr::Str(t) => t.to_ascii_uppercase(), _ => String::new() };
+                                        match ty.as_str() {
+                                            "DOUBLE" | "FLOAT" | "FLOAT64" | "FLOAT8" | "REAL" | "DOUBLE PRECISION" => Some(ColumnData::Float64(par_fill(None, n))),
+                                            "BIGINT" | "INT" | "INTEGER" | "LONG" | "INT64" | "INT8" => Some(ColumnData::Int64(par_fill(None, n))),
+                                            _ => None,
+                                        }
+                                    }
+                                    (ExprVal::Null, _) => None,
+                                    _ if n >= 1 << 16 => match &exprvals_to_column(out_name(), vec![v.clone()]).data {
+                                        ColumnData::Int64(x) => Some(ColumnData::Int64(par_fill(x[0], n))),
+                                        ColumnData::Float64(x) => Some(ColumnData::Float64(par_fill(x[0], n))),
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                };
+                                if let Some(data) = typed { new_cols.push(Column { name: out_name(), data }); continue; }
+                            }
                             // a number, boolean or NULL: the one-row column repeated (no per-row value list)
                             if !crate::testing::no_gen_vec_project() {
                                 let one = exprvals_to_column(out_name(), vec![v.clone()]);
@@ -7210,6 +7233,14 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
     let num_rows = nrows_in;
     if let Some(m) = crate::scalar::take_error() { return Err(KoreError::InvalidArgument(m)); }
     Ok(DataBlock { columns: new_cols, num_rows })
+}
+
+/// `vec![x; n]` written by all threads (the pages of a large column are touched in parallel).
+fn par_fill<T: Copy + Send + Sync>(x: T, n: usize) -> Vec<T> {
+    use rayon::prelude::*;
+    let mut v: Vec<T> = Vec::with_capacity(n);
+    v.par_extend(rayon::iter::repeat_n(x, n));
+    v
 }
 
 /// Expressions whose row interpreter reads only the row and the literals (no subquery, UDF, array or other
