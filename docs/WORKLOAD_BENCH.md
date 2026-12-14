@@ -580,3 +580,77 @@ engine change; not edited afterwards (corrections go under "Round 6 amendments" 
 * Engine changes must be general features with an off-switch in `kore_sql::testing` (and a `KORE_NO_*` environment
   variable), profiled before they are written. Checks after the change: `scripts/scoreboard/guard.py` base vs new must
   pass; the full test suite (10 crates, one run) must pass with no existing test or golden changed.
+
+## Round 6 results (2026-12-14)
+
+BEFORE = base `e13419d3` engine (target built from a detached `e13419d3` worktree), AFTER = `619ce5a7`; same harness
+command (`scripts/workload/run.py --data <full>`), run back to back (BEFORE then AFTER); all 12 answers equal in both.
+The machine was shared (KORE load 9-10 s per round in both tables); single numbers move by tens of percent between
+runs. Q1, Q2 and Q10 came out slower in AFTER; alternating KORE-only reruns (base, new, base, new) and Q2 with every
+round-6 switch on vs off showed no consistent difference (load noise; those queries do not reach the changed paths).
+An earlier BEFORE/AFTER pair on `8aac0d5d` (before the two gates below) is not reported as the result.
+
+### BEFORE
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 14.1 | 340 | 55.6 | yes | kore | 0.25 |  |
+| Q2 | 59,816 | 443 | 1173 | 860 | yes | kore | 0.52 |  |
+| Q3 | 1,520,074 | 391 | 516 | 1657 | yes | kore | 0.76 |  |
+| Q4 | 927,723 | 281 | 337 | 1657 | yes | kore | 0.83 |  |
+| Q5 | 280,000 | 1690 | 1897 | 3845 | yes | kore | 0.89 |  |
+| Q6 | 5,000 | 186 | 186 | 2140 | yes | tie (kore~duckdb) | 1.00 |  |
+| Q7 | 200,000 | 2463 | 5367 | 5900 | yes | kore | 0.46 |  |
+| Q8 | 104,907 | 794 | 1078 | 2979 | yes | kore | 0.74 |  |
+| Q9 | 200,000 | 632 | 572 | 3023 | yes | duckdb | 1.10 |  |
+| Q10 | 599,676 | 443 | 1708 | 1296 | yes | kore | 0.34 |  |
+| Q11 | 1,232,050 | 474 | 336 | 1123 | yes | duckdb | 1.41 |  |
+| Q12 | 599,676 | 55.8 | 95.0 | 553 | yes | kore | 0.59 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 347.6 ms, duckdb 636.6 ms, spark 1376.3 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 347.6 ms, DuckDB 636.6 ms.
+Winners: duckdb 2, kore 9, tie (kore~duckdb) 1.
+
+### AFTER
+| query | rows | KORE | DuckDB | Spark | equal | winner | KORE / best other | notes |
+|---|---:|---:|---:|---:|---|---|---:|---|
+| Q1 | 252 | 22.7 | 283 | 67.3 | yes | kore | 0.34 |  |
+| Q2 | 59,816 | 579 | 1157 | 934 | yes | kore | 0.62 |  |
+| Q3 | 1,520,074 | 385 | 586 | 1590 | yes | kore | 0.66 |  |
+| Q4 | 927,723 | 302 | 363 | 1491 | yes | kore | 0.83 |  |
+| Q5 | 280,000 | 1662 | 2084 | 3773 | yes | kore | 0.80 |  |
+| Q6 | 5,000 | 180 | 188 | 2025 | yes | tie (kore~duckdb) | 0.96 |  |
+| Q7 | 200,000 | 2443 | 5161 | 5954 | yes | kore | 0.47 |  |
+| Q8 | 104,907 | 836 | 912 | 2952 | yes | kore | 0.92 |  |
+| Q9 | 200,000 | 354 | 582 | 2831 | yes | kore | 0.61 |  |
+| Q10 | 599,676 | 530 | 1574 | 1305 | yes | kore | 0.41 |  |
+| Q11 | 1,232,050 | 246 | 343 | 996 | yes | kore | 0.72 |  |
+| Q12 | 599,676 | 56.3 | 104 | 564 | yes | kore | 0.54 |  |
+Geometric mean over the 12 queries where all three answers are equal: kore 340.3 ms, duckdb 633.8 ms, spark 1364.2 ms.
+KORE vs DuckDB over the 12 queries where both are verified: KORE 340.3 ms, DuckDB 633.8 ms.
+Winners: kore 11, tie (kore~duckdb) 1.
+
+Engine changes (profiled first with `KORE_PROF` plus temporary per-phase CPU counters; each with an off-switch in
+`kore_sql::testing` and a `KORE_NO_*` variable). Profile: Q9's fused GROUP BY spent most of its time allocating fresh
+value buffers per window (page faults) and in a store-to-load chain per row; Q11 spent it in random key reads, per-
+aggregate accumulator arrays, copying accumulators into group order, freeing intermediates and copying the filtered rows.
+* `KORE_NO_POOLED_NODES`: computed inputs of the fused GROUP BY (arithmetic, LN / EXP, COALESCE, integer columns) reuse
+  the per-thread buffer pool, and the partitioned path returns its buffers to it (Q9, Q11).
+* `KORE_NO_BG_DROP`: large intermediates (partition rows and groups, a GROUP BY input block, finished group state)
+  are freed on one background thread (Q11).
+* `KORE_NO_FUSED_DENSE_FILTER`: a single-table GROUP BY with a DATE-literal WHERE aggregates the table in place when
+  a sample shows the filter keeps at least half of the rows and they fall into many groups (Q11).
+* `KORE_NO_PART_KEYS`: the partition pass reads group keys written in partition order, not at random rows (Q11).
+* `KORE_NO_LAZY_GROUPS`: output columns come straight from the partitions' accumulators (Q11).
+* `KORE_NO_ROW_ACC`: a group's (accumulator, count) pairs lie side by side in the partitioned path (Q11).
+* `KORE_NO_RUN_ACCUM`: runs of rows of one group sum in registers, in windows where fewer than one row in eight
+  changes group; same additions in the same order (Q9).
+* `KORE_NO_SMALL_WINDOWS`: short vectorised projections are cut into two windows per thread (Q9's EXP(...) - 1).
+
+The first guard run failed on TPC-H Q1 (1.26x: run-wise accumulation with 4 unclustered groups); fixed by the
+one-in-eight gate, and the dense-filter route was limited to many groups. New test:
+`kore-sql/tests/workload_round6.rs` (all switches off, each alone on, all on: same rows in the same order).
+
+### Round 6 checks
+
+* `scripts/scoreboard/guard.py` base `e13419d3` vs `619ce5a7` (TPC-H SF1 22 + synthetic 14, both orders): GUARD: PASS,
+  geomean base 17.1 ms, new 16.8 ms over 36 queries.
+* Full suite (10 crates, one run): 780 passed, 0 failed, 14 ignored (base 779 / 0 / 14 plus `workload_round6`).
