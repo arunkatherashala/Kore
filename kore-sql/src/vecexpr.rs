@@ -674,6 +674,14 @@ fn date_lits(e: &Expr) -> std::borrow::Cow<'_, Expr> {
     }))
 }
 
+/// `windows`, except that a column of fewer than `2 * threads` chunks is cut into about `2 * threads` windows (at
+/// least 4096 rows each), so a few-hundred-thousand-row column is computed by all threads, not by two or three.
+fn windows_spread(n: usize) -> Vec<Win> {
+    let parts = 2 * rayon::current_num_threads().max(1);
+    let size = if n >= parts * CHUNK { CHUNK } else { n.div_ceil(parts).max(4096) };
+    (0..n).step_by(size).map(|lo| Win { lo, hi: (lo + size).min(n) }).collect()
+}
+
 fn windows(n: usize) -> Vec<Win> {
     (0..n).step_by(CHUNK).map(|lo| Win { lo, hi: (lo + CHUNK).min(n) }).collect()
 }
@@ -807,7 +815,7 @@ pub fn num_vec(e: &Expr, block: &DataBlock) -> Option<Vec<Option<f64>>> {
     if crate::testing::no_vecexpr() { return None; }
     let e = &*date_lits(e);
     let n = block.num_rows;
-    let wins = windows(n);
+    let wins = if crate::testing::no_small_windows() { windows(n) } else { windows_spread(n) };
     let c = &Cache::default();
     let first = num_win(e, block, *wins.first()?, c)?;
     let rest: Vec<Option<Vec<Option<f64>>>> = wins[1..].par_iter().map(|&w| num_win(e, block, w, c)).collect();

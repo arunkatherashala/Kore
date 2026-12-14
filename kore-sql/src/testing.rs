@@ -1050,3 +1050,97 @@ pub(crate) fn no_cond_accum() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_COND_ACCUM.load(Ordering::Relaxed) || env_on("KORE_NO_COND_ACCUM", &ENV)
 }
+
+static NO_POOLED_NODES: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY allocates a new value buffer for every computed input (arithmetic, LN / EXP, COALESCE, integer
+/// column) of every window (the old way). Off (default): those buffers come from the per-thread pool that the
+/// finished windows return them to, so a window reuses memory that is already mapped (fusedagg.rs `node_buf`).
+/// Also `KORE_NO_POOLED_NODES`.
+pub fn set_no_pooled_nodes(on: bool) { NO_POOLED_NODES.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_pooled_nodes() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_POOLED_NODES.load(Ordering::Relaxed) || env_on("KORE_NO_POOLED_NODES", &ENV)
+}
+
+static NO_BG_DROP: AtomicBool = AtomicBool::new(false);
+/// Large intermediate buffers (the partitioned fused GROUP BY's per-window rows and per-partition groups, a GROUP BY
+/// input block) are freed on the calling thread (the old way). Off (default): they are handed to one background thread
+/// that frees them, so the query does not wait for the memory to go back to the OS (fusedagg.rs `drop_later`).
+/// Also `KORE_NO_BG_DROP`.
+pub fn set_no_bg_drop(on: bool) { NO_BG_DROP.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_bg_drop() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_BG_DROP.load(Ordering::Relaxed) || env_on("KORE_NO_BG_DROP", &ENV)
+}
+
+static NO_FUSED_DENSE_FILTER: AtomicBool = AtomicBool::new(false);
+/// A single-table GROUP BY whose WHERE has a function call (a DATE literal) always loads the filtered rows first and
+/// aggregates the copy (the old way). Off (default): when a sample shows that the filter keeps at least half of the
+/// rows, the fused GROUP BY filters and aggregates the table in place instead (fusedagg.rs `dense_filter`).
+/// Also `KORE_NO_FUSED_DENSE_FILTER`.
+pub fn set_no_fused_dense_filter(on: bool) { NO_FUSED_DENSE_FILTER.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_fused_dense_filter() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_FUSED_DENSE_FILTER.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_DENSE_FILTER", &ENV)
+}
+
+static NO_PART_KEYS: AtomicBool = AtomicBool::new(false);
+/// The partitioned fused GROUP BY reads each row's group key from the key columns at that row while it aggregates a
+/// partition (the old way: one random read per row). Off (default): the window pass that sorts rows into partitions
+/// also writes their keys in that order, and the partition pass reads them sequentially (fusedagg.rs `WinOut`).
+/// Also `KORE_NO_PART_KEYS`.
+pub fn set_no_part_keys(on: bool) { NO_PART_KEYS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_part_keys() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_PART_KEYS.load(Ordering::Relaxed) || env_on("KORE_NO_PART_KEYS", &ENV)
+}
+
+static NO_LAZY_GROUPS: AtomicBool = AtomicBool::new(false);
+/// The partitioned fused GROUP BY copies every aggregate's accumulators into first-appearance order before it builds
+/// the output columns (the old way). Off (default): the output columns are built straight from the partitions'
+/// accumulators through the group order (fusedagg.rs `Split`); the copy is only made when a HAVING bound edits them.
+/// Also `KORE_NO_LAZY_GROUPS`.
+pub fn set_no_lazy_groups(on: bool) { NO_LAZY_GROUPS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_lazy_groups() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_LAZY_GROUPS.load(Ordering::Relaxed) || env_on("KORE_NO_LAZY_GROUPS", &ENV)
+}
+
+static NO_ROW_ACC: AtomicBool = AtomicBool::new(false);
+/// The partitioned fused GROUP BY keeps one accumulator array and one count array per aggregate in every partition
+/// (the old way: a row touches two cache lines per aggregate). Off (default): a group's (accumulator, count) pairs
+/// lie side by side (fusedagg.rs `PartAgg::st`). Same arithmetic in the same order. Also `KORE_NO_ROW_ACC`.
+pub fn set_no_row_acc(on: bool) { NO_ROW_ACC.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_row_acc() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_ROW_ACC.load(Ordering::Relaxed) || env_on("KORE_NO_ROW_ACC", &ENV)
+}
+
+static NO_RUN_ACCUM: AtomicBool = AtomicBool::new(false);
+/// The fused GROUP BY adds every row straight into its group's accumulator in memory (the old way: each add waits
+/// for the previous store when consecutive rows share a group). Off (default): a run of rows of one group is summed in
+/// registers and stored once (fusedagg.rs `accum`); same additions in the same order. Also `KORE_NO_RUN_ACCUM`.
+pub fn set_no_run_accum(on: bool) { NO_RUN_ACCUM.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_run_accum() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_RUN_ACCUM.load(Ordering::Relaxed) || env_on("KORE_NO_RUN_ACCUM", &ENV)
+}
+
+static NO_SMALL_WINDOWS: AtomicBool = AtomicBool::new(false);
+/// A vectorised numeric projection works in 65,536-row windows whatever the column length (the old way: a
+/// 200,000-row column is four windows, so at most four threads). Off (default): columns shorter than two windows per
+/// thread are cut into two windows per thread of at least 4,096 rows (vecexpr.rs `windows_spread`).
+/// Also `KORE_NO_SMALL_WINDOWS`.
+pub fn set_no_small_windows(on: bool) { NO_SMALL_WINDOWS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_small_windows() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_SMALL_WINDOWS.load(Ordering::Relaxed) || env_on("KORE_NO_SMALL_WINDOWS", &ENV)
+}
