@@ -7167,7 +7167,13 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                             }
                         }
                         let __tpj = std::time::Instant::now();
-                        if let Some(c) = fast_project_expr(expr, &block, out_name()) {
+                        // column-wise text / cast forms only here (the GROUP BY paths try `casecol::case_column` after
+                        // `fast_project_expr`, which builds the CASE key column they need)
+                        let fast = fast_project_expr(expr, &block, out_name()).or_else(|| {
+                            if crate::testing::no_vec_text_project() || block.num_rows < 4096 { return None; }
+                            text_project(expr, &block).map(|data| Column { name: out_name(), data })
+                        });
+                        if let Some(c) = fast {
                             prof!(__tpj, "project fast expr {}", out_name());
                             new_cols.push(c);
                             continue;
@@ -7354,9 +7360,6 @@ fn text_project(expr: &Expr, block: &DataBlock) -> Option<ColumnData> {
 /// (the row interpreter always yields floats for those) and SUBSTR(col, <int>[, <int>]) of a text column.
 pub(crate) fn fast_project_expr(expr: &Expr, block: &DataBlock, name: String) -> Option<Column> {
     use rayon::prelude::*;
-    if !crate::testing::no_vec_text_project() && block.num_rows >= 4096 {
-        if let Some(data) = text_project(expr, block) { return Some(Column { name, data }); }
-    }
     match expr {
         Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div, .. } => {
             // Only arithmetic that is double-valued in SQL anyway: every operation must involve a DOUBLE column.
