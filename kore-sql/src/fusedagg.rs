@@ -484,8 +484,8 @@ enum Out<'a> {
 fn init(f: &AggFunc) -> f64 { match f { AggFunc::Min => f64::INFINITY, AggFunc::Max => f64::NEG_INFINITY, _ => 0.0 } }
 
 #[inline(always)]
-fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64]) {
-    if !sel.is_empty() && !crate::testing::no_run_accum() {
+fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64], long_runs: bool) {
+    if long_runs && !sel.is_empty() {
         // consecutive rows of one group (clustered keys) add into registers and store once per run: no dependency
         // through memory from one row's update to the next; same additions in the same order
         #[inline(always)]
@@ -663,10 +663,14 @@ impl<'a> Job<'a> {
         let (res, conds) = if self.nodes.is_empty() || sparse { (Vec::new(), Vec::new()) } else { eval_nodes_c(&self.nodes, &self.direct, self.block, lo, hi, wc)? };
         let res = ResGuard(Some(res));
         let res: &Vec<R<'_>> = res.0.as_ref().unwrap();
+        // run-wise accumulation only pays when groups come in runs (clustered keys): with a change of group on most
+        // rows its run checks cost more than they save
+        let long_runs = !crate::testing::no_run_accum() && gid.len() >= 64
+            && gid.windows(2).filter(|w| w[0] != w[1]).count() * 8 < gid.len();
         for (si, s) in self.specs.iter().enumerate() {
             let (acc, cnt) = (&mut l.acc[si], &mut l.cnt[si]);
             match &s.src {
-                Src::Star if !gid.is_empty() && !crate::testing::no_run_accum() => {
+                Src::Star if long_runs && !gid.is_empty() => {
                     let mut g = gid[0] as usize;
                     let mut c = cnt[g];
                     for &gj in gid.iter() { let gj = gj as usize; if gj != g { cnt[g] = c; g = gj; c = cnt[g]; } c += 1; }
@@ -674,23 +678,23 @@ impl<'a> Job<'a> {
                 }
                 Src::Star => for &g in gid.iter() { cnt[g as usize] += 1; },
                 Src::NonNull(c) => for (j, &i) in sel.iter().enumerate() { if !is_null_at(c, lo + i as usize) { cnt[gid[j] as usize] += 1; } },
-                Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt) }
-                Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt) }
-                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt) }
+                Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs) }
+                Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt, long_runs) }
+                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt, long_runs) }
                 Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
                     let PN::Case(bs, _) = &self.nodes[*k] else { return None };
                     let (c, vk) = bs[0];
                     let cv = &conds.iter().find(|(e, _)| std::ptr::eq(*e, c) || *e == c)?.1;
                     match &res[vk] {
-                        R::B(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
-                        R::O(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
-                        R::C(x) => { let x = *x; accum(s.func, sel, gid, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt) }
+                        R::B(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt, long_runs),
+                        R::O(v) => accum(s.func, sel, gid, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt, long_runs),
+                        R::C(x) => { let x = *x; accum(s.func, sel, gid, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt, long_runs) }
                     }
                 }
                 Src::Node(k) => match &res[*k] {
-                    R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
-                    R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt),
-                    R::C(c) => { let c = *c; accum(s.func, sel, gid, |_| Some(c), acc, cnt) }
+                    R::B(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs),
+                    R::O(v) => accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs),
+                    R::C(c) => { let c = *c; accum(s.func, sel, gid, |_| Some(c), acc, cnt, long_runs) }
                 },
             }
         }
@@ -1478,18 +1482,36 @@ fn unq(e: &Expr, alias: &str) -> Option<Expr> {
 
 /// Single-table SELECT <keys, aggregates> FROM t [WHERE ...] [GROUP BY keys], run without materialising the
 /// filtered table. `conjuncts` are the WHERE conjuncts (the caller has not consumed them yet).
-/// At least half of the sampled rows pass `pred` (two windows of `WIN` rows: the first one and one in the middle).
-fn dense_filter(pred: &Expr, src: &DataBlock) -> bool {
+/// On a sample (two windows of `WIN` rows: the first one and one in the middle) at least half of the rows pass
+/// `pred` and the kept rows fall into many groups (as `looks_high_cardinality` judges it). With few groups the
+/// ordinary route (filter index, then the aggregate) stays: there the copy of the kept rows is not the cost.
+fn dense_filter(pred: &Expr, src: &DataBlock, group_cols: &[String]) -> bool {
     let n = src.num_rows;
+    if group_cols.is_empty() { return false; }
+    let mut cols: Vec<&ColumnData> = Vec::new();
+    for g in group_cols { match find_col(src, g) { Some(c) => cols.push(&c.data), None => return false } }
     let wc = WinCtx::new();
     let (mut rows, mut kept) = (0usize, 0usize);
+    let mut seen: std::collections::HashSet<Vec<u64>, BuildHasherDefault<FxHasher>> = Default::default();
     for lo in [0, (n / 2) / WIN * WIN] {
         let hi = (lo + WIN).min(n);
         let Some(m) = tri_window(pred, src, lo, hi, &wc) else { return false };
         rows += m.len();
-        kept += m.iter().filter(|&&x| x == 1).count();
+        for (i, &x) in m.iter().enumerate() {
+            if x != 1 { continue; }
+            kept += 1;
+            let r = lo + i;
+            let key: Option<Vec<u64>> = cols.iter().map(|c| match c {
+                ColumnData::Int64(v) => Some(v[r].map_or(u64::MAX, |x| x as u64)),
+                ColumnData::StrDict { codes, .. } => Some(codes[r] as u64),
+                ColumnData::Float64(v) => Some(v[r].map_or(u64::MAX, f64::to_bits)),
+                ColumnData::Str(v) => Some(v[r].as_ref().map_or(u64::MAX, |s| { use std::hash::{Hash, Hasher}; let mut h = WHasher::default(); s.hash(&mut h); h.finish() })),
+                _ => None,
+            }).collect();
+            match key { Some(k) => { seen.insert(k); } None => return false }
+        }
     }
-    rows > 0 && kept * 2 >= rows
+    rows > 0 && kept * 2 >= rows && seen.len() > 3000 && seen.len() * 6 > kept
 }
 
 pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
@@ -1546,7 +1568,7 @@ pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjunc
         tri_window(p, src, 0, 2.min(src.num_rows), &WinCtx::new())?;
         // ... unless a sample (the first window and one in the middle) shows that the filter keeps most rows: then
         // narrowing first saves nothing and copying the kept rows out is pure cost
-        if has_func && !dense_filter(p, src) { return None; }
+        if has_func && !dense_filter(p, src, &group_cols) { return None; }
     }
     // the same "does the fast path apply" check the ordinary path makes, on a small sample of the table
     let sample = DataBlock {

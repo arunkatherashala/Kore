@@ -1078,7 +1078,8 @@ pub(crate) fn no_bg_drop() -> bool {
 static NO_FUSED_DENSE_FILTER: AtomicBool = AtomicBool::new(false);
 /// A single-table GROUP BY whose WHERE has a function call (a DATE literal) always loads the filtered rows first and
 /// aggregates the copy (the old way). Off (default): when a sample shows that the filter keeps at least half of the
-/// rows, the fused GROUP BY filters and aggregates the table in place instead (fusedagg.rs `dense_filter`).
+/// rows and that they fall into many groups, the fused GROUP BY filters and aggregates the table in place instead
+/// (fusedagg.rs `dense_filter`).
 /// Also `KORE_NO_FUSED_DENSE_FILTER`.
 pub fn set_no_fused_dense_filter(on: bool) { NO_FUSED_DENSE_FILTER.store(on, Ordering::Relaxed); }
 #[inline]
@@ -1125,7 +1126,8 @@ pub(crate) fn no_row_acc() -> bool {
 static NO_RUN_ACCUM: AtomicBool = AtomicBool::new(false);
 /// The fused GROUP BY adds every row straight into its group's accumulator in memory (the old way: each add waits
 /// for the previous store when consecutive rows share a group). Off (default): a run of rows of one group is summed in
-/// registers and stored once (fusedagg.rs `accum`); same additions in the same order. Also `KORE_NO_RUN_ACCUM`.
+/// registers and stored once (fusedagg.rs `accum`), in windows where fewer than one row in eight changes group; same
+/// additions in the same order. Also `KORE_NO_RUN_ACCUM`.
 pub fn set_no_run_accum(on: bool) { NO_RUN_ACCUM.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_run_accum() -> bool {
