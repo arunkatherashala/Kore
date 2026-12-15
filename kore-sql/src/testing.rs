@@ -1146,3 +1146,60 @@ pub(crate) fn no_small_windows() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_SMALL_WINDOWS.load(Ordering::Relaxed) || env_on("KORE_NO_SMALL_WINDOWS", &ENV)
 }
+
+pub(crate) static NO_LAWS: AtomicBool = AtomicBool::new(false);
+/// Do not let verified data laws (src/laws/) rewrite or short-circuit a statement; A/B oracle, same answers.
+pub fn set_no_laws(on: bool) { NO_LAWS.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_laws() -> bool { NO_LAWS.load(Ordering::Relaxed) }
+
+pub(crate) static BREAK_FAST_PATH: AtomicBool = AtomicBool::new(false);
+/// TEST ONLY: deliberately corrupt the result of one fast path (the fused filter + aggregate, fusedagg.rs
+/// `try_fused`: the first numeric cell is changed), so the self-checking mode (`SET verify`, selfcheck.rs) can be
+/// shown to catch it. The reference path never runs that code (`set_no_fused` is part of it).
+pub fn set_break_fast_path(on: bool) { BREAK_FAST_PATH.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn break_fast_path() -> bool { BREAK_FAST_PATH.load(Ordering::Relaxed) }
+
+/// Every switch that turns a fast path off without changing the answer: the reference path of the self-checking
+/// mode (docs/DIRECTION.md S1). Left out on purpose because they change semantics or parsing, not speed:
+/// `dquote_string`, `no_bind_check`, `old_float_order`, `no_local_recurse`, `no_sf_syntax`, `no_merge_v2`,
+/// `no_charindex_start`, `no_sf_dialect`; and `break_fast_path` (test only). Also left out: `no_hash_residual`, whose
+/// "old" side is a row-at-a-time nested loop, O(n*m): TPC-H SF1 Q13 and workload Q6 do not finish on it (> 25 min);
+/// the hash join with a residual predicate stays in the reference (it has its own A/B tests).
+pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
+    ("force_general", set_force_general), ("no_vecexpr", set_no_vecexpr), ("no_fused", set_no_fused),
+    ("no_gs_shared", set_no_gs_shared), ("no_date_accel", set_no_date_accel),
+    ("slow_window", set_slow_window), ("no_fd_agg", set_no_fd_agg), ("no_wide_agg", set_no_wide_agg),
+    ("no_sorted_agg", set_no_sorted_agg), ("no_substr_dict", set_no_substr_dict), ("no_par_join", set_no_par_join),
+    ("no_text_join", set_no_text_join), ("no_dict_gather", set_no_dict_gather), ("no_expr_keys", set_no_expr_keys),
+    ("no_typed_sort", set_no_typed_sort), ("no_plan", set_no_plan), ("no_star_plan", set_no_star_plan),
+    ("no_key_index", set_no_key_index), ("no_stmt_cache", set_no_stmt_cache), ("no_serial_small", set_no_serial_small),
+    ("no_defer_gb", set_no_defer_gb), ("no_having_push", set_no_having_push), ("no_topn_ext", set_no_topn_ext),
+    ("no_subq", set_no_subq), ("no_exists_multi", set_no_exists_multi), ("no_inner_implicit", set_no_inner_implicit),
+    ("no_planned_tail", set_no_planned_tail), ("no_gap", set_no_gap), ("no_deep_uncorr", set_no_deep_uncorr),
+    ("no_small_dict", set_no_small_dict), ("no_proj_take", set_no_proj_take), ("no_sets_accel", set_no_sets_accel),
+    ("no_semi_fuse", set_no_semi_fuse), ("no_semi_direct_int", set_no_semi_direct_int), ("no_lz_substr", set_no_lz_substr),
+    ("no_fused_sparse", set_no_fused_sparse), ("no_expr_join", set_no_expr_join), ("no_typed_groups", set_no_typed_groups),
+    ("no_semi_cte", set_no_semi_cte), ("no_union_cols", set_no_union_cols), ("no_conj_split", set_no_conj_split),
+    ("no_uncorr_qual", set_no_uncorr_qual), ("no_early_scalar", set_no_early_scalar), ("no_cast_fold", set_no_cast_fold),
+    ("no_union_push", set_no_union_push), ("no_typed_agg", set_no_typed_agg), ("no_case_col", set_no_case_col),
+    ("no_window_order", set_no_window_order), ("no_agg_shadow", set_no_agg_shadow), ("no_join_chain", set_no_join_chain),
+    ("no_typed_keys", set_no_typed_keys), ("no_fast_ts", set_no_fast_ts), ("no_order_key_shadow", set_no_order_key_shadow),
+    ("no_window_cols", set_no_window_cols), ("no_fast_window", set_no_fast_window), ("no_hive_prune", set_no_hive_prune),
+    ("no_join_prefilter", set_no_join_prefilter), ("no_date_lit_fold", set_no_date_lit_fold), ("no_par_project", set_no_par_project),
+    ("no_band_join", set_no_band_join), ("no_vec_math", set_no_vec_math), ("no_union_text", set_no_union_text),
+    ("no_typed_window", set_no_typed_window), ("no_const_project", set_no_const_project), ("no_fused_case", set_no_fused_case),
+    ("no_vec_coalesce", set_no_vec_coalesce), ("no_keyed_band", set_no_keyed_band), ("no_band_dict", set_no_band_dict),
+    ("no_gen_vec_project", set_no_gen_vec_project), ("no_fused_run_cache", set_no_fused_run_cache), ("no_fused_func", set_no_fused_func),
+    ("no_fused_case_fast", set_no_fused_case_fast), ("no_part_sort_order", set_no_part_sort_order), ("no_qualify_fast", set_no_qualify_fast),
+    ("no_band_groupjoin", set_no_band_groupjoin), ("no_vec_text_project", set_no_vec_text_project), ("no_sorted_multi", set_no_sorted_multi),
+    ("no_fast_ln", set_no_fast_ln), ("no_typed_null_cast", set_no_typed_null_cast), ("no_dict_rank_sort", set_no_dict_rank_sort),
+    ("no_packed_keys", set_no_packed_keys), ("no_par_group_order", set_no_par_group_order), ("no_cond_accum", set_no_cond_accum),
+    ("no_pooled_nodes", set_no_pooled_nodes), ("no_bg_drop", set_no_bg_drop), ("no_fused_dense_filter", set_no_fused_dense_filter),
+    ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
+    ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
+];
+
+/// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
+pub fn set_all_fast_paths_off(on: bool) { for (_, f) in FAST_PATH_SWITCHES { f(on); } }

@@ -31,6 +31,7 @@ pub mod structs;
 pub mod tz;
 pub mod explain;
 pub mod testing;
+pub mod selfcheck;
 pub(crate) mod sipset;
 pub(crate) mod semicte;
 pub(crate) mod dateaccel;
@@ -56,6 +57,7 @@ pub(crate) mod bandjoin;
 pub(crate) mod sfdialect;
 
 pub use ast::*;
+pub use selfcheck::{VerifyMode, VerifyEntry, VerifyStats};
 pub use executor::{KqlContext, ExprVal, execute, execute_query};
 pub use parser::{parse, parse_query, parse_query_opts};
 

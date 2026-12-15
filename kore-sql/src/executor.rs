@@ -51,6 +51,8 @@ pub struct KqlContext {
     dquote: DquoteFlag,
     /// Snowflake dialect (docs/SF_COVERAGE.md); off = Spark semantics (default).
     sf_dialect: DquoteFlag,
+    /// Self-checking mode (selfcheck.rs, docs/DIRECTION.md S1); shared by clones of the context.
+    verify: Arc<crate::selfcheck::VerifyState>,
 }
 
 /// The session's double-quote reading. Interior mutability so `SET dquote = ...` works through `query(&self)`;
@@ -253,6 +255,28 @@ impl KqlContext {
     /// Result columns that are a top-level `CAST(.. AS DECIMAL(p,s))` are returned as text with exactly `s`
     /// fractional digits (Spark prints `1.50`); everything inside the engine keeps decimals as doubles.
     pub fn query(&self, sql: &str) -> Result<DataBlock, KoreError> {
+        if is_verify_log_query(sql) { return crate::selfcheck::log_block(&self.verify.log()); }
+        crate::selfcheck::run(self, sql, || self.query_display(sql))
+    }
+
+    /// Self-checking mode (docs/DIRECTION.md S1): with `All` / `Sample(p)` a read-only query is also run on the
+    /// reference path (every fast path off) and compared; on a mismatch the reference answer is returned and
+    /// logged (`verify_log`). Same as `SET verify = 'off' | 'all' | 'sample:<p>'`. Default off.
+    pub fn set_verify(&self, mode: crate::selfcheck::VerifyMode) { self.verify.set_mode(mode); }
+    pub fn verify_mode(&self) -> crate::selfcheck::VerifyMode { self.verify.mode() }
+    /// Seed of the deterministic sampling (`SET verify_seed = n`); also restarts the query count.
+    pub fn set_verify_seed(&self, seed: u64) { self.verify.set_seed(seed); }
+    /// Recorded mismatches and reference failures (also `SELECT * FROM kore_verify_log()`).
+    pub fn verify_log(&self) -> Vec<crate::selfcheck::VerifyEntry> { self.verify.log() }
+    pub fn verify_stats(&self) -> crate::selfcheck::VerifyStats { self.verify.stats() }
+    pub fn clear_verify_log(&self) { self.verify.clear(); }
+    pub(crate) fn verify_state(&self) -> &crate::selfcheck::VerifyState { &self.verify }
+    /// `; plan: ..` from EXPLAIN when the statement has one (for the verify log).
+    pub(crate) fn plan_summary(&self, sql: &str) -> String {
+        parse_for_verify(sql, self).and_then(|q| crate::explain::explain("", &q)).map(|p| format!("; plan: {}", p.replace('\n', " / "))).unwrap_or_default()
+    }
+
+    fn query_display(&self, sql: &str) -> Result<DataBlock, KoreError> {
         let mut block = self.query_raw(sql)?;
         let lower = sql.to_ascii_lowercase();
         if lower.contains("decimal") || lower.contains("numeric") || lower.contains("dec(") {
@@ -361,6 +385,19 @@ impl KqlContext {
                 let now = if self.dquote_strings() { "string" } else { "identifier" };
                 return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("dquote".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(now.into())]) }]);
             }
+            // SET verify = 'off' | 'all' | 'sample:<p>'; SET verify_seed = n (selfcheck.rs, docs/DIRECTION.md S1)
+            if k.eq_ignore_ascii_case("verify") {
+                if v != "<undefined>" {
+                    let m = crate::selfcheck::VerifyMode::parse(&v).ok_or_else(|| KoreError::InvalidArgument(format!("SET verify: expected 'off', 'all' or 'sample:<p>' with p in 0..1, got {v}")))?;
+                    self.set_verify(m);
+                }
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("verify".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(self.verify_mode().label())]) }]);
+            }
+            if k.eq_ignore_ascii_case("verify_seed") {
+                let n: u64 = v.trim_matches(|c| c == '\'' || c == '"').trim().parse().map_err(|_| KoreError::InvalidArgument(format!("SET verify_seed: expected an unsigned integer, got {v}")))?;
+                self.set_verify_seed(n);
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("verify_seed".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(n.to_string())]) }]);
+            }
             // SET dialect = 'snowflake' | 'spark' (docs/SF_COVERAGE.md)
             if k.eq_ignore_ascii_case("dialect") {
                 let val = v.trim_matches(|c| c == '\'' || c == '"' || c == '`').to_ascii_lowercase();
@@ -399,7 +436,7 @@ impl KqlContext {
         if !crate::testing::no_bind_check() { crate::bind::check_query(&query, self, sql_trim)?; }
         // [engine-laws] hook: verified data laws may drop implied WHERE conjuncts, or answer a WHERE that
         // contradicts them over an empty copy of the table (src/laws/). Unchanged when no law applies.
-        let (query, laws_ctx) = crate::laws::plan(query, self);
+        let (query, laws_ctx) = if crate::testing::no_laws() { (query, None) } else { crate::laws::plan(query, self) };
         let this = laws_ctx.as_ref().unwrap_or(self);
 
         // Phase 17: try vectorized fast-path before falling into the row-loop
@@ -1204,6 +1241,17 @@ fn validate_functions(q: &Query, ctx: &KqlContext, sql: &str) -> Result<(), Kore
         return Err(KoreError::InvalidArgument("aggregate and window functions are not allowed in WHERE".into()));
     }
     Ok(())
+}
+
+/// `SELECT * FROM kore_verify_log()` (any case and spacing, optional `;`).
+fn is_verify_log_query(sql: &str) -> bool {
+    let t: String = sql.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+    t.trim_end_matches(';').trim() == "SELECT * FROM KORE_VERIFY_LOG()"
+}
+
+/// The parsed statement (for the self-checking mode's order / plan summary); `None` when it does not parse.
+pub(crate) fn parse_for_verify(sql: &str, ctx: &KqlContext) -> Option<Arc<Query>> {
+    parse_cached(sql.trim(), ctx.dquote_strings(), ctx.sf_dialect()).ok()
 }
 
 pub fn execute(sql: &str, ctx: &KqlContext) -> Result<DataBlock, KoreError> {

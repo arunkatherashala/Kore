@@ -1515,6 +1515,13 @@ fn dense_filter(pred: &Expr, src: &DataBlock, group_cols: &[String]) -> bool {
 }
 
 pub(crate) fn try_fused(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
+    let mut out = try_fused_impl(stmt, src, alias, conjuncts)?;
+    // test-only fault injection for the self-checking mode (testing::set_break_fast_path, selfcheck.rs)
+    if crate::testing::break_fast_path() { crate::selfcheck::corrupt(&mut out); }
+    Some(out)
+}
+
+fn try_fused_impl(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
     if src.num_rows < MIN_ROWS || crate::testing::no_vecexpr() || crate::testing::no_fused() { return None; }
     if !stmt.joins.is_empty() || stmt.grouping != Grouping::Plain || stmt.distinct || !stmt.group_exprs.is_empty() { return None; }
     let mut projections: Vec<Projection> = Vec::with_capacity(stmt.projections.len());
