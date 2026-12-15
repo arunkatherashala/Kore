@@ -1060,9 +1060,16 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             if let Some(m) = failure { return Err(err(m)); }
             // any input column that survived the rewrite is neither grouped nor aggregated
             let mut bad: Option<String> = None;
+            // the type of a CAST / TRY_CAST travels as `Col("DATE")` (parser `parse_cast_type`): not an input column
+            let mut type_args: Vec<*const Expr> = Vec::new();
+            walk_expr(&out, false, &mut |x| {
+                if let Expr::FuncCall { name, args } = x {
+                    if (name == "CAST" || name == "TRY_CAST") && args.len() >= 2 { type_args.push(&args[1] as *const Expr); }
+                }
+            });
             walk_expr(&out, false, &mut |x| {
                 if let Expr::Col(c) = x {
-                    if !c.starts_with("__") && c != "*" { bad = Some(c.clone()); }
+                    if !c.starts_with("__") && c != "*" && !type_args.contains(&(x as *const Expr)) { bad = Some(c.clone()); }
                 }
                 if let Expr::QualCol(t, c) = x { bad = Some(format!("{t}.{c}")); }
             });

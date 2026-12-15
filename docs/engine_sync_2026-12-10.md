@@ -501,3 +501,8 @@ No change between 14:31 and the end of this work.
 
 - Workload round 6 (KORE wins 11/12, Q6 tie). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 783 passed, 0 failed; engine crates equal to 7f746411 (780/0 there). Goldens unchanged.
+
+## Part 13 (2026-12-14): engine 7f746411 -> 0fc240b3
+
+- S1 self-checking verify mode (docs/DIRECTION.md S1 results: 0 mismatches on 4 sets, planted break caught 6/6, guard PASS). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783 passed, 0 failed; engine crates equal to 0fc240b3 (784/0 there). Goldens unchanged.

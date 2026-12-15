@@ -39,3 +39,41 @@ Prior state this builds on: 30+ off-switches in `kore_sql::testing`, `scripts/sc
 - No claim of "best" or "world first" without a measured row in the relevant doc (n, baseline, date, commit).
 - Every stage keeps existing tests and goldens unchanged and passes guard.py.
 - Synthetic data only in git; no real data, names or ids in any doc.
+
+## S1 results (2026-12-14, base 7f746411)
+
+Implementation: `kore-sql/src/selfcheck.rs`. `SET verify = 'off' | 'all' | 'sample:<p>'`, `SET verify_seed = n`;
+`KqlContext::set_verify / verify_mode / set_verify_seed / verify_log / verify_stats / clear_verify_log`; SQL
+`SELECT * FROM kore_verify_log()`. The C ABI / Python reach it through SQL (`SET verify`, the log query). `KORE_VERIFY=all|sample:<p>`
+sets the starting mode of every new context (used to run whole harnesses checked), `KORE_VERIFY_TRACE=1` prints one line
+per checked query. Only read-only, deterministic SELECT / WITH statements are checked. Sampling: query `n` of a context is
+checked when `splitmix64(seed ^ n ^ fnv(sql)) / 2^64 < p` (deterministic for a seed). Reference path:
+`testing::set_all_fast_paths_off` (`FAST_PATH_SWITCHES`, 92 switches incl. `force_general`, `no_plan`, `no_gap`, the new
+`no_laws`); semantics switches (dialect, parsing, float order, bind check, MERGE / CHARINDEX compatibility) are not in
+it, and neither is `no_hash_residual` (its old side is an O(n*m) nested loop: TPC-H SF1 Q13 and workload Q6 did not
+finish on it in 25 min). Compare: same column count and row count, same rows (ordered only with a top-level ORDER BY;
+LIMIT without ORDER BY compares the shape only), numbers within relative 1e-9, NULL = NULL. Column names are not
+compared: unaliased expressions are named differently by the two paths (`expr` vs `nvl(orders.qty, 0)`, and
+`ps_partkey` vs `partsupp.ps_partkey` in TPC-H Q11) - same values, cosmetic. Mismatch: reference answer returned and an
+entry logged (query, both plan / switch summaries, both row counts, first differing row); a reference failure or panic
+is logged as `reference_error` and the fast answer returned. Verified queries are serialised (the switches are
+process-wide).
+
+| exit test | result |
+|---|---|
+| (a) TPC-H 22 (generated SF 0.01, `benchmarks/tpch_honest`) | 22 checked, 0 mismatches, 0 reference errors |
+| (a) synthetic 14 (`query_speed`, guard synth.csv 550k rows) | 31 checks (3 dimension builds + 14 queries x 2 runs), 0 mismatches |
+| (a) workload 12 (workload-data/full) | 12 checked, 0 mismatches, 0 reference errors |
+| (a) SF coverage 182 probes (`tests/sf_coverage.rs`, both dialects) | 338 checks, 0 mismatches, 0 reference errors (probe totals unchanged: 142 / 181) |
+| (b) `testing::set_break_fast_path` corrupts the fused filter + aggregate result | 6 / 6 caught, reference answer returned (`tests/selfcheck.rs`) |
+| (c) verify off, guard.py base 7f746411 vs new | PASS, geomean 18.9 ms vs 19.1 ms over 36 queries |
+
+Engine bug found by (a) and fixed: on the general (reference) path a CAST of an aggregate in a grouped select list failed,
+`select store_id, sum(amount)::decimal(18,2) from orders group by store_id` -> "expression 'DECIMAL' is neither present in
+the GROUP BY nor an aggregate function" (the CAST type travels as a column node; general.rs now skips it). Reached
+without verify by any grouped query that takes the general path (ROLLUP, windows, ...). Regression test:
+`tests/selfcheck.rs::general_path_cast_of_aggregate`. Cost: the reference path is slow by design (workload 12 checked
+took ~25 min of CPU; TPC-H SF1 is not practical with `verify='all'`, use `sample:<p>`).
+
+Full suite (kore-sql, kore-core, kore-join, kore-coord, kore-ffi, kore-io, kore-parquet, kore-store, kore-object-store,
+kore-iceberg; release): 784 passed, 0 failed, 14 ignored (base 780 / 0 / 14; +4 new: `tests/selfcheck.rs` x3, selfcheck unit x1).
