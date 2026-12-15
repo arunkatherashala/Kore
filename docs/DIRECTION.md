@@ -77,3 +77,42 @@ took ~25 min of CPU; TPC-H SF1 is not practical with `verify='all'`, use `sample
 
 Full suite (kore-sql, kore-core, kore-join, kore-coord, kore-ffi, kore-io, kore-parquet, kore-store, kore-object-store,
 kore-iceberg; release): 784 passed, 0 failed, 14 ignored (base 780 / 0 / 14; +4 new: `tests/selfcheck.rs` x3, selfcheck unit x1).
+
+## P1 results (2026-12-15, base 0fc240b3)
+
+Implementation: `kore-sql/src/evidence.rs` (record, hashing, `.kore` storage), `kore-ffi/src/evidence_ffi.rs` (loaders
+record their source; replay), file lists in `kore-coord` scan reports (`PrefixScanReport::files`,
+`IcebergReport::{metadata_key, delete_files}`). `SET evidence = on | off`, `SET evidence_dir = '<dir>'` (every record
+also written as `<dir>/evidence_*.kore`), `EXPLAIN EVIDENCE <query>` (returns the record instead of the rows),
+`SELECT * FROM kore_last_evidence()`; `KqlContext::set_evidence / last_evidence / save_last_evidence /
+set_table_source / table_source`; C ABI `kore_session_save_evidence`, `kore_evidence_replay`; Python
+`KoreSession.save_evidence / replay_evidence`. A record is a table (section, item, key, value; all text) holding: engine
+id (`git <sha>` when built with `KORE_GIT_SHA`, else crate version + a note), switches that are on
+(`testing::ALL_SWITCHES`), verify mode, dialect, SQL text, ordered flag, result rows / columns / hash; per input table
+(the registered tables the SQL names, views expanded): kind (`csv`, `csv_rfc`, `parquet_file`, `parquet_prefix`,
+`iceberg`, `kore_file`, `kore_store_file`, `memory`), location (URL / prefixes / Iceberg metadata file), snapshot id,
+loader options (columns, filter, prune, flags), rows and row range, content hash, rows read, every object scanned (key,
+size, row groups, row groups read, rows read, rows out), position delete files applied and positions deleted. Result hash
+v1: canonical cells (NULL; integers and integral floats < 2^53 as integers; other floats at 13 significant digits;
+booleans; UTF-8 text), row hashes combined in order only with a top-level ORDER BY, else as a multiset. Replay
+(`kore_evidence_replay(path)`): fresh session, each input loaded from its recorded source only (Iceberg pinned to the
+recorded snapshot id), object list (key + size) and delete files must equal the record, content hash must equal the
+record, recorded switches set, SQL run, hash compared. Changed inputs are an error, not a different hash.
+
+| exit test | result |
+|---|---|
+| workload 12 (workload-data/full, `load_parquet_prefix`, Q1/Q2 hive scans) + TPC-H 22 (generated SF 0.01, CSV): record in one process, replay each `.kore` record alone in a fresh process (`scripts/evidence/p1_exit.py`) | 34 / 34 same hash (12 + 22), 0 differ, 0 replay errors |
+| Iceberg file list (`kore-coord` `iceberg::tests::evidence_lists_exactly_the_files_read`, synthetic v2 table with deletes, 2 snapshots) | listed objects = exactly the data files holding the snapshot's rows (checked against every data file read on its own), for the current and the old snapshot; with a pruning filter the files with output rows = exactly the files holding the matching rows and nothing outside the snapshot is read; 3 delete files listed; re-scan pinned to the snapshot: same files, same content hash |
+| replay from stored record via C ABI, changed inputs refused, memory tables refused (`kore-ffi` `evidence_tests`) | pass |
+| evidence off, guard.py base 0fc240b3 vs new | PASS, geomean 19.2 ms vs 19.3 ms over 36 queries |
+
+Limits: row groups are recorded per object as counts (which row-group indices / page ranges were read is not recorded);
+inside the engine an input's row range is the whole registered table (`0..rows`); replay of `s3://` sources needs the
+`s3` feature like the loaders; tables registered from memory are listed (`memory`, with content hash) but cannot be
+replayed from the record alone; Iceberg replay through the C ABI is covered by the shared loader, the synthetic Iceberg
+fixture is tested at the `kore-coord` level (its paths are `s3://` style mapped to a local store). No engine SHA is
+embedded unless the build sets `KORE_GIT_SHA`.
+
+Full suite (kore-sql, kore-core, kore-join, kore-coord, kore-ffi, kore-io, kore-parquet, kore-store, kore-object-store,
+kore-iceberg; release): 787 passed, 0 failed, 14 ignored (base 784 / 0 / 14; +3 new: evidence unit tests in kore-sql,
+kore-coord, kore-ffi).

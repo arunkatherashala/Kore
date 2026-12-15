@@ -60,6 +60,18 @@ impl Default for PrefixScan {
     }
 }
 
+/// What one scan did with one object (evidence records, docs/DIRECTION.md P1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FileRead {
+    pub key: String,
+    pub size: u64,
+    pub row_groups: usize,
+    pub row_groups_read: usize,
+    pub rows_read: usize,
+    /// rows the object contributed to the result (after filter and deletes)
+    pub rows_out: usize,
+}
+
 /// Numbers of one scan.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PrefixScanReport {
@@ -86,6 +98,8 @@ pub struct PrefixScanReport {
     /// Objects served from the local cache / fetched whole and written to it.
     pub cache_hits: usize,
     pub cache_writes: usize,
+    /// One entry per object scanned, in work order (evidence records, docs/DIRECTION.md P1).
+    pub files: Vec<FileRead>,
 }
 
 /// Counts requests and bytes on the way to the real store.
@@ -961,6 +975,8 @@ fn scan_objects_inner(
 
     let mut blocks = Vec::new();
     for (i, o) in results {
+        rep.files.push(FileRead { key: objs[i].0.clone(), size: objs[i].1, row_groups: o.row_groups, row_groups_read: o.row_groups_read,
+            rows_read: o.rows_read, rows_out: o.block.as_ref().map_or(0, |b| b.num_rows) });
         rep.row_groups += o.row_groups;
         rep.row_groups_read += o.row_groups_read;
         rep.rows_read += o.rows_read;

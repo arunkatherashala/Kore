@@ -72,6 +72,9 @@ pub struct IcebergReport {
     /// that apply to a kept data file.
     pub delete_files_read: usize,
     pub deleted_positions: usize,
+    /// metadata file read, and the position delete files applied (evidence records, docs/DIRECTION.md P1)
+    pub metadata_key: String,
+    pub delete_files: Vec<String>,
     pub plan_ms: f64,
     pub deletes_ms: f64,
     /// The scan of the kept data files.
@@ -91,7 +94,7 @@ pub fn scan_iceberg(
     let meta = TableMetadata::parse(&String::from_utf8_lossy(&text))?;
     let snap = meta.snapshot(&opts.snapshot)?;
     let schema = meta.snapshot_schema(snap, &opts.snapshot).clone();
-    let mut rep = IcebergReport { snapshot_id: snap.map(|s| s.id), schema_id: schema.id, ..Default::default() };
+    let mut rep = IcebergReport { snapshot_id: snap.map(|s| s.id), schema_id: schema.id, metadata_key: metadata_key.to_string(), ..Default::default() };
 
     // output columns and the columns the filter reads
     let out: Vec<&Field> = match &opts.columns {
@@ -227,6 +230,9 @@ fn read_deletes(
     let path_ix: HashMap<&str, usize> = kept.iter().enumerate().map(|(i, f)| (f.path.as_str(), i)).collect();
     let todo: Vec<(usize, HashSet<usize>)> = applies.into_iter().collect();
     rep.delete_files_read = todo.len();
+    let mut dfiles: Vec<String> = todo.iter().map(|(di, _)| deletes[*di].path.clone()).collect();
+    dfiles.sort();
+    rep.delete_files = dfiles;
     let next = AtomicUsize::new(0);
     let acc: Mutex<HashMap<usize, Vec<u64>>> = Mutex::new(HashMap::new());
     let first_err: Mutex<Option<KoreError>> = Mutex::new(None);

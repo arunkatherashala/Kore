@@ -465,6 +465,8 @@ static NO_TEXT_JOIN: AtomicBool = AtomicBool::new(false);
 
 /// Send text-key joins down the generic `JoinKey` path again (A/B oracle for `join_text_row_ids`).
 pub fn set_no_text_join(on: bool) { NO_TEXT_JOIN.store(on, Ordering::Relaxed); }
+/// Current value of `set_no_text_join` (evidence records).
+pub fn no_text_join_on() -> bool { NO_TEXT_JOIN.load(Ordering::Relaxed) }
 
 /// Text-key joins use `join_text_row_ids` (not switched off by `set_no_text_join`).
 pub fn text_join_on() -> bool { !NO_TEXT_JOIN.load(Ordering::Relaxed) }
@@ -587,6 +589,8 @@ static NO_IDENTITY: AtomicBool = AtomicBool::new(false);
 
 /// Always gather join output columns, even when the row ids are the identity (A/B oracle for the move shortcut).
 pub fn set_no_identity_gather(on: bool) { NO_IDENTITY.store(on, Ordering::Relaxed); }
+/// Current value of `set_no_identity_gather` (evidence records).
+pub fn no_identity_gather_on() -> bool { NO_IDENTITY.load(Ordering::Relaxed) }
 
 /// `idx` is exactly `0, 1, ..., n - 1`: gathering through it would copy the column unchanged.
 pub fn is_identity(idx: &[u32], n: usize) -> bool {
@@ -618,6 +622,8 @@ static NO_DICT_GATHER: AtomicBool = AtomicBool::new(false);
 
 /// Always gather plain text as plain text (A/B oracle for `dict_gather`).
 pub fn set_no_dict_gather(on: bool) { NO_DICT_GATHER.store(on, Ordering::Relaxed); }
+/// Current value of `set_no_dict_gather` (evidence records).
+pub fn no_dict_gather_on() -> bool { NO_DICT_GATHER.load(Ordering::Relaxed) }
 
 /// Output rows from which a small plain-text source (a dimension table) is gathered as dictionary text.
 pub const DICT_GATHER_MIN: usize = 1 << 16;

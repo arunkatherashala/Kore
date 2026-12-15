@@ -420,3 +420,61 @@ fn identity_partition_fills_a_column_the_file_lacks() {
     assert!(latest.replace('\\', "/").ends_with("ident/metadata/v1.metadata.json"), "{latest}");
     assert_eq!(store.get(&latest).unwrap(), store.get(&mk).unwrap());
 }
+
+/// Evidence records (docs/DIRECTION.md P1): the report lists exactly the data files read and the delete files
+/// applied; a re-scan pinned to the recorded snapshot reads the same files and gives the same table content.
+#[test]
+fn evidence_lists_exactly_the_files_read() {
+    use std::collections::BTreeSet;
+    let fx = fixture("evidence", false);
+    let dir = std::env::temp_dir().join("kore_iceberg_evidence");
+    // independent truth: every data file in the store with the ids it holds (read on its own)
+    let mut ids_of: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for o in fx.store.list("warehouse/tbl/data/").unwrap() {
+        if !o.path.ends_with(".parquet") { continue; }
+        let key = o.path.replace('\\', "/");
+        let key = key[key.find("warehouse/").unwrap()..].to_string(); // the store key
+        let b = kore_parquet::ParquetReader::new(dir.join(&key).to_str().unwrap()).read().unwrap();
+        let Some(c) = b.columns.iter().find(|c| c.name == "id") else { continue }; // delete files have file_path, pos
+        let ColumnData::Int64(v) = &c.data else { panic!("id is not Int64") };
+        ids_of.insert(key, v.iter().flatten().copied().collect());
+    }
+    let files_with = |ids: &BTreeSet<i64>| -> BTreeSet<String> {
+        ids_of.iter().filter(|(_, s)| !s.is_disjoint(ids)).map(|(k, _)| k.clone()).collect()
+    };
+    let listed = |r: &IcebergReport| -> BTreeSet<String> { r.scan.files.iter().map(|f| f.key.clone()).collect() };
+
+    // current snapshot, no filter: exactly the files holding the snapshot's rows
+    let (b, r) = run(&fx, &IcebergScan { threads: 4, ..Default::default() });
+    let ids2: BTreeSet<i64> = fx.rows2.iter().map(|x| x.id).collect();
+    assert_eq!(listed(&r), files_with(&ids2));
+    assert_eq!(r.scan.files.len(), r.data_files - r.data_files_skipped);
+    assert_eq!(r.scan.files.iter().map(|f| f.rows_out).sum::<usize>(), b.num_rows);
+    assert_eq!(r.delete_files.len(), r.delete_files_read);
+    assert_eq!(r.delete_files.len(), 3);
+    assert!(r.delete_files.iter().all(|d| key_of(d).is_ok_and(|k| fx.store.get(&k).is_ok())));
+    assert_eq!(r.metadata_key, fx.meta_key);
+
+    // the old snapshot: its own files
+    let (_, r1) = run(&fx, &IcebergScan { snapshot: SnapshotSel::Id(fx.snap1), threads: 4, ..Default::default() });
+    let ids1: BTreeSet<i64> = fx.rows1.iter().map(|x| x.id).collect();
+    assert_eq!(listed(&r1), files_with(&ids1));
+    assert!(r1.delete_files.is_empty());
+    assert_ne!(listed(&r1), listed(&r));
+
+    // a pruning filter: files with output rows are exactly those holding the matching rows; nothing else is read
+    let want: BTreeSet<i64> = [5, 17, 351, 599].into_iter().filter(|i| ids2.contains(i)).collect();
+    let (_, rf) = run(&fx, &with("id IN (5, 17, 351, 599)"));
+    let contributing: BTreeSet<String> = rf.scan.files.iter().filter(|f| f.rows_out > 0).map(|f| f.key.clone()).collect();
+    assert_eq!(contributing, files_with(&want));
+    assert!(listed(&rf).is_subset(&listed(&r)));
+    assert_eq!(rf.scan.files.len(), rf.data_files - rf.data_files_skipped);
+    assert!(rf.data_files_skipped > 0);
+
+    // replay: pinned to the recorded snapshot, same files and same content
+    let snap = r.snapshot_id.unwrap();
+    let (b2, r2) = run(&fx, &IcebergScan { snapshot: SnapshotSel::Id(snap), threads: 2, ..Default::default() });
+    assert_eq!(r2.scan.files, r.scan.files);
+    assert_eq!(r2.delete_files, r.delete_files);
+    assert_eq!(kore_sql::evidence::content_hash(&b2), kore_sql::evidence::content_hash(&b));
+}
