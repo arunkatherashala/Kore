@@ -184,6 +184,8 @@ def _setup_signatures(lib: ctypes.CDLL) -> None:
         ("kore_session_laws_used",      ctypes.c_void_p, [ctypes.c_void_p]),
         ("kore_session_set_laws_enabled", ctypes.c_int,  [ctypes.c_void_p, ctypes.c_int]),
         ("kore_session_set_dquote_strings", ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
+        ("kore_session_save_evidence", ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
+        ("kore_evidence_replay", ctypes.c_void_p, [ctypes.c_char_p]),
         ("kore_build_file_index", ctypes.c_void_p,
          [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]),
         ("kore_session_load_with_file_index", ctypes.c_void_p,
@@ -523,6 +525,24 @@ class KoreSession:
         if n < 0:
             raise KoreError(_last_error_text(self._lib), context=f"load_csv table={table!r} path={abs_path!r}")
         return int(n)
+
+    def save_evidence(self, path: str) -> None:
+        """Write the last evidence record (``SET evidence = on``) as a .kore table (docs/DIRECTION.md P1)."""
+        rc = self._need("kore_session_save_evidence")(self._live(), str(Path(path).resolve()).encode())
+        if rc != 0:
+            raise KoreError(_last_error_text(self._lib), context=f"save_evidence path={path!r}")
+
+    def replay_evidence(self, path: str) -> dict:
+        """Re-run a stored evidence record in a fresh engine session from its recorded inputs only.
+        Returns {"recorded", "replayed", "same", "inputs"}; raises KoreError when the inputs changed."""
+        raw_ptr = self._need("kore_evidence_replay")(str(Path(path).resolve()).encode())
+        if not raw_ptr:
+            raise KoreError(_last_error_text(self._lib), context=f"replay_evidence path={path!r}")
+        try:
+            data = ctypes.string_at(raw_ptr)
+        finally:
+            self._lib.kore_free_string(raw_ptr)
+        return json.loads(data)
 
     def load_parquet(self, table: str, path: str) -> None:
         """Load an Apache Parquet file as a named table."""

@@ -176,7 +176,7 @@ fn eligible(sql: &str) -> bool {
 
 /// Whether the result order is part of the answer, and whether a LIMIT without ORDER BY makes the row set
 /// itself unspecified (then only the shape is compared).
-fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
+pub(crate) fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
     match crate::executor::parse_for_verify(sql, ctx) {
         Some(q) => {
             let body = q.body.as_ref();

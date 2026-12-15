@@ -506,3 +506,8 @@ No change between 14:31 and the end of this work.
 
 - S1 self-checking verify mode (docs/DIRECTION.md S1 results: 0 mismatches on 4 sets, planted break caught 6/6, guard PASS). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 783 passed, 0 failed; engine crates equal to 0fc240b3 (784/0 there). Goldens unchanged.
+
+## Part 14 (2026-12-15): engine 0fc240b3 -> 4554a4cb
+
+- P1 proof-carrying results (docs/DIRECTION.md P1 results: 34/34 replays give the same result hash; Iceberg evidence lists exactly the files read; guard PASS). Changed crates copied (git trees equal); kore-store unchanged.
+- kore-self 783 passed, 0 failed; engine crates equal to 4554a4cb (787/0 there). Goldens unchanged.

@@ -53,6 +53,10 @@ pub struct KqlContext {
     sf_dialect: DquoteFlag,
     /// Self-checking mode (selfcheck.rs, docs/DIRECTION.md S1); shared by clones of the context.
     verify: Arc<crate::selfcheck::VerifyState>,
+    /// How each loaded table was read (evidence.rs, docs/DIRECTION.md P1); registering a block drops it.
+    sources: HashMap<String, crate::evidence::TableSource>,
+    /// Evidence mode and the last record (evidence.rs); shared by clones of the context.
+    evidence: Arc<crate::evidence::EvidenceState>,
 }
 
 /// The session's double-quote reading. Interior mutability so `SET dquote = ...` works through `query(&self)`;
@@ -124,6 +128,7 @@ impl KqlContext {
     pub(crate) fn register_raw(&mut self, name: impl Into<String>, block: DataBlock) {
         let n = name.into();
         let row_count = block.num_rows;
+        if !self.sources.is_empty() { self.sources.remove(&n); }
         self.tables.insert(n.clone(), crate::dateaccel::arc(block));
         self.stats.insert(n, row_count);
     }
@@ -133,8 +138,30 @@ impl KqlContext {
         let block = crate::general::unqualify_registered(block);
         let n = name.into();
         self.stats.insert(n.clone(), block.num_rows);
+        if !self.sources.is_empty() { self.sources.remove(&n); }
         self.mut_tables.insert(n, crate::dateaccel::arc(block));
     }
+
+    /// Record how table `name` was loaded (call after registering it); evidence records list it (docs/DIRECTION.md P1).
+    pub fn set_table_source(&mut self, name: &str, source: crate::evidence::TableSource) { self.sources.insert(name.to_string(), source); }
+    /// The recorded source of table `name` (case-insensitive), if it was loaded with one.
+    pub fn table_source(&self, name: &str) -> Option<&crate::evidence::TableSource> {
+        self.sources.get(name).or_else(|| self.sources.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+    }
+    /// Proof-carrying results (evidence.rs, docs/DIRECTION.md P1): with `on`, every read-only SELECT / WITH leaves an
+    /// evidence record (`last_evidence`). Same as `SET evidence = on | off`. Default off.
+    pub fn set_evidence(&self, on: bool) { self.evidence.set_on(on); }
+    pub fn evidence_on(&self) -> bool { self.evidence.on() }
+    /// Directory where every record is also written as a `.kore` file (`SET evidence_dir = '<dir>'`); `None` = none.
+    pub fn set_evidence_dir(&self, dir: Option<std::path::PathBuf>) { self.evidence.set_dir(dir); }
+    /// The evidence record of the last recorded statement (also `SELECT * FROM kore_last_evidence()`).
+    pub fn last_evidence(&self) -> Option<crate::evidence::EvidenceRecord> { self.evidence.last() }
+    /// Write the last evidence record as a `.kore` table.
+    pub fn save_last_evidence(&self, path: impl AsRef<Path>) -> Result<(), KoreError> {
+        let rec = self.last_evidence().ok_or_else(|| KoreError::InvalidArgument("no evidence recorded yet (SET evidence = on)".into()))?;
+        crate::evidence::save(&rec, path.as_ref())
+    }
+    pub(crate) fn evidence_state(&self) -> &crate::evidence::EvidenceState { &self.evidence }
 
     /// Register a view (SQL text executed on demand).
     pub fn create_view(&mut self, name: impl Into<String>, sql: impl Into<String>) {
@@ -175,6 +202,11 @@ impl KqlContext {
     pub fn load_from_kore(&mut self, name: impl Into<String>, path: impl AsRef<Path>) -> Result<(), KoreError> {
         let block = kore_store::KoreReader::read_file(path.as_ref())?;
         let n = name.into();
+        let mut src = crate::evidence::TableSource::new("kore_file", &path.as_ref().to_string_lossy());
+        src.rows_read = block.num_rows as u64;
+        src.files.push(crate::evidence::FileEvidence { key: src.location.clone(), size: std::fs::metadata(path.as_ref()).map(|m| m.len()).unwrap_or(0),
+            rows_read: block.num_rows as u64, rows_out: block.num_rows as u64, ..Default::default() });
+        self.sources.insert(n.clone(), src);
         self.tables.insert(n.clone(), crate::dateaccel::arc(block.clone()));
         self.mut_tables.insert(n, crate::dateaccel::arc(block));
         Ok(())
@@ -256,7 +288,14 @@ impl KqlContext {
     /// fractional digits (Spark prints `1.50`); everything inside the engine keeps decimals as doubles.
     pub fn query(&self, sql: &str) -> Result<DataBlock, KoreError> {
         if is_verify_log_query(sql) { return crate::selfcheck::log_block(&self.verify.log()); }
-        crate::selfcheck::run(self, sql, || self.query_display(sql))
+        if let Some(inner) = crate::evidence::explain_evidence_inner(sql) {
+            crate::evidence::run(self, inner, true, || crate::selfcheck::run(self, inner, || self.query_display(inner)))?;
+            return self.last_evidence().ok_or_else(|| KoreError::InvalidArgument("EXPLAIN EVIDENCE: only a SELECT / WITH statement has evidence".into()))?.to_block();
+        }
+        if crate::evidence::is_last_evidence_query(sql) {
+            return match self.last_evidence() { Some(r) => r.to_block(), None => crate::evidence::EvidenceRecord::default().to_block() };
+        }
+        crate::evidence::run(self, sql, false, || crate::selfcheck::run(self, sql, || self.query_display(sql)))
     }
 
     /// Self-checking mode (docs/DIRECTION.md S1): with `All` / `Sample(p)` a read-only query is also run on the
@@ -392,6 +431,25 @@ impl KqlContext {
                     self.set_verify(m);
                 }
                 return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("verify".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(self.verify_mode().label())]) }]);
+            }
+            // SET evidence = on | off; SET evidence_dir = '<dir>' | '' (evidence.rs, docs/DIRECTION.md P1)
+            if k.eq_ignore_ascii_case("evidence") {
+                if v != "<undefined>" {
+                    let on = match v.trim_matches(|c| c == '\'' || c == '"').trim().to_ascii_lowercase().as_str() {
+                        "on" | "true" | "1" => true,
+                        "off" | "false" | "0" => false,
+                        _ => return Err(KoreError::InvalidArgument(format!("SET evidence: expected 'on' or 'off', got {v}"))),
+                    };
+                    self.set_evidence(on);
+                }
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("evidence".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(if self.evidence_on() { "on" } else { "off" }.into())]) }]);
+            }
+            if k.eq_ignore_ascii_case("evidence_dir") {
+                let d = v.trim_matches(|c| c == '\'' || c == '"').trim().to_string();
+                let d = if d.is_empty() || d == "<undefined>" { None } else { Some(std::path::PathBuf::from(&d)) };
+                if let Some(p) = &d { std::fs::create_dir_all(p).map_err(|e| KoreError::InvalidArgument(format!("SET evidence_dir: {e}")))?; }
+                self.set_evidence_dir(d.clone());
+                return DataBlock::new(vec![Column { name: "key".into(), data: ColumnData::Str(vec![Some("evidence_dir".into())]) }, Column { name: "value".into(), data: ColumnData::Str(vec![Some(d.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())]) }]);
             }
             if k.eq_ignore_ascii_case("verify_seed") {
                 let n: u64 = v.trim_matches(|c| c == '\'' || c == '"').trim().parse().map_err(|_| KoreError::InvalidArgument(format!("SET verify_seed: expected an unsigned integer, got {v}")))?;

@@ -19,6 +19,8 @@ static NO_TYPED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// Switch the typed key kernels off: callers use the gathered-key kernels (`join_text_row_ids`) again.
 pub fn set_no_typed_keys(on: bool) { NO_TYPED_KEYS.store(on, Ordering::Relaxed); }
+/// Current value of `set_no_typed_keys` (evidence records).
+pub fn no_typed_keys_on() -> bool { NO_TYPED_KEYS.load(Ordering::Relaxed) }
 
 /// The typed key kernels are on (not switched off by `set_no_typed_keys`).
 pub fn typed_keys_on() -> bool { !NO_TYPED_KEYS.load(Ordering::Relaxed) }

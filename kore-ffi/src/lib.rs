@@ -265,6 +265,9 @@ pub unsafe extern "C" fn kore_model_predict(
 
 use kore_sql::KqlContext;
 
+mod evidence_ffi;
+pub use evidence_ffi::{kore_session_save_evidence, kore_evidence_replay};
+
 pub struct KoreSession {
     ctx: KqlContext,
 }
@@ -294,7 +297,14 @@ pub unsafe extern "C" fn kore_session_load_csv(
     };
     if sess.is_null() { set_error("null session"); return -1; }
     match load_csv_into(&mut (*sess).ctx, s.0, s.1) {
-        Ok(_)  => 0,
+        Ok(_)  => {
+            let n = (*sess).ctx.get(s.0).map_or(0, |b| b.num_rows);
+            let mut src = kore_sql::evidence::TableSource::new("csv", s.1);
+            src.rows_read = n as u64;
+            src.files.push(kore_sql::evidence::FileEvidence { key: s.1.to_string(), size: std::fs::metadata(s.1).map(|m| m.len()).unwrap_or(0), rows_read: n as u64, rows_out: n as u64, ..Default::default() });
+            (*sess).ctx.set_table_source(s.0, src);
+            0
+        }
         Err(e) => { set_error(e); -1 }
     }
 }
@@ -313,7 +323,7 @@ pub unsafe extern "C" fn kore_session_load_kore(
     };
     if sess.is_null() { set_error("null session"); return -1; }
     match kore_io::KoreReader::read_file(std::path::Path::new(s.1)) {
-        Ok(block) => { (*sess).ctx.register(s.0, block); 0 }
+        Ok(block) => { evidence_ffi::register_file(&mut (*sess).ctx, s.0, "kore_file", s.1, block, Vec::new()); 0 }
         Err(e) => { set_error(format!("{e}")); -1 }
     }
 }
@@ -354,7 +364,7 @@ pub unsafe extern "C" fn kore_session_load_parquet(
     };
     if sess.is_null() { set_error("null session"); return -1; }
     match kore_parquet::ParquetReader::new(s.1).read() {
-        Ok(block) => { (*sess).ctx.register(s.0, block); 0 }
+        Ok(block) => { evidence_ffi::register_file(&mut (*sess).ctx, s.0, "parquet_file", s.1, block, Vec::new()); 0 }
         Err(e) => { set_error(format!("{e}")); -1 }
     }
 }
@@ -428,28 +438,18 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_ex(
     let cols: Option<Vec<String>> = ptr_to_str(columns)
         .map(|c| c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
         .filter(|v| !v.is_empty());
-    let opts = kore_coord::scan::PrefixScan {
+    let args = evidence_ffi::PrefixArgs {
+        url: u,
         columns: cols,
         filter: ptr_to_str(filter).map(str::to_string).filter(|f| !f.trim().is_empty()),
         threads: if threads > 0 { threads as usize } else { kore_coord::scan::PrefixScan::default().threads },
         prune: prune != 0,
         tail_guess: if tail_guess > 0 { tail_guess as u64 } else { kore_coord::scan::PrefixScan::default().tail_guess },
-        // one sub-directory per bucket, so two buckets with the same key never share a copy
-        cache_dir: ptr_to_str(cache_dir).filter(|d| !d.trim().is_empty()).map(|d| {
-            std::path::Path::new(d).join(cache_subdir(u))
-        }),
-        hive_partitions: flags & 1 != 0,
-        probe: flags & 2 == 0,
-        ..Default::default()
+        cache_dir: ptr_to_str(cache_dir),
+        flags,
     };
-    let urls: Vec<&str> = u.lines().map(str::trim).filter(|x| !x.is_empty()).collect();
-    let (store, prefixes) = match prefix_stores(&urls) {
-        Ok(x) => x,
-        Err(e) => { set_error(e); return std::ptr::null_mut(); }
-    };
-    match kore_coord::scan::scan_parquet_prefixes(store, &prefixes, &opts) {
-        Ok((block, r)) => {
-            (*sess).ctx.register(t, block);
+    match evidence_ffi::load_prefix(&mut (*sess).ctx, t, &args) {
+        Ok(r) => {
             let json = serde_json::json!({
                 "objects": r.objects, "objects_bytes": r.objects_bytes, "objects_skipped": r.objects_skipped,
                 "row_groups": r.row_groups, "row_groups_read": r.row_groups_read,
@@ -461,7 +461,7 @@ pub unsafe extern "C" fn kore_session_load_parquet_prefix_ex(
             }).to_string();
             CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
         }
-        Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
+        Err(e) => { set_error(e); std::ptr::null_mut() }
     }
 }
 
@@ -492,34 +492,18 @@ pub unsafe extern "C" fn kore_session_load_iceberg(
         _ => { set_error("null pointer in kore_session_load_iceberg"); return std::ptr::null_mut(); }
     };
     if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
-    let (store, key, key_of, scope) = match iceberg_store(loc) {
-        Ok(x) => x,
-        Err(e) => { set_error(e); return std::ptr::null_mut(); }
-    };
-    let meta_key = if key.ends_with(".metadata.json") { key } else {
-        match kore_iceberg::table::latest_metadata_key(store.as_ref(), &key) {
-            Ok(k) => k,
-            Err(e) => { set_error(format!("{e}")); return std::ptr::null_mut(); }
-        }
-    };
-    let def = kore_coord::iceberg::IcebergScan::default();
-    let opts = kore_coord::iceberg::IcebergScan {
-        snapshot: if snapshot_id != 0 { kore_iceberg::table::SnapshotSel::Id(snapshot_id) }
-                  else if as_of_ms > 0 { kore_iceberg::table::SnapshotSel::AsOfMs(as_of_ms) }
-                  else { kore_iceberg::table::SnapshotSel::Current },
+    let args = evidence_ffi::IcebergArgs {
+        location: loc, snapshot_id, as_of_ms,
         columns: ptr_to_str(columns)
             .map(|c| c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
             .filter(|v| !v.is_empty()),
         filter: ptr_to_str(filter).map(str::to_string).filter(|f| !f.trim().is_empty()),
-        threads: if threads > 0 { threads as usize } else { def.threads },
+        threads: if threads > 0 { threads as usize } else { kore_coord::iceberg::IcebergScan::default().threads },
         prune: prune != 0,
-        probe: flags & 2 == 0,
-        tail_guess: def.tail_guess,
-        cache_scope: Some(scope),
+        flags,
     };
-    match kore_coord::iceberg::scan_iceberg(store, &meta_key, &*key_of, &opts) {
-        Ok((block, r)) => {
-            (*sess).ctx.register(t, block);
+    match evidence_ffi::load_iceberg(&mut (*sess).ctx, t, &args) {
+        Ok((meta_key, r)) => {
             let s = &r.scan;
             let json = serde_json::json!({
                 "metadata": meta_key, "snapshot_id": r.snapshot_id, "schema_id": r.schema_id,
@@ -787,7 +771,10 @@ pub unsafe extern "C" fn kore_session_load_csv_rfc(
     };
     if sess.is_null() { set_error("null session"); return -1; }
     match kore_io::CsvReader::new(s.1).strict(strict != 0).read_with_report() {
-        Ok((block, report)) => { (*sess).ctx.register(s.0, block); report.malformed_rows as i64 }
+        Ok((block, report)) => {
+            evidence_ffi::register_file(&mut (*sess).ctx, s.0, "csv_rfc", s.1, block, vec![("strict".into(), if strict != 0 { "1" } else { "0" }.into())]);
+            report.malformed_rows as i64
+        }
         Err(e) => { set_error(format!("{e}")); -1 }
     }
 }
