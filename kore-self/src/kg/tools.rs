@@ -223,6 +223,7 @@ fn predict(a: &Value, owner: &str) -> Result<Value, String> {
         .iter()
         .map(|it| {
             json!({"target": it.target, "effect": it.effect, "probability": r4(it.probability),
+                "interval_90": [r4(it.interval.0.min(it.probability)), r4(it.interval.1.max(it.probability))],
                 "support": it.support.iter().map(|(c, k, n)| json!({"component": c, "k": k, "n": n, "text": format!("{k} of {n} changes to {c}")})).collect::<Vec<_>>(),
                 "mean_ratio": if it.effect == "breaks" { Value::Null } else { json!(r4(it.mean_weight)) },
                 "evidence": it.evidence.iter().take(10).collect::<Vec<_>>()})

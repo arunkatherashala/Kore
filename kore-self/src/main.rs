@@ -53,6 +53,7 @@ mod predict;
 mod predict_tools;
 mod learners;
 mod kg;
+mod bayes;
 mod recall_v2;
 mod ask;
 mod reasoner;

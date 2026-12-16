@@ -20,6 +20,9 @@ pub struct Item {
     pub evidence: Vec<String>,
     /// mean edge weight (speed ratio for speeds_up / slows_down)
     pub mean_weight: f64,
+    /// 90% credible interval (docs/BAYES_RL.md): each component is c * Beta(k + 0.5, n - k + 0.5), whose mean is the
+    /// point estimate; several components combine by noisy-OR over seeded posterior draws
+    pub interval: (f64, f64),
 }
 
 /// Fixes that changed `node` (sorted, distinct).
@@ -46,6 +49,8 @@ pub fn predict(g: &Graph, comps: &[String]) -> (Vec<Item>, Vec<String>) {
     let mut unknown = vec![];
     // (effect, target) -> (prod of 1-p, support, evidence, weights)
     let mut acc: BTreeMap<(String, String), (f64, Vec<(String, usize, usize)>, BTreeSet<String>, Vec<f64>)> = BTreeMap::new();
+    // (effect, target) -> posterior parts (c, a, b)
+    let mut parts: BTreeMap<(String, String), Vec<(f64, f64, f64)>> = BTreeMap::new();
     let mut used = BTreeSet::new();
     for c in comps {
         let Some(x) = resolve(g, c) else {
@@ -70,6 +75,7 @@ pub fn predict(g: &Graph, comps: &[String]) -> (Vec<Item>, Vec<String>) {
             let k = fx.len();
             let cbar = conf.iter().sum::<f64>() / conf.len() as f64;
             let p = (cbar * (k as f64 + 0.5) / (n as f64 + 1.0)).clamp(0.0, 1.0);
+            parts.entry(key.clone()).or_default().push((cbar.clamp(0.0, 1.0), k as f64 + 0.5, (n as f64 - k as f64).max(0.0) + 0.5));
             let a = acc.entry(key).or_insert((1.0, vec![], BTreeSet::new(), vec![]));
             a.0 *= 1.0 - p;
             a.1.push((x.clone(), k, n));
@@ -80,6 +86,7 @@ pub fn predict(g: &Graph, comps: &[String]) -> (Vec<Item>, Vec<String>) {
     let mut items: Vec<Item> = acc
         .into_iter()
         .map(|((effect, target), (q, support, ev, w))| Item {
+            interval: crate::bayes::noisy_or_interval(&parts[&(effect.clone(), target.clone())], crate::bayes::fnv(&format!("{effect}|{target}")), 4000),
             target,
             effect,
             probability: 1.0 - q,

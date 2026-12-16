@@ -772,6 +772,10 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_kg_neighbors` | Nodes connected to a node (both directions) up to depth 3, optionally through one relation only, with the evidence event of each edge |
 | `self_kg_path` | Shortest path between two nodes of the knowledge graph (edges in either direction), with the evidence event of each hop |
 | `self_world_predict` | Predict which tests and benchmarks a change to a crate, file or switch is likely to affect, with probabilities from graph history (noisy-OR) and cited evidence; every item is recorded in the round ledger; returns insufficient evidence when the graph has no support |
+| `self_belief_prob` | Posterior probability of a claim (fact:, rule:, kg: edge or any key): Beta-Bernoulli posterior mean, 90% credible interval, evidence count and Bayes-factor evidence strength |
+| `self_belief_update` | Update a claim's Beta posterior with one weighted support or contradict evidence event; must cite an existing event of the versioned log (refused otherwise); stored as typed .kore |
+| `self_bandit_choose` | Choose the next arm to try for a problem (Thompson sampling by default; discounted_thompson, ucb1, epsilon_greedy, random also available) from Beta posteriors stored as typed .kore |
+| `self_bandit_reward` | Record the reward (0..1) of an arm chosen for a problem; updates its Beta posterior (typed .kore) |
 <!-- tools:end -->
 
 ### Where files go

@@ -62,3 +62,13 @@ Tools: `self_bandit_choose {problem, arms, method?, discount?, epsilon?, seed?}`
   a valid one succeeds and `self_belief_prob` reflects it (also after reopening). Bandit tools persist across calls.
 - (vi) `self_world_predict` items carry `interval_90` with lo <= probability <= hi; the KG exit test (iv)
   recall@3 stays >= 0.6.
+
+## Results (after the exit tests ran)
+
+- (i) max abs error vs closed form 2.7e-14 (bound 1e-9): pass.
+- (ii) 90% interval coverage on 10,000 claims = 0.9012: pass.
+- (iii) regret over 5,000 steps, seeds 1..10 (mean +- 95% CI): Thompson 16.1 +- 1.8, UCB1 121.1 +- 6.4,
+  epsilon-greedy 209.8 +- 3.5, random 2003.8 +- 16.6: pass.
+- (iv) recovery after the switch: discounted Thompson mean 87.1, max 138 steps; plain Thompson mean 1036.4: pass.
+- (v) refused without / with unknown evidence event, nothing written; tools persist: pass.
+- (vi) world_predict items carry interval_90 (lo <= p <= hi); KG exit (iv) recall@3 = 0.890 +- 0.136: pass.
