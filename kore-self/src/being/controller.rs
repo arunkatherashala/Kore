@@ -221,6 +221,9 @@ impl Controller {
                 _ if super::talk_ctl::is_key(k) => super::talk_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 // Self loop tick keys (docs/DAILY_LOOP.md, default off) are read by `loop_ctl::from_text`; here they are only validated
                 _ if super::loop_ctl::is_key(k) => super::loop_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
+                // watchbee kill switch (docs/WATCHBEE.md) (`watchbee` / `supervisor` = on|off) is read by `watchbee::run`; here it is only validated
+                "watchbee" | "supervisor" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
+                "watchbee" | "supervisor" => {}
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);

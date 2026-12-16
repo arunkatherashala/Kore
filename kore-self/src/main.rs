@@ -39,6 +39,7 @@ mod rlm;
 mod world_model;
 mod learning;
 mod safety;
+mod watchbee;
 mod versioned;
 #[cfg(test)]
 #[path = "versioned/tests_format_sync.rs"]
@@ -5042,6 +5043,23 @@ fn main() {
     // kore-self <owner> status     → print lifecycle status and exit
     // kore-self <owner> sched [seed] [budget] → unattended World T scheduler (controller: sched_run = on)
     // K1: kore-self --kore-dump <file.kore> [max_rows] (any plain KORE table as tab-separated text)
+    // kore-self --watchbee [--port 7981] [--owner <name>] → the brain's own supervisor (docs/WATCHBEE.md); `--supervise` is an alias
+    if cli_args.get(1).map(|a| a == "--watchbee" || a == "--supervise").unwrap_or(false) {
+        let flag = |name: &str| cli_args.iter().position(|a| a == name).and_then(|i| cli_args.get(i + 1)).cloned();
+        let port: u16 = match flag("--port").map(|p| p.parse()) {
+            None => watchbee::DEFAULT_PORT,
+            Some(Ok(p)) => p,
+            Some(Err(_)) => { eprintln!("[watchbee] --port needs a number"); std::process::exit(2); }
+        };
+        let owner = flag("--owner").unwrap_or_else(|| "arun".to_string());
+        std::process::exit(watchbee::run(&owner, port));
+    }
+    // test-only fake child for the watchbee exit tests (refused unless KORE_WATCHBEE_TEST=1)
+    if cli_args.get(1).map(|a| a == "--watchbee-fake-child").unwrap_or(false) {
+        let port: u16 = cli_args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0);
+        let file = cli_args.get(3).cloned().unwrap_or_default();
+        std::process::exit(watchbee::fake_child(port, &file));
+    }
     if cli_args.get(1).map(|a| a == "--kore-dump").unwrap_or(false) {
         let Some(file) = cli_args.get(2) else {
             eprintln!("[kore-self] usage: kore-self --kore-dump <file.kore> [max_rows]");
