@@ -762,6 +762,8 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_fact_check` | Check a claim against the log: verified only if the log passes self_verify, every cited event exists and an attached SQL check reproduces its recorded result hash |
 | `self_plan_next` | Ordered next steps built only from the log (failed tests, claims that no longer verify, open items, recent decisions); each step cites event ids and has an exit test and a risk |
 | `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
+| `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
+| `self_daily_run` | Alias of self_loop_tick |
 <!-- tools:end -->
 
 ### Where files go

@@ -147,6 +147,9 @@ pub fn handle(name: &str, args: &Value, owner: &str) -> Option<Value> {
     if let Some(r) = crate::vpr_tools::handle(name, args, owner) {
         return Some(r);
     }
+    if let Some(r) = crate::daily::handle(name, args, owner) {
+        return Some(r);
+    }
     if !STATELESS_TOOLS.contains(&name) {
         return None;
     }
@@ -521,6 +524,7 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
     .chain(crate::being_v2_tools::tool_defs())
     .chain(crate::chat_tools::tool_defs())
     .chain(crate::vpr_tools::tool_defs())
+    .chain(crate::daily::tool_defs())
     .collect()
 }
 

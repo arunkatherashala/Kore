@@ -74,6 +74,7 @@ mod authorize;
 mod chat;
 mod chat_tools;
 mod vpr;
+mod daily;
 mod vpr_tools;
 #[cfg(test)]
 mod synth;
@@ -5840,6 +5841,19 @@ fn run_live_daemon(owner: String, addr: std::net::SocketAddr, token: Option<Stri
                     eprintln!("[kore-self:heartbeat #{beat} | {} memories] {}",
                         kore.memories.len(), crate::safety::trunc(&thought, 100));
                 }
+            }
+        });
+    }
+
+    // ── Self loop tick (docs/DAILY_LOOP.md): off unless controller.txt has loop_tick = on ──
+    {
+        let lo = owner.clone();
+        std::thread::spawn(move || loop {
+            let (_, iv) = crate::daily::schedule(&lo);
+            std::thread::sleep(std::time::Duration::from_secs(iv.max(crate::daily::ctl::MIN_INTERVAL)));
+            let r = crate::daily::scheduler_tick(&lo);
+            if r["ran"] == true && r["tick"]["status"] != "idle" {
+                eprintln!("[kore-self:loop] {}", crate::safety::trunc(&r.to_string(), 200));
             }
         });
     }

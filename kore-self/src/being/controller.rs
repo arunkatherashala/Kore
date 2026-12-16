@@ -219,6 +219,8 @@ impl Controller {
                 _ if super::live_ctl::is_key(k) => super::live_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 // Voice output keys (senses T1, default off) are read by `talk_ctl::from_text`; here they are only validated
                 _ if super::talk_ctl::is_key(k) => super::talk_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
+                // Self loop tick keys (docs/DAILY_LOOP.md, default off) are read by `loop_ctl::from_text`; here they are only validated
+                _ if super::loop_ctl::is_key(k) => super::loop_ctl::validate_key(k, v).map_err(|e| format!("line {n}: {e}"))?,
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);

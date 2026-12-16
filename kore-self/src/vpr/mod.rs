@@ -81,6 +81,21 @@ pub fn save_claim(owner: &str, c: &Claim) -> Result<(), String> {
     crate::kore_rows::write(&p, &rows)
 }
 
+/// Insert or replace many claims (by claim_id) with one rewrite of the file.
+pub fn save_claims(owner: &str, cs: &[Claim]) -> Result<(), String> {
+    if cs.is_empty() {
+        return Ok(());
+    }
+    let p = claims_path(owner);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let ids: std::collections::HashSet<&str> = cs.iter().map(|c| c.claim_id.as_str()).collect();
+    let mut rows: Vec<Value> = load_claims(owner)?.into_iter().filter(|x| !ids.contains(x.claim_id.as_str())).map(|x| x.to_row()).collect();
+    rows.extend(cs.iter().map(|c| c.to_row()));
+    crate::kore_rows::write(&p, &rows)
+}
+
 /// Run a read-only SQL check over `snap` with engine evidence on; returns (result hash, source).
 pub fn sql_hash(snap: &Snapshot, sql: &str) -> Result<(String, &'static str), String> {
     let clean = vl::sql::check_readonly(sql).map_err(|e| e.to_string())?;
