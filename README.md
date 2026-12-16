@@ -103,6 +103,10 @@ This table is generated from the tool registry (`kore-self --tool-table`); a tes
 | `chat_history` | Read-only: the last messages of a conversation (yours, the being's replies and tool results), from the log |
 | `chat_pending` | Read-only: tool calls the thinker proposed that need your approval (listed under L3 in autonomy_policy.txt) and that you have not decided yet |
 | `chat_approve` | Approve or reject one pending tool call by id (from chat_pending) |
+| `self_fact_record` | Record a claim that cites events of your versioned log, optionally with a read-only SQL check (its engine result hash is stored) and an expires_at |
+| `self_fact_check` | Check a claim against the log: verified only if the log passes self_verify, every cited event exists and an attached SQL check reproduces its recorded result hash |
+| `self_plan_next` | Ordered next steps built only from the log (failed tests, claims that no longer verify, open items, recent decisions); each step cites event ids and has an exit test and a risk |
+| `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
 <!-- tools:end -->
 
 ### Versioned self: quick start

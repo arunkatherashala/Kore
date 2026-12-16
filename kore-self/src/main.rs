@@ -77,6 +77,8 @@ mod world_t_demo;
 mod authorize;
 mod chat;
 mod chat_tools;
+mod vpr;
+mod vpr_tools;
 #[cfg(test)]
 mod synth;
 #[cfg(test)]
