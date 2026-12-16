@@ -161,8 +161,41 @@ fn resolve_binary(owner_dir: &Path) -> Result<PathBuf, String> {
     Ok(bin)
 }
 
-fn port_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+/// Free only if nothing answers on 127.0.0.1 and the port can be bound on both 127.0.0.1 and 0.0.0.0.
+/// (On Windows a 127.0.0.1 bind can succeed while another process listens on 0.0.0.0, so the bind
+/// alone is not enough.)
+pub(crate) fn port_free(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+        return false;
+    }
+    let local = TcpListener::bind(("127.0.0.1", port));
+    if local.is_err() {
+        return false;
+    }
+    drop(local);
+    TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn port_taken_on_all_interfaces_is_not_free() {
+        let l = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(!port_free(port), "a 0.0.0.0 listener must make the port busy");
+        drop(l);
+    }
+
+    #[test]
+    fn port_taken_on_loopback_is_not_free() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(!port_free(port));
+        drop(l);
+    }
 }
 
 /// Health: the daemon answers one JSON-RPC ping line on 127.0.0.1.
