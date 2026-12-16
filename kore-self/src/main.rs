@@ -50,6 +50,11 @@ mod learn;
 mod learn_tools;
 mod predict;
 mod predict_tools;
+mod recall_v2;
+mod round_ledger;
+#[cfg(test)]
+#[path = "recall_v2_exit_tests.rs"]
+mod recall_v2_exit_tests;
 mod being;
 mod being_tools;
 mod being_v2_tools;
