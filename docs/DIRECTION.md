@@ -116,3 +116,37 @@ embedded unless the build sets `KORE_GIT_SHA`.
 Full suite (kore-sql, kore-core, kore-join, kore-coord, kore-ffi, kore-io, kore-parquet, kore-store, kore-object-store,
 kore-iceberg; release): 787 passed, 0 failed, 14 ignored (base 784 / 0 / 14; +3 new: evidence unit tests in kore-sql,
 kore-coord, kore-ffi).
+
+## T1 results (2026-12-16, base 4554a4cb)
+
+Implementation: `kore-sql/src/asof.rs`; parser (`ASOF JOIN`, `ASOF INNER JOIN`, `ASOF LEFT [OUTER] JOIN` as in DuckDB,
+and `LEFT ASOF JOIN`), `JoinKind::Asof` / `AsofLeft`, EXPLAIN shows `AsOfJoin`. ON = equalities AND exactly one of
+`>=`, `>` (backward: greatest right ts <= / < left ts), `<=`, `<` (forward: smallest right ts >= / > left ts), each
+comparing a left-side with a right-side expression, either side order; anything else is an error. NULL keys / ts never
+match; LEFT keeps unmatched left rows with NULLs. Ties on the best right ts: last in input order going backward, first
+going forward (DuckDB leaves this open). Fast path: right rows grouped by key (dense table for narrow integer keys, else
+a hash map), each group sorted by ts once, binary search per left row (parallel); canonical ISO-date text is compared
+as numbers. Off-switch `testing::set_no_asof` / `KORE_NO_ASOF` (reference: each left row scans its group; in
+`FAST_PATH_SWITCHES` and `ALL_SWITCHES`). Interval join: `x BETWEEN lo AND hi` with equality keys is the existing
+planned band join / band group-join (bandjoin.rs, unchanged); Q6 below uses it.
+
+Exit test:
+
+* Answers vs DuckDB 1.4.3 (`scripts/asof_check.py`, 60 generated cases x 3 query forms = 180 queries per seed: int /
+  text / two / no keys; int / date / float ts; all four operators; inner and LEFT spellings; NULL keys and ts at
+  0 / 10 / 30 %; left-only keys (empty partitions); empty left or right input; shuffled input; duplicate ts on both
+  sides, tied right rows carry equal payloads): seed 1 **180/180** equal, seed 2 **180/180**, seed 1 with
+  `KORE_NO_ASOF=1` **180/180**. Note: this engine's parquet loader returns a 0-row file without columns (also breaks a
+  plain LEFT JOIN), so empty inputs are made with `(SELECT * FROM r WHERE id < 0) r`.
+* Workload Q5 (as-of, written `ASOF LEFT JOIN`, same text in both) and Q6 (interval join), full data,
+  `scripts/asof_bench.py`, 8 threads, 1 warm-up + 9 runs, KORE then DuckDB back to back (01:30, machine shared with
+  two other builds), DuckDB timed as in `scripts/workload/run.py` (CTAS); answers equal (`--compare`):
+
+| query | rows | KORE median ms | DuckDB median ms | equal |
+|---|---:|---:|---:|---|
+| Q5 | 280,000 | 1290 | 2053 | yes |
+| Q6 | 5,000 | 179 | 279 | yes |
+
+  An earlier back-to-back pair on a quieter machine: Q5 866 vs 1380, Q6 137 vs 136 (tie; Q6 is the round-6 operator).
+* SF coverage: 142 default / 181 Snowflake of 182 (floors 142 / 181). guard.py base 4554a4cb vs new: PASS (geomean
+  24.1 vs 24.1 ms, 36 queries). New test `kore-sql/tests/asof_join.rs` (DuckDB answers, both paths).

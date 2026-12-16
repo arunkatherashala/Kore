@@ -735,6 +735,20 @@ pub(crate) fn no_par_project() -> bool {
 /// Projections evaluated by `par_eval_rows` so far.
 pub fn par_project_hits() -> usize { PAR_PROJECT_HITS.load(Ordering::Relaxed) }
 
+static NO_ASOF: AtomicBool = AtomicBool::new(false);
+pub(crate) static ASOF_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// `ASOF [LEFT] JOIN` (asof.rs, docs/DIRECTION.md T1). Off (default): the right side is grouped by its equality keys,
+/// each group sorted by the inequality column once, and every left row finds its match by binary search. On: the
+/// reference path, each left row scans its whole group (no sort). Same answers. Also `KORE_NO_ASOF`.
+pub fn set_no_asof(on: bool) { NO_ASOF.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_asof() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_ASOF.load(Ordering::Relaxed) || env_on("KORE_NO_ASOF", &ENV)
+}
+/// ASOF joins run on the sorted path so far.
+pub fn asof_hits() -> usize { ASOF_HITS.load(Ordering::Relaxed) }
+
 static NO_BAND_JOIN: AtomicBool = AtomicBool::new(false);
 pub(crate) static BAND_JOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Two join inputs linked only by `x BETWEEN lo AND hi` are joined by their cross product, filtered afterwards (the
@@ -1199,6 +1213,7 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
     ("no_pooled_nodes", set_no_pooled_nodes), ("no_bg_drop", set_no_bg_drop), ("no_fused_dense_filter", set_no_fused_dense_filter),
     ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
     ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
+    ("no_asof", set_no_asof),
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
@@ -1314,6 +1329,7 @@ pub const ALL_SWITCHES: &[(&str, fn() -> bool)] = &[
     ("no_run_accum", || NO_RUN_ACCUM.load(Ordering::Relaxed)),
     ("no_small_windows", || NO_SMALL_WINDOWS.load(Ordering::Relaxed)),
     ("no_laws", || NO_LAWS.load(Ordering::Relaxed)),
+    ("no_asof", || NO_ASOF.load(Ordering::Relaxed)),
     ("break_fast_path", || BREAK_FAST_PATH.load(Ordering::Relaxed)),
 ];
 

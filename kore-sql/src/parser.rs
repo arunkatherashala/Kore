@@ -836,7 +836,8 @@ impl Parser {
         match self.peek() {
             Token::Join | Token::Inner | Token::Left | Token::Right | Token::Full | Token::Cross => true,
             Token::Ident(w) => w.eq_ignore_ascii_case("NATURAL")
-                || ((w.eq_ignore_ascii_case("SEMI") || w.eq_ignore_ascii_case("ANTI")) && self.peek2() == &Token::Join),
+                || ((w.eq_ignore_ascii_case("SEMI") || w.eq_ignore_ascii_case("ANTI")) && self.peek2() == &Token::Join)
+                || (w.eq_ignore_ascii_case("ASOF") && matches!(self.peek2(), Token::Join | Token::Left | Token::Inner)),
             _ => false,
         }
     }
@@ -1014,7 +1015,7 @@ impl Parser {
     fn parse_derived_alias(&mut self, default: &str) -> Result<(String, Vec<String>), KoreError> {
         let alias = if self.consume_if(&Token::As) {
             self.expect_alias()?
-        } else if matches!(self.peek(), Token::Ident(s) if !is_clause_word(s)) {
+        } else if matches!(self.peek(), Token::Ident(s) if !is_clause_word(s)) && !self.is_join_keyword() {
             self.expect_ident()?
         } else {
             default.to_string()
@@ -1202,6 +1203,7 @@ impl Parser {
             Token::Left  => {
                 self.pos += 1;
                 let kind = match self.peek_ident_upper().as_str() {
+                    "ASOF" => { self.pos += 1; JoinKind::AsofLeft }
                     "SEMI" => { self.pos += 1; JoinKind::Semi }
                     "ANTI" => { self.pos += 1; JoinKind::Anti }
                     _ => { self.consume_if(&Token::Outer); JoinKind::Left }
@@ -1232,8 +1234,26 @@ impl Parser {
                 if w.eq_ignore_ascii_case("SEMI") { JoinKind::Semi } else { JoinKind::Anti }
             }
             Token::Join  => { self.pos += 1; JoinKind::Inner }
+            Token::Ident(w) if w.eq_ignore_ascii_case("ASOF") => {
+                self.pos += 1;
+                let kind = match self.peek() {
+                    Token::Left => { self.pos += 1; self.consume_if(&Token::Outer); JoinKind::AsofLeft }
+                    Token::Inner => { self.pos += 1; JoinKind::Asof }
+                    _ => JoinKind::Asof,
+                };
+                self.expect(&Token::Join)?;
+                kind
+            }
             _ => return Err(KoreError::InvalidArgument("expected JOIN keyword".into())),
         };
+        if matches!(join_type, JoinKind::Asof | JoinKind::AsofLeft) {
+            if natural { return Err(KoreError::InvalidArgument("NATURAL ASOF JOIN is not supported".into())); }
+            let table = self.parse_table_expr()?;
+            self.expect(&Token::On)?;
+            let on_expr = self.parse_expr(0)?;
+            let on = JoinOn { left_col: String::new(), right_col: String::new(), expr: Some(on_expr) };
+            return Ok(JoinClause { join_type, table, on, push_filter: None, using: Vec::new(), natural: false });
+        }
 
         let table = self.parse_table_expr()?;
         let no_on = JoinOn { left_col: String::new(), right_col: String::new(), expr: None };

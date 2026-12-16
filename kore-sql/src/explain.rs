@@ -51,6 +51,7 @@ fn select_node(s: &SelectStmt) -> Node {
         let kind = match j.join_type {
             JoinKind::Inner | JoinKind::Implicit => "Inner", JoinKind::Left => "LeftOuter", JoinKind::Right => "RightOuter",
             JoinKind::Full => "FullOuter", JoinKind::Cross => "Cross", JoinKind::Semi => "LeftSemi", JoinKind::Anti => "LeftAnti",
+            JoinKind::Asof => "AsOf", JoinKind::AsofLeft => "LeftAsOf",
         };
         let cond = match &j.on.expr {
             Some(e) => expr_sql(e),
@@ -58,7 +59,7 @@ fn select_node(s: &SelectStmt) -> Node {
             None if !j.using.is_empty() => format!("USING ({})", list(&j.using)),
             None => String::new(),
         };
-        let name = if matches!(j.join_type, JoinKind::Cross) || cond.is_empty() { "CartesianProduct" } else { "SortMergeJoin" };
+        let name = if matches!(j.join_type, JoinKind::Asof | JoinKind::AsofLeft) { "AsOfJoin" } else if matches!(j.join_type, JoinKind::Cross) || cond.is_empty() { "CartesianProduct" } else { "SortMergeJoin" };
         cur = node(format!("{name} {kind}{}", if cond.is_empty() { String::new() } else { format!(", {cond}") }), vec![cur, table_node(&j.table)]);
     }
     for lv in &s.lateral_views {

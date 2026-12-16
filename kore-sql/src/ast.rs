@@ -261,6 +261,10 @@ pub enum JoinKind {
     Semi, Anti,
     /// `FROM a, b, c`: an inner join whose keys come from equalities in the WHERE clause.
     Implicit,
+    /// `ASOF JOIN` / `ASOF LEFT JOIN` (also `LEFT ASOF JOIN`): equalities plus one inequality between a left and a
+    /// right column; each left row meets the nearest right row on the inequality's side (asof.rs). The ON condition
+    /// is always kept whole in `on.expr`.
+    Asof, AsofLeft,
 }
 
 #[derive(Debug, Clone, PartialEq)]
