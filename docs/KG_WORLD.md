@@ -72,3 +72,14 @@ Commits 1-30 train, 31-40 held out. Seeds 1..5.
   training break count, ignoring the change). Both numbers reported with a 95% CI (t, 4 df).
 - (v) a component never seen returns `insufficient evidence` and records nothing.
 - (vi) `self_kg_query` with `as_of_version` = 1 after a second build returns the version-1 counts.
+
+## Results (2026-12-16, `cargo test --release -p kore-self kg_exit -- --nocapture`)
+
+- (i) second build: 0 nodes, 0 edges added, no new version (hand graph and all 5 seeds).
+- (ii) every edge's `evidence_event` exists in the log (hand graph and all 5 seeds).
+- (iii) hand cases pass: neighbors of `fix:a1` (depth 1, and `rel = breaks`), of `crate:kore-sql` (depth 2);
+  path `test:t_scan -> benchmark_result:q1` = 2 hops via `fix:a2` (speeds_up, weight 2); no path to `crate:kore-sql`.
+- (iv) held-out recall@3 over seeds 1..5: world model 0.890 ± 0.136 (per seed 1.00, 0.92, 0.85, 0.96, 0.72);
+  frequency baseline 0.287 ± 0.164. Pass (>= 0.6 and better than the baseline).
+- (v) `crate:kore-gpu` returns `insufficient evidence`; the log version is unchanged (nothing recorded).
+- (vi) after a second build, `as_of_version = 1` returns 6 nodes / 9 edges (version 1 counts); latest 11 nodes.

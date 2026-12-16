@@ -111,6 +111,11 @@ This table is generated from the tool registry (`kore-self --tool-table`); a tes
 | `self_daily_run` | Alias of self_loop_tick |
 | `self_learner_predict` | Class probabilities from the online learner that passed the pre-registered win rule for the task (docs/LEARNERS.md) |
 | `self_learner_feed` | Teach the task's learner one observed outcome (online, one update); state is stored as typed .kore in the owner directory |
+| `self_kg_build` | Build the knowledge graph (typed .kore kg_nodes / kg_edges, versioned) from loop facts, the round ledger, vpr claims, decision events and an optional commit summary file; idempotent, every edge cites a log event |
+| `self_kg_query` | Run one read-only SELECT/WITH over kg_nodes(node_id, kind, name, attrs, first_seen, last_seen, source_event) and kg_edges(src, rel, dst, weight, confidence, evidence_event, valid_from, valid_to) |
+| `self_kg_neighbors` | Nodes connected to a node (both directions) up to depth 3, optionally through one relation only, with the evidence event of each edge |
+| `self_kg_path` | Shortest path between two nodes of the knowledge graph (edges in either direction), with the evidence event of each hop |
+| `self_world_predict` | Predict which tests and benchmarks a change to a crate, file or switch is likely to affect, with probabilities from graph history (noisy-OR) and cited evidence; every item is recorded in the round ledger; returns insufficient evidence when the graph has no support |
 <!-- tools:end -->
 
 ### Versioned self: quick start

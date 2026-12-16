@@ -52,6 +52,7 @@ mod learn_tools;
 mod predict;
 mod predict_tools;
 mod learners;
+mod kg;
 mod recall_v2;
 mod ask;
 mod reasoner;
