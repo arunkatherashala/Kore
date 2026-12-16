@@ -2297,7 +2297,8 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         let right_alias = join.table.alias.as_deref().unwrap_or(right_name.as_str());
 
         // explicit INNER/LEFT JOIN of a catalog table with ON key = key [AND filters on that table]
-        if needed.is_some() && join.table.values.is_none() && join.table.subquery.is_none() {
+        let is_asof = matches!(join.join_type, JoinKind::Asof | JoinKind::AsofLeft);
+        if needed.is_some() && join.table.values.is_none() && join.table.subquery.is_none() && !is_asof {
             if let (Some(on_expr), Some(src)) = (&join.on.expr, ctx.get(right_name)) {
                 if let Some(keep) = keep_after_on(stmt, ji, &needed) {
                     if let Some(done) = lazy_right_hash_join(&probe, src, right_alias, on_expr, &join.join_type, ctx, &keep)? {
@@ -2336,6 +2337,13 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         };
         let right_block = prefix_columns(prune_block(right_block, &needed), right_alias);
 
+        // ASOF [LEFT] JOIN (asof.rs)
+        if is_asof {
+            let on = join.on.expr.as_ref().ok_or_else(|| KoreError::InvalidArgument("ASOF JOIN needs an ON condition".into()))?;
+            result = crate::asof::asof_join(probe, &right_block, on, join.join_type == JoinKind::AsofLeft)?;
+            continue;
+        }
+
         // CROSS JOIN: Cartesian product (no ON condition)
         if join.join_type == JoinKind::Cross {
             result = cross_join(&probe, &right_block);
@@ -2373,7 +2381,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             JoinKind::Left  => JoinType::Left,
             JoinKind::Right => JoinType::Left,
             JoinKind::Full  => JoinType::Full,
-            JoinKind::Cross | JoinKind::Implicit | JoinKind::Semi | JoinKind::Anti => unreachable!(),
+            JoinKind::Cross | JoinKind::Implicit | JoinKind::Semi | JoinKind::Anti | JoinKind::Asof | JoinKind::AsofLeft => unreachable!(),
         };
 
         // Resolve join keys
