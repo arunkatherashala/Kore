@@ -68,7 +68,7 @@ pub fn allowed_roots(owner_dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
 }
 
 /// Resolve a user path to a canonical existing path inside an allowed root.
-fn resolve_input(owner: &str, arg: &str) -> Result<(PathBuf, PathBuf, Vec<String>), Value> {
+pub(crate) fn resolve_input(owner: &str, arg: &str) -> Result<(PathBuf, PathBuf, Vec<String>), Value> {
     let p = arg.trim();
     if p.is_empty() {
         return Err(err("'path' must not be empty"));

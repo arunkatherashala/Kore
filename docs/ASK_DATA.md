@@ -17,7 +17,7 @@ Written before the code. The exit tests below are fixed now; the code must meet 
 3. The query runs in a fresh engine context with `SET verify = 'all'` (S1: fast path checked against the
    reference path) and `SET evidence = on` (P1: evidence record with input content hashes and result hash).
 4. Question, SQL, proposer, row count, first rows (capped at 5 rows, cells at 80 chars), verify status,
-   result hash and the evidence file are stored as one `ask_data` event in the versioned log; the
+   result hash and the evidence file are stored as one event (kind `statement`, tag `ask_data`) in the versioned log; the
    evidence record itself is saved as a `.kore` file under the owner directory. All are returned.
 5. When no SQL is given and no proposer matches, the tool refuses: `cannot answer: need SQL or a model`.
    Nothing is guessed, no event is stored.

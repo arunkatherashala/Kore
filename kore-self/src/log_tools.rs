@@ -19,7 +19,7 @@ use std::sync::Mutex;
 pub(crate) static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Tools that only need the owner name (no `KoreSelf` state).
-pub const STATELESS_TOOLS: [&str; 32] = [
+pub const STATELESS_TOOLS: [&str; 33] = [
     "self_event_add",
     "self_belief_revise",
     "self_belief_history",
@@ -52,6 +52,7 @@ pub const STATELESS_TOOLS: [&str; 32] = [
     "self_round_predict",
     "self_round_outcome",
     "self_round_score",
+    "self_ask_data",
 ];
 
 pub fn is_log_tool(name: &str) -> bool {
@@ -166,6 +167,7 @@ pub fn handle(name: &str, args: &Value, owner: &str) -> Option<Value> {
         "being_run" | "being_status" | "being_explain" | "being_rules" => crate::being_tools::handle(name, args, owner),
         "being_run_v2" | "being_status_v2" | "being_observe" => crate::being_v2_tools::handle(name, args, owner),
         "self_recall_v2" => crate::recall_v2::handle(name, args, owner),
+        "self_ask_data" => crate::ask::handle(name, args, owner),
         "self_round_predict" | "self_round_outcome" | "self_round_score" => crate::round_ledger::handle(name, args, owner),
         _ => unreachable!(),
     };
@@ -513,6 +515,7 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
     .chain(crate::learn_tools::tool_defs())
     .chain(crate::predict_tools::tool_defs())
     .chain(crate::recall_v2::tool_defs())
+    .chain(crate::ask::tool_defs())
     .chain(crate::round_ledger::tool_defs())
     .chain(crate::being_tools::tool_defs())
     .chain(crate::being_v2_tools::tool_defs())
