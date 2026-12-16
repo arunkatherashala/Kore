@@ -765,6 +765,8 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
 | `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
 | `self_daily_run` | Alias of self_loop_tick |
+| `self_learner_predict` | Class probabilities from the online learner that passed the pre-registered win rule for the task (docs/LEARNERS.md) |
+| `self_learner_feed` | Teach the task's learner one observed outcome (online, one update); state is stored as typed .kore in the owner directory |
 <!-- tools:end -->
 
 ### Where files go
