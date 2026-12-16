@@ -35,12 +35,20 @@ pub struct TableSchema {
 pub trait SqlProposer {
     fn name(&self) -> &str;
     fn propose(&self, question: &str, tables: &[TableSchema]) -> Option<String>;
+    /// Same, with the loaded tables at hand (value linking); default: schemas only.
+    fn propose_data(&self, question: &str, tables: &[TableSchema], _blocks: &[DataBlock]) -> Option<String> {
+        self.propose(question, tables)
+    }
+    /// Explainable proposers: the plan of the last proposal, or `{"refused": reason}`.
+    fn explain(&self) -> Option<Value> {
+        None
+    }
 }
 
 /// Deterministic templates for common question shapes; reads only the schemas.
 pub struct TemplateProposer;
 
-fn ident_ok(s: &str) -> bool {
+pub(crate) fn ident_ok(s: &str) -> bool {
     let mut c = s.chars();
     matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
@@ -292,12 +300,12 @@ pub struct Answer {
     pub block: DataBlock,
     pub verify: String,
     pub record: EvidenceRecord,
+    pub explain: Option<Value>,
 }
 
-/// Run the pipeline without storing (used by the tool and by tests).
-pub fn answer(owner: &str, question: &str, tables: &[(String, String)], sql: Option<&str>, proposer: &dyn SqlProposer) -> Result<Answer, String> {
+/// Resolve every path (allowed roots) before reading any file, then load each table into a fresh context.
+pub(crate) fn load_tables(owner: &str, tables: &[(String, String)]) -> Result<(KqlContext, Vec<TableSchema>, Vec<DataBlock>), String> {
     if tables.is_empty() { return Err("'tables' must list at least one {name, path}".into()); }
-    // resolve every path before reading any file
     let mut resolved = Vec::new();
     for (name, path) in tables {
         if !ident_ok(name) { return Err(format!("table name '{}' must be a plain identifier", safety::trunc(name, 60))); }
@@ -307,14 +315,29 @@ pub fn answer(owner: &str, question: &str, tables: &[(String, String)], sql: Opt
     }
     let mut ctx = KqlContext::new();
     let mut schemas = Vec::new();
+    let mut blocks = Vec::new();
     for (name, canon) in &resolved {
         let b = register(&mut ctx, name, canon).map_err(|e| format!("table {name}: {e}"))?;
         schemas.push(schema_of(name, &b));
+        blocks.push(b);
     }
+    Ok((ctx, schemas, blocks))
+}
+
+/// Run the pipeline without storing (used by the tool and by tests).
+pub fn answer(owner: &str, question: &str, tables: &[(String, String)], sql: Option<&str>, proposer: &dyn SqlProposer) -> Result<Answer, String> {
+    let (ctx, schemas, blocks) = load_tables(owner, tables)?;
     let (sql, by) = match sql.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => (s.trim_end_matches(';').trim().to_string(), "caller".to_string()),
-        None => (proposer.propose(question, &schemas).ok_or_else(|| REFUSAL.to_string())?, proposer.name().to_string()),
+        None => match proposer.propose_data(question, &schemas, &blocks) {
+            Some(s) => (s, proposer.name().to_string()),
+            None => {
+                let why = proposer.explain().and_then(|e| e["refused"].as_str().map(str::to_string));
+                return Err(match why { Some(w) => format!("{REFUSAL} (reasoner: {w})"), None => REFUSAL.to_string() });
+            }
+        },
     };
+    let explain = if by == "caller" { None } else { proposer.explain() };
     if !read_only(&sql) { return Err("only one read-only SELECT / WITH statement can be asked".into()); }
     kore_sql::execute("SET verify = 'all'", &ctx).map_err(|e| e.to_string())?;
     kore_sql::execute("SET evidence = on", &ctx).map_err(|e| e.to_string())?;
@@ -330,7 +353,7 @@ pub fn answer(owner: &str, question: &str, tables: &[(String, String)], sql: Opt
         "ok"
     };
     let record = ctx.last_evidence().ok_or("the engine left no evidence record")?;
-    Ok(Answer { sql, proposer: by, block, verify: verify.into(), record })
+    Ok(Answer { sql, proposer: by, block, verify: verify.into(), record, explain })
 }
 
 fn first_rows(b: &DataBlock) -> Value {
@@ -346,7 +369,16 @@ pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| err("every table needs 'name' and 'path' strings"))?;
     let sql = args.get("sql").and_then(|v| v.as_str());
-    let a = answer(owner, question, &tables, sql, &TemplateProposer).map_err(err)?;
+    let reasoner = crate::reasoner::ReasonerProposer::load(owner, crate::reasoner::today_days(&vl::now_iso()));
+    let a = answer(owner, question, &tables, sql, &reasoner).map_err(err)?;
+    let learned = match (sql.is_some(), args.get("learn").and_then(|v| v.as_bool())) {
+        (true, Some(true)) => Some(crate::reasoner::learn(owner, question, &tables, &a.sql, reasoner.today).unwrap_or_else(|e| json!({ "learned": false, "reason": e }))),
+        _ => None,
+    };
+    let confirmed = match (a.proposer == "reasoner", args.get("confirm").and_then(|v| v.as_bool())) {
+        (true, Some(c)) => Some(crate::reasoner::confirm(owner, question, &tables, c, reasoner.today).unwrap_or_else(|e| json!({ "confirmed": false, "reason": e }))),
+        _ => None,
+    };
     let ehash = evidence_hash(&a.record);
     let dir = safety::owner_dir(owner).join("ask_evidence");
     std::fs::create_dir_all(&dir).map_err(|e| err(format!("cannot create evidence dir: {e}")))?;
@@ -365,6 +397,9 @@ pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
         "evidence_hash": ehash,
         "evidence_file": file.to_string_lossy(),
     });
+    if let Some(p) = &a.explain { out["plan"] = p.clone(); }
+    if let Some(l) = learned { out["learning"] = l; }
+    if let Some(c) = confirmed { out["confirm"] = c; }
     let red = crate::redact::Redactor::load(&safety::owner_dir(owner)).redact(&out.to_string());
     let ev = NewEvent { source: "ask".into(), occurred_at: vl::now_iso(), kind: "statement".into(), text: red.text.clone(), tags: vec!["ask_data".into()], redacted: red.changed() };
     let mut log = open(owner)?;
@@ -380,6 +415,8 @@ pub fn tool_defs() -> Vec<Value> {
       "inputSchema": { "type": "object", "properties": {
         "question": { "type": "string" },
         "tables": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "path": { "type": "string" } }, "required": ["name", "path"] } },
-        "sql": { "type": "string", "description": "optional read-only SELECT / WITH; when absent the template proposer is used" }
+        "sql": { "type": "string", "description": "optional read-only SELECT / WITH; when absent the KORE Reasoner proposes one (docs/REASONER.md)" },
+        "learn": { "type": "boolean", "description": "with sql: teach the reasoner this question -> SQL (aliases and mapping stored as .kore)" },
+        "confirm": { "type": "boolean", "description": "the reasoner's answer was right (true) or wrong (false): promote or demote what it used" }
       }, "required": ["question", "tables"] } })]
 }

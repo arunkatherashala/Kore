@@ -53,6 +53,10 @@ mod predict;
 mod predict_tools;
 mod recall_v2;
 mod ask;
+mod reasoner;
+#[cfg(test)]
+#[path = "reasoner_exit_tests.rs"]
+mod reasoner_exit_tests;
 #[cfg(test)]
 #[path = "ask_exit_tests.rs"]
 mod ask_exit_tests;

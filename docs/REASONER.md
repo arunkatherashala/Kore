@@ -142,3 +142,9 @@ in question order; group-by returns group columns then the aggregate.
 
 Existing tests and goldens stay unchanged; README / GUIDE tool tables match the registry; tests use temp
 homes and temp data only; storage is `.kore` only.
+
+## Results (after the code)
+
+- E1/E2: 55/60 answered with the expected result, 0 wrong, 5 refused (exactly the five REFUSE questions).
+- E3: 10/10 learned from one example each; a `confirm: false` makes the demoted question refuse again.
+- E4: old `TemplateProposer` on the same 60: 3 correct, 1 wrong, 56 refused.
