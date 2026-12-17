@@ -18,6 +18,7 @@
 mod identity;
 mod consciousness;
 mod persistence;
+mod memory_safety;
 mod kore_rows;
 mod dream;
 mod shadow;
@@ -135,7 +136,8 @@ pub fn now() -> String {
 
 fn load_current_plan(owner: &str) -> Option<planning::LifePlan> {
     let path = aru_store::artifact_path(owner, "current_plan");
-    aru_store::read_plan(&path).ok().flatten()
+    memory_safety::guarded_load(&path, |p| aru_store::read_plan(p).map_err(|e| e.to_string()))
+        .unwrap_or_else(|e| { eprintln!("[kore-self] MEMORY SAFETY: {e}"); None })
 }
 
 fn days_to_ymd(mut days: u64) -> (u32, u32, u32) {
@@ -226,10 +228,12 @@ pub struct KoreSelf {
 
 fn load_life_state(owner: &str) -> life_state::LifeState {
     let path = aru_store::artifact_path(owner, "life_state");
-    let mut state = aru_store::read_payload(&path)
-        .ok()
-        .flatten()
-        .and_then(|payload| serde_json::from_str(&payload).ok())
+    let mut state = memory_safety::guarded_load(&path, |p| {
+            let payload = aru_store::read_payload(p).map_err(|e| e.to_string())?
+                .ok_or_else(|| "no payload column".to_string())?;
+            serde_json::from_str::<life_state::LifeState>(&payload).map(Some).map_err(|e| format!("does not parse: {e}"))
+        })
+        .unwrap_or_else(|e| { eprintln!("[kore-self] MEMORY SAFETY: {e}"); None })
         .unwrap_or_else(|| life_state::LifeState::new(&crate::now()));
     if let Err(issue) = state.health_check() {
         eprintln!("[aru:life] degraded state on load: {issue}");
@@ -248,7 +252,9 @@ fn save_life_state(owner: &str, state: &life_state::LifeState) {
 
 fn load_learning_history(owner: &str) -> learning::LearningHistory {
     let path = aru_store::artifact_path(owner, "learning_history");
-    aru_store::read_learning_history(&path).ok().flatten().unwrap_or_else(learning::LearningHistory::new)
+    memory_safety::guarded_load(&path, |p| aru_store::read_learning_history(p).map_err(|e| e.to_string()))
+        .unwrap_or_else(|e| { eprintln!("[kore-self] MEMORY SAFETY: {e}"); None })
+        .unwrap_or_else(learning::LearningHistory::new)
 }
 
 fn save_learning_history(owner: &str, history: &learning::LearningHistory) {
@@ -284,12 +290,21 @@ impl KoreSelf {
 
     /// Load saved state from disk, or create fresh identity.
     pub fn load_or_new(owner: &str) -> Self {
-        if let Some((memories, id, cs, dr, sh, pred, soc, mort, evo, bc, asst, next_id)) = persistence::load(owner) {
+        // docs/MEMORY_SAFETY.md: a file that fails to load is renamed and made read-only (never overwritten).
+        let loaded = persistence::load(owner).unwrap_or_else(|e| {
+            eprintln!("[kore-self] MEMORY SAFETY: {e}; memory store is read-only until self_memory_rebuild");
+            None
+        });
+        let becoming_loaded = persistence::load_becoming(owner).unwrap_or_else(|e| {
+            eprintln!("[kore-self] MEMORY SAFETY: {e}");
+            None
+        });
+        if let Some((memories, id, cs, dr, sh, pred, soc, mort, evo, bc, asst, next_id)) = loaded {
             let count  = memories.len();
             let cycles = cs.cycle;
             // Restore KORE-BECOMING layer if saved
             let (needs, temporal_self, story, becoming_eng) =
-                persistence::load_becoming(owner)
+                becoming_loaded
                     .unwrap_or_else(|| (
                         becoming::NeedEngine::new(),
                         becoming::TemporalSelf::new(owner, &crate::now()),
@@ -375,8 +390,12 @@ impl KoreSelf {
                 world: world_model::WorldModel::new(),
                 learning_history: load_learning_history(owner),
             };
+            // A becoming layer saved without memories.kore is kept, not overwritten with a fresh one.
+            if let Some((n, t, st, b)) = becoming_loaded {
+                s.needs = n; s.temporal_self = t; s.story = st; s.becoming = b;
+            }
             // New instances start EMPTY. The author biography is demo data only.
-            if demo_seed_requested() {
+            if demo_seed_requested() && !memory_safety::is_read_only(&persistence::data_path(owner)) {
                 eprintln!("[kore-self] --demo-seed: seeding the author's demo memories");
                 s.seed();
             }
@@ -2006,7 +2025,85 @@ impl KoreSelf {
 
 // ─── MCP tool dispatch ────────────────────────────────────────────────────────
 
+/// docs/MEMORY_SAFETY.md: while `memories.kore` is in read-only recovery mode, a tool call that
+/// changes the memory rows is undone and returns an error (`self_memory_rebuild` is the recovery step).
 fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
+    if name == "self_memory_rebuild" { return memory_rebuild(args, me); }
+    let mem_path = persistence::data_path(&me.owner);
+    let Some(reason) = memory_safety::read_only_reason(&mem_path) else { return handle_tool_inner(name, args, me) };
+    let refuse = |reason: &str| json!({ "error": format!("memory store is {} ({reason}); {name} would change memories and was refused. \
+        Run self_memory_rebuild {{from: \"log\"}} to recover (docs/MEMORY_SAFETY.md).", memory_safety::READ_ONLY_MSG) });
+    // self_ingest also appends to the versioned log: refuse it before any side effect.
+    if name == "self_ingest" { return refuse(&reason); }
+    let before = (me.memories.clone(), me.next_id);
+    let r = handle_tool_inner(name, args, me);
+    let changed = me.next_id != before.1 || me.memories.len() != before.0.len()
+        || me.memories.iter().zip(&before.0).any(|(a, b)| a.id != b.id || a.content != b.content || a.importance != b.importance || a.kind != b.kind);
+    if changed {
+        me.memories = before.0;
+        me.next_id = before.1;
+        return refuse(&reason);
+    }
+    r
+}
+
+/// `self_memory_rebuild {from: "log", dry_run?, force?, release_all?}` (docs/MEMORY_SAFETY.md rule 4).
+fn memory_rebuild(args: &Value, me: &mut KoreSelf) -> Value {
+    use sha2::Digest;
+    if args["from"].as_str() != Some("log") {
+        return json!({ "error": "from must be \"log\" (the versioned log's ingest events)" });
+    }
+    let dry = args["dry_run"].as_bool().unwrap_or(false);
+    let force = args["force"].as_bool().unwrap_or(false);
+    let mem_path = persistence::data_path(&me.owner);
+    let read_only = memory_safety::is_read_only(&mem_path);
+    if !(me.memories.is_empty() || read_only || force) {
+        return json!({ "error": "self_memory_rebuild runs only on an empty store, in read-only recovery mode, or with force=true" });
+    }
+    let hash = |c: &str| format!("{:x}", sha2::Sha256::digest(c.as_bytes()));
+    let mut have: std::collections::HashSet<String> = me.memories.iter().map(|m| hash(&m.content)).collect();
+    let root = match log_tools::log_root(&me.owner) { Ok(r) => r, Err(e) => return e };
+    let mut rows: Vec<Memory> = Vec::new();
+    let (mut scanned, mut skipped) = (0usize, 0usize);
+    if let Ok(log) = versioned::VersionedLog::open(&root, &me.owner) {
+        let mut evs = Vec::new();
+        if let Err(e) = log.for_each_event(|e| { evs.push(e); true }) {
+            return json!({ "error": format!("reading the versioned log failed: {e}") });
+        }
+        for e in evs {
+            if e.source != "self_ingest" || log.is_forgotten(&e.event_id) { continue; }
+            scanned += 1;
+            let h = hash(&e.text);
+            if !have.insert(h) { skipped += 1; continue; }
+            let tags: Vec<&str> = e.tags.split(',').filter(|t| !t.is_empty()).collect();
+            let kind = tags.first().map(|t| t.to_string()).unwrap_or_else(|| "conversation".into());
+            let importance = tags.iter().find_map(|t| t.strip_prefix("importance:").and_then(|x| x.trim().parse::<f64>().ok()))
+                .map(|x| x.clamp(0.0, 1.0)).unwrap_or(0.7);
+            rows.push(Memory { id: 0, timestamp: e.recorded_at.clone(), kind, content: e.text.clone(), tags: vec!["rebuilt:log".into()], importance });
+        }
+    }
+    let added = rows.len();
+    let mut released = Vec::new();
+    if !dry {
+        for mut m in rows {
+            m.id = me.next_id;
+            me.next_id += 1;
+            me.memories.push(m);
+        }
+        if memory_safety::release(&mem_path) { released.push(mem_path.display().to_string()); }
+        if args["release_all"].as_bool().unwrap_or(false) {
+            released.extend(memory_safety::release_under(&safety::owner_dir(&me.owner)).iter().map(|p| p.display().to_string()));
+        }
+        me.save();
+    }
+    json!({ "content": [{ "type": "text", "text": format!(
+        "self_memory_rebuild from log{}: scanned {scanned} ingest events, added {added}, skipped_existing {skipped}; store now {} rows{}.",
+        if dry { " (dry run, nothing written)" } else { "" }, me.memories.len(),
+        if released.is_empty() { String::new() } else { format!("; read-only lifted for {}", released.join(", ")) })
+    }], "scanned": scanned, "added": added, "skipped_existing": skipped, "dry_run": dry, "released": released })
+}
+
+fn handle_tool_inner(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
     // ── Signal needs emergence from tool use ──────────────────────────────────
     me.needs.signal_tool_called(name);
     if let Some(r) = log_tools::handle(name, args, &me.owner) { return r; }
@@ -4663,6 +4760,15 @@ fn tool_list() -> Value {
           "importance": { "type": "number", "description": "0.0–1.0" }
         }, "required": ["content"] }
       },
+      { "name": "self_memory_rebuild",
+        "description": "Rebuild memory rows from the versioned log's ingest events (recovery after a load failure, docs/MEMORY_SAFETY.md). Idempotent by content hash, keeps existing rows; only on an empty store, in read-only recovery mode, or with force",
+        "inputSchema": { "type": "object", "properties": {
+          "from":        { "type": "string", "enum": ["log"] },
+          "dry_run":     { "type": "boolean" },
+          "force":       { "type": "boolean" },
+          "release_all": { "type": "boolean", "description": "also lift read-only mode for the other quarantined state files" }
+        }, "required": ["from"] }
+      },
       { "name": "self_research_claim",
                 "description": "Store a source-grounded research claim; evidence, source, confidence, and status are mandatory.",
                 "inputSchema": { "type": "object", "properties": {
@@ -5049,7 +5155,9 @@ pub fn tool_table_markdown() -> String {
 // ─── Main: stdio JSON-RPC / MCP server ───────────────────────────────────────
 
 fn main() {
-    let cli_args: Vec<String> = std::env::args().collect();
+    // docs/MEMORY_SAFETY.md rule 5: `--allow-home-write` overrides the dev-binary guard (anywhere on the line).
+    let allow_home_write = std::env::args().any(|a| a == memory_safety::ALLOW_FLAG);
+    let cli_args: Vec<String> = std::env::args().filter(|a| a != memory_safety::ALLOW_FLAG).collect();
 
     // ── Command dispatch ──────────────────────────────────────────────────────
     // kore-self <owner>            → arun mode (stdin/stdout MCP, default)
@@ -5110,6 +5218,10 @@ fn main() {
         std::process::exit(2);
     }
     let mode  = cli_args.get(2).map(|s| s.as_str()).unwrap_or("arun");
+    if let Err(e) = memory_safety::dev_guard(&safety::owner_dir(&owner), allow_home_write) {
+        eprintln!("[kore-self] {e}");
+        std::process::exit(3);
+    }
 
     if mode == "status" {
         let me = KoreSelf::load_or_new(&owner);

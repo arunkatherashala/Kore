@@ -684,6 +684,7 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | Tool | Description |
 |---|---|
 | `self_ingest` | Store a memory (content, kind, importance) |
+| `self_memory_rebuild` | Rebuild memory rows from the versioned log's ingest events (recovery after a load failure, docs/MEMORY_SAFETY.md) |
 | `self_research_claim` | Store a source-grounded research claim; evidence, source, confidence, and status are mandatory |
 | `self_plan_problem` | Create a verification-gated life plan: understand, research, hypothesize, test, conclude |
 | `self_plan_verify_step` | Advance the active life-plan step only when verification evidence is supplied |
