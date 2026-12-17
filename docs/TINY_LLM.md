@@ -43,5 +43,23 @@ No network, no other folders. E-mail addresses are replaced with `<email>`.
 ## Honest expectations
 A 5M-parameter model trained on 2M tokens for under 2 hours will write text that looks like KORE docs and Rust code. It will not be reliable on facts. Anything it says must go through the brain's verify gate. What this proves is that the whole pipeline (tokenizer, training, GGUF, inference) is ours, not that the model is smart.
 
-## Results
-(filled after the run)
+## Results (run 2026-12-17)
+- **Run**: the full 110 min budget, 5,766 steps, 11.8M tokens seen (about 5.6 epochs over 2.12M train tokens). The machine was shared with other builds, so throughput varied between about 160 and 3,000 tokens/s.
+- **Val perplexity** (all 105,216 val targets, same targets for every model):
+
+| model | val ppl |
+|---|---|
+| unigram (add-one) | 666.09 |
+| bigram (abs. discount 0.75) | 67.56 |
+| **kore-tiny (5.26M params)** | **12.50** (loss 2.526) |
+
+  The hypothesis model < bigram < unigram **holds**. The model is 5.4x lower than bigram.
+- **Overfitting**: train EMA loss reached 1.88 (ppl about 6.6) against 2.53 on val, so the model overfits somewhat. The val ppl over the first 48 windows, which was logged during training, ended at 37.9: those windows are harder than the val set average. Spot check: none of the 3 samples below appears verbatim in the sources.
+- **Killer load**: **success**. The existing Killer release binary (not rebuilt) ran `llm_ask` on `kore-tiny.gguf` and reported `LLaMA | layers=4 heads=8 kv_heads=8 embd=256 vocab=4096`. It loaded all 39 tensors (25 dense + 14 large F32) and generated tokens. On an early checkpoint, Killer's greedy output matched our own greedy output byte for byte. On the final model it matched for all 3 prompts, apart from Killer trimming the leading space.
+- **Own reader**: `tests/gguf_load.rs` re-reads the file and checks every key and tensor shape that Killer requires. All values are finite and round-trip bit-exactly.
+- **File**: `C:/Users/skathera/kw/models/kore-tiny.gguf`, 21,175,936 bytes, SHA-256 `d653ab4db4d8af37610abc2adb7713e0c800d8f8b4498bae02b632ec47824b47`.
+- **Samples** (greedy, 40 tokens, repetition penalty 1.2):
+  - `KORE is` -> " not a memory limit.\n- **C3 PASS.** `cargo test --offline -p kore-self` (the brain's own tests pass\n  with the same harness as before; after the"
+  - `fn main() {` -> "\n        let mut m = std::collections::HashMap::new();\n        for f in [\"\", \"System\", \"kore-self.exe\"] {\n            if let Some(f"
+  - `The brain` -> "'s own-idea rule for the brain files (the `live_parallel_check` lines).\n* Tests: `live-replay` (default off, on/off) and"
+- **Honest read**: the text has the right shape (KORE doc style, valid-looking Rust) but its meaning is not reliable ("KORE is not a memory limit"). Use it only behind the brain's verify gate.
