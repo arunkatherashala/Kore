@@ -19,7 +19,7 @@ use crate::broadcast::BroadcastEngine;
 use crate::assistant::AssistantEngine;
 use crate::becoming::{NeedEngine, TemporalSelf, Story, BecomingEngine};
 
-const SAVE_VERSION: u32 = 9;  // bumped: KORE-BECOMING layer added
+pub const SAVE_VERSION: u32 = 9;  // bumped: KORE-BECOMING layer added
 
 #[derive(Serialize, Deserialize)]
 struct SaveFile {
@@ -113,14 +113,44 @@ pub fn save(
     crate::aru_store::write_payload(&path, &json)
 }
 
-/// Load full state from disk.
-pub fn load(owner: &str) -> Option<(Vec<Memory>, IdentityModel, ConsciousnessState, DreamEngine, ShadowObserver, PredictiveEngine, VoiceEngine, MortalityEngine, EvolutionEngine, BroadcastEngine, AssistantEngine, u64)> {
-    let payload = crate::aru_store::read_payload(&data_path(owner)).ok().flatten()
-        .or_else(|| fs::read_to_string(legacy_data_path(owner)).ok())?;
-    let sf: SaveFile = serde_json::from_str(&payload)
-        .map_err(|e| eprintln!("[kore-self] Warning: save file corrupt ({e}), starting fresh"))
-        .ok()?;
-    Some((sf.memories, sf.identity, sf.consciousness, sf.dream, sf.shadow, sf.predictive, sf.social, sf.mortality, sf.evolution, sf.broadcast, sf.assistant, sf.next_id))
+pub type Loaded = (Vec<Memory>, IdentityModel, ConsciousnessState, DreamEngine, ShadowObserver, PredictiveEngine, VoiceEngine, MortalityEngine, EvolutionEngine, BroadcastEngine, AssistantEngine, u64);
+
+/// Parse a save payload: Err if it does not parse; a newer `version` that parses is returned with
+/// `newer = true` (docs/MEMORY_SAFETY.md rule 3).
+fn parse_save(payload: &str) -> Result<(SaveFile, bool), String> {
+    let sf: SaveFile = serde_json::from_str(payload).map_err(|e| format!("save file does not parse: {e}"))?;
+    let newer = sf.version > SAVE_VERSION;
+    Ok((sf, newer))
+}
+
+fn read_save_kore(path: &std::path::Path) -> Result<Option<(SaveFile, bool)>, String> {
+    let payload = crate::aru_store::read_payload(path).map_err(|e| format!("KORE read failed: {e}"))?
+        .ok_or_else(|| "no payload column".to_string())?;
+    parse_save(&payload).map(Some)
+}
+
+/// Load full state from disk (docs/MEMORY_SAFETY.md): `Ok(None)` when there is no save file;
+/// `Err` when one exists but cannot be loaded — it has then been renamed to `.corrupt-*` and the
+/// path is read-only, so nothing overwrites it.
+pub fn load(owner: &str) -> Result<Option<Loaded>, String> {
+    let path = data_path(owner);
+    let mut got = crate::memory_safety::guarded_load(&path, read_save_kore)?;
+    let mut src = path.clone();
+    if got.is_none() {
+        let legacy = legacy_data_path(owner);
+        got = crate::memory_safety::guarded_load(&legacy, |p| {
+            let t = fs::read_to_string(p).map_err(|e| format!("read failed: {e}"))?;
+            parse_save(&t).map(Some)
+        })?;
+        src = legacy;
+    }
+    let Some((sf, newer)) = got else { return Ok(None) };
+    if newer {
+        let why = format!("save format version {} is newer than this build's {SAVE_VERSION}", sf.version);
+        crate::memory_safety::set_read_only(&path, &why);
+        crate::memory_safety::log_event(&src, "newer-version-read-only", &why, None);
+    }
+    Ok(Some((sf.memories, sf.identity, sf.consciousness, sf.dream, sf.shadow, sf.predictive, sf.social, sf.mortality, sf.evolution, sf.broadcast, sf.assistant, sf.next_id)))
 }
 
 /// Save the KORE-BECOMING layer separately (called from heartbeat + tool calls)
@@ -143,15 +173,19 @@ pub fn save_becoming(
 }
 
 /// Load KORE-BECOMING layer from disk (returns None if not saved yet)
-pub fn load_becoming(owner: &str) -> Option<(NeedEngine, TemporalSelf, Story, BecomingEngine)> {
+pub fn load_becoming(owner: &str) -> Result<Option<(NeedEngine, TemporalSelf, Story, BecomingEngine)>, String> {
     let path = data_path(owner).with_file_name("becoming.kore");
-    let payload = crate::aru_store::read_payload(&path).ok().flatten()?;
-    let v: serde_json::Value = serde_json::from_str(&payload).ok()?;
-    let needs:    NeedEngine    = serde_json::from_value(v["needs"].clone()).ok()?;
-    let temporal: TemporalSelf  = serde_json::from_value(v["temporal_self"].clone()).ok()?;
-    let story:    Story         = serde_json::from_value(v["story"].clone()).ok()?;
-    let becoming: BecomingEngine= serde_json::from_value(v["becoming"].clone()).ok()?;
-    Some((needs, temporal, story, becoming))
+    crate::memory_safety::guarded_load(&path, |p| {
+        let payload = crate::aru_store::read_payload(p).map_err(|e| format!("KORE read failed: {e}"))?
+            .ok_or_else(|| "no payload column".to_string())?;
+        let v: serde_json::Value = serde_json::from_str(&payload).map_err(|e| format!("does not parse: {e}"))?;
+        let f = |k: &str| format!("field {k} missing or invalid");
+        let needs:    NeedEngine    = serde_json::from_value(v["needs"].clone()).map_err(|_| f("needs"))?;
+        let temporal: TemporalSelf  = serde_json::from_value(v["temporal_self"].clone()).map_err(|_| f("temporal_self"))?;
+        let story:    Story         = serde_json::from_value(v["story"].clone()).map_err(|_| f("story"))?;
+        let becoming: BecomingEngine= serde_json::from_value(v["becoming"].clone()).map_err(|_| f("becoming"))?;
+        Ok(Some((needs, temporal, story, becoming)))
+    })
 }
 
 /// Disk usage stats.

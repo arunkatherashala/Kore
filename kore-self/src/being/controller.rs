@@ -227,6 +227,9 @@ impl Controller {
                 // ARU code writer kill switch (docs/ARU_WRITER.md, default off) is read by `aru_writer::enabled`; here it is only validated
                 "aru_writer" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
                 "aru_writer" => {}
+                // Reasoner task models (docs/TASK_MODELS.md, default off) are read by `taskm::enabled_from_text`; here it is only validated
+                "reasoner_models" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
+                "reasoner_models" => {}
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);

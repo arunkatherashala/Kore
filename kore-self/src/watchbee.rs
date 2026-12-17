@@ -218,6 +218,7 @@ fn spawn_child(bin: &Path, owner: &str, port: u16, home: &Path) -> std::io::Resu
         None => { cmd.args([owner, "live", &port.to_string()]); }
     }
     let err = std::fs::OpenOptions::new().create(true).append(true).open(home.join("watchbee_child.log"));
+    cmd.env(crate::memory_safety::WATCHBEE_MANAGED_ENV, "1"); // docs/MEMORY_SAFETY.md rule 5
     cmd.stdin(Stdio::null()).stdout(Stdio::null());
     match err {
         Ok(f) => { cmd.stderr(f); }

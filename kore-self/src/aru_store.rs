@@ -15,6 +15,7 @@ pub fn artifact_path(owner: &str, artifact: &str) -> PathBuf {
 }
 
 pub fn write_payload(path: &Path, payload: &str) -> io::Result<()> {
+    crate::memory_safety::check_writable(path)?;
     if let Some(parent) = path.parent() {
         crate::safety::create_private_dir(parent)?;
     }
@@ -25,7 +26,7 @@ pub fn write_payload(path: &Path, payload: &str) -> io::Result<()> {
     let tmp = path.with_extension("kore.tmp");
     KoreWriter::write_file(&tmp, &block)?;
     crate::safety::set_private(&tmp);
-    std::fs::rename(tmp, path)
+    crate::memory_safety::commit_tmp(&tmp, path)
 }
 
 pub fn read_payload(path: &Path) -> io::Result<Option<String>> {
@@ -38,6 +39,7 @@ pub fn read_payload(path: &Path) -> io::Result<Option<String>> {
 }
 
 pub fn write_plan(path: &Path, plan: &LifePlan) -> io::Result<()> {
+    crate::memory_safety::check_writable(path)?;
     if let Some(parent) = path.parent() { crate::safety::create_private_dir(parent)?; }
     let rows = plan.steps.len().max(1);
     let repeated = |value: String| vec![Some(value); rows];
@@ -59,7 +61,7 @@ pub fn write_plan(path: &Path, plan: &LifePlan) -> io::Result<()> {
     let tmp = path.with_extension("kore.tmp");
     KoreWriter::write_file(&tmp, &block)?;
     crate::safety::set_private(&tmp);
-    std::fs::rename(tmp, path)
+    crate::memory_safety::commit_tmp(&tmp, path)
 }
 
 pub fn read_plan(path: &Path) -> io::Result<Option<LifePlan>> {
@@ -80,6 +82,7 @@ pub fn read_plan(path: &Path) -> io::Result<Option<LifePlan>> {
 }
 
 pub fn write_learning_history(path: &Path, history: &LearningHistory) -> io::Result<()> {
+    crate::memory_safety::check_writable(path)?;
     if let Some(parent) = path.parent() { crate::safety::create_private_dir(parent)?; }
     let rows = history.belief_updates.len() + history.outcome_observations.len();
     let mut kind = Vec::with_capacity(rows);
@@ -125,7 +128,7 @@ pub fn write_learning_history(path: &Path, history: &LearningHistory) -> io::Res
     let tmp = path.with_extension("kore.tmp");
     KoreWriter::write_file(&tmp, &block)?;
     crate::safety::set_private(&tmp);
-    std::fs::rename(tmp, path)
+    crate::memory_safety::commit_tmp(&tmp, path)
 }
 
 pub fn read_learning_history(path: &Path) -> io::Result<Option<LearningHistory>> {
