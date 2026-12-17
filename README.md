@@ -105,7 +105,8 @@ This table is generated from the tool registry (`kore-self --tool-table`); a tes
 | `chat_approve` | Approve or reject one pending tool call by id (from chat_pending) |
 | `self_fact_record` | Record a claim that cites events of your versioned log, optionally with a read-only SQL check (its engine result hash is stored) and an expires_at |
 | `self_fact_check` | Check a claim against the log: verified only if the log passes self_verify, every cited event exists and an attached SQL check reproduces its recorded result hash |
-| `self_plan_next` | Ordered next steps built only from the log (failed tests, claims that no longer verify, open items, recent decisions); each step cites event ids and has an exit test and a risk |
+| `self_plan_next` | Ordered next steps built only from the log (failed tests, claims that no longer verify, open work: decisions, open/todo items, 'Open work:' text), ranked by goal relevance, importance and recency; goals are context, internal loop decisions are listed apart |
+| `self_work_done` | Close an open work item: append an outcome event tagged done:<event_id> (optionally citing an evidence event), so self_plan_next stops planning it |
 | `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
 | `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
 | `self_daily_run` | Alias of self_loop_tick |

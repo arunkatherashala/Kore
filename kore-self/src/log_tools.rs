@@ -546,6 +546,19 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
 /// Used by `self_ingest`: append the memory as a `note` event stamped now.
 /// Failures are returned, not hidden, so the caller can mention them.
 pub fn record_ingest(owner: &str, content: &str, kind: &str) -> Result<(String, bool), String> {
+    record_ingest_imp(owner, content, kind, None)
+}
+
+/// Kinds the planner reads; for these an explicit importance is kept as an `importance:<x>` tag.
+pub const PLANNER_KINDS: [&str; 4] = ["goal", "decision", "open", "todo"];
+
+/// As `record_ingest`; the caller's kind stays a tag (log kind is always `note`). An explicit
+/// importance for a planner kind (goal/decision/open/todo) adds an `importance:<x>` tag.
+pub fn record_ingest_imp(owner: &str, content: &str, kind: &str, importance: Option<f64>) -> Result<(String, bool), String> {
+    let mut tags = vec![kind.to_string()];
+    if let Some(x) = importance.filter(|x| x.is_finite() && PLANNER_KINDS.contains(&kind.to_lowercase().as_str())) {
+        tags.push(format!("importance:{:.2}", x.clamp(0.0, 1.0)));
+    }
     let _g = LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut log = open(owner).map_err(|v| v["content"][0]["text"].as_str().unwrap_or("log error").to_string())?;
     let red = crate::redact::Redactor::load(&safety::owner_dir(owner)).redact(content);
@@ -554,7 +567,7 @@ pub fn record_ingest(owner: &str, content: &str, kind: &str) -> Result<(String, 
         occurred_at: vl::now_iso(),
         kind: "note".into(),
         text: red.text.clone(),
-        tags: vec![kind.to_string()],
+        tags,
         redacted: red.changed(),
     };
     let info = log.append_events(&[ev]).map_err(|e| e.to_string())?;

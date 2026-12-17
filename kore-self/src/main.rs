@@ -67,6 +67,9 @@ mod round_ledger;
 #[cfg(test)]
 #[path = "recall_v2_exit_tests.rs"]
 mod recall_v2_exit_tests;
+#[cfg(test)]
+#[path = "planner_fix_exit_tests.rs"]
+mod planner_fix_exit_tests;
 mod being;
 mod being_tools;
 mod being_v2_tools;
@@ -2016,7 +2019,7 @@ fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
             me.shadow.observe_tool("self_ingest");
             let id = me.ingest(content, kind, importance);
             // Also append to the versioned log (kind note, occurred_at = now; duplicates are no-ops).
-            let logged = match log_tools::record_ingest(&me.owner, content, kind) {
+            let logged = match log_tools::record_ingest_imp(&me.owner, content, kind, args["importance"].as_f64()) {
                 Ok((eid, dup)) => format!("Logged as event {}{}.", safety::trunc(&eid, 12), if dup { " (already in the log)" } else { "" }),
                 Err(e) => format!("Not added to the versioned log: {e}"),
             };

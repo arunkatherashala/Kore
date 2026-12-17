@@ -1,12 +1,12 @@
 //! MCP tools of BRAIN_VPR (docs/BRAIN_VPR.md): self_fact_record, self_fact_check,
-//! self_plan_next, self_research_due. Stateless (owner only); each holds `LOG_LOCK`.
+//! self_plan_next, self_research_due, self_work_done. Stateless (owner only); each holds `LOG_LOCK`.
 
 use crate::log_tools::{err, text, LOG_LOCK};
 use crate::versioned as vl;
 use crate::vpr;
 use serde_json::{json, Value};
 
-pub const TOOLS: [&str; 4] = ["self_fact_record", "self_fact_check", "self_plan_next", "self_research_due"];
+pub const TOOLS: [&str; 5] = ["self_fact_record", "self_fact_check", "self_plan_next", "self_research_due", "self_work_done"];
 
 fn now_arg(a: &Value) -> Result<String, Value> {
     match a.get("now").and_then(|v| v.as_str()) {
@@ -47,6 +47,12 @@ pub fn handle(name: &str, a: &Value, owner: &str) -> Option<Value> {
                 Ok(text(vpr::plan::plan_next(owner, &goal, &now_arg(a)?)))
             }
             "self_research_due" => Ok(text(vpr::research_due(owner, &now_arg(a)?).map_err(err)?)),
+            "self_work_done" => {
+                let s = |k: &str| a.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                let id = s("event_id").ok_or_else(|| err("pass 'event_id'"))?;
+                let outcome = s("outcome").ok_or_else(|| err("pass 'outcome'"))?;
+                Ok(text(vpr::plan::work_done(owner, id, outcome, s("evidence_event")).map_err(err)?))
+            }
             _ => unreachable!(),
         }
     })();
@@ -69,8 +75,13 @@ pub fn tool_defs() -> Vec<Value> {
             "claim_id": {"type": "string"}, "text": {"type": "string", "description": "a recorded claim's text, or ad hoc with cites/sql/result_hash"},
             "cites": {"type": "array", "items": {"type": "string"}}, "sql": {"type": "string"}, "result_hash": {"type": "string"}, "now": ts } } }),
         json!({ "name": "self_plan_next",
-          "description": "Ordered next steps built only from the log (failed tests, claims that no longer verify, open items, recent decisions); each step cites event ids and has an exit test and a risk. Says 'insufficient evidence' when the log has nothing to plan from.",
+          "description": "Ordered next steps built only from the log (failed tests, claims that no longer verify, open work: decisions, open/todo items, 'Open work:' text), ranked by goal relevance, importance and recency; goals are context, internal loop decisions are listed apart. Each step cites event ids and has an exit test ('Exit test:' text when present) and a risk. Says 'insufficient evidence' when nothing in the log matches the goal.",
           "inputSchema": { "type": "object", "properties": { "goal": {"type": "string"}, "now": ts } } }),
+        json!({ "name": "self_work_done",
+          "description": "Close an open work item: append an outcome event tagged done:<event_id> (optionally citing an evidence event), so self_plan_next stops planning it.",
+          "inputSchema": { "type": "object", "required": ["event_id", "outcome"], "properties": {
+            "event_id": {"type": "string", "description": "the open item's event id"}, "outcome": {"type": "string"},
+            "evidence_event": {"type": "string", "description": "event id that proves the outcome"} } } }),
         json!({ "name": "self_research_due",
           "description": "Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone.",
           "inputSchema": { "type": "object", "properties": { "now": ts } } }),
