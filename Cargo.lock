@@ -2819,6 +2819,7 @@ dependencies = [
  "kore-parquet",
  "kore-sql",
  "kore-store",
+ "kore-tinylm",
  "parquet",
  "rayon",
  "serde",

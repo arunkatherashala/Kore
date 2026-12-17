@@ -88,4 +88,33 @@ log (same `load_docs` as v2); the only writes are the vector store files.
 
 ## Results
 
-(filled in after the run; nothing above changes)
+Measured 2026-12-17 (`recall_v3_exit_test`, temp home, release build). E2 ran
+(hash verified). Test split n = 80; recall@3 with 95% bootstrap CI:
+
+| method | recall@3 (test) | 95% CI |
+|---|---|---|
+| v2 (BM25) | 0.000 | [0.000, 0.000] |
+| E1 | 0.562 | [0.450, 0.675] |
+| E2 (tiny LLM) | 0.138 | [0.062, 0.212] |
+| hybrid (E1 + E2) | 0.600 | [0.500, 0.700] |
+| hybrid without E2 | 0.562 | [0.450, 0.675] |
+
+- Paired hybrid - v2: +0.600 [0.487, 0.700]. **Win rule met** (hybrid CI lower
+  0.500 > v2 CI upper 0.000).
+- Train-tuned weights: bm25 0, e1 2.0, e2 0.5, recency 0, importance 0 (train
+  recall@3 0.562). These are the tool defaults.
+- E2 adds little: hybrid with E2 vs without, paired +0.037 [-0.025, 0.100] (CI
+  includes 0); E2 alone (0.138) is far below E1 alone (0.562). The tiny LLM,
+  trained only on repo text, gives no reliable gain over E1.
+- Per category (test, n = 20 each), v2 / E1 / E2 / hybrid: typo 0 / 0.70 /
+  0.25 / 0.75; morph 0 / 0.80 / 0.20 / 0.90; telugu 0 / 0.70 / 0.05 / 0.70;
+  synonym 0 / 0.05 / 0.05 / 0.05. Synonyms with no shared stem stay unsolved
+  without an external model, as expected.
+- Latency (ignored test, 50,000 x 256 vectors, one segment): write 814 ms, load
+  356 ms, brute-force top-10 cosine 10.1 ms per query.
+- Fix made during the run (before any number was used): the first draft
+  assigned categories by `q % 4`, which with the even/odd split put every typo
+  and telugu query in train and every morph and synonym query in test. It was
+  changed to `(q / 2) % 4` so each category has 20 train and 20 test queries,
+  as the 40-per-category design intends. Under the first draft the win rule
+  also held (hybrid 0.450 [0.338, 0.562] vs v2 0.000).

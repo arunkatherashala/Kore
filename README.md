@@ -89,6 +89,7 @@ This table is generated from the tool registry (`kore-self --tool-table`); a tes
 | `predict_resolve` | Attach the choice that actually happened to the forecasts of a question (or one forecast by pred_id) |
 | `predict_score` | Read-only scoring report of resolved forecasts: Brier score, log loss, accuracy, calibration bins and ECE with bootstrap 95% intervals per predictor, paired comparison against each baseline, forecasts excluded for breaking the time order, pending counts and logged refusals |
 | `self_recall_v2` | Ranked recall over the versioned event log: BM25 keyword relevance plus a recency boost (half-life) and importance, optional kind filter (event kind or tag, so self_ingest kinds like benchmark work) |
+| `self_recall_v3` | Meaning-based recall over the versioned event log without an external model: BM25 plus cosine over our own embeddings (E1 hashed char n-gram and word features; E2 mean-pooled hidden states of the local tiny LLM when its pinned weights file is present) plus recency and importance |
 | `self_ask_data` | Answer a question over local .kore / Parquet / CSV tables (paths inside an allowed root) with SQL run under verify=all and evidence=on; stores question, SQL, result summary, verify status and evidence hash as an event |
 | `self_round_predict` | Record a prediction for an engine round before its outcome: what will happen on a target and the confidence (0..1) that the round wins |
 | `self_round_outcome` | Record the outcome of an engine round on a target (won true/false) |
