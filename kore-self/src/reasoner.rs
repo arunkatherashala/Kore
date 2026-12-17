@@ -980,6 +980,8 @@ pub struct ReasonerProposer {
     pub today: i64,
     pub r: Reasoner,
     last: RefCell<Option<Value>>,
+    /// task models (docs/TASK_MODELS.md), only when the controller sets `reasoner_models = on`
+    pub models: RefCell<Option<crate::taskm::Models>>,
 }
 
 fn store_dir(owner: &str) -> PathBuf {
@@ -988,7 +990,7 @@ fn store_dir(owner: &str) -> PathBuf {
 
 impl ReasonerProposer {
     pub fn new(r: Reasoner) -> ReasonerProposer {
-        ReasonerProposer { today: r.today, r, last: RefCell::new(None) }
+        ReasonerProposer { today: r.today, r, last: RefCell::new(None), models: RefCell::new(None) }
     }
     /// The owner's learned aliases and mappings (none yet = empty).
     pub fn load(owner: &str, today: i64) -> ReasonerProposer {
@@ -1004,7 +1006,9 @@ impl ReasonerProposer {
                 r.plans.push((k.to_string(), s.to_string(), w));
             }
         }
-        ReasonerProposer::new(r)
+        let p = ReasonerProposer::new(r);
+        *p.models.borrow_mut() = crate::taskm::for_owner(owner, today);
+        p
     }
 }
 
@@ -1015,7 +1019,11 @@ impl SqlProposer for ReasonerProposer {
     }
     fn propose_data(&self, question: &str, tables: &[TableSchema], blocks: &[DataBlock]) -> Option<String> {
         let world = if blocks.len() == tables.len() { World::new(tables, blocks) } else { World { tables: tables.iter().filter(|t| ident_ok(&t.name)).collect(), values: vec![] } };
-        match self.r.answer(question, &world) {
+        let got = match self.models.borrow_mut().as_mut() {
+            Some(m) => m.answer(&self.r, question, &world),
+            None => self.r.answer(question, &world),
+        };
+        match got {
             Ok(o) => {
                 let mut p = o.plan;
                 p["sql"] = json!(o.sql);

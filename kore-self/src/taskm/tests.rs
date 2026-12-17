@@ -107,6 +107,59 @@ fn taskm_preregistered_experiment() {
     let win = lo > 0.0 && test_wrong * 100 <= b.len() && sixty_wrong == 0;
     eprintln!("TASKM theta={:.2} test diff={mean:.1}pp CI95=[{lo:.1}, {hi:.1}] test_wrong={test_wrong} sixty_wrong={sixty_wrong} WIN={win}", m.theta);
     for l in log.iter().take(40) { eprintln!("TASKM {l}"); }
+    // the pre-registered win rule held (docs/TASK_MODELS.md); the integration depends on it
+    assert!(win, "win rule failed");
     // the rule-only Reasoner is unchanged by this work
     assert_eq!(cnt(&res[3].1), (55, 0, 5));
+}
+
+fn set_ctl(owner: &str, text: &str) {
+    let dir = crate::safety::owner_dir(owner);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("controller.txt"), text).unwrap();
+}
+
+#[test]
+fn taskm_controller_key_default_off_validated_and_models_stored_as_kore() {
+    crate::safety::test_support::init();
+    use crate::being::controller::Controller;
+    assert!(Controller::parse("reasoner_models = on\n").is_ok());
+    assert!(Controller::parse("reasoner_models = maybe\n").is_err());
+    assert!(!enabled_from_text(None));
+    assert!(!enabled_from_text(Some("reasoner_models = off\n")));
+    assert!(!enabled_from_text(Some("reasoner_models = on\nbogus_key = 1\n")));
+    assert!(enabled_from_text(Some("reasoner_models = on\n")));
+
+    const OWNER: &str = "taskm-integ";
+    let today = ex::today();
+    // a test-schema question the rules refuse and the models answer right
+    let s = &data::SCHEMAS[data::TEST[0]];
+    let l = load_schema(data::TEST[0]);
+    let world = World::new(&l.schemas, &l.blocks);
+    let r = Reasoner::new(today);
+    // default off: no models, nothing stored
+    assert!(crate::reasoner::ReasonerProposer::load(OWNER, today).models.borrow().is_none());
+    assert!(!store_path(OWNER).exists());
+    set_ctl(OWNER, "reasoner_models = on\n");
+    let rp = crate::reasoner::ReasonerProposer::load(OWNER, today);
+    assert!(rp.models.borrow().is_some());
+    assert!(store_path(OWNER).exists(), "weights stored as .kore");
+    let mut back = Models::load(&store_path(OWNER)).unwrap();
+    let q = l.qs.iter().find(|q| r.answer(&q.text, &world).is_err() && judge(&r, Some(&mut back), &l, &world, q) == (true, true)).expect("a repaired question").clone();
+    // through the real self_ask_data pipeline (S1 verify) with csv files under the owner directory
+    let dir = crate::safety::owner_dir(OWNER).join("taskm_in");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut tables = Vec::new();
+    for (n, body) in [(s.fact, s.fact_csv()), (s.dim, s.dim_csv())] {
+        let p = dir.join(format!("{n}.csv"));
+        std::fs::write(&p, body).unwrap();
+        tables.push((n.to_string(), p.to_string_lossy().into_owned()));
+    }
+    let a = crate::ask::answer(OWNER, &q.text, &tables, None, &rp).unwrap_or_else(|e| panic!("{}: {e}", q.text));
+    assert!(rows_equal(&crate::kore_query::block_to_rows(&a.block), &run_rows(&l.ctx, &q.sql).unwrap()));
+    assert!(a.explain.unwrap()["models"]["p_correct"].as_f64().unwrap() >= back.theta);
+    // key off again: the same question is refused by the rules
+    set_ctl(OWNER, "reasoner_models = off\n");
+    let off = crate::reasoner::ReasonerProposer::load(OWNER, today);
+    assert!(crate::ask::answer(OWNER, &q.text, &tables, None, &off).is_err());
 }
