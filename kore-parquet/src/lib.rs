@@ -369,7 +369,7 @@ fn read_all<T: parquet::file::reader::ChunkReader + 'static>(input: T) -> Result
     let schema  = builder.schema().clone();
     let reader  = builder.with_batch_size(131_072).build()?;
     let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
-    if batches.is_empty() { return Ok(DataBlock::empty()); }
+    // a 0-row file (no batch at all) still keeps every column of its schema, typed, with 0 rows
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut columns: Vec<Column> = Vec::with_capacity(schema.fields().len());
     for (ci, field) in schema.fields().iter().enumerate() {

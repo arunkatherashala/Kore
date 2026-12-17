@@ -393,7 +393,8 @@ fn scan_one_mapped(
     }
     if let Some(o) = only { keep.retain(|g| o.contains(g)); }
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
-    if keep.is_empty() {
+    // a file with no row group read for its columns only: decode its (empty) schema
+    if keep.is_empty() && !(force_read && n == 0) {
         return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
     }
     let mut read_cols: Vec<String> = Vec::new();
@@ -569,7 +570,8 @@ fn scan_one(
     }
     if let Some(o) = only { keep.retain(|g| o.contains(g)); }
     if keep.is_empty() && force_read && n > 0 { keep.push(0); }
-    if keep.is_empty() {
+    // a file with no row group read for its columns only: decode its (empty) schema
+    if keep.is_empty() && !(force_read && n == 0) {
         return Ok(FileOut { block: None, row_groups: n, row_groups_read: 0, rows_read: 0, probe_skipped: false });
     }
     let out_cols = match &opts.columns {
