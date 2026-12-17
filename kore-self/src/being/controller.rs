@@ -224,6 +224,9 @@ impl Controller {
                 // watchbee kill switch (docs/WATCHBEE.md) (`watchbee` / `supervisor` = on|off) is read by `watchbee::run`; here it is only validated
                 "watchbee" | "supervisor" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
                 "watchbee" | "supervisor" => {}
+                // ARU code writer kill switch (docs/ARU_WRITER.md, default off) is read by `aru_writer::enabled`; here it is only validated
+                "aru_writer" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
+                "aru_writer" => {}
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);

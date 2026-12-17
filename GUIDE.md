@@ -764,6 +764,7 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_plan_next` | Ordered next steps built only from the log (failed tests, claims that no longer verify, open work: decisions, open/todo items, 'Open work:' text), ranked by goal relevance, importance and recency; goals are context, internal loop decisions are listed apart |
 | `self_work_done` | Close an open work item: append an outcome event tagged done:<event_id> (optionally citing an evidence event), so self_plan_next stops planning it |
 | `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
+| `self_aru_write` | ARU code writer: turn contradicted numeric facts of the log ('fact: key = n', latest value tagged evidence:<event_id>) into regression cases in a <name>_aru.kore table run by the kore-self test harness |
 | `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
 | `self_daily_run` | Alias of self_loop_tick |
 | `self_learner_predict` | Class probabilities from the online learner that passed the pre-registered win rule for the task (docs/LEARNERS.md) |
