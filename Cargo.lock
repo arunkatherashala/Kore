@@ -2943,6 +2943,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kore-tinylm"
+version = "0.1.0"
+
+[[package]]
 name = "kore-tpch"
 version = "1.0.0"
 dependencies = [

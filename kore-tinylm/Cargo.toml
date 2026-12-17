@@ -1,0 +1,9 @@
+[package]
+name = "kore-tinylm"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny llama-architecture language model trained from scratch on CPU (byte-level BPE, manual backprop, AdamW) with F32 GGUF export. Zero dependencies."
+license = "MIT"
+publish = false
+
+[dependencies]

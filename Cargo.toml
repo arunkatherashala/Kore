@@ -59,6 +59,7 @@ members = [
     "kore-kafka",        # Layer 72 — Kafka-compatible streaming source/sink
     "kore-mlx",          # Layer 73 — Expanded ML: RandomForest, LogReg, KMeans
     "kore-node",         # Layer 74 — True multi-node cluster (TCP gRPC-style)
+    "kore-tinylm",       # Tiny from-scratch llama-style LM (BPE + manual backprop + GGUF export)
 ]
 resolver = "2"
 
