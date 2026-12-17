@@ -53,7 +53,7 @@ pub(crate) fn ident_ok(s: &str) -> bool {
     matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
-fn schema_of(name: &str, b: &DataBlock) -> TableSchema {
+pub(crate) fn schema_of(name: &str, b: &DataBlock) -> TableSchema {
     TableSchema {
         name: name.to_string(),
         columns: b.columns.iter().map(|c| (c.name.clone(), matches!(c.data, ColumnData::Int64(_) | ColumnData::Float64(_)))).collect(),

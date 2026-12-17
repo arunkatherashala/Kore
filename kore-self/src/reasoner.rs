@@ -130,7 +130,7 @@ pub struct Out {
     pub used: Vec<(String, Ln)>,
 }
 
-fn stem(w: &str) -> String {
+pub(crate) fn stem(w: &str) -> String {
     if w.len() > 4 && w.ends_with("ies") { return format!("{}y", &w[..w.len() - 3]); }
     if w.len() > 4 && w.ends_with("es") {
         let s = &w[..w.len() - 2];
@@ -140,7 +140,7 @@ fn stem(w: &str) -> String {
     w.to_string()
 }
 
-fn same(w: &str, n: &str) -> bool {
+pub(crate) fn same(w: &str, n: &str) -> bool {
     w == n || stem(w) == n || stem(w) == stem(n)
 }
 
@@ -159,7 +159,7 @@ fn edit1(a: &str, b: &str) -> bool {
     diff + (la - i) + (lb - j) <= 1
 }
 
-fn is_time_col(c: &str, numeric: bool) -> bool {
+pub(crate) fn is_time_col(c: &str, numeric: bool) -> bool {
     let c = c.to_lowercase();
     !numeric && (c.contains("date") || c.contains("time") || c.ends_with("_at") || c == "day")
 }
@@ -202,7 +202,7 @@ impl<'a> World<'a> {
         World { tables: ok, values }
     }
     fn table(&self, n: &str) -> Option<&&'a TableSchema> { self.tables.iter().find(|t| t.name == n) }
-    fn numeric(&self, t: &str, c: &str) -> bool {
+    pub(crate) fn numeric(&self, t: &str, c: &str) -> bool {
         self.table(t).and_then(|s| s.columns.iter().find(|x| x.0 == c)).map_or(false, |x| x.1)
     }
     fn time_cols(&self, t: &str) -> Vec<String> {
@@ -246,14 +246,14 @@ struct Mention {
     pos: usize,
 }
 
-const STOP: &[&str] = &[
+pub(crate) const STOP: &[&str] = &[
     "what", "is", "are", "was", "were", "the", "a", "an", "of", "all", "there", "in", "for", "with", "have", "has", "had", "do", "does",
     "did", "me", "give", "and", "or", "to", "how", "which", "where", "that", "this", "these", "those", "whose", "on", "at", "it", "its",
     "i", "we", "our", "my", "please", "rows", "row", "records", "record", "entries", "entry", "value", "values", "be", "been", "than",
     "during", "within", "into",
 ];
 
-fn raw_tokens(q: &str) -> Vec<String> {
+pub(crate) fn raw_tokens(q: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let cs: Vec<char> = q.to_lowercase().chars().collect();

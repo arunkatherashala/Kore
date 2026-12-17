@@ -6,9 +6,9 @@ use serde_json::json;
 
 const TODAY: (i64, u32, u32) = (2026, 6, 15);
 
-fn today() -> i64 { days_from_civil(TODAY.0, TODAY.1, TODAY.2) }
+pub(crate) fn today() -> i64 { days_from_civil(TODAY.0, TODAY.1, TODAY.2) }
 
-fn accounts_csv() -> String {
+pub(crate) fn accounts_csv() -> String {
     let mut s = String::from("account_id,name,region,tier,opened_date,credit_limit\n");
     let base = days_from_civil(2024, 1, 1);
     for id in 1..=12i64 {
@@ -17,7 +17,7 @@ fn accounts_csv() -> String {
     s
 }
 
-fn transactions_csv() -> String {
+pub(crate) fn transactions_csv() -> String {
     let mut s = String::from("txn_id,account_id,symbol,txn_date,amount,txn_type,channel\n");
     let base = days_from_civil(2025, 7, 1);
     for i in 1..=240i64 {
@@ -27,7 +27,7 @@ fn transactions_csv() -> String {
     s
 }
 
-fn prices_csv() -> String {
+pub(crate) fn prices_csv() -> String {
     let mut s = String::from("symbol,price_date,close,volume\n");
     let base = days_from_civil(2026, 4, 1);
     for (si, sym) in ["abc", "xyz", "qrs"].iter().enumerate() {
@@ -60,9 +60,9 @@ fn hand(sql: &str) -> Vec<Vec<String>> {
     crate::kore_query::block_to_rows(&kore_sql::execute(sql, &ctx).unwrap_or_else(|e| panic!("{sql}: {e}")))
 }
 
-const R: &str = "REFUSE";
+pub(crate) const R: &str = "REFUSE";
 
-const QS: [(&str, &str); 60] = [
+pub(crate) const QS: [(&str, &str); 60] = [
     ("what is the total amount of all transactions", "SELECT SUM(amount) FROM transactions"),
     ("how many transactions are there", "SELECT COUNT(*) FROM transactions"),
     ("average amount per transaction type", "SELECT txn_type, AVG(amount) FROM transactions GROUP BY txn_type"),

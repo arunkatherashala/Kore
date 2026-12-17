@@ -57,6 +57,7 @@ mod bayes;
 mod recall_v2;
 mod ask;
 mod reasoner;
+mod taskm;
 #[cfg(test)]
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;
