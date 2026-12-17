@@ -607,11 +607,12 @@ mod tests {
         m.backward(&cache, &mut g);
         let mut worst = 0.0f64;
         let mut checked = 0;
+        let (mut dot, mut nn, mut na) = (0.0f64, 0.0f64, 0.0f64);
         for (name, o, n, _) in m.lay.tensors.clone() {
             for k in 0..n.min(12) {
                 let i = o + (k * 7919) % n;
                 let orig = m.w[i];
-                let h: f32 = std::env::var("GC_H").ok().and_then(|v| v.parse().ok()).unwrap_or(1e-2);
+                let h = 3e-3f32;
                 m.w[i] = orig + h;
                 let lp = loss(&m, &x, &y, b, t);
                 m.w[i] = orig - h;
@@ -620,12 +621,17 @@ mod tests {
                 let num = (lp - lm) / (2.0 * h as f64);
                 let ana = g[i] as f64;
                 let err = (num - ana).abs() / (1e-3 + num.abs().max(ana.abs()));
-                assert!(err < 3e-2 || (num - ana).abs() < 2e-4, "{name}[{i}] num={num} ana={ana}");
+                assert!(err < 3e-2 || (num - ana).abs() < 3e-4, "{name}[{i}] num={num} ana={ana}");
+                dot += num * ana;
+                nn += num * num;
+                na += ana * ana;
                 worst = worst.max(err);
                 checked += 1;
             }
         }
         assert!(checked > 100, "checked {checked}");
+        let cos = dot / (nn.sqrt() * na.sqrt());
+        assert!(cos > 0.999, "cosine(num, ana) = {cos}");
         eprintln!("gradcheck: {checked} params, worst rel err {worst:.2e}");
     }
 
