@@ -766,6 +766,11 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_work_done` | Close an open work item: append an outcome event tagged done:<event_id> (optionally citing an evidence event), so self_plan_next stops planning it |
 | `self_research_due` | Recorded claims that need a re-check: expires_at passed, or a cited event changed or is gone |
 | `self_aru_write` | ARU code writer: turn contradicted numeric facts of the log ('fact: key = n', latest value tagged evidence:<event_id>) into regression cases in a <name>_aru.kore table run by the kore-self test harness |
+| `self_action_propose_next` | Propose actions from the plan (self_plan_next): steps whose source event holds 'action: <kind> key=value' become that kind, others open_work_item |
+| `self_action_list` | Read-only list of the action queue (replayed from the log): kind, params, rationale, confidence, risk, status, result and the event trail |
+| `self_action_approve` | Approve a proposed action (by = who approves; being, thinker, self and policy are refused) |
+| `self_action_reject` | Reject a proposed action (recorded with reason); lowers the proposal pattern's Beta prior, and a pattern below 0.25 is not proposed again |
+| `self_action_run` | Run an approved action with a time budget (default 600 s, max 3600); captures exit code and summary, resolves its round prediction, updates the belief action_success:<kind> and adds a KG edge |
 | `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
 | `self_daily_run` | Alias of self_loop_tick |
 | `self_learner_predict` | Class probabilities from the online learner that passed the pre-registered win rule for the task (docs/LEARNERS.md) |
