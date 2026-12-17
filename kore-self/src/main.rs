@@ -98,6 +98,7 @@ mod vpr;
 mod daily;
 mod vpr_tools;
 mod aru_writer;
+mod actions;
 #[cfg(test)]
 mod aru_regress_harness;
 #[cfg(test)]

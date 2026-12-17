@@ -51,7 +51,9 @@ pub const CHAT_TOOLS: [(&str, u8); 5] = [("self_sql", 1), ("self_belief_history"
 /// for advice (L1: it sends the visible task features to a program the owner chose; it changes nothing in the world).
 /// `world_v2_run` (L2): a World v2 run of the being, which appends to its own log (`being_v2_tools.rs`).
 /// `self_loop_tick` (L2): the self loop tick reads allow-listed files and records into its own log (`daily/`).
-pub const INTERNAL_TOOLS: [(&str, u8); 7] = [("advisor_query", 1), ("world_v2_run", 2), ("world_t_run", 2), ("world_m3_run", 2), ("live_watch", 2), ("talk_voice", 2), ("self_loop_tick", 2)];
+/// `action_<kind>` (docs/ACTIONS.md): listed under [L2], proposals of that kind auto-approve; run_benchmark is L3 (never automatic).
+pub const INTERNAL_TOOLS: [(&str, u8); 12] = [("advisor_query", 1), ("world_v2_run", 2), ("world_t_run", 2), ("world_m3_run", 2), ("live_watch", 2), ("talk_voice", 2), ("self_loop_tick", 2),
+    ("action_run_tests", 2), ("action_write_aru_cases", 2), ("action_ingest_source", 2), ("action_open_work_item", 2), ("action_run_benchmark", 3)];
 /// The actor name the being loop uses for its own requests.
 pub const BEING_ACTOR: &str = "being";
 /// Tools only the human actor may use.
@@ -60,7 +62,7 @@ pub const HUMAN_ONLY: [&str; 4] = ["chat_say", "chat_approve", "chat_history", "
 const KILL_ALLOWED: [&str; 4] = ["being_status", "chat_history", "chat_pending", "being_observe"];
 
 pub fn is_reserved_source(source: &str) -> bool {
-    source == SOURCE || source == "thinker" || source == "advisor" || source.starts_with("chat:")
+    source == SOURCE || source == "thinker" || source == "advisor" || source.starts_with("chat:") || source == crate::actions::SOURCE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
