@@ -80,3 +80,12 @@ and (b) the wrong answers added by the expert path are <= 1% of test questions. 
 
 A 5M model trained for 2.5 h on 2 shared CPU threads sees only a few million tokens. Exact-name copying of
 unseen columns is the hard part; pass@1 may be low. The verify gate is what keeps wrong answers out.
+
+## Amendment 1 (before any test-set number was seen)
+
+The first training run (48 extra schemas x 600 questions) was stopped after 35 minutes: on **dev** prompts the
+model ignored the schema in the prompt and wrote SQL for a memorized train schema (dev greedy samples used train
+table names). No test-set metric was computed. Changes, everything else above stays fixed:
+- extra train schemas: **1200 schemas x 25 questions** (same pools and seeds scheme), so a schema can no longer be
+  memorized and names have to be copied from the prompt; shop/clinic/fleet keep 600 questions each;
+- training wall budget: **120 minutes** (the 3 h cap includes the stopped run).

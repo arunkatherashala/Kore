@@ -78,16 +78,20 @@ fn experts_router_separates_sql_from_other_requests() {
 
 // ─── phase-1 runners (ignored: long, write outside git) ─────────────────────
 
+/// amendment 1 (docs/EXPERTS_V3.md): many small generated schemas so names must be copied from the prompt
+const N_EXTRA: usize = 1200;
+const Q_EXTRA: usize = 25;
+
 /// (split, schema id, schema, questions)
 fn corpus_sets() -> Vec<(&'static str, String, &'static Schema, Vec<data::Q>)> {
-    let extra: &'static [Schema] = Box::leak(extra_schemas(48, 0xE5_0001).into_boxed_slice());
+    let extra: &'static [Schema] = Box::leak(extra_schemas(N_EXTRA, 0xE5_0001).into_boxed_slice());
     let mut v = Vec::new();
     for &si in &data::TRAIN {
         let s = &data::SCHEMAS[si];
         v.push(("train", s.name.to_string(), s, data::questions_from(s, si, 0xE500_0000 + si as u64, 600)));
     }
     for (i, s) in extra.iter().enumerate() {
-        v.push(("train", s.name.to_string(), s, data::questions_from(s, 100 + i, 0xE501_0000 + i as u64, 600)));
+        v.push(("train", s.name.to_string(), s, data::questions_from(s, 100 + i, 0xE501_0000 + i as u64, Q_EXTRA)));
     }
     for &si in &data::DEV { v.push(("dev", data::SCHEMAS[si].name.to_string(), &data::SCHEMAS[si], data::questions(si))); }
     for &si in &data::TEST { v.push(("test", data::SCHEMAS[si].name.to_string(), &data::SCHEMAS[si], data::questions(si))); }
