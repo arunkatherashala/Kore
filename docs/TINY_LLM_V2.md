@@ -54,4 +54,59 @@ Same llama block as v1 (RMSNorm 1e-5, interleaved RoPE theta 1e4, SwiGLU, untied
 About 13M training tokens for 23M parameters is far below compute-optimal, so the model will be undertrained: expect plausible-looking code with weak meaning. It should clearly beat bigram on every language. Anything it writes must still go through the brain's verify gate.
 
 ## Results
-(filled in after the run)
+
+Run: 871 steps, 3,567,616 training tokens seen (batch 8 x 512), 27,241 s wall (7.6 h; the 270-minute budget was exceeded because training shared the CPU), final train EMA loss 4.08. **The model is heavily under-trained: it saw only 3.57M tokens (about 16% of one epoch of the 22.3M-token corpus, and about 0.15 tokens per parameter).** The pre-registered "about 13M tokens" was not reached. Every number below must be read with that in mind. The checkpoint was not trained further after this point.
+
+Export: `models/kore-tiny-v2.gguf` (F32, same llama metadata keys as v1), 93,391,296 bytes, SHA-256 `1ec689b510e085ca1f7719ea6a6ee725c95b318f96af123f6d1a188535581b6f`. Not committed. `export` round-trip check passed (all tensors bit-exact, same encoding).
+
+### 1. Per-language val perplexity (same target tokens for all three models)
+| language | val bytes | targets | model | bigram | unigram | model < bigram < unigram |
+|---|---|---|---|---|---|---|
+| Rust | 275,520 | 84,400 | 45.57 | 74.47 | 778.40 | yes |
+| Python | 277,769 | 96,647 | 165.58 | 215.43 | 1562.58 | yes |
+| Java | 370,116 | 83,239 | 66.07 | 75.31 | 941.06 | yes |
+| Markdown | 144,994 | 42,313 | 114.05 | 130.87 | 1000.97 | yes |
+
+Hypothesis holds for all four languages, but the margin over bigram is small (Java 12%, Markdown 13%, Python 23%, Rust 39%). Java eval set is 370 KB (files taken until at least 256 KB).
+
+### 2. v1 comparison (bits per byte, same eval text; lower is better)
+| language | v2 | v1 | note |
+|---|---|---|---|
+| Rust | 1.6879 | 1.8518 | v2 better; v1 had seen part of this text |
+| Markdown | 1.9942 | 2.5598 | v2 better |
+
+v1 token perplexity (own tokenizer, not comparable): Rust 38.00, Markdown 97.20. Model bpb for v2 on the other languages: Python 2.5648, Java 1.3598.
+
+### 3. Next-line exact match (200 lines per language, greedy, 128-token context)
+| language | model exact | copy-previous-line baseline |
+|---|---|---|
+| Rust | 0 / 200 (0.0%) | 0 / 200 |
+| Python | 0 / 200 (0.0%) | 0 / 200 |
+| Java | 6 / 200 (3.0%) | 0 / 200 |
+| Markdown | 0 / 200 (0.0%) | 1 / 200 |
+
+Only Java produces any exact matches. At this training size the model cannot complete lines exactly.
+
+### 4. Samples (greedy, repetition penalty 1.2, 48 new tokens, verbatim as Rust debug-escaped strings)
+```
+"fn main() {" -> "\n    let mut s = [\n        \" + str(n).unwrap();\n    for (i, i) in [0.01, 1.5, 3.00] {\n        let n = run_rows(&mut b);"
+"pub fn parse(input: &str) -> Result<" -> "String> {\n    let mut out = HashMap::new();\n    for _ in [\n        \" + str(name) as u64; i++) {\n            let mut s = Vec::new();\n            if !n == \" || n"
+"impl fmt::Display for" -> " i in [0, 1, 3] {\n            let mut s = vec![0; n];\n            for (i, v) in t.iter().enumerate() {\n                if let Some(s) = r.len()"
+"def fibonacci(n):" -> "\n        return \"\"\n    if not in [\"name\":\n            raise ValueError(\"the\")\n\n    def _get_path(self, key):\n        \"\"\"Return a string of the given.\"\"\"\n        return self._internal.path\n\n\ndef _"
+"import os\n\ndef read_file(path):" -> "\n    \"\"\"Return a string of the given path.\n\n    Parameters\n    ----------\n    array : str\n        A :class:`pyspark.pandas_file` or `self._dict`.\n\n    Returns:\n        If not isinstance(\n            \"type\",\n           "
+"class Stack:\n    def __init__(self):" -> "\n        \"\"\"Return the current path.\n\n        Parameters\n        ----------\n        self._path = None,\n            \"type\": self._get_string(),\n            \"name\",\n            \"type\",\n                'name',\n                'is_class',\n                (\""
+"public static void main(String[] args) {" -> "\n    }\n\n    static final int get_int = \" + \" + str(name)\";\n}\n"
+"public class LinkedList<E> {" -> "\n    let mut out = Vec::new();\n    for _ in [\n        \" + str(s) {\n            let (mut self, _) = self.state_count;\n            if !self.is_empty() && s =="
+"SELECT name, COUNT(*) FROM" -> " t WHERE id, SUM(s) from t where id(*) from u64 / (1, 1),\n        (\"select a\", \"SELECT b = r#\"select s FROM i32(*) AS n FROM f64|i % 2"
+"CREATE TABLE users (" -> "the default) and the same-in-1.0 (1.5, 1) | 1.00 [0] | 0.01 [2_000_000] | 5] (runs=3) | 3,"
+```
+Reading: surface syntax and indentation are learned, but the language often drifts (Java prompt produced Rust/Python fragments, Rust prompts produced Python-like `str(n)`), and meaning is absent. The brain's verify gate must check everything it writes.
+
+### 5. Killer load
+The existing Killer 1.0.0 release binary (not rebuilt) ran `llm_ask` on `kore-tiny-v2.gguf` for `fn main() {` and `def fibonacci(n):`: it loaded (LLaMA, 6 layers, 6 heads, embd 384, vocab 16384, ctx 512, 57 tensors) and produced tokens for both prompts. Pass.
+
+### 6. Tests
+See the commit that adds this section: `cargo test --offline --release -p kore-tinylm`, 0 failed (15 passed, 0 failed (13 unit + 2 integration)).
+
+### Verdict
+Pass: metric 1 (all four languages), metric 2 (both), metric 5, export round trip. Weak: metric 3 (3/200 total exact matches), samples are not useful code. Cause is the 3.57M-token run, not the architecture; more tokens are needed before the model is useful. Full raw eval output: `results_v2.txt` in the run directory (not committed).
