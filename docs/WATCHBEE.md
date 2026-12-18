@@ -44,3 +44,39 @@ of 1 s; schedules are the same in units.
 - (vi) Health ping failure (child alive but not answering) -> row `health_fail` and a restart.
 
 All existing tests and goldens unchanged.
+
+## Amendment 1 — self-detach and mutual watch (pre-registered before code)
+
+The text above is frozen. This amendment adds behaviour; nothing above changes.
+
+- Self-detach: `kore-self --watchbee` by default re-launches itself as a detached process
+  (Windows: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`; if the job
+  forbids breakaway it retries without it and logs `breakaway_denied`; Unix: `setsid`), stdio to
+  null, working dir = the binary's folder. The launcher exits 0 once the detached watchbee holds
+  the lock (row `detach`) or found another one already holding it (row `already_running`).
+  `--foreground` keeps the old in-terminal behaviour. In test mode (`KORE_WATCHBEE_TEST=1`)
+  foreground is the default so the exit tests above run unchanged; `--detach` forces detaching.
+- Daemon children are started without a console window; watchbee records the daemon in
+  `<home>/watchbee_daemon.pid` (`<pid> <port>`).
+- Mutual watch: a daemon started by watchbee checks every 60 s (60 units) that the PID in
+  `<home>/watchbee.pid` is alive. If not, and `watchbee = off` is not set, it starts a detached
+  watchbee (row `respawn_watchbee`).
+- Adopt: a watchbee that finds its port served, `watchbee_daemon.pid` naming a live process on
+  that port, and a ping answer, adopts that daemon (row `adopt`) instead of starting a second
+  one. It watches it by PID and ping and restarts it only if it dies or fails health checks.
+- Never two daemons, never two watchbees: the lock and port checks above stay.
+- Log rows from different processes are serialised by an OS lock on `<home>/watchbee_log.lock`.
+- Still no scheduled tasks, services or registry entries are created; optional Task Scheduler
+  steps for the owner to do by hand are in `scripts/watchbee_startup.md`.
+
+### Exit tests (temp home, ephemeral port, fake child)
+
+- (vii) `--watchbee --detach` launcher exits 0; the detached watchbee keeps running and holds the
+  lock (PID file names a live process other than the launcher, port answers ping, row
+  `detach`); `watchbee = off` stops it and the port is released.
+- (viii) Kill the watchbee process -> the daemon starts a new watchbee within 2 guard intervals
+  (row `respawn_watchbee`), which adopts the existing daemon (row `adopt`, daemon PID unchanged).
+- (ix) Kill the daemon (adopted) -> watchbee restarts it (new PID, port served again).
+- (x) With `watchbee = off` set after the watchbee dies, nothing respawns (no
+  `respawn_watchbee` row after 3 intervals).
+- (xi) Two launches -> one watchbee (one `watchbee_start` row), one daemon (one `start` row).
