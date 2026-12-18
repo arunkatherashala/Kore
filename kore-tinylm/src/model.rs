@@ -241,8 +241,30 @@ impl Model {
 
     /// Forward over `b` sequences of length `t` (tokens.len() == b*t). Returns a cache with logits.
     pub fn forward(&self, tokens: &[u32], b: usize, t: usize) -> Cache {
+        let (layers, x) = self.trunk(tokens, b, t);
+        let (d, v) = (self.cfg.dim, self.cfg.vocab);
+        let n = b * t;
+        let (xf, invf) = rmsnorm_fwd(&x, self.p(self.lay.out_norm, d), d, self.cfg.eps);
+        let logits = linear(&xf, self.p(self.lay.out, v * d), n, d, v);
+        Cache { b, t, tokens: tokens.to_vec(), layers, x_fin: x, invf, xf, logits }
+    }
+
+    /// Logits of the last position of each of the `b` sequences ([b, vocab]); inference only.
+    pub fn last_logits(&self, tokens: &[u32], b: usize, t: usize) -> Vec<f32> {
+        let (_, x) = self.trunk(tokens, b, t);
+        let d = self.cfg.dim;
+        let mut last = Vec::with_capacity(b * d);
+        for bi in 0..b {
+            last.extend_from_slice(&x[(bi * t + t - 1) * d..(bi * t + t) * d]);
+        }
+        let (xf, _) = rmsnorm_fwd(&last, self.p(self.lay.out_norm, d), d, self.cfg.eps);
+        linear(&xf, self.p(self.lay.out, self.cfg.vocab * d), b, d, self.cfg.vocab)
+    }
+
+    /// Transformer blocks only: per-layer caches and the final residual stream.
+    fn trunk(&self, tokens: &[u32], b: usize, t: usize) -> (Vec<LayerCache>, Vec<f32>) {
         let c = &self.cfg;
-        let (d, f, v, nh, hd) = (c.dim, c.ff, c.vocab, c.n_heads, c.head_dim());
+        let (d, f, nh, hd) = (c.dim, c.ff, c.n_heads, c.head_dim());
         assert!(t <= c.ctx && tokens.len() == b * t);
         let n = b * t;
         let mut x = vec![0.0f32; n * d];
@@ -326,9 +348,7 @@ impl Model {
             layers.push(LayerCache { x_in, inv1, xn, q, k, v: vv, att, o, x_mid, inv2, xn2, g, u, h, s });
             x = x_out;
         }
-        let (xf, invf) = rmsnorm_fwd(&x, self.p(self.lay.out_norm, d), d, c.eps);
-        let logits = linear(&xf, self.p(self.lay.out, v * d), n, d, v);
-        Cache { b, t, tokens: tokens.to_vec(), layers, x_fin: x, invf, xf, logits }
+        (layers, x)
     }
 
     /// Mean cross-entropy of `targets` (len b*t). Turns cache.logits into dL/dlogits.
