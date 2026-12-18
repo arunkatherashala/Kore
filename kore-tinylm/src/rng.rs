@@ -11,6 +11,16 @@ impl Rng {
         Rng { state: seed ^ 0x9E37_79B9_7F4A_7C15, spare: None }
     }
 
+    /// Raw state (for checkpoint/resume).
+    pub fn state(&self) -> u64 {
+        self.state
+    }
+
+    /// Rebuild from a raw state saved with `state()`.
+    pub fn from_state(state: u64) -> Self {
+        Rng { state, spare: None }
+    }
+
     pub fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
