@@ -348,13 +348,17 @@ impl<'a> Gen<'a> {
 
 /// The questions of one schema (PER_SCHEMA, deterministic per schema).
 pub fn questions(si: usize) -> Vec<Q> {
-    let s = &SCHEMAS[si];
+    questions_from(&SCHEMAS[si], si, 0x7a5c_0000 + si as u64, PER_SCHEMA)
+}
+
+/// `n` questions of any schema with a given generator seed (docs/EXPERTS_V3.md corpus).
+pub fn questions_from(s: &Schema, si: usize, seed: u64, n: usize) -> Vec<Q> {
     let mut avoid: Vec<String> = vec![s.fact.into(), s.dim.into(), s.key_word.into()];
     for (c, v) in [s.cat1, s.cat2, s.cat3, s.cat4] {
         avoid.push(c.into());
         avoid.extend(v.iter().map(|x| x.to_string()));
     }
     for c in [s.id, s.key, s.date, s.m1, s.m2, s.dname, s.ddate] { avoid.push(c.into()); }
-    let mut g = Gen { s, si, r: Rng::new(0x7a5c_0000 + si as u64), avoid };
-    (0..PER_SCHEMA).map(|k| g.one(k)).collect()
+    let mut g = Gen { s, si, r: Rng::new(seed), avoid };
+    (0..n).map(|k| g.one(k)).collect()
 }

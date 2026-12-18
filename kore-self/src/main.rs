@@ -63,6 +63,7 @@ mod recall_v3_exit_tests;
 mod ask;
 mod reasoner;
 mod taskm;
+mod experts;
 #[cfg(test)]
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;

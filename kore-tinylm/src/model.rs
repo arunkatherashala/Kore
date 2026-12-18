@@ -571,6 +571,179 @@ pub fn clip_grad(g: &mut [f32], max: f32) -> f32 {
     norm
 }
 
+/// Key/value cache for incremental decoding of `b` sequences (docs/EXPERTS_V3.md sampling).
+pub struct KvState {
+    pub pos: usize,
+    pub b: usize,
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+}
+
+impl Model {
+    fn rope_row(&self, x: &mut [f32], pos: usize) {
+        let hd = self.cfg.head_dim();
+        let half = hd / 2;
+        for h in 0..self.cfg.n_heads {
+            for i in 0..half {
+                let (c, s) = (self.cos[pos * half + i], self.sin[pos * half + i]);
+                let ia = h * hd + 2 * i;
+                let (x0, x1) = (x[ia], x[ia + 1]);
+                x[ia] = x0 * c - x1 * s;
+                x[ia + 1] = x0 * s + x1 * c;
+            }
+        }
+    }
+
+    pub fn kv_new(&self, b: usize) -> KvState {
+        let n = b * self.cfg.ctx * self.cfg.dim;
+        KvState { pos: 0, b, k: vec![vec![0.0; n]; self.cfg.n_layers], v: vec![vec![0.0; n]; self.cfg.n_layers] }
+    }
+
+    /// Copy a 1-sequence state into `b` identical sequences (shared prompt).
+    pub fn kv_expand(&self, st: &KvState, b: usize) -> KvState {
+        assert_eq!(st.b, 1);
+        let per = self.cfg.ctx * self.cfg.dim;
+        let rep = |x: &Vec<f32>| -> Vec<f32> { (0..b).flat_map(|_| x[..per].iter().copied()).collect() };
+        KvState { pos: st.pos, b, k: st.k.iter().map(rep).collect(), v: st.v.iter().map(rep).collect() }
+    }
+
+    /// Feed one token per sequence at `st.pos`; returns logits [b, vocab].
+    pub fn kv_step(&self, st: &mut KvState, tokens: &[u32]) -> Vec<f32> {
+        let c = &self.cfg;
+        let (d, f, nv, nh, hd, b, ctx) = (c.dim, c.ff, c.vocab, c.n_heads, c.head_dim(), st.b, c.ctx);
+        assert!(tokens.len() == b && st.pos < ctx);
+        let pos = st.pos;
+        let mut x = vec![0.0f32; b * d];
+        for (r, &tok) in tokens.iter().enumerate() {
+            x[r * d..(r + 1) * d].copy_from_slice(self.p(self.lay.emb + tok as usize * d, d));
+        }
+        let scale = 1.0 / (hd as f32).sqrt();
+        for (li, lo) in self.lay.layers.iter().enumerate() {
+            let (xn, _) = rmsnorm_fwd(&x, self.p(lo.attn_norm, d), d, c.eps);
+            let mut q = linear(&xn, self.p(lo.wq, d * d), b, d, d);
+            let mut k = linear(&xn, self.p(lo.wk, d * d), b, d, d);
+            let vv = linear(&xn, self.p(lo.wv, d * d), b, d, d);
+            for r in 0..b {
+                self.rope_row(&mut q[r * d..(r + 1) * d], pos);
+                self.rope_row(&mut k[r * d..(r + 1) * d], pos);
+                let o = (r * ctx + pos) * d;
+                st.k[li][o..o + d].copy_from_slice(&k[r * d..(r + 1) * d]);
+                st.v[li][o..o + d].copy_from_slice(&vv[r * d..(r + 1) * d]);
+            }
+            let (kc, vc) = (&st.k[li], &st.v[li]);
+            let mut o = vec![0.0f32; b * d];
+            let mut sc = vec![0.0f32; pos + 1];
+            for r in 0..b {
+                for h in 0..nh {
+                    let qi = &q[r * d + h * hd..r * d + h * hd + hd];
+                    let mut mx = f32::NEG_INFINITY;
+                    for j in 0..=pos {
+                        let kj = &kc[(r * ctx + j) * d + h * hd..(r * ctx + j) * d + h * hd + hd];
+                        let s: f32 = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
+                        sc[j] = s;
+                        mx = mx.max(s);
+                    }
+                    let mut sum = 0.0f32;
+                    for s in sc.iter_mut() {
+                        *s = (*s - mx).exp();
+                        sum += *s;
+                    }
+                    let orow = &mut o[r * d + h * hd..r * d + h * hd + hd];
+                    for j in 0..=pos {
+                        let p = sc[j] / sum;
+                        let vj = &vc[(r * ctx + j) * d + h * hd..(r * ctx + j) * d + h * hd + hd];
+                        for e in 0..hd {
+                            orow[e] += p * vj[e];
+                        }
+                    }
+                }
+            }
+            let a_out = linear(&o, self.p(lo.wo, d * d), b, d, d);
+            let x_mid: Vec<f32> = x.iter().zip(&a_out).map(|(a, b)| a + b).collect();
+            let (xn2, _) = rmsnorm_fwd(&x_mid, self.p(lo.ffn_norm, d), d, c.eps);
+            let g = linear(&xn2, self.p(lo.w_gate, f * d), b, d, f);
+            let u = linear(&xn2, self.p(lo.w_up, f * d), b, d, f);
+            let hh: Vec<f32> = g.iter().zip(&u).map(|(&g, &u)| silu(g) * u).collect();
+            let fo = linear(&hh, self.p(lo.w_down, d * f), b, f, d);
+            let mut x_out = x_mid.clone();
+            for r in 0..b {
+                let fr = &fo[r * d..(r + 1) * d];
+                let mut s = 1.0f32;
+                if c.ffn_clamp {
+                    let xl2 = x_mid[r * d..(r + 1) * d].iter().map(|&v| v * v).sum::<f32>().sqrt().max(1.0);
+                    let fl2 = fr.iter().map(|&v| v * v).sum::<f32>().sqrt();
+                    if fl2 > xl2 * 3.0 {
+                        s = xl2 * 3.0 / fl2;
+                    }
+                }
+                for i in 0..d {
+                    x_out[r * d + i] += fr[i] * s;
+                }
+            }
+            x = x_out;
+        }
+        st.pos += 1;
+        let (xf, _) = rmsnorm_fwd(&x, self.p(self.lay.out_norm, d), d, c.eps);
+        linear(&xf, self.p(self.lay.out, nv * d), b, d, nv)
+    }
+
+    /// `k` completions of `prompt`: completion 0 is greedy, the others sample at `temp`.
+    /// Each stops at `eos` (not included), at `max_new` tokens or at the context end.
+    pub fn sample_k(&self, prompt: &[u32], k: usize, max_new: usize, eos: u32, temp: f32, seed: u64) -> Vec<Vec<u32>> {
+        let v = self.cfg.vocab;
+        let mut outs = vec![Vec::new(); k];
+        if prompt.is_empty() || prompt.len() >= self.cfg.ctx {
+            return outs;
+        }
+        let mut one = self.kv_new(1);
+        let mut last = Vec::new();
+        for &t in prompt {
+            last = self.kv_step(&mut one, &[t]);
+        }
+        let mut st = self.kv_expand(&one, k);
+        let mut logits: Vec<f32> = (0..k).flat_map(|_| last.iter().copied()).collect();
+        let mut rng = Rng::new(seed);
+        let mut done = vec![false; k];
+        for _ in 0..max_new {
+            let mut next = vec![eos; k];
+            for r in 0..k {
+                if done[r] {
+                    continue;
+                }
+                let l = &logits[r * v..(r + 1) * v];
+                let tok = if r == 0 || temp <= 0.0 {
+                    l.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i).unwrap()
+                } else {
+                    let mx = l.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let ps: Vec<f64> = l.iter().map(|&x| (((x - mx) / temp) as f64).exp()).collect();
+                    let tot: f64 = ps.iter().sum();
+                    let mut u = rng.uniform() * tot;
+                    let mut pick = v - 1;
+                    for (i, p) in ps.iter().enumerate() {
+                        if u < *p {
+                            pick = i;
+                            break;
+                        }
+                        u -= p;
+                    }
+                    pick
+                } as u32;
+                if tok == eos {
+                    done[r] = true;
+                } else {
+                    outs[r].push(tok);
+                    next[r] = tok;
+                }
+            }
+            if done.iter().all(|x| *x) || st.pos >= self.cfg.ctx {
+                break;
+            }
+            logits = self.kv_step(&mut st, &next);
+        }
+        outs
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +835,24 @@ mod tests {
         }
         assert!(last < first * 0.1, "first {first} last {last}");
         assert_eq!(m.generate_greedy(&seq[..2], 3, 999), seq[2..5].to_vec());
+    }
+
+    #[test]
+    fn kv_decode_matches_full_forward() {
+        let cfg = Config { vocab: 40, dim: 16, n_layers: 2, n_heads: 2, ff: 24, ctx: 12, eps: 1e-5, rope_theta: 10000.0, ffn_clamp: true };
+        let m = Model::new(cfg, 7, 0.3);
+        let toks = [3u32, 9, 1, 30, 7, 7, 2];
+        let mut st = m.kv_new(1);
+        for i in 0..toks.len() {
+            let kv = m.kv_step(&mut st, &toks[i..i + 1]);
+            let full = m.next_logits(&toks[..=i]);
+            for (a, b) in kv.iter().zip(&full) {
+                assert!((a - b).abs() < 1e-4, "pos {i}: {a} vs {b}");
+            }
+        }
+        let outs = m.sample_k(&toks[..3], 4, 5, 39, 0.8, 1);
+        assert_eq!(outs.len(), 4);
+        let g = m.generate_greedy(&toks[..3], 1, 39);
+        assert_eq!(outs[0].first(), g.first());
     }
 }
