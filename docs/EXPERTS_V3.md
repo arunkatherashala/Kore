@@ -89,3 +89,35 @@ table names). No test-set metric was computed. Changes, everything else above st
 - extra train schemas: **1200 schemas x 25 questions** (same pools and seeds scheme), so a schema can no longer be
   memorized and names have to be copied from the prompt; shop/clinic/fleet keep 600 questions each;
 - training wall budget: **120 minutes** (the 3 h cap includes the stopped run).
+
+## Results (filled after the run; nothing above was changed)
+
+Training (amendment 1 settings): 4014 steps, 6.17M tokens, 7215 s wall on 2 threads, train loss ema about 0.29.
+Export: `models/expert-sql.gguf`, 20717440 bytes, SHA-256 600bf19ae3ff1e6fd31db6e47d22548c5b5543e5fe7a940acecb353cc81132ef (not committed).
+The doc's logged `final_val_loss=7.48` (dev prompts) is far above the train loss and already hinted at the failure below.
+
+Evaluation (`experts_eval`, 240 unseen-schema test questions, 120 dev):
+
+| metric | value |
+|---|---|
+| expert pass@1 (dev / test) | 0 / 0 |
+| expert pass@10 (dev / test) | 0 / 0 |
+| runnable candidates (dev / test, of 1200 / 2400) | 0 / 0 |
+| V chosen on dev | 1 (no wrong answers on dev, trivially) |
+| expert + verify, test | correct 0, wrong 0, refused 240 |
+| Reasoner rule only | correct 80, wrong 0, refused 160 |
+| Reasoner + task models | correct 159, wrong 2, refused 79 |
+| Reasoner + task models + expert fallback | correct 159, wrong 2, refused 79 |
+| fallback minus Reasoner+taskm | 0.0 pp, 95% bootstrap CI [0.0, 0.0] |
+| expert-added wrong answers | 0 |
+| router (869 test requests) | expert-head acc 0.9448, dialect-head acc 1.0000 (360 SQL) |
+
+Win rule: **not met** (CI is not above 0). The expert is negative-useful only in that it never answers wrongly:
+the verify gate refused all 240 questions, so the expert path adds nothing.
+
+Honest reading: not one of 3600 candidates ran. The greedy samples show the model ignores the prompt: it writes
+SQL with invented table and column names in a mix of dialects (back-quotes and `to_date` even though the prompt
+says `<kore>`), i.e. it learned SQL shape but not copying names from the schema summary, as feared in "Honest
+expectations". The 1200-schema amendment did not fix this at 6M tokens. Router is fine; the expert is not. Next
+phase would need a different design (for example constrained decoding over schema names, or a copy mechanism)
+under a new pre-registration; this one is closed as a negative result.

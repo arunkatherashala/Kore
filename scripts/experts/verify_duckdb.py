@@ -52,6 +52,8 @@ cons = {}
 
 def con(sid):
     if sid not in cons:
+        for old in list(cons):  # pairs come grouped by schema: keep one connection open
+            cons.pop(old).close()
         c = duckdb.connect()
         td = os.path.join(DIR, "tables", sid)
         for f in sorted(os.listdir(td)):
