@@ -50,6 +50,12 @@ impl Log {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let ts = crate::live::table::ts_text(secs);
         let row = json!({"ts": ts, "event": event, "detail": detail, "pid": pid, "code": code, "delay_ms": delay_ms});
+        // rows come from several processes (launcher, watchbee, daemon guard): serialise with an OS lock
+        let lock_file = self.kore.parent().map(|p| p.join("watchbee_log.lock"))
+            .and_then(|p| std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(p).ok());
+        if let Some(f) = lock_file.as_ref() {
+            let _ = f.lock();
+        }
         // a reader holding the file open can make the replace fail on Windows: retry briefly
         for _ in 0..25 {
             if crate::kore_rows::append(&self.kore, row.clone()).is_ok() {
@@ -60,6 +66,7 @@ impl Log {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.text) {
             let _ = writeln!(f, "{ts} {event} {detail} pid={pid} code={code} delay_ms={delay_ms}");
         }
+        drop(lock_file);
         eprintln!("[watchbee] {event} {detail}");
     }
 }
@@ -91,8 +98,192 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        Path::new(&format!("/proc/{pid}")).exists()
+        // a zombie (exited, not yet reaped) is dead
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(s) => !matches!(s.rsplit(')').next().and_then(|r| r.trim_start().chars().next()), Some('Z') | Some('X')),
+            Err(_) => Path::new(&format!("/proc/{pid}")).exists(),
+        }
     }
+}
+
+/// Forcefully end a process by PID (used for an adopted daemon, which is not our child).
+pub fn kill_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+            fn TerminateProcess(h: *mut core::ffi::c_void, code: u32) -> i32;
+            fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+        }
+        // SAFETY: plain Win32 calls on a handle we own and close.
+        unsafe {
+            let h = OpenProcess(0x0001, 0, pid);
+            if !h.is_null() {
+                TerminateProcess(h, 1);
+                CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SAFETY: libc kill with SIGKILL on a positive pid.
+        unsafe {
+            kill(pid as i32, 9);
+        }
+    }
+}
+
+/// Windows process creation flags.
+#[cfg(windows)]
+mod flags {
+    pub const DETACHED_PROCESS: u32 = 0x0000_0008;
+    pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+}
+
+const OWNER_ENV: &str = "KORE_WATCHBEE_OWNER";
+const PORT_ENV: &str = "KORE_WATCHBEE_PORT";
+
+/// Start `exe args` detached from this process tree/job/session, stdio null, cwd = the binary's folder.
+fn spawn_detached(exe: &Path, args: &[String], log: &Log) -> std::io::Result<Child> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.env_remove(crate::memory_safety::WATCHBEE_MANAGED_ENV).env_remove(OWNER_ENV).env_remove(PORT_ENV);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use flags::*;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        match cmd.spawn() {
+            Ok(c) => Ok(c),
+            Err(e) if e.raw_os_error() == Some(5) => {
+                log.ev("breakaway_denied", &format!("job forbids breakaway ({e}); detaching without it"), 0, 5, 0);
+                cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                cmd.spawn()
+            }
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = log;
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn setsid() -> i32;
+        }
+        // SAFETY: setsid is async-signal-safe; called in the child between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                setsid();
+                Ok(())
+            });
+        }
+        cmd.spawn()
+    }
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok().and_then(|s| s.split_whitespace().next().and_then(|t| t.parse().ok()))
+}
+
+/// Launcher: start a detached `--watchbee --foreground` and exit 0 once it holds the lock
+/// (or another watchbee already does). docs/WATCHBEE.md amendment 1.
+pub fn launch(owner: &str, port: u16) -> i32 {
+    let home = crate::safety::data_root();
+    if let Err(e) = std::fs::create_dir_all(crate::safety::owner_dir(owner)) {
+        eprintln!("[watchbee] {e}");
+        return 2;
+    }
+    let log = Log { kore: home.join("watchbee_log.kore"), text: home.join("watchbee.log") };
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => { eprintln!("[watchbee] {e}"); return 2; }
+    };
+    let args: Vec<String> = ["--watchbee", "--foreground", "--port", &port.to_string(), "--owner", owner].iter().map(|s| s.to_string()).collect();
+    let mut child = match spawn_detached(&exe, &args, &log) {
+        Ok(c) => c,
+        Err(e) => { log.ev("detach_fail", &format!("cannot start detached: {e}"), 0, -1, 0); return 2; }
+    };
+    let pid_path = home.join("watchbee.pid");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(30) {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let code = st.code().unwrap_or(-1);
+                if code == 4 {
+                    log.ev("already_running", "another watchbee holds the lock", read_pid(&pid_path).unwrap_or(0) as i64, 0, 0);
+                    return 0;
+                }
+                log.ev("detach_fail", "detached watchbee exited early", child.id() as i64, code as i64, 0);
+                return if code == 0 { 0 } else { 2 };
+            }
+            Ok(None) => {
+                if read_pid(&pid_path) == Some(child.id()) {
+                    log.ev("detach", "detached watchbee holds the lock", child.id() as i64, 0, 0);
+                    return 0;
+                }
+            }
+            Err(e) => { log.ev("detach_fail", &format!("wait error: {e}"), child.id() as i64, -1, 0); return 2; }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    log.ev("detach_fail", "detached watchbee did not take the lock in 30 s", child.id() as i64, -1, 0);
+    2
+}
+
+const GUARD_UNITS: u32 = 60;
+
+/// Mutual watch, run inside a daemon started by watchbee: every 60 units check that the watchbee
+/// named in `watchbee.pid` is alive; if not (and no kill switch), start a detached watchbee.
+pub fn start_guard() {
+    if std::env::var(crate::memory_safety::WATCHBEE_MANAGED_ENV).map(|v| v != "1").unwrap_or(true) {
+        return;
+    }
+    let (Ok(owner), Some(port)) = (std::env::var(OWNER_ENV), std::env::var(PORT_ENV).ok().and_then(|p| p.parse::<u16>().ok())) else { return };
+    std::thread::spawn(move || {
+        let home = crate::safety::data_root();
+        let owner_dir = crate::safety::owner_dir(&owner);
+        let log = Log { kore: home.join("watchbee_log.kore"), text: home.join("watchbee.log") };
+        let Ok(exe) = std::env::current_exe() else { return };
+        let args: Vec<String> = ["--watchbee", "--foreground", "--port", &port.to_string(), "--owner", &owner].iter().map(|s| s.to_string()).collect();
+        let mut spawned: Option<Child> = None;
+        loop {
+            std::thread::sleep(unit() * GUARD_UNITS);
+            // reap a watchbee we started so it never lingers as a zombie
+            if let Some(c) = spawned.as_mut() {
+                if !matches!(c.try_wait(), Ok(None)) {
+                    spawned = None;
+                }
+            }
+            if kill_switch(&owner_dir) {
+                continue;
+            }
+            if read_pid(&home.join("watchbee.pid")).map(pid_alive).unwrap_or(false) {
+                continue;
+            }
+            if spawned.is_some() {
+                continue; // ours is still starting up
+            }
+            match spawn_detached(&exe, &args, &log) {
+                Ok(c) => {
+                    log.ev("respawn_watchbee", "watchbee was gone; started a detached one", c.id() as i64, 0, 0);
+                    spawned = Some(c);
+                }
+                Err(e) => log.ev("respawn_watchbee", &format!("cannot start watchbee: {e}"), 0, -1, 0),
+            }
+        }
+    });
 }
 
 /// The single-instance lock: exclusive OS lock on `watchbee.lock`, PID in `watchbee.pid`.
@@ -219,17 +410,67 @@ fn spawn_child(bin: &Path, owner: &str, port: u16, home: &Path) -> std::io::Resu
     }
     let err = std::fs::OpenOptions::new().create(true).append(true).open(home.join("watchbee_child.log"));
     cmd.env(crate::memory_safety::WATCHBEE_MANAGED_ENV, "1"); // docs/MEMORY_SAFETY.md rule 5
+    cmd.env(OWNER_ENV, owner).env(PORT_ENV, port.to_string()); // mutual watch (amendment 1)
     cmd.stdin(Stdio::null()).stdout(Stdio::null());
     match err {
         Ok(f) => { cmd.stderr(f); }
         Err(_) => { cmd.stderr(Stdio::null()); }
     }
-    cmd.spawn()
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(flags::CREATE_NO_WINDOW);
+    }
+    let c = cmd.spawn()?;
+    let _ = std::fs::write(home.join("watchbee_daemon.pid"), format!("{} {port}", c.id()));
+    Ok(c)
 }
 
-fn stop_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+/// The daemon watchbee looks after: its own child, or one adopted from an earlier watchbee.
+enum Kid {
+    Own(Child),
+    Adopted(u32),
+}
+
+impl Kid {
+    fn id(&self) -> u32 {
+        match self {
+            Kid::Own(c) => c.id(),
+            Kid::Adopted(p) => *p,
+        }
+    }
+    /// Some(exit code) once it has ended (-1 when unknown).
+    fn poll(&mut self) -> std::io::Result<Option<i64>> {
+        match self {
+            Kid::Own(c) => c.try_wait().map(|o| o.map(|st| st.code().unwrap_or(-1) as i64)),
+            Kid::Adopted(p) => Ok(if pid_alive(*p) { None } else { Some(-1) }),
+        }
+    }
+}
+
+fn stop_child(kid: &mut Kid) {
+    match kid {
+        Kid::Own(child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Kid::Adopted(p) => {
+            kill_pid(*p);
+            let t = Instant::now();
+            while pid_alive(*p) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// A daemon left by an earlier watchbee: `watchbee_daemon.pid` names a live process on this port and the port answers ping.
+fn adoptable(home: &Path, port: u16) -> Option<u32> {
+    let t = std::fs::read_to_string(home.join("watchbee_daemon.pid")).ok()?;
+    let mut it = t.split_whitespace();
+    let pid: u32 = it.next()?.parse().ok()?;
+    let p: u16 = it.next()?.parse().ok()?;
+    (p == port && pid_alive(pid) && ping(port, Duration::from_secs(2))).then_some(pid)
 }
 
 /// Run watchbee until the kill switch. Exit code: 0 stopped by the kill switch, 4 lock held, 2 setup error.
@@ -247,7 +488,7 @@ pub fn run(owner: &str, port: u16) -> i32 {
     };
     let u = unit();
     let tick = u;
-    let mut child: Option<(Child, Instant)> = None;
+    let mut child: Option<(Kid, Instant)> = None;
     let mut backoff_i = 0usize;
     let mut next_start = Instant::now();
     let mut health_fails = 0u32;
@@ -259,6 +500,7 @@ pub fn run(owner: &str, port: u16) -> i32 {
             let pid = child.as_ref().map(|(c, _)| c.id() as i64).unwrap_or(0);
             if let Some((mut c, _)) = child.take() {
                 stop_child(&mut c);
+                let _ = std::fs::remove_file(home.join("watchbee_daemon.pid"));
             }
             log.ev("stop", "kill switch in controller.txt", pid, 0, 0);
             return 0;
@@ -267,9 +509,8 @@ pub fn run(owner: &str, port: u16) -> i32 {
         let mut restart_reason: Option<(String, i64)> = None;
         if let Some((c, started)) = child.as_mut() {
             let pid = c.id() as i64;
-            match c.try_wait() {
-                Ok(Some(st)) => {
-                    let code = st.code().unwrap_or(-1) as i64;
+            match c.poll() {
+                Ok(Some(code)) => {
                     log.ev("exit", "child exited", pid, code, 0);
                     restart_reason = Some(("exit".into(), code));
                 }
@@ -311,6 +552,12 @@ pub fn run(owner: &str, port: u16) -> i32 {
             health_fails = 0;
         }
         if child.is_none() && Instant::now() >= next_start {
+            if let Some(pid) = adoptable(&home, port) {
+                log.ev("adopt", &format!("daemon on 127.0.0.1:{port} left by an earlier watchbee"), pid as i64, 0, 0);
+                child = Some((Kid::Adopted(pid), Instant::now()));
+                std::thread::sleep(tick);
+                continue;
+            }
             match resolve_binary(&owner_dir) {
                 Err(e) => {
                     if !refused {
@@ -329,7 +576,7 @@ pub fn run(owner: &str, port: u16) -> i32 {
                             Ok(c) => {
                                 let ev = if backoff_i > 0 { "restart" } else { "start" };
                                 log.ev(ev, &bin.display().to_string(), c.id() as i64, 0, 0);
-                                child = Some((c, Instant::now()));
+                                child = Some((Kid::Own(c), Instant::now()));
                             }
                             Err(e) => {
                                 log.ev("exit", &format!("cannot start: {e}"), 0, -1, 0);
@@ -357,6 +604,7 @@ pub fn fake_child(port: u16, cmd_file: &str) -> i32 {
     if read_cmd() == "crash" {
         return 3;
     }
+    start_guard(); // the fake daemon takes part in the mutual watch like the real one
     let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { return 5 };
     let _ = listener.set_nonblocking(true);
     loop {

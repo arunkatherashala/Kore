@@ -5187,7 +5187,11 @@ fn main() {
             Some(Err(_)) => { eprintln!("[watchbee] --port needs a number"); std::process::exit(2); }
         };
         let owner = flag("--owner").unwrap_or_else(|| "arun".to_string());
-        std::process::exit(watchbee::run(&owner, port));
+        // amendment 1: detach by default; `--foreground` keeps it in this terminal (default in test mode, `--detach` forces)
+        let has = |name: &str| cli_args.iter().any(|a| a == name);
+        let test_mode = std::env::var("KORE_WATCHBEE_TEST").map(|v| v == "1").unwrap_or(false);
+        let detach = has("--detach") || (!has("--foreground") && !test_mode);
+        std::process::exit(if detach { watchbee::launch(&owner, port) } else { watchbee::run(&owner, port) });
     }
     // test-only fake child for the watchbee exit tests (refused unless KORE_WATCHBEE_TEST=1)
     if cli_args.get(1).map(|a| a == "--watchbee-fake-child").unwrap_or(false) {
@@ -5975,6 +5979,7 @@ fn run_live_daemon(owner: String, addr: std::net::SocketAddr, token: Option<Stri
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
 
+    watchbee::start_guard(); // mutual watch when started by watchbee (docs/WATCHBEE.md amendment 1)
     let me = KoreSelf::load_or_new(&owner);
     eprintln!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     eprintln!("kore-self TCP daemon starting");
