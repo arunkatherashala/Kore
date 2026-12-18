@@ -78,3 +78,29 @@ fn planner_fix_exit_tests() {
     assert_eq!(p3["status"], "insufficient evidence", "{p3}");
     assert!(p3["steps"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn planner_dedupes_action_copies() {
+    safety::test_support::init();
+    let o = "planner-dedupe";
+    let mut kore = KoreSelf::load_or_new(o);
+    handle_tool("self_ingest", &json!({"content": "Open work: tune the flaky scheduler retry loop.", "kind": "decision", "importance": 0.8}), &mut kore);
+    // live-observed copies made by open_work_item actions
+    for t in ["open: do: tune the flaky scheduler retry loop.", "open: do: do: tune the flaky scheduler retry loop.", "open: carry out decision: tune the flaky scheduler retry loop."] {
+        log_tools::handle("self_event_add", &json!({"text": t, "kind": "note", "tags": ["open", "work_item"], "occurred_at": "2999-01-01"}), o).unwrap();
+    }
+    let p = plan(o, "");
+    let steps = p["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{p}");
+    // closing a copy closes the whole group
+    let r = log_tools::handle("self_event_add", &json!({"text": "x", "kind": "note"}), o);
+    drop(r);
+    let copy_id = {
+        let v = crate::vpr::open_verified(o).unwrap();
+        v.events.values().find(|e| e.text.starts_with("open: do: do:")).unwrap().event_id.clone()
+    };
+    let r = log_tools::handle("self_work_done", &json!({"event_id": copy_id, "outcome": "done"}), o).unwrap();
+    assert!(!r["isError"].as_bool().unwrap_or(false), "{r}");
+    let p2 = plan(o, "");
+    assert!(p2["steps"].as_array().unwrap().is_empty(), "{p2}");
+}

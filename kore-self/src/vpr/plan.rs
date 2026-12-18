@@ -58,6 +58,18 @@ fn without_exit_test(text: &str) -> &str {
     }
 }
 
+/// Group key of an open work item: its body with `Open work:` / `open:` and repeated
+/// `do: ` / `carry out decision: ` prefixes (added by brain actions) stripped, lowercased,
+/// whitespace collapsed. Copies of one item share a key.
+pub fn group_key(text: &str) -> String {
+    let t = without_exit_test(text);
+    let mut cur = strip_prefix_ci(t, "open work:").or_else(|| strip_prefix_ci(t, "open:")).unwrap_or(t.trim());
+    while let Some(r) = strip_prefix_ci(cur, "do:").or_else(|| strip_prefix_ci(cur, "carry out decision:")).or_else(|| strip_prefix_ci(cur, "open:")) {
+        cur = r;
+    }
+    cur.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 struct Item {
     class: u8,
     key: String,
@@ -82,6 +94,8 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
         .iter()
         .flat_map(|e| e.tags.split(',').filter_map(|t| t.trim().strip_prefix("done:")).map(|s| s.to_string()).collect::<Vec<_>>())
         .collect();
+    // closing any copy of an item closes the whole group
+    let done_keys: HashSet<String> = done.iter().filter_map(|id| view.events.get(id)).map(|e| group_key(&e.text)).filter(|k| !k.is_empty()).collect();
     let mut items: Vec<Item> = Vec::new();
     let mut goals: Vec<Doc> = Vec::new();
     let mut internal: Vec<Value> = Vec::new();
@@ -123,6 +137,9 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
             let q = safety::trunc(&e.text, 80);
             (0u8, format!("fix failing: {q}"), extract_exit_test(&e.text).unwrap_or(format!("the re-run passes and {done_test}")), "high: a recorded failure is still open".to_string())
         } else if open {
+            if done_keys.contains(&group_key(&e.text)) {
+                continue;
+            }
             let body = without_exit_test(open_text.unwrap_or(&e.text));
             let q = safety::trunc(body, 100);
             let title = if is("decision") && open_text.is_none() { format!("carry out decision: {q}") } else { format!("do: {q}") };
@@ -133,7 +150,7 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
         };
         items.push(Item {
             class,
-            key: String::new(),
+            key: if class == 2 { group_key(&e.text) } else { String::new() },
             occurred: e.occurred_at.clone(),
             id: e.event_id.clone(),
             doc: Some(doc),
@@ -163,6 +180,23 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
                     "exit_test": format!("self_fact_check {{claim_id: {}}} returns verified", c.claim_id), "risk": "medium: a stored claim no longer holds" }),
             });
         }
+    }
+    // show each real open item once: keep the oldest copy of a group
+    {
+        let mut best: HashMap<String, usize> = HashMap::new();
+        for (n, i) in items.iter().enumerate() {
+            if i.class == 2 && !i.key.is_empty() {
+                let e = best.entry(i.key.clone()).or_insert(n);
+                if (&i.occurred, &i.id) < (&items[*e].occurred, &items[*e].id) {
+                    *e = n;
+                }
+            }
+        }
+        let mut n = 0;
+        items.retain(|i| {
+            n += 1;
+            !(i.class == 2 && !i.key.is_empty() && best[&i.key] != n - 1)
+        });
     }
     if items.is_empty() {
         return json!({ "goal": goal, "status": "insufficient evidence", "reason": "the log has no failed tests, open work, decisions or unverified claims to plan from", "steps": [], "internal": internal });
