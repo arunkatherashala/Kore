@@ -99,6 +99,7 @@ mod daily;
 mod vpr_tools;
 mod aru_writer;
 mod actions;
+mod selftrain;
 #[cfg(test)]
 mod aru_regress_harness;
 #[cfg(test)]

@@ -19,7 +19,7 @@ mod exit_tests;
 
 pub const TOOLS: [&str; 5] = ["self_action_propose_next", "self_action_list", "self_action_approve", "self_action_reject", "self_action_run"];
 pub const SOURCE: &str = "self_action";
-pub const KINDS: [&str; 5] = ["run_tests", "run_benchmark", "write_aru_cases", "ingest_source", "open_work_item"];
+pub const KINDS: [&str; 6] = ["run_tests", "run_benchmark", "write_aru_cases", "ingest_source", "open_work_item", "train_model"];
 pub const ROOTS_FILE: &str = "action_roots";
 const DEFAULT_BUDGET_S: u64 = 600;
 const MAX_BUDGET_S: u64 = 3600;
@@ -102,7 +102,7 @@ pub fn replay(events: &HashMap<String, EventRow>) -> BTreeMap<String, Action> {
     out
 }
 
-fn open_events(owner: &str) -> Result<HashMap<String, EventRow>, String> {
+pub(crate) fn open_events(owner: &str) -> Result<HashMap<String, EventRow>, String> {
     match crate::vpr::open_verified(owner) {
         Ok(v) => Ok(v.events),
         Err(e) if e.contains("no log") => Ok(HashMap::new()),
@@ -110,7 +110,7 @@ fn open_events(owner: &str) -> Result<HashMap<String, EventRow>, String> {
     }
 }
 
-fn append(owner: &str, kind: &str, txt: String, tags: Vec<String>) -> Result<(String, u64), String> {
+pub(crate) fn append(owner: &str, kind: &str, txt: String, tags: Vec<String>) -> Result<(String, u64), String> {
     let mut log = crate::log_tools::open(owner).map_err(|v| v["content"][0]["text"].as_str().unwrap_or("log open failed").to_string())?;
     let at = vl::now_iso();
     let id = vl::event_id(SOURCE, &at, &txt);
@@ -195,6 +195,7 @@ pub fn validate(owner: &str, kind: &str, params: &BTreeMap<String, String>) -> R
         "write_aru_cases" => (&[], &[]),
         "ingest_source" => (&["path"], &[]),
         "open_work_item" => (&["title"], &[]),
+        "train_model" => (&["corpus"], &["budget_minutes", "threads"]),
         _ => return Err(format!("kind '{}' is not allowed (allowed: {})", safety::trunc(kind, 40), KINDS.join(", "))),
     };
     for k in params.keys() {
@@ -225,6 +226,9 @@ pub fn validate(owner: &str, kind: &str, params: &BTreeMap<String, String>) -> R
     if let Some(p) = params.get("path") {
         let c = crate::daily::resolve_source(owner, p).map_err(|e| format!("path {p}: {e}"))?;
         out.insert("path".into(), c.display().to_string());
+    }
+    if kind == "train_model" {
+        out = crate::selftrain::check_params(params)?;
     }
     if let Some(t) = params.get("title") {
         if t.len() > 300 {
@@ -262,7 +266,7 @@ pub fn policy_tool(kind: &str) -> String {
 
 /// True when the owner's policy lists `action_<kind>` under [L2] and the KILL file is absent.
 pub fn auto_approves(owner: &str, kind: &str) -> bool {
-    if authorize::kill_active(owner) {
+    if kind == "train_model" || authorize::kill_active(owner) {
         return false;
     }
     matches!(authorize::load_policy(owner), PolicyState::Ok(m) if m.get(&policy_tool(kind)) == Some(&2))
@@ -344,6 +348,32 @@ fn propose_next(owner: &str, goal: &str) -> Result<Value, String> {
     Ok(json!({"plan_status": plan["status"], "proposed": proposed, "refused": refused, "suppressed": suppressed, "skipped": skipped}))
 }
 
+/// Record a proposed action of `kind` (used by the self-train stage): the round prediction is written
+/// FIRST, then the `proposed` state event. Caller holds `LOG_LOCK`. Never auto-approves train_model.
+pub(crate) fn propose_raw(owner: &str, kind: &str, raw: &BTreeMap<String, String>, rationale: &str, cites: Vec<String>, seed: &str, expected: &str) -> Result<(Action, Value), String> {
+    let params = validate(owner, kind, raw)?;
+    let events = open_events(owner)?;
+    let pj = serde_json::to_string(&params).unwrap_or_default();
+    let id = vl::sha256_hex(&[seed.as_bytes(), b"|", kind.as_bytes(), b"|", pj.as_bytes()])[..12].to_string();
+    let confidence = posterior(owner, &format!("action_success:{kind}"));
+    let pred = crate::round_ledger::handle("self_round_predict", &json!({"round": format!("action-{id}"), "target": kind, "prediction": expected, "confidence": confidence}), owner);
+    let pred = pred.map(|v| v["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null)).unwrap_or_else(|e| e);
+    let mut a = Action {
+        id: id.clone(), kind: kind.to_string(), params, rationale: rationale.to_string(), cites: cites.clone(), pattern: format!("{kind}:selftrain"),
+        expected: expected.to_string(), confidence, risk: json!({"source": "none", "level": "unknown"}), status: "proposed".into(), ..Default::default()
+    };
+    let js = json!({"status": "proposed", "seq": 0, "kind": a.kind, "params": a.params, "rationale": a.rationale, "cites": a.cites,
+        "pattern": a.pattern, "expected": a.expected, "confidence": a.confidence, "risk": a.risk});
+    let mut tags = vec![format!("action:{id}"), "action_status:proposed".into(), format!("action_kind:{kind}")];
+    tags.extend(cites.iter().filter(|w| events.contains_key(*w)).map(|w| format!("evidence:{w}")));
+    let (ev, _) = append(owner, "action", format!("action {id} proposed: {js}"), tags)?;
+    a.trail.push(("proposed".into(), ev));
+    if auto_approves(owner, kind) {
+        transition(owner, &mut a, "approved", json!({"by": "policy:L2"}))?;
+    }
+    Ok((a, pred))
+}
+
 fn decide(owner: &str, id: &str, by: &str, approve: bool, reason: Option<&str>) -> Result<Value, String> {
     if RESERVED_BY.contains(&by.trim().to_lowercase().as_str()) || by.trim().to_lowercase().starts_with("policy") {
         return Err(format!("refused: '{by}' may not approve or reject actions (a person decides)"));
@@ -399,11 +429,16 @@ fn build_cmd(a: &Action, owner: &str) -> Result<Cmd, String> {
 }
 
 /// Run with a time budget: (exit code, timed out, output tail).
-fn run_process(c: &Cmd, budget: Duration) -> Result<(Option<i32>, bool, String), String> {
+pub(crate) fn run_process(c: &Cmd, budget: Duration) -> Result<(Option<i32>, bool, String), String> {
+    run_process_env(c, budget, &[])
+}
+
+/// `run_process` with extra environment variables (the trainer thread cap).
+pub(crate) fn run_process_env(c: &Cmd, budget: Duration, env: &[(String, String)]) -> Result<(Option<i32>, bool, String), String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(&c.program);
-    cmd.args(&c.args).current_dir(&c.cwd).env_remove("CARGO_TARGET_DIR").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&c.args).current_dir(&c.cwd).envs(env.iter().map(|(k, v)| (k, v))).env_remove("CARGO_TARGET_DIR").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", c.program))?;
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let mut readers: Vec<Box<dyn Read + Send>> = vec![];
@@ -489,7 +524,16 @@ fn run(owner: &str, id: &str, budget_s: u64) -> Result<Value, String> {
         a
     };
     let start = Instant::now();
-    let (code, timed_out, summary) = if a.kind == "run_tests" || a.kind == "run_benchmark" {
+    let mut won_override: Option<bool> = None;
+    let (code, timed_out, summary) = if a.kind == "train_model" {
+        match crate::selftrain::run_action(owner, &a) {
+            Ok(r) => {
+                won_override = Some(r.promoted);
+                (Some(0), false, r.summary)
+            }
+            Err(e) => (None, e.timed_out, e.msg),
+        }
+    } else if a.kind == "run_tests" || a.kind == "run_benchmark" {
         match build_cmd(&a, owner).and_then(|c| run_process(&c, Duration::from_secs(budget_s))) {
             Ok(x) => x,
             Err(e) => (None, false, e),
@@ -508,7 +552,7 @@ fn run(owner: &str, id: &str, budget_s: u64) -> Result<Value, String> {
     let status = if ok { "done" } else { "failed" };
     let (ev, log_version) = transition(owner, &mut a, status, json!({"result": result}))?;
     // evaluate: resolve the round prediction, update the belief, add KG edges
-    let outcome = crate::round_ledger::handle("self_round_outcome", &json!({"round": format!("action-{}", a.id), "target": a.kind, "outcome": safety::trunc(&summary, 300), "won": ok}), owner);
+    let outcome = crate::round_ledger::handle("self_round_outcome", &json!({"round": format!("action-{}", a.id), "target": a.kind, "outcome": safety::trunc(&summary, 300), "won": won_override.unwrap_or(ok)}), owner);
     let outcome_ok = outcome.is_ok();
     let claim = format!("action_success:{}", a.kind);
     crate::bayes::append_update(owner, &claim, ok, 1.0, &ev, (1.0, 1.0))?;
@@ -570,7 +614,7 @@ pub fn tool_defs() -> Vec<Value> {
     let id = json!({"type": "string", "description": "action id"});
     vec![
         json!({ "name": "self_action_propose_next",
-          "description": "Propose actions from the plan (self_plan_next): steps whose source event holds 'action: <kind> key=value' become that kind, others open_work_item. Allow-listed kinds only (run_tests, run_benchmark, write_aru_cases, ingest_source, open_work_item); bad kinds or params are refused here. Each proposal records a round prediction; it auto-approves only if action_<kind> is under [L2] in autonomy_policy.txt",
+          "description": "Propose actions from the plan (self_plan_next): steps whose source event holds 'action: <kind> key=value' become that kind, others open_work_item. Allow-listed kinds only (run_tests, run_benchmark, write_aru_cases, ingest_source, open_work_item, train_model: always L3, never auto-approved); bad kinds or params are refused here. Each proposal records a round prediction; it auto-approves only if action_<kind> is under [L2] in autonomy_policy.txt",
           "inputSchema": { "type": "object", "properties": { "goal": {"type": "string"} } } }),
         json!({ "name": "self_action_list",
           "description": "Read-only list of the action queue (replayed from the log): kind, params, rationale, confidence, risk, status, result and the event trail",
