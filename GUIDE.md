@@ -750,6 +750,9 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_round_predict` | Record a prediction for an engine round before its outcome: what will happen on a target and the confidence (0..1) that the round wins |
 | `self_round_outcome` | Record the outcome of an engine round on a target (won true/false) |
 | `self_round_score` | Read-only score of resolved round predictions: hit rate and Brier score, with pending count and each resolved row |
+| `self_round_open` | Record that an engine round started, with its mode (B brain-led, C control) and an optional goal text; one open per round |
+| `self_round_close` | Record that an opened round ended: whether a follow-up fix was needed, when all tests and guard were green, abandoned or not, actual failing targets, and plan steps offered/accepted |
+| `self_proof_report` | Read-only: compute the BRAIN_PROOF metrics M1-M7 from the log (Brier, world_predict top-3 recall, rework and time-to-green by mode, plan acceptance, lesson recall, wrong confident answers); a metric without enough data says insufficient data |
 | `being_run` | Hard limits come from controller.txt, a file only the owner writes by hand (caps on live rules, building blocks, search candidates, steps and energy per run; missing or unparseable file = the run is refused); a KILL file in the owner directory stops the loop within one step; every refusal is audited |
 | `being_status` | Read-only: the being's steps, budget, per-domain selections and reward per energy, its last decisions with their reasons, and a check that every decision can be re-derived from the log |
 | `being_explain` | Read-only: for one decision event, show why the domain was chosen (counts, mean reward per energy, exploration bonus and score of every alternative), the events it cited as evidence, the outcome, and a replay that re-derives the choice from the log |

@@ -29,7 +29,7 @@ pub struct Schema {
     pub syn: &'static [(&'static str, &'static [&'static str])],
 }
 
-pub const SCHEMAS: [Schema; 6] = [
+pub const SCHEMAS: [Schema; 8] = [
     Schema { name: "shop", fact: "orders", id: "order_id", key: "customer_id", key_word: "customer", cat1: ("product", &["widget", "gadget", "gizmo"]), date: "order_date", m1: "price", m2: "quantity", cat2: ("status", &["shipped", "pending", "returned"]),
         dim: "customers", dname: "cname", cat3: ("city", &["paris", "lyon", "nice", "lille"]), cat4: ("segment", &["retail", "wholesale"]), ddate: "joined_date",
         syn: &[("price", &["cost", "charge", "spend"]), ("quantity", &["units", "qty"]), ("product", &["item"]), ("status", &["state"]), ("city", &["town", "location"]), ("segment", &["class"])] },
@@ -48,11 +48,23 @@ pub const SCHEMAS: [Schema; 6] = [
     Schema { name: "library", fact: "loans", id: "loan_id", key: "member_id", key_word: "member", cat1: ("genre", &["fiction", "science", "poetry"]), date: "loan_date", m1: "fine", m2: "pages", cat2: ("branch", &["downtown", "uptown", "campus"]),
         dim: "members", dname: "mname", cat3: ("plan", &["basic", "gold"]), cat4: ("level", &["adult", "child"]), ddate: "joined_date",
         syn: &[("fine", &["penalty", "charge"]), ("pages", &["length", "size"]), ("genre", &["category", "kind"]), ("branch", &["location", "site"]), ("plan", &["package"]), ("level", &["rank"])] },
+    Schema { name: "hotel", fact: "stays", id: "stay_id", key: "guest_id", key_word: "guest", cat1: ("room", &["suite", "single", "double"]), date: "stay_date", m1: "revenue", m2: "nights", cat2: ("channel", &["online", "agency", "walkin"]),
+        dim: "guests", dname: "gname", cat3: ("country", &["spain", "chile", "japan", "kenya"]), cat4: ("tier", &["silver", "platinum"]), ddate: "signup_date",
+        syn: &[("revenue", &["turnover", "income", "takings", "earnings"]), ("nights", &["span", "period", "lodging"]), ("room", &["unit", "accommodation"]), ("channel", &["source", "medium"]), ("country", &["nation", "origin"]), ("tier", &["rank", "bracket"])] },
+    Schema { name: "insurance", fact: "policies", id: "policy_id", key: "client_id", key_word: "client", cat1: ("cover", &["home", "auto", "travel"]), date: "issue_date", m1: "premium", m2: "ratio", cat2: ("payment", &["monthly", "annual", "quarterly"]),
+        dim: "clients", dname: "cname", cat3: ("region", &["north", "east", "west"]), cat4: ("risk", &["low", "high"]), ddate: "onboard_date",
+        syn: &[("premium", &["rate", "installment", "dues"]), ("ratio", &["percent", "share", "proportion"]), ("cover", &["protection", "scheme"]), ("payment", &["frequency", "schedule", "billing"]), ("region", &["territory", "district"]), ("risk", &["hazard", "danger"])] },
 ];
 
 pub const TRAIN: [usize; 3] = [0, 1, 2];
 pub const DEV: [usize; 1] = [3];
 pub const TEST: [usize; 2] = [4, 5];
+/// round 2 (docs/TASK_MODELS_R2.md): round-1 test treated as dev, plus the new frozen test S7-S8
+pub const DEV2: [usize; 3] = [3, 4, 5];
+pub const TEST2: [usize; 2] = [6, 7];
+/// schemas whose questions use the extra unseen phrasings
+fn is_ext(si: usize) -> bool { si >= 6 }
+const EXT_KEY: [&[&str]; 2] = [&["visitor", "guest"], &["customer", "client"]];
 pub const PER_SCHEMA: usize = 120;
 const FACT_ROWS: i64 = 200;
 const DIM_ROWS: i64 = 15;
@@ -161,6 +173,7 @@ struct Gen<'a> {
     si: usize,
     r: Rng,
     avoid: Vec<String>,
+    ext: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -170,7 +183,10 @@ impl<'a> Gen<'a> {
         let syns = self.s.syns(c);
         let l = Ln::Col(t.into(), c.into());
         if x < 0.3 && !syns.is_empty() {
-            let w = pick(&mut self.r, syns).to_string();
+            let mut w = pick(&mut self.r, syns).to_string();
+            if self.ext && self.r.f() < 0.15 {
+                if let Some(t) = typo(&mut self.r, &w, &self.avoid) { w = t; }
+            }
             b.l(&w, l);
         } else if x < 0.5 {
             match typo(&mut self.r, c, &self.avoid) { Some(w) => b.l(&w, l), None => b.l(c, l) };
@@ -179,11 +195,15 @@ impl<'a> Gen<'a> {
         }
     }
     fn filler(&mut self, b: &mut B) {
+        if self.ext && self.r.f() < 0.15 { let f = *pick(&mut self.r, &["pray tell", "quick question"]); b.l(f, Ln::Ignore); return; }
         if self.r.f() < 0.3 { let f = *pick(&mut self.r, &FILLERS); b.l(f, Ln::Ignore); }
     }
     fn agg(&mut self, b: &mut B, sum_only: bool) -> &'static str {
         let (f, rule, model) = if sum_only { AGGS[0] } else { AGGS[self.r.below(4)] };
-        if self.r.f() < 0.3 {
+        if self.ext && self.r.f() < 0.15 {
+            let w = match f { "SUM" => *pick(&mut self.r, &["gross", "cumulative"]), "AVG" => "mean", "MAX" => "greatest", _ => "tiniest" };
+            if w != "mean" { b.l(w, Ln::Kw(f.to_lowercase())); } else { b.w(w); }
+        } else if self.r.f() < 0.3 {
             let w = *pick(&mut self.r, model);
             b.l(w, Ln::Kw(f.to_lowercase()));
         } else {
@@ -192,6 +212,10 @@ impl<'a> Gen<'a> {
         f
     }
     fn by(&mut self, b: &mut B) {
+        if self.ext && self.r.f() < 0.2 {
+            match self.r.below(3) { 0 => { b.l("sliced", Ln::Ignore).w("by"); } 1 => { b.l("segmented", Ln::Ignore).w("by"); } _ => { b.w("across").l("each", Ln::Kw("per".into())); } }
+            return;
+        }
         match self.r.below(10) {
             0 | 1 => { b.l("across", Ln::Kw("per".into())); }
             2 => { b.l("split", Ln::Ignore).w("by"); }
@@ -199,6 +223,7 @@ impl<'a> Gen<'a> {
         }
     }
     fn count(&mut self, b: &mut B) {
+        if self.ext && self.r.f() < 0.2 { b.l("amount", Ln::Kw("count".into())).w("of"); return; }
         if self.r.f() < 0.25 { b.l("tally", Ln::Kw("count".into())).w("of"); } else { b.w(pick(&mut self.r, &["how many", "number of", "count of"])); }
     }
     fn fact_word(&mut self, b: &mut B) { b.l(self.s.fact, Ln::Table(self.s.fact.into())); }
@@ -315,7 +340,8 @@ impl<'a> Gen<'a> {
                 self.col(&mut b, f, m);
                 b.w(pick(&mut self.r, &["for each", "per", "for every"]));
                 let g = if self.r.below(2) == 0 {
-                    b.l(s.key_word, Ln::Col(f.into(), key.into()));
+                    let kw = if self.ext && self.r.f() < 0.4 { *pick(&mut self.r, EXT_KEY[self.si - 6]) } else { s.key_word };
+                    b.l(kw, Ln::Col(f.into(), key.into()));
                     key
                 } else {
                     let (_, c, _) = self.dimcol(false);
@@ -355,6 +381,6 @@ pub fn questions(si: usize) -> Vec<Q> {
         avoid.extend(v.iter().map(|x| x.to_string()));
     }
     for c in [s.id, s.key, s.date, s.m1, s.m2, s.dname, s.ddate] { avoid.push(c.into()); }
-    let mut g = Gen { s, si, r: Rng::new(0x7a5c_0000 + si as u64), avoid };
+    let mut g = Gen { s, si, r: Rng::new(0x7a5c_0000 + si as u64), avoid, ext: is_ext(si) };
     (0..PER_SCHEMA).map(|k| g.one(k)).collect()
 }
