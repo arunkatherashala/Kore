@@ -26,13 +26,34 @@ use kore_sql::KqlContext;
 
 // ─── Shared engine state ──────────────────────────────────────────────────────
 
+/// Maximum rows returned by kore_query / kore_sample in one response.
+const MAX_ROWS: usize = 10_000;
+/// Maximum bytes of row data returned in one response.
+const MAX_BYTES: usize = 1_000_000;
+
 struct KoreSession {
     ctx: KqlContext,
+    /// Canonical allow-listed root; load tools refuse anything outside it.
+    root: std::path::PathBuf,
 }
 
 impl KoreSession {
-    fn new() -> Self {
-        Self { ctx: KqlContext::new() }
+    fn new(root: std::path::PathBuf) -> Self {
+        Self { ctx: KqlContext::new(), root }
+    }
+
+    /// Resolve `path` (relative paths are relative to the root) and make sure
+    /// the canonical result lies inside the root. Canonicalising resolves `..`
+    /// and symlinks, so escapes through either are refused.
+    fn resolve(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let p = std::path::Path::new(path);
+        let joined = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
+        let canon = std::fs::canonicalize(&joined)
+            .map_err(|e| format!("Cannot read {path}: {e}"))?;
+        if !canon.starts_with(&self.root) {
+            return Err(format!("Path outside the allowed root is refused: {path}"));
+        }
+        Ok(canon)
     }
 }
 
@@ -155,10 +176,14 @@ fn tool_query(args: &Value, session: &mut KoreSession) -> Value {
     match session.ctx.query(sql) {
         Ok(block) => {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (rows, truncated) = block_to_rows_capped(&block);
+            let returned = rows.len();
             let result = json!({
                 "columns": block.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
-                "rows":    block_to_rows(&block),
+                "rows":    rows,
                 "row_count": block.num_rows,
+                "returned_rows": returned,
+                "truncated": truncated,
                 "timing_ms": (ms * 100.0).round() / 100.0
             });
             ok_text(&result.to_string())
@@ -173,7 +198,7 @@ fn tool_load_csv(args: &Value, session: &mut KoreSession) -> Value {
     let path  = match args["path"].as_str()  { Some(s) => s, None => return error_text("Missing: path")  };
     let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
 
-    match load_csv_to_block(path) {
+    match session.resolve(path).and_then(|p| load_csv_to_block(&p.to_string_lossy())) {
         Ok(block) => {
             let rows = block.num_rows;
             let cols = block.columns.len();
@@ -264,7 +289,7 @@ fn tool_load_ndjson(args: &Value, session: &mut KoreSession) -> Value {
     let path  = match args["path"].as_str()  { Some(s) => s, None => return error_text("Missing: path")  };
     let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
 
-    match load_ndjson_to_block(path) {
+    match session.resolve(path).and_then(|p| load_ndjson_to_block(&p.to_string_lossy())) {
         Ok(block) => {
             let rows = block.num_rows;
             let cols = block.columns.len();
@@ -298,6 +323,11 @@ fn load_ndjson_to_block(path: &str) -> Result<DataBlock, String> {
         if all_int {
             return Column { name: key.clone(), data: ColumnData::Int64(
                 vals.into_iter().map(|v| v.as_i64()).collect()
+            )};
+        }
+        if vals.iter().all(|v| v.is_boolean() || v.is_null()) && vals.iter().any(|v| v.is_boolean()) {
+            return Column { name: key.clone(), data: ColumnData::Bool(
+                vals.into_iter().map(|v| v.as_bool()).collect()
             )};
         }
         let all_f64 = vals.iter().all(|v| v.is_number() || v.is_null());
@@ -367,12 +397,14 @@ fn tool_sample(args: &Value, session: &mut KoreSession) -> Value {
             let take = n.min(block.num_rows);
             let indices: Vec<usize> = (0..take).collect();
             let sample = block.select_rows(&indices);
+            let (sample_rows, sample_truncated) = block_to_rows_capped(&sample);
             let result = json!({
                 "table":      table,
                 "showing":    take,
                 "total_rows": block.num_rows,
                 "columns":    sample.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
-                "rows":       block_to_rows(&sample)
+                "rows":       sample_rows,
+                "truncated":  sample_truncated
             });
             ok_text(&result.to_string())
         }
@@ -420,8 +452,23 @@ fn tool_benchmark(args: &Value, session: &mut KoreSession) -> Value {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-fn block_to_rows(block: &DataBlock) -> Vec<Vec<Value>> {
-    (0..block.num_rows).map(|r| {
+/// Convert rows to JSON, stopping at MAX_ROWS rows or MAX_BYTES of row data.
+/// Returns (rows, truncated).
+fn block_to_rows_capped(block: &DataBlock) -> (Vec<Vec<Value>>, bool) {
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    let mut bytes = 0usize;
+    for r in 0..block.num_rows {
+        if out.len() >= MAX_ROWS { return (out, true); }
+        let row = row_values(block, r);
+        bytes += Value::Array(row.clone()).to_string().len() + 1;
+        if bytes > MAX_BYTES && !out.is_empty() { return (out, true); }
+        out.push(row);
+    }
+    (out, false)
+}
+
+fn row_values(block: &DataBlock, r: usize) -> Vec<Value> {
+    {
         block.columns.iter().map(|c| match &c.data {
             ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| json!(i)).unwrap_or(Value::Null),
             ColumnData::Float64(v) => v.get(r).and_then(|x| *x).map(|f| json!(f)).unwrap_or(Value::Null),
@@ -432,7 +479,7 @@ fn block_to_rows(block: &DataBlock) -> Vec<Vec<Value>> {
                 if code == u32::MAX { Value::Null } else { dict.get(code as usize).map(|s| json!(s)).unwrap_or(Value::Null) }
             }
         }).collect()
-    }).collect()
+    }
 }
 
 fn ok_text(text: &str) -> Value {
@@ -453,72 +500,204 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-// ─── Main stdio loop ──────────────────────────────────────────────────────────
+// ─── Message handling (shared by stdio and HTTP) ─────────────────────────────
+
+const KNOWN_TOOLS: [&str; 7] = [
+    "kore_query", "kore_load_csv", "kore_load_ndjson", "kore_list_tables",
+    "kore_schema", "kore_sample", "kore_benchmark",
+];
+
+/// Handle one JSON-RPC message. Returns None for notifications (no reply).
+fn handle_message(line: &str, session: &Mutex<KoreSession>) -> Option<Value> {
+    let req: Value = match serde_json::from_str(line) {
+        Ok(v)  => v,
+        Err(e) => return Some(rpc_error(&Value::Null, -32700, &format!("Parse error: {e}"))),
+    };
+    if !req.is_object() {
+        return Some(rpc_error(&Value::Null, -32600, "Invalid Request: expected a JSON object"));
+    }
+    let is_notification = req.get("id").is_none();
+    let id     = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req["method"].as_str().unwrap_or("");
+
+    let response = match method {
+        "initialize" => rpc_result(&id, json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
+        })),
+        "ping" => rpc_result(&id, json!({})),
+        "tools/list" => rpc_result(&id, json!({ "tools": tool_list() })),
+        "tools/call" => {
+            let tool_name = req["params"]["name"].as_str().unwrap_or("");
+            if !KNOWN_TOOLS.contains(&tool_name) {
+                rpc_error(&id, -32602, &format!("Unknown tool: {tool_name}"))
+            } else {
+                let arguments = req["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let mut sess = session.lock().unwrap_or_else(|p| p.into_inner());
+                // A panic inside the engine must not take the server down.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_tool(tool_name, &arguments, &mut sess)
+                }));
+                match r {
+                    Ok(result) => rpc_result(&id, result),
+                    Err(_)     => rpc_result(&id, error_text("Internal error while running the tool")),
+                }
+            }
+        }
+        m if m.starts_with("notifications/") => return None,
+        _ if is_notification => return None,
+        _ => rpc_error(&id, -32601, &format!("Method not found: {method}")),
+    };
+    if is_notification { None } else { Some(response) }
+}
+
+// ─── Arguments ────────────────────────────────────────────────────────────────
+
+struct Config {
+    root: std::path::PathBuf,
+    http_port: Option<u16>,
+    bind: Option<String>,
+}
+
+fn parse_args(args: &[String]) -> Result<Config, String> {
+    let mut root = None;
+    let mut http_port = None;
+    let mut bind = None;
+    let mut i = 0;
+    while i < args.len() {
+        let val = |i: usize| args.get(i + 1).cloned().ok_or(format!("{} needs a value", args[i]));
+        match args[i].as_str() {
+            "--root" => { root = Some(std::path::PathBuf::from(val(i)?)); i += 1; }
+            "--http" => { http_port = Some(val(i)?.parse::<u16>().map_err(|e| format!("bad --http port: {e}"))?); i += 1; }
+            "--bind" => { bind = Some(val(i)?); i += 1; }
+            other    => return Err(format!("unknown argument: {other}")),
+        }
+        i += 1;
+    }
+    let root = match root {
+        Some(r) => r,
+        None    => std::env::current_dir().map_err(|e| format!("cannot read cwd: {e}"))?,
+    };
+    let root = std::fs::canonicalize(&root).map_err(|e| format!("bad --root: {e}"))?;
+    Ok(Config { root, http_port, bind })
+}
+
+/// Loopback is the only allowed bind unless an explicit --bind and a token are given.
+fn bind_address(bind: &Option<String>, token: &Option<String>) -> Result<String, String> {
+    match bind {
+        None => Ok("127.0.0.1".to_string()),
+        Some(b) => {
+            let loopback = b.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
+            if loopback || token.as_deref().map(|t| !t.is_empty()).unwrap_or(false) {
+                Ok(b.clone())
+            } else {
+                Err(format!("refusing non-loopback --bind {b} without KORE_MCP_TOKEN"))
+            }
+        }
+    }
+}
+
+// ─── HTTP transport (std only; POST a JSON-RPC message, get the reply) ───────
+
+const MAX_BODY: usize = 8 * 1024 * 1024;
+
+fn serve_http(addr: &str, session: Arc<Mutex<KoreSession>>, token: Option<String>) -> std::io::Result<()> {
+    let listener = std::net::TcpListener::bind(addr)?;
+    eprintln!("[kore-mcp] HTTP transport listening on {}", listener.local_addr()?);
+    for conn in listener.incoming() {
+        let Ok(stream) = conn else { continue };
+        let session = session.clone();
+        let token = token.clone();
+        std::thread::spawn(move || { let _ = http_conn(stream, &session, &token); });
+    }
+    Ok(())
+}
+
+fn http_reply(s: &mut std::net::TcpStream, status: &str, body: &str) -> std::io::Result<()> {
+    write!(s, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    s.flush()
+}
+
+fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, token: &Option<String>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    let mut reader = std::io::BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut content_length = 0usize;
+    let mut auth = String::new();
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h)? == 0 { break; }
+        let h = h.trim_end();
+        if h.is_empty() { break; }
+        if let Some((k, v)) = h.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            if k == "content-length" { content_length = v.parse().unwrap_or(0); }
+            if k == "authorization" { auth = v.to_string(); }
+        }
+    }
+    if let Some(t) = token {
+        if auth != format!("Bearer {t}") {
+            return http_reply(&mut stream, "401 Unauthorized", &rpc_error(&Value::Null, -32001, "Unauthorized").to_string());
+        }
+    }
+    if !request_line.starts_with("POST ") {
+        return http_reply(&mut stream, "405 Method Not Allowed", &rpc_error(&Value::Null, -32600, "POST a JSON-RPC message").to_string());
+    }
+    if content_length > MAX_BODY {
+        return http_reply(&mut stream, "413 Payload Too Large", &rpc_error(&Value::Null, -32600, "Body too large").to_string());
+    }
+    let mut body = vec![0u8; content_length];
+    std::io::Read::read_exact(&mut reader, &mut body)?;
+    let text = String::from_utf8_lossy(&body);
+    match handle_message(text.trim(), session) {
+        Some(resp) => http_reply(&mut stream, "200 OK", &resp.to_string()),
+        None       => http_reply(&mut stream, "202 Accepted", "{}"),
+    }
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
 
 fn main() {
-    let session = Arc::new(Mutex::new(KoreSession::new()));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = match parse_args(&args) {
+        Ok(c)  => c,
+        Err(e) => { eprintln!("[kore-mcp] error: {e}"); std::process::exit(2); }
+    };
+    eprintln!("[kore-mcp] file root: {}", cfg.root.display());
+    let session = Arc::new(Mutex::new(KoreSession::new(cfg.root.clone())));
+
+    if let Some(port) = cfg.http_port {
+        let token = std::env::var("KORE_MCP_TOKEN").ok().filter(|t| !t.is_empty());
+        let host = match bind_address(&cfg.bind, &token) {
+            Ok(h)  => h,
+            Err(e) => { eprintln!("[kore-mcp] error: {e}"); std::process::exit(2); }
+        };
+        let addr = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+        if let Err(e) = serve_http(&addr, session, token) {
+            eprintln!("[kore-mcp] http error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cfg.bind.is_some() {
+        eprintln!("[kore-mcp] error: --bind needs --http");
+        std::process::exit(2);
+    }
 
     let stdin  = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
 
     eprintln!("[kore-mcp] KORE MCP Server v{SERVER_VERSION} — stdio transport ready");
-    eprintln!("[kore-mcp] Tools: kore_query, kore_load_csv, kore_load_ndjson, kore_list_tables, kore_schema, kore_sample, kore_benchmark");
-
     for line in stdin.lock().lines() {
         let line = match line { Ok(l) => l, Err(_) => break };
         if line.trim().is_empty() { continue; }
-
-        let req: Value = match serde_json::from_str(&line) {
-            Ok(v)  => v,
-            Err(e) => {
-                let resp = rpc_error(&Value::Null, -32700, &format!("Parse error: {e}"));
-                let _ = writeln!(out, "{}", resp);
-                let _ = out.flush();
-                continue;
-            }
-        };
-
-        let id     = req.get("id").cloned().unwrap_or(Value::Null);
-        let method = req["method"].as_str().unwrap_or("");
-
-        let response = match method {
-            // ── MCP handshake ────────────────────────────────────────────────
-            "initialize" => {
-                rpc_result(&id, json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
-                }))
-            }
-
-            // ── Notification (no response) ───────────────────────────────────
-            "notifications/initialized" => continue,
-
-            // ── Tool listing ─────────────────────────────────────────────────
-            "tools/list" => {
-                rpc_result(&id, json!({ "tools": tool_list() }))
-            }
-
-            // ── Tool execution ────────────────────────────────────────────────
-            "tools/call" => {
-                let tool_name = req["params"]["name"].as_str().unwrap_or("");
-                let arguments = req["params"].get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-
-                let mut sess = session.lock().unwrap();
-                let result = handle_tool(tool_name, &arguments, &mut sess);
-                rpc_result(&id, result)
-            }
-
-            // ── Unknown method ────────────────────────────────────────────────
-            _ => rpc_error(&id, -32601, &format!("Method not found: {method}")),
-        };
-
-        let _ = writeln!(out, "{}", response);
-        let _ = out.flush();
+        if let Some(resp) = handle_message(&line, &session) {
+            let _ = writeln!(out, "{}", resp);
+            let _ = out.flush();
+        }
     }
-
     eprintln!("[kore-mcp] Shutdown");
 }
