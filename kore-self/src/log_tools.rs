@@ -167,6 +167,9 @@ pub fn handle(name: &str, args: &Value, owner: &str) -> Option<Value> {
     if let Some(r) = crate::kg::tools::handle(name, args, owner) {
         return Some(r);
     }
+    if let Some(r) = crate::llmbridge::handle(name, args, owner) {
+        return Some(r);
+    }
     if let Some(r) = crate::bayes::tools::handle(name, args, owner) {
         return Some(r);
     }
@@ -555,6 +558,7 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
     .chain(crate::learners::tools::tool_defs())
     .chain(crate::kg::tools::tool_defs())
     .chain(crate::bayes::tools::tool_defs())
+    .chain(crate::llmbridge::tool_defs())
     .collect()
 }
 

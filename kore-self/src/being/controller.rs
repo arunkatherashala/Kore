@@ -230,6 +230,11 @@ impl Controller {
                 // Reasoner task models (docs/TASK_MODELS.md, default off) are read by `taskm::enabled_from_text`; here it is only validated
                 "reasoner_models" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
                 "reasoner_models" => {}
+                // LLM bridge keys (docs/LLM_BRIDGE.md, default off) are read by `llmbridge::ctl`; here they are only validated
+                "llm_bridge" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
+                "llm_bridge" => {}
+                "llm_trust_min" if !v.parse::<f64>().map_or(false, |x| (0.0..=1.0).contains(&x)) => return Err(format!("line {n}: {k} must be a number from 0 to 1")),
+                "llm_trust_min" => {}
                 _ => return Err(format!("line {n}: unknown key '{k}'")),
             }
             seen.push(k);

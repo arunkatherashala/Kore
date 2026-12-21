@@ -789,6 +789,10 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_belief_update` | Update a claim's Beta posterior with one weighted support or contradict evidence event; must cite an existing event of the versioned log (refused otherwise); stored as typed .kore |
 | `self_bandit_choose` | Choose the next arm to try for a problem (Thompson sampling by default; discounted_thompson, ucb1, epsilon_greedy, random also available) from Beta posteriors stored as typed .kore |
 | `self_bandit_reward` | Record the reward (0..1) of an arm chosen for a problem; updates its Beta posterior (typed .kore) |
+| `self_llm_ask` | Queue a question for an LLM source (sql, alias, plan or explain); deduped by content hash, secrets and personal data redacted, capped |
+| `self_llm_pending` | Compact list of pending LLM asks (at most 200 chars per item) for a cheap read by the LLM source |
+| `self_llm_answer` | Give a proposal for an ask with a source tag; sql and alias are run read-only under verify=all and compared with the expectation, then saved with evidence or rejected; plan and explain stay unverified suggestions |
+| `self_llm_trust` | Per-source Beta posterior of the verified share of LLM answers, with counts; a source below llm_trust_min needs owner approval |
 <!-- tools:end -->
 
 ### Where files go

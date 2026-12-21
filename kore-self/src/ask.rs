@@ -370,7 +370,10 @@ pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
         .ok_or_else(|| err("every table needs 'name' and 'path' strings"))?;
     let sql = args.get("sql").and_then(|v| v.as_str());
     let reasoner = crate::reasoner::ReasonerProposer::load(owner, crate::reasoner::today_days(&vl::now_iso()));
-    let a = answer(owner, question, &tables, sql, &reasoner).map_err(err)?;
+    let a = answer(owner, question, &tables, sql, &reasoner).map_err(|e| {
+        let queued = if e.starts_with(REFUSAL) { crate::llmbridge::on_refusal(owner, question, &tables) } else { None };
+        err(match queued { Some(id) => format!("{e} (queued for an LLM source: {id})"), None => e })
+    })?;
     let learned = match (sql.is_some(), args.get("learn").and_then(|v| v.as_bool())) {
         (true, Some(true)) => Some(crate::reasoner::learn(owner, question, &tables, &a.sql, reasoner.today).unwrap_or_else(|e| json!({ "learned": false, "reason": e }))),
         _ => None,
