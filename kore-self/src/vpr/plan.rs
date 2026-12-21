@@ -232,13 +232,7 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
     if !gw.is_empty() && matched == 0 {
         return json!({ "goal": goal, "status": "insufficient evidence", "reason": "no log item (goal, open work, failure or claim) mentions the goal words", "steps": [], "internal": internal });
     }
-    scored.sort_by(|a, b| {
-        a.2.class
-            .cmp(&b.2.class)
-            .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
-            .then(b.2.occurred.cmp(&a.2.occurred))
-            .then(a.2.id.cmp(&b.2.id))
-    });
+    crate::planrank::sort(owner, &mut scored, |x| crate::planrank::Key { class: x.2.class, base: x.0, occurred: x.2.occurred.clone(), id: x.2.id.clone(), ty: x.2.doc.as_ref().map_or("claim".to_string(), |d| crate::planrank::item_type(&d.kind, &d.tags)) });
     let steps: Vec<Value> = scored
         .into_iter()
         .take(MAX_STEPS)

@@ -48,7 +48,7 @@ Seeded (`learners::Rng`), 100 trials (seeds 1..=100). One trial:
 - M1: resolved round-ledger predictions with model_version `v1` and a round not starting `action-`.
   Brier = mean (conf - won)^2. CI: mean +- 1.96 sd/sqrt(n) of the per-prediction squared errors; the constant-0.5
   predictor has squared error 0.25 each. pass = Brier < 0.20 and CI upper < 0.25. Minimum n = 2.
-- M2: per closed round, predicted = the 3 highest-probability items (model_version `kg_world_v1`, ties by target) of
+- M2 (clarified before any run: only effects `breaks` and `slows_down` count as failures; `speeds_up` items are ignored): per round, predicted = the 3 highest-probability items (model_version `kg_world_v1`, ties by target) of
   that round; actual = `failures` of the close event union the targets of that round's items resolved won.
   recall = sum |actual and top3| / sum |actual| over rounds with actual non-empty. Frequency baseline: top 3 most
   frequent actual targets over all rounds, same formula. pass = recall >= 0.6 and recall > baseline. Minimum: 1 actual failure.
