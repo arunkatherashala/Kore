@@ -163,3 +163,73 @@ fn taskm_controller_key_default_off_validated_and_models_stored_as_kore() {
     let off = crate::reasoner::ReasonerProposer::load(OWNER, today);
     assert!(crate::ask::answer(OWNER, &q.text, &tables, None, &off).is_err());
 }
+
+/// round 2 baseline: rule-only and round-1 models on every set, including the new frozen S7-S8
+#[test]
+fn taskm_r2_baseline_round1_on_new_sets() {
+    let today = ex::today();
+    let r = Reasoner::new(today);
+    let mut m = train(today);
+    let groups: [(&str, Vec<Set>); 6] = [("S4", sets_of(&[3])), ("S5-6", sets_of(&[4, 5])), ("S7", sets_of(&[6])), ("S8", sets_of(&[7])), ("S7-8", sets_of(&[6, 7])), ("sixty", vec![sixty()])];
+    let mut log = Vec::new();
+    for (name, sets) in &groups {
+        let a = eval(sets, &r, None, &mut log);
+        let b = eval(sets, &r, Some(&mut m), &mut log);
+        eprintln!("BASE {name} n={} rule={:?} r1={:?}", a.len(), cnt(&a), cnt(&b));
+    }
+    for l in log.iter().take(60) { eprintln!("BASE {l}"); }
+}
+
+/// Round 2 pre-registered experiment (docs/TASK_MODELS_R2.md). Guards chosen on dev only; S7-S8 and the 60-set
+/// are measured once with the chosen guard.
+#[test]
+fn taskm_r2_preregistered_experiment() {
+    let today = ex::today();
+    let r = Reasoner::new(today);
+    let pre = pre_r2();
+    let dev = sets_of(&data::DEV2);
+    let mut best: Option<(Guard, usize, usize)> = None;
+    for &e_min in &[0.2, 0.3, 0.4, 0.5] {
+        for &m_oov in &[0.4, 0.6, 0.8] {
+            for &rel in &[0.0, 0.3, 0.5, 0.7] {
+                let g = Guard { e_min, m_oov, rel };
+                let mut m = train_r2(today, g, &pre);
+                let (c, w, _) = cnt(&eval(&dev, &r, Some(&mut m), &mut Vec::new()));
+                eprintln!("R2GRID e_min={e_min} m_oov={m_oov} rel={rel} theta={:.2} dev correct={c} wrong={w}", m.theta);
+                if best.map_or(true, |(_, bc, bw)| w < bw || (w == bw && c >= bc)) { best = Some((g, c, w)); }
+            }
+        }
+    }
+    let (g, _, _) = best.unwrap();
+    eprintln!("R2 chosen guard {g:?}");
+    let mut m2 = train_r2(today, g, &pre);
+    let mut m1 = train(today);
+    let groups: [(&str, Vec<Set>); 7] = [("train", sets_of(&data::TRAIN)), ("S4", sets_of(&[3])), ("S5-6", sets_of(&[4, 5])), ("S7", sets_of(&[6])), ("S8", sets_of(&[7])), ("S7-8", sets_of(&data::TEST2)), ("sixty", vec![sixty()])];
+    let mut res = Vec::new();
+    for (name, sets) in &groups {
+        let (mut l0, mut l1, mut l2) = (Vec::new(), Vec::new(), Vec::new());
+        let a = eval(sets, &r, None, &mut l0);
+        let b = eval(sets, &r, Some(&mut m1), &mut l1);
+        let c = eval(sets, &r, Some(&mut m2), &mut l2);
+        eprintln!("R2 {name} n={} rule={:?} r1={:?} r2={:?}", a.len(), cnt(&a), cnt(&b), cnt(&c));
+        if *name != "train" { for l in l2.iter().take(20) { eprintln!("R2 {name} {l}"); } }
+        res.push((name.to_string(), a, b, c));
+    }
+    let (_, a, b, c) = &res[5];
+    let (mean, lo, hi) = bootstrap_seed(a, c, 20261221);
+    let (w2, w60) = (cnt(c).1, cnt(&res[6].3).1);
+    let win = w60 == 0 && cnt(&res[6].3).0 >= 55 && w2 == 0 && cnt(c).0 >= cnt(b).0 && lo > 0.0;
+    eprintln!("R2 theta={:.2} S7-8 r2-vs-rule {mean:.1}pp CI95=[{lo:.1},{hi:.1}] r2 correct={} r1 correct={} wrong r2={w2} sixty wrong={w60} WIN={win}", m2.theta, cnt(c).0, cnt(b).0);
+    assert_eq!(cnt(&res[6].1), (55, 0, 5));
+}
+
+fn bootstrap_seed(a: &[u8], b: &[u8], seed: u64) -> (f64, f64, f64) {
+    let n = a.len();
+    let d: Vec<f64> = (0..n).map(|i| f64::from(u8::from(b[i] == 1)) - f64::from(u8::from(a[i] == 1))).collect();
+    let mean = d.iter().sum::<f64>() / n as f64 * 100.0;
+    let mut r = Rng::new(seed);
+    let mut ms: Vec<f64> = (0..2000).map(|_| (0..n).map(|_| d[r.below(n)]).sum::<f64>() / n as f64 * 100.0).collect();
+    ms.sort_by(|x, y| x.total_cmp(y));
+    (mean, ms[49], ms[1949])
+}
+

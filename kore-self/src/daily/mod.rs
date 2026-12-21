@@ -156,7 +156,8 @@ pub fn resolve_source(owner: &str, arg: &str) -> Result<PathBuf, String> {
     let od = safety::owner_dir(owner);
     std::fs::create_dir_all(&od).map_err(|e| e.to_string())?;
     let oc = od.canonicalize().map_err(|e| e.to_string())?;
-    let (roots, _) = crate::ingest_tools::allowed_roots(&oc);
+    let (mut roots, _) = crate::ingest_tools::allowed_roots(&oc);
+    roots.extend(crate::autonomy::sources::docs_roots(owner)); // docs folders of the hand-edited source_checkouts (L2.6)
     let raw = Path::new(p);
     let joined = if raw.is_absolute() { raw.to_path_buf() } else { oc.join(raw) };
     let canon = joined.canonicalize().map_err(|e| format!("cannot read: {e}"))?;
@@ -260,6 +261,9 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
         PolicyState::Invalid(e) => return Ok(json!({ "status": "denied", "reason": format!("policy error: {e}") })),
     }
 
+    // 0b. autonomy pass (L2: detectors, outcome sweep, source refresh); nothing unless `autonomy = on`
+    let auto = crate::autonomy::tick_pre(owner);
+
     // 1. probe (read only)
     let mut st = load_state(owner)?;
     let mut srcs = load_sources(owner)?;
@@ -279,6 +283,11 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
                 }
                 Err(e) => refused.push(json!({ "path": safety::trunc(p, 160), "reason": e })),
             }
+        }
+    }
+    for p in &auto.extra_sources {
+        if !watch.contains(p) {
+            watch.push(p.clone());
         }
     }
     watch.sort();
@@ -313,7 +322,7 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
             x.size = stt.1.clone();
         }
     }
-    if changed.is_empty() && due == 0 && !(heavy_pending && heavy_allowed) && !map_changed {
+    if changed.is_empty() && due == 0 && !(heavy_pending && heavy_allowed) && !map_changed && !auto.work {
         bump(&mut st, "heartbeat");
         st.insert("last_tick".into(), now.clone());
         save_state(owner, &st)?;
@@ -496,6 +505,7 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
     save_sources(owner, &srcs)?;
     save_facts(owner, &facts)?;
     save_state(owner, &st)?;
+    crate::autonomy::commit_heads(owner, &auto.pending_heads);
     Ok(json!({
         "status": "ran", "now": now, "counts": counts, "summary_event_id": info.event_ids.first(), "log_verify": log_verify,
         "refused": refused, "resolved": resolved, "score": score, "research_due": research_due, "heavy": heavy,
