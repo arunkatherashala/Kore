@@ -20,3 +20,17 @@ Reserved hand-edited file: `source_checkouts` (one local git checkout path per l
 Fixed numbers: regression = worse than the previous value of the same metric by more than 15 percent (metric
 direction known from its name; unknown direction gives a contradiction item instead); low disk = free < 20 GB;
 at most 20 new items per tick.
+
+## Notes on the implementation (added after the tests above were registered; the tests were not changed)
+
+- No new tools: the README/GUIDE tool tables are unchanged. Everything runs inside `self_loop_tick`
+  (`autonomy::tick_pre`) and the action runner (`autonomy::outcome`).
+- State file `loop_autonomy.kore` (fingerprint of log/facts/heads/disk, active signal keys, ingested HEADs).
+  Idle ticks compare the fingerprint and write nothing.
+- Contradicted facts: a metric with a known direction (name tokens such as ms, passed) is judged by the 15 percent
+  threshold only; unknown direction gives a "review contradicted fact" item. Stale or unsupported facts give one item
+  each until a current fact with the same key exists.
+- A rejected action's prediction is resolved as lost ("rejected and never ran"); the sweep also writes the belief
+  update and KG edge for done or failed actions whose run did not finish its own evaluation.
+- `after_run` closes the source item of a passing action with the done event as evidence (any action, also with
+  `autonomy` unset); a failing one records an `action_failure:<id>` note and leaves the item open.

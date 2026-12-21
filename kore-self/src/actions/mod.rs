@@ -119,7 +119,7 @@ pub(crate) fn append(owner: &str, kind: &str, txt: String, tags: Vec<String>) ->
 }
 
 /// Append one state event for `a` moving to `status`; evidence = the previous state event.
-fn transition(owner: &str, a: &mut Action, status: &str, extra: Value) -> Result<(String, u64), String> {
+pub(crate) fn transition(owner: &str, a: &mut Action, status: &str, extra: Value) -> Result<(String, u64), String> {
     if !allowed(&a.status, status) {
         return Err(format!("refused: action {} is {}, cannot become {status}", a.id, a.status));
     }
@@ -266,7 +266,7 @@ pub fn policy_tool(kind: &str) -> String {
 
 /// True when the owner's policy lists `action_<kind>` under [L2] and the KILL file is absent.
 pub fn auto_approves(owner: &str, kind: &str) -> bool {
-    if kind == "train_model" || authorize::kill_active(owner) {
+    if kind == "train_model" || authorize::kill_active(owner) || !crate::autonomy::envelope::allow_auto(owner) {
         return false;
     }
     matches!(authorize::load_policy(owner), PolicyState::Ok(m) if m.get(&policy_tool(kind)) == Some(&2))
@@ -545,7 +545,8 @@ fn run(owner: &str, id: &str, budget_s: u64) -> Result<Value, String> {
         }
     };
     let ms = start.elapsed().as_millis() as u64;
-    let ok = code == Some(0) && !timed_out;
+    let verdict = crate::autonomy::outcome::judge(&a.expected, code, timed_out, &summary);
+    let ok = verdict.passed;
     let summary = if timed_out { format!("timed out after {budget_s} s; {summary}") } else { summary };
     let result = json!({"exit_code": code, "timed_out": timed_out, "duration_ms": ms, "summary": summary});
     let _g = LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -567,6 +568,7 @@ fn run(owner: &str, id: &str, budget_s: u64) -> Result<Value, String> {
         evidence_event: ev.clone(), valid_from: at.clone(), valid_to: String::new(),
     };
     let kgv = crate::kg::commit(owner, &[src, dst], &[edge], log_version)?;
+    crate::autonomy::outcome::after_run(owner, &a, ok && won_override.unwrap_or(true), &verdict.reason, &ev);
     let mut out = a.json();
     out["prediction_resolved"] = json!(outcome_ok);
     out["belief"] = json!({"claim": claim, "mean": posterior(owner, &claim)});

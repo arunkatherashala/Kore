@@ -13,11 +13,25 @@ pub const MIN_INTERVAL: u64 = 10;
 pub const MAX_INTERVAL: u64 = 86_400;
 pub const DEFAULT_INTERVAL: u64 = 60;
 
+/// L2 safe envelope keys (docs/L2_STREAM_A.md), read by `autonomy::envelope`: `autonomy = on|off`, `auto_approve_per_hour = N`.
+pub const KEY_AUTONOMY: &str = "autonomy";
+pub const KEY_AUTO_CAP: &str = "auto_approve_per_hour";
+pub const MAX_AUTO_CAP: u32 = 1000;
+
 pub fn is_key(k: &str) -> bool {
-    k == KEY_ON || k == KEY_INTERVAL
+    k == KEY_ON || k == KEY_INTERVAL || k == KEY_AUTONOMY || k == KEY_AUTO_CAP
 }
 
 pub fn validate_key(k: &str, v: &str) -> Result<(), String> {
+    if k == KEY_AUTONOMY {
+        return if v == "on" || v == "off" { Ok(()) } else { Err(format!("'{k}' needs on or off")) };
+    }
+    if k == KEY_AUTO_CAP {
+        return match v.parse::<u32>() {
+            Ok(n) if (1..=MAX_AUTO_CAP).contains(&n) => Ok(()),
+            _ => Err(format!("'{k}' needs an integer 1..={MAX_AUTO_CAP}")),
+        };
+    }
     if k == KEY_ON {
         return match v {
             "on" | "off" => Ok(()),
