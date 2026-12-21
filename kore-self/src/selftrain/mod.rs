@@ -14,12 +14,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod real;
+pub mod reasoner_train;
+#[cfg(test)]
+mod reasoner_tests;
 #[cfg(test)]
 mod tests;
 
 pub const SOURCE: &str = "self_train";
 pub const TOOLS: [&str; 4] = ["self_train_export", "self_train_propose", "self_model_list", "self_model_rollback"];
-pub const CORPORA: [&str; 2] = ["sql", "code"];
+pub const CORPORA: [&str; 3] = ["sql", "code", "reasoner"];
 pub const MAX_BUDGET_MIN: u64 = 180;
 pub const MAX_THREADS: usize = 2;
 pub const DEFAULT_BUDGET_MIN: u64 = 20;
@@ -147,6 +150,8 @@ fn candidates(owner: &str, corpus: &str, view: &LogView) -> Vec<Cand> {
             let verified = !e.redacted && js["verify"] == "ok" && !q.is_empty() && !sql.is_empty() && safe && od.join("ask_evidence").join(format!("{eh}.kore")).is_file();
             out.push(Cand { kind: "ask_data", source: e.event_id.clone(), at: e.occurred_at.clone(), text: format!("-- question: {q}\n{sql}\n"), verified });
         }
+    } else if corpus == "reasoner" {
+        out = reasoner_train::candidates(owner, view);
     } else {
         let dir = crate::aru_writer::default_dir(owner);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.filter_map(|x| x.ok()).map(|x| x.path()).collect()).unwrap_or_default();
@@ -323,6 +328,9 @@ pub fn run_action(owner: &str, a: &crate::actions::Action) -> Result<TrainOk, Tr
     let p = check_params(&a.params).map_err(fail)?;
     let (corpus, minutes, threads) = (p["corpus"].clone(), p["budget_minutes"].parse::<u64>().unwrap_or(1), p["threads"].parse::<usize>().unwrap_or(1));
     let cfg = load_cfg(owner);
+    if corpus == "reasoner" {
+        return reasoner_train::run(owner, a, &corpus, minutes, cfg.margin);
+    }
     let mut prev = a.trail.last().map(|t| t.1.clone()).unwrap_or_default();
     // 1. export + split manifest, recorded before any training
     let (ex, corpus_sha, name, rows_before) = locked(|| -> Result<_, String> {
@@ -465,7 +473,7 @@ fn propose(owner: &str, corpus: &str, min_new: Option<usize>, a: &Value) -> Resu
     if new < n {
         return Ok(json!({"proposed": false, "new_verified_examples": new, "needed": n, "since": since, "counts": ex.counts}));
     }
-    let expected = format!("candidate promoted: held-out perplexity improves by >= {} over the current {corpus} model", cfg.margin);
+    let expected = if corpus == "reasoner" { format!("candidate promoted: held-out correct improves by >= {} of the held-out set with 60-set and S7-S8 wrong 0", cfg.margin) } else { format!("candidate promoted: held-out perplexity improves by >= {} over the current {corpus} model", cfg.margin) };
     let cites: Vec<String> = ex.examples.iter().rev().filter(|e| events.contains_key(&e.source)).take(3).map(|e| e.source.clone()).collect();
     let seed = format!("{corpus}|{}|{new}|{}", ex.data_until(), rows.len());
     let rationale = format!("{new} new verified {corpus} examples since the last promoted model (needed {n})");
@@ -500,7 +508,7 @@ fn rollback(owner: &str, corpus: &str, reason: &str) -> Result<Value, String> {
     let prev_row = rows.iter().filter(|r| r["corpus"] == corpus && r["status"] == "promoted" && r["seq"].as_i64().unwrap_or(0) < cur_seq).max_by_key(|r| r["seq"].as_i64().unwrap_or(0)).cloned();
     if let Some(p) = &prev_row {
         // the previous model must still match its recorded hash before it becomes current again
-        let f = Path::new(p["path"].as_str().unwrap_or("")).join("ckpt.bin");
+        let f = Path::new(p["path"].as_str().unwrap_or("")).join(if corpus == "reasoner" { reasoner_train::MODEL_FILE } else { "ckpt.bin" });
         let sha = file_sha(&f).map_err(|e| format!("cannot restore {}: {e}", p["name"]))?;
         if Some(sha.as_str()) != p["sha256"].as_str() {
             return Err(format!("cannot restore {}: file hash differs from the registry", p["name"]));
@@ -512,6 +520,9 @@ fn rollback(owner: &str, corpus: &str, reason: &str) -> Result<Value, String> {
         }
     }
     write_registry(owner, &rows)?;
+    if let (true, Some(p)) = (corpus == "reasoner", &prev_row) {
+        reasoner_train::install(owner, &Path::new(p["path"].as_str().unwrap_or("")).join(reasoner_train::MODEL_FILE))?;
+    }
     let mut prev = cur["evidence"].as_str().unwrap_or("").to_string();
     let ev = audit(owner, "rollback", "", json!({"corpus": corpus, "rolled_back": cur["name"], "restored": prev_row.as_ref().map(|p| p["name"].clone()), "reason": reason}), &mut prev)?;
     Ok(json!({"rolled_back": cur["name"], "restored": prev_row.as_ref().map(|p| p["name"].clone()), "event_id": ev}))
@@ -527,7 +538,7 @@ pub fn handle(name: &str, a: &Value, owner: &str) -> Option<Value> {
         let _g = LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         match name {
             "self_train_export" => {
-                let c = s("corpus").ok_or("pass 'corpus' (sql or code)")?;
+                let c = s("corpus").ok_or("pass 'corpus' (sql, code or reasoner)")?;
                 let view = crate::vpr::open_verified(owner)?;
                 let ex = export(owner, c, &view)?;
                 let (path, sha) = write_corpus(owner, c, &ex)?;
@@ -535,7 +546,7 @@ pub fn handle(name: &str, a: &Value, owner: &str) -> Option<Value> {
                 let ev = audit(owner, "export", "", json!({"counts": ex.counts, "corpus_sha256": sha}), &mut prev)?;
                 Ok(json!({"counts": ex.counts, "file": path.display().to_string(), "sha256": sha, "data_until": ex.data_until(), "event_id": ev}))
             }
-            "self_train_propose" => propose(owner, s("corpus").ok_or("pass 'corpus' (sql or code)")?, a.get("min_new").and_then(|v| v.as_u64()).map(|v| v as usize), a),
+            "self_train_propose" => propose(owner, s("corpus").ok_or("pass 'corpus' (sql, code or reasoner)")?, a.get("min_new").and_then(|v| v.as_u64()).map(|v| v as usize), a),
             "self_model_list" => list(owner, s("corpus")),
             _ => rollback(owner, s("corpus").ok_or("pass 'corpus'")?, s("reason").unwrap_or("")),
         }
@@ -547,10 +558,10 @@ pub fn handle(name: &str, a: &Value, owner: &str) -> Option<Value> {
 }
 
 pub fn tool_defs() -> Vec<Value> {
-    let corpus = json!({"type": "string", "enum": ["sql", "code"]});
+    let corpus = json!({"type": "string", "enum": CORPORA});
     vec![
         json!({ "name": "self_train_export",
-          "description": "Export the verified examples of a corpus from the log as a typed .kore table with counts: ask_data answers with verify ok and a stored evidence file (sql); passing *_aru cases and lessons that cite evidence (code). Unverified, redacted, secret-pattern and duplicate items are dropped and counted. The train / held-out split is fixed by the source event id hash",
+          "description": "Export the verified examples of a corpus from the log as a typed .kore table with counts: ask_data answers with verify ok and a stored evidence file (sql); passing *_aru cases and lessons that cite evidence (code); confirmed Reasoner answers whose gold SQL runs in KORE (reasoner). Unverified, redacted, secret-pattern and duplicate items are dropped and counted. The train / held-out split is fixed by the source event id hash",
           "inputSchema": { "type": "object", "properties": { "corpus": corpus }, "required": ["corpus"] } }),
         json!({ "name": "self_train_propose",
           "description": "Propose a train_model action when at least N (default 500) verified examples are new since the last promoted model; the round prediction is recorded first. The action is always L3 (a person must approve it) and runs with self_action_run under a time and thread budget",

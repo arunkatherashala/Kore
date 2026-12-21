@@ -374,6 +374,11 @@ impl<'a> Gen<'a> {
 
 /// The questions of one schema (PER_SCHEMA, deterministic per schema).
 pub fn questions(si: usize) -> Vec<Q> {
+    questions_n(si, PER_SCHEMA, 0x7a5c_0000 + si as u64)
+}
+
+/// `n` questions of one schema from an explicit seed (the L3.1 seeding uses a seed other than the frozen sets').
+pub fn questions_n(si: usize, n: usize, seed: u64) -> Vec<Q> {
     let s = &SCHEMAS[si];
     let mut avoid: Vec<String> = vec![s.fact.into(), s.dim.into(), s.key_word.into()];
     for (c, v) in [s.cat1, s.cat2, s.cat3, s.cat4] {
@@ -381,6 +386,6 @@ pub fn questions(si: usize) -> Vec<Q> {
         avoid.extend(v.iter().map(|x| x.to_string()));
     }
     for c in [s.id, s.key, s.date, s.m1, s.m2, s.dname, s.ddate] { avoid.push(c.into()); }
-    let mut g = Gen { s, si, r: Rng::new(0x7a5c_0000 + si as u64), avoid, ext: is_ext(si) };
-    (0..PER_SCHEMA).map(|k| g.one(k)).collect()
+    let mut g = Gen { s, si, r: Rng::new(seed), avoid, ext: is_ext(si) };
+    (0..n).map(|k| g.one(k)).collect()
 }

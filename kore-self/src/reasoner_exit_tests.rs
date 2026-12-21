@@ -39,6 +39,7 @@ pub(crate) fn prices_csv() -> String {
     s
 }
 
+#[cfg(test)]
 fn setup(owner: &str) -> Vec<(String, String)> {
     crate::safety::test_support::init();
     let dir = crate::safety::owner_dir(owner).join("reasoner_in");
