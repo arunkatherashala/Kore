@@ -82,6 +82,9 @@ pub enum Ln {
     Ignore,
 }
 
+/// An alias to a column name in any table (learned from other schemas, docs/L3_2.md).
+pub(crate) fn is_generic(l: &Ln) -> bool { matches!(l, Ln::Col(t, _) if t == "*") }
+
 impl Ln {
     pub fn enc(&self) -> String {
         match self {
@@ -292,10 +295,10 @@ impl Reasoner {
         Reasoner { today, aliases: Vec::new(), plans: Vec::new() }
     }
 
-    fn link(&self, w: &str, world: &World, ov: &BTreeMap<String, Ln>, used: &mut Vec<(String, Ln)>) -> Vec<Ln> {
+    pub(crate) fn link(&self, w: &str, world: &World, ov: &BTreeMap<String, Ln>, used: &mut Vec<(String, Ln)>) -> Vec<Ln> {
         let sw = stem(w);
         if let Some(l) = ov.get(&sw) { return vec![l.clone()]; }
-        let al: Vec<Ln> = self.aliases.iter().filter(|a| a.0 == sw && a.2 > 0).map(|a| a.1.clone()).collect();
+        let al: Vec<Ln> = self.aliases.iter().filter(|a| a.0 == sw && a.2 > 0 && !is_generic(&a.1)).map(|a| a.1.clone()).collect();
         if !al.is_empty() {
             for a in &al { used.push((sw.clone(), a.clone())); }
             return al;
@@ -331,6 +334,22 @@ impl Reasoner {
         out.extend(cols);
         for (t, c, lv, v) in &world.values {
             if w == lv || sw == *lv || stem(lv) == sw { out.push(Ln::Val(t.clone(), c.clone(), v.clone())); }
+        }
+        if out.is_empty() {
+            // L3.2: an alias to a column NAME (`col:*.name`) applies only when the word has no direct link
+            for a in self.aliases.iter().filter(|a| a.0 == sw && a.2 > 0) {
+                if let Ln::Col(star, name) = &a.1 {
+                    if star != "*" { continue; }
+                    for t in &world.tables {
+                        for (c, _) in &t.columns {
+                            if ident_ok(c) && c.eq_ignore_ascii_case(name) {
+                                out.push(Ln::Col(t.name.clone(), c.clone()));
+                                used.push((sw.clone(), a.1.clone()));
+                            }
+                        }
+                    }
+                }
+            }
         }
         if out.is_empty() && (w == "month" || w == "year") { out.push(Ln::Kw(w.to_string())); }
         out
@@ -1039,7 +1058,7 @@ impl SqlProposer for ReasonerProposer {
     fn explain(&self) -> Option<Value> { self.last.borrow().clone() }
 }
 
-fn save(owner: &str, r: &Reasoner) -> Result<(), String> {
+pub(crate) fn save(owner: &str, r: &Reasoner) -> Result<(), String> {
     let dir = store_dir(owner);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let write = |name: &str, rows: Vec<Value>| -> Result<(), String> {
@@ -1054,11 +1073,11 @@ fn save(owner: &str, r: &Reasoner) -> Result<(), String> {
     write("plans.kore", r.plans.iter().map(|p| json!({"key": p.0, "sql": p.1, "weight": p.2})).collect())
 }
 
-fn log_event(owner: &str, v: &Value) -> Result<(), String> {
+fn log_event(owner: &str, v: &Value) -> Result<String, String> {
     let ev = NewEvent { source: "reasoner".into(), occurred_at: vl::now_iso(), kind: "statement".into(), text: v.to_string(), tags: vec!["reasoner_learn".into()], redacted: false };
     let mut log = crate::log_tools::open(owner).map_err(|e| e.to_string())?;
-    log.append_events(&[ev]).map_err(|e| e.to_string())?;
-    Ok(())
+    let info = log.append_events(&[ev]).map_err(|e| e.to_string())?;
+    Ok(info.event_ids.first().cloned().unwrap_or_default())
 }
 
 fn run_rows(ctx: &kore_sql::KqlContext, sql: &str) -> Option<Vec<Vec<String>>> {
@@ -1085,7 +1104,9 @@ pub fn learn(owner: &str, question: &str, tables: &[(String, String)], sql: &str
     p.r.plans.push((key.clone(), sql.trim().trim_end_matches(';').to_string(), 1));
     save(owner, &p.r)?;
     let ev = json!({"event": "learn", "question": question, "key": key, "aliases": added});
-    log_event(owner, &ev)?;
+    let eid = log_event(owner, &ev)?;
+    // L3.2: every alias the owner teaches is also recorded with its evidence event and source (rollback-able)
+    crate::aliaslearn::record_owner(owner, question, sql, &fit, &eid);
     Ok(json!({"learned": true, "aliases": added, "key": key}))
 }
 
