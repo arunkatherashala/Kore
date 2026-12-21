@@ -516,3 +516,7 @@ No change between 14:31 and the end of this work.
 
 - T1 native ASOF JOIN (180/180 cases equal DuckDB). Changed crates copied (git trees equal); kore-store unchanged.
 - kore-self 808 passed, 0 failed; engine crates equal to cbb50212 (790/0 there). Goldens unchanged.
+
+## Part 16 (2026-12-22): engine 7c5048da -> 2177a13e
+
+- kore-mcp tested and hardened on master (path allow-list, loopback-only HTTP, output cap, error handling; 11 tests). Copied as an exact tree; no other engine crate changed; kore-store unchanged.
