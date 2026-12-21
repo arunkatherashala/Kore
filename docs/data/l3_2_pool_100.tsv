@@ -1,0 +1,101 @@
+n	table	word	question	sql
+1	ledger	billing	total nights by billing	SELECT payment, SUM(nights) FROM ledger GROUP BY payment
+2	ledger	cumulative	cumulative revenue by payment	SELECT payment, SUM(revenue) FROM ledger GROUP BY payment
+3	policy_book	territory	total ratio by territory	SELECT region, SUM(ratio) FROM policy_book GROUP BY region
+4	bookings	bracket	total nights by bracket	SELECT tier, SUM(nights) FROM bookings GROUP BY tier
+5	ledger	district	total nights by district	SELECT region, SUM(nights) FROM ledger GROUP BY region
+6	policy_book	scheme	total premium by scheme	SELECT cover, SUM(premium) FROM policy_book GROUP BY cover
+7	ledger	rate	average rate by region	SELECT region, AVG(premium) FROM ledger GROUP BY region
+8	policy_book	district	total premium by district	SELECT region, SUM(premium) FROM policy_book GROUP BY region
+9	policy_book	scheme	total ratio by scheme	SELECT cover, SUM(ratio) FROM policy_book GROUP BY cover
+10	ledger	span	total span by region	SELECT region, SUM(nights) FROM ledger GROUP BY region
+11	ledger	period	total period by channel	SELECT channel, SUM(nights) FROM ledger GROUP BY channel
+12	policy_book	protection	total ratio by protection	SELECT cover, SUM(ratio) FROM policy_book GROUP BY cover
+13	ledger	earnings	total earnings by room	SELECT room, SUM(revenue) FROM ledger GROUP BY room
+14	bookings	bracket	total nights by bracket	SELECT tier, SUM(nights) FROM bookings GROUP BY tier
+15	bookings	unit	total revenue by unit	SELECT room, SUM(revenue) FROM bookings GROUP BY room
+16	bookings	quick question	quick question total revenue by country	SELECT country, SUM(revenue) FROM bookings GROUP BY country
+17	ledger	gross	gross premium by channel	SELECT channel, SUM(premium) FROM ledger GROUP BY channel
+18	bookings	rank	total revenue by rank	SELECT tier, SUM(revenue) FROM bookings GROUP BY tier
+19	ledger	scheme	total nights by scheme	SELECT cover, SUM(nights) FROM ledger GROUP BY cover
+20	ledger	share	total share by cover	SELECT cover, SUM(ratio) FROM ledger GROUP BY cover
+21	policy_book	rate	total rate by region	SELECT region, SUM(premium) FROM policy_book GROUP BY region
+22	ledger	territory	total nights by territory	SELECT region, SUM(nights) FROM ledger GROUP BY region
+23	ledger	lodging	total lodging by cover	SELECT cover, SUM(nights) FROM ledger GROUP BY cover
+24	policy_book	segmented	total ratio segmented by risk	SELECT risk, SUM(ratio) FROM policy_book GROUP BY risk
+25	ledger	accommodation	total revenue by accommodation	SELECT room, SUM(revenue) FROM ledger GROUP BY room
+26	bookings	visitor	how many distinct visitors	SELECT COUNT(DISTINCT guest_id) FROM bookings
+27	ledger	turnover	total turnover by risk	SELECT risk, SUM(revenue) FROM ledger GROUP BY risk
+28	bookings	greatest	greatest revenue by channel	SELECT channel, MAX(revenue) FROM bookings GROUP BY channel
+29	ledger	income	total income by risk	SELECT risk, SUM(revenue) FROM ledger GROUP BY risk
+30	policy_book	proportion	average proportion by risk	SELECT risk, AVG(ratio) FROM policy_book GROUP BY risk
+31	bookings	nation	total revenue by nation	SELECT country, SUM(revenue) FROM bookings GROUP BY country
+32	policy_book	customer	how many distinct customers	SELECT COUNT(DISTINCT client_id) FROM policy_book
+33	policy_book	gross	gross premium by risk	SELECT risk, SUM(premium) FROM policy_book GROUP BY risk
+34	policy_book	customer	how many distinct customers	SELECT COUNT(DISTINCT client_id) FROM policy_book
+35	bookings	cumulative	cumulative revenue by country	SELECT country, SUM(revenue) FROM bookings GROUP BY country
+36	policy_book	proportion	total proportion by payment	SELECT payment, SUM(ratio) FROM policy_book GROUP BY payment
+37	bookings	bracket	total nights by bracket	SELECT tier, SUM(nights) FROM bookings GROUP BY tier
+38	policy_book	sliced	total premium sliced by risk	SELECT risk, SUM(premium) FROM policy_book GROUP BY risk
+39	policy_book	rate	total rate by payment	SELECT payment, SUM(premium) FROM policy_book GROUP BY payment
+40	ledger	percent	total percent by payment	SELECT payment, SUM(ratio) FROM ledger GROUP BY payment
+41	bookings	source	total revenue by source	SELECT channel, SUM(revenue) FROM bookings GROUP BY channel
+42	policy_book	hazard	total ratio by hazard	SELECT risk, SUM(ratio) FROM policy_book GROUP BY risk
+43	ledger	scheme	total revenue by scheme	SELECT cover, SUM(revenue) FROM ledger GROUP BY cover
+44	ledger	tiniest	tiniest premium by region	SELECT region, MIN(premium) FROM ledger GROUP BY region
+45	policy_book	protection	total premium by protection	SELECT cover, SUM(premium) FROM policy_book GROUP BY cover
+46	policy_book	cumulative	cumulative premium by payment	SELECT payment, SUM(premium) FROM policy_book GROUP BY payment
+47	bookings	period	average period by tier	SELECT tier, AVG(nights) FROM bookings GROUP BY tier
+48	policy_book	billing	total ratio by billing	SELECT payment, SUM(ratio) FROM policy_book GROUP BY payment
+49	policy_book	frequency	total premium by frequency	SELECT payment, SUM(premium) FROM policy_book GROUP BY payment
+50	policy_book	district	total premium by district	SELECT region, SUM(premium) FROM policy_book GROUP BY region
+51	policy_book	hazard	total ratio by hazard	SELECT risk, SUM(ratio) FROM policy_book GROUP BY risk
+52	policy_book	territory	total ratio by territory	SELECT region, SUM(ratio) FROM policy_book GROUP BY region
+53	ledger	district	total premium by district	SELECT region, SUM(premium) FROM ledger GROUP BY region
+54	ledger	segmented	total ratio segmented by risk	SELECT risk, SUM(ratio) FROM ledger GROUP BY risk
+55	ledger	income	total income by channel	SELECT channel, SUM(revenue) FROM ledger GROUP BY channel
+56	policy_book	gross	gross ratio by region	SELECT region, SUM(ratio) FROM policy_book GROUP BY region
+57	ledger	frequency	total premium by frequency	SELECT payment, SUM(premium) FROM ledger GROUP BY payment
+58	ledger	rate	average rate by channel	SELECT channel, AVG(premium) FROM ledger GROUP BY channel
+59	bookings	nation	total nights by nation	SELECT country, SUM(nights) FROM bookings GROUP BY country
+60	bookings	segmented	total revenue segmented by tier	SELECT tier, SUM(revenue) FROM bookings GROUP BY tier
+61	ledger	takings	average takings by room	SELECT room, AVG(revenue) FROM ledger GROUP BY room
+62	policy_book	dues	total dues by payment	SELECT payment, SUM(premium) FROM policy_book GROUP BY payment
+63	ledger	proportion	total proportion by cover	SELECT cover, SUM(ratio) FROM ledger GROUP BY cover
+64	ledger	takings	average takings by room	SELECT room, AVG(revenue) FROM ledger GROUP BY room
+65	bookings	period	total period by country	SELECT country, SUM(nights) FROM bookings GROUP BY country
+66	bookings	rank	total revenue by rank	SELECT tier, SUM(revenue) FROM bookings GROUP BY tier
+67	ledger	period	total period by risk	SELECT risk, SUM(nights) FROM ledger GROUP BY risk
+68	ledger	unit	total nights by unit	SELECT room, SUM(nights) FROM ledger GROUP BY room
+69	ledger	medium	total premium by medium	SELECT channel, SUM(premium) FROM ledger GROUP BY channel
+70	ledger	takings	average takings by payment	SELECT payment, AVG(revenue) FROM ledger GROUP BY payment
+71	bookings	takings	average takings by channel	SELECT channel, AVG(revenue) FROM bookings GROUP BY channel
+72	policy_book	billing	total ratio by billing	SELECT payment, SUM(ratio) FROM policy_book GROUP BY payment
+73	ledger	territory	total nights by territory	SELECT region, SUM(nights) FROM ledger GROUP BY region
+74	bookings	turnover	average turnover by channel	SELECT channel, AVG(revenue) FROM bookings GROUP BY channel
+75	bookings	span	average span by country	SELECT country, AVG(nights) FROM bookings GROUP BY country
+76	ledger	span	average span by risk	SELECT risk, AVG(nights) FROM ledger GROUP BY risk
+77	bookings	turnover	total turnover by room	SELECT room, SUM(revenue) FROM bookings GROUP BY room
+78	policy_book	pray tell	pray tell total premium by cover	SELECT cover, SUM(premium) FROM policy_book GROUP BY cover
+79	policy_book	scheme	total premium by scheme	SELECT cover, SUM(premium) FROM policy_book GROUP BY cover
+80	ledger	unit	total premium by unit	SELECT room, SUM(premium) FROM ledger GROUP BY room
+81	policy_book	rate	total rate by cover	SELECT cover, SUM(premium) FROM policy_book GROUP BY cover
+82	ledger	quick question	quick question total ratio by risk	SELECT risk, SUM(ratio) FROM ledger GROUP BY risk
+83	ledger	scheme	total premium by scheme	SELECT cover, SUM(premium) FROM ledger GROUP BY cover
+84	ledger	protection	total revenue by protection	SELECT cover, SUM(revenue) FROM ledger GROUP BY cover
+85	policy_book	sliced	total ratio sliced by payment	SELECT payment, SUM(ratio) FROM policy_book GROUP BY payment
+86	ledger	billing	total revenue by billing	SELECT payment, SUM(revenue) FROM ledger GROUP BY payment
+87	ledger	frequency	total premium by frequency	SELECT payment, SUM(premium) FROM ledger GROUP BY payment
+88	ledger	cumulative	cumulative ratio by region	SELECT region, SUM(ratio) FROM ledger GROUP BY region
+89	bookings	medium	total revenue by medium	SELECT channel, SUM(revenue) FROM bookings GROUP BY channel
+90	ledger	installment	total installment by cover	SELECT cover, SUM(premium) FROM ledger GROUP BY cover
+91	bookings	quick question	quick question total nights by tier	SELECT tier, SUM(nights) FROM bookings GROUP BY tier
+92	policy_book	rate	average rate by cover	SELECT cover, AVG(premium) FROM policy_book GROUP BY cover
+93	bookings	income	total income by channel	SELECT channel, SUM(revenue) FROM bookings GROUP BY channel
+94	bookings	medium	total nights by medium	SELECT channel, SUM(nights) FROM bookings GROUP BY channel
+95	bookings	segmented	total nights segmented by channel	SELECT channel, SUM(nights) FROM bookings GROUP BY channel
+96	bookings	takings	average takings by room	SELECT room, AVG(revenue) FROM bookings GROUP BY room
+97	ledger	turnover	average turnover by cover	SELECT cover, AVG(revenue) FROM ledger GROUP BY cover
+98	ledger	hazard	total nights by hazard	SELECT risk, SUM(nights) FROM ledger GROUP BY risk
+99	ledger	protection	total premium by protection	SELECT cover, SUM(premium) FROM ledger GROUP BY cover
+100	ledger	greatest	greatest revenue by cover	SELECT cover, MAX(revenue) FROM ledger GROUP BY cover

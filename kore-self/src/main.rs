@@ -64,6 +64,7 @@ mod ask;
 mod reasoner;
 mod taskm;
 mod llmbridge;
+mod aliaslearn;
 #[cfg(test)]
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;
