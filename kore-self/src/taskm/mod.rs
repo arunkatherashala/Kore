@@ -22,6 +22,8 @@ pub const EPOCHS: usize = 30;
 const HD: usize = 512;
 const NF1: usize = 20;
 const NF3: usize = 19;
+const NF1_R2: usize = 24;
+const NF3_R2: usize = 21;
 pub const CTL_KEY: &str = "reasoner_models";
 
 fn kw_words(k: &str) -> &'static [&'static str] {
@@ -148,8 +150,8 @@ pub struct Ctx {
     pub b2: Vec<f64>,
 }
 
-fn b1_features(w: &str, pos: usize, c: &Ctx, cand: &Ln, world: &World, alias: &Alias) -> Vec<f64> {
-    let mut f = vec![0.0; NF1];
+fn b1_features(w: &str, pos: usize, c: &Ctx, cand: &Ln, world: &World, alias: &Alias, r2: bool) -> Vec<f64> {
+    let mut f = vec![0.0; if r2 { NF1_R2 } else { NF1 }];
     let ns = names(cand);
     for n in &ns {
         f[0] = f64::max(f[0], jacc(w, n));
@@ -183,7 +185,28 @@ fn b1_features(w: &str, pos: usize, c: &Ctx, cand: &Ln, world: &World, alias: &A
     f[17] = pos as f64 / c.raw.len().max(1) as f64;
     f[18] = if w.chars().count() <= 3 { 1.0 } else { 0.0 };
     f[19] = if pos == 0 { 1.0 } else { 0.0 };
+    if r2 {
+        let ev = f64::max(f[0], f64::max(f[1], f[2]));
+        let oov = tot == 0.0;
+        f[20] = if oov { ev } else { 0.0 };
+        f[21] = if oov && matches!(cand, Ln::Col(..) | Ln::Table(_) | Ln::Val(..)) { 1.0 } else { 0.0 };
+        // a column another token of the question already names is not the target of an unknown word
+        f[22] = if matches!(cand, Ln::Col(..)) && c.raw.iter().enumerate().any(|(i, t)| i != pos && ns.iter().any(|n| same(t, n))) { 1.0 } else { 0.0 };
+        f[23] = ev * ev;
+    }
     f
+}
+
+/// Lexical evidence for a word -> target link: best of 3-gram Jaccard, edit similarity, prefix ratio.
+fn evidence(w: &str, cand: &Ln) -> f64 {
+    let mut e = 0.0f64;
+    for n in names(cand) {
+        let m = w.chars().count().max(n.chars().count()).max(1) as f64;
+        let p = w.chars().zip(n.chars()).take_while(|(a, b)| a == b).count() as f64;
+        e = e.max(jacc(w, &n)).max(1.0 - lev(w, &n) as f64 / m).max(p / m);
+        if same(w, &n) { e = 1.0; }
+    }
+    e
 }
 
 fn hash(s: &str) -> usize {
@@ -227,7 +250,19 @@ fn all_cands(world: &World) -> Vec<Ln> {
 
 // ─── the models ──────────────────────────────────────────────────────────────
 
+/// Round-2 guards (docs/TASK_MODELS_R2.md): chosen on train + dev only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guard {
+    pub e_min: f64,
+    pub m_oov: f64,
+    pub rel: f64,
+}
+
+pub const GUARD0: Guard = Guard { e_min: 0.4, m_oov: 0.6, rel: 0.5 };
+
 pub struct Models {
+    pub r2: bool,
+    pub g: Guard,
     pub b1: Logit,
     pub b2: Logit,
     pub b3: Logit,
@@ -239,6 +274,7 @@ pub struct Models {
 #[derive(Clone, Debug, Default)]
 pub struct Trace {
     pub repairs: Vec<(String, Ln, f64, f64, bool)>, // word, pick, margin, top prob, alias unseen
+    pub ev: Vec<f64>,
     pub rule_answered: bool,
 }
 
@@ -249,14 +285,21 @@ fn logit_of(p: &[f64]) -> f64 {
 
 impl Models {
     pub fn empty() -> Models {
-        Models { b1: Logit::new(NF1, 2, 0.1), b2: Logit::new(HD, SHAPES.len(), 0.2), b3: Logit::new(NF3, 2, 0.1), alias: Alias::default(), theta: 0.5 }
+        Models { r2: false, g: GUARD0, b1: Logit::new(NF1, 2, 0.1), b2: Logit::new(HD, SHAPES.len(), 0.2), b3: Logit::new(NF3, 2, 0.1), alias: Alias::default(), theta: 0.5 }
     }
+
+    pub fn empty_r2(g: Guard) -> Models {
+        Models { r2: true, g, b1: Logit::new(NF1_R2, 2, 0.1), b2: Logit::new(HD, SHAPES.len(), 0.2), b3: Logit::new(NF3_R2, 2, 0.1), alias: Alias::default(), theta: 0.5 }
+    }
+
+    /// Independent copy through the row form.
+    pub fn dup(&self) -> Models { Models::from_rows(&self.rows()).expect("own rows") }
 
     pub fn intent(&mut self, q: &str) -> Vec<f64> { self.b2.predict(&b2_features(q)) }
 
     /// Probabilities over the candidates of one word.
     fn rank(&mut self, w: &str, pos: usize, c: &Ctx, cands: &[Ln], world: &World) -> Vec<f64> {
-        let mut z: Vec<f64> = cands.iter().map(|l| { let x = b1_features(w, pos, c, l, world, &self.alias); logit_of(&self.b1.predict(&x)) }).collect();
+        let mut z: Vec<f64> = cands.iter().map(|l| { let x = b1_features(w, pos, c, l, world, &self.alias, self.r2); logit_of(&self.b1.predict(&x)) }).collect();
         softmax(&mut z);
         z
     }
@@ -295,6 +338,21 @@ impl Models {
             }
             let pick = cands[idx[0]].clone();
             let unseen = self.alias.get(&w, &pick).1 == 0.0;
+            let ev = evidence(&w, &pick);
+            if self.r2 {
+                // out-of-vocabulary guard: an unseen word with weak lexical evidence needs a wide margin
+                if unseen && ev < self.g.e_min && top - second < self.g.m_oov {
+                    return Err(Refuse::Other(format!("models: '{w}' is unseen with weak evidence (margin {:.2})", top - second)));
+                }
+                // column tie: the best two column candidates must be clearly apart
+                if matches!(pick, Ln::Col(..)) {
+                    let cols: Vec<f64> = idx.iter().filter(|&&i| matches!(cands[i], Ln::Col(..))).map(|&i| p[i]).collect();
+                    if cols.len() > 1 && (cols[0] - cols[1]) / cols[0].max(1e-12) < self.g.rel {
+                        return Err(Refuse::Other(format!("models: '{w}' ties between columns")));
+                    }
+                }
+            }
+            tr.ev.push(ev);
             tr.repairs.push((w.clone(), pick.clone(), top - second, top, unseen));
             ov.insert(stem(&w), pick);
         }
@@ -317,13 +375,56 @@ impl Models {
         f[16] = if sc == Some(am) { 1.0 } else { 0.0 };
         f[17] = if tr.repairs.iter().any(|r| r.1 == Ln::Ignore) { 1.0 } else { 0.0 };
         f[18] = if tr.repairs.iter().any(|r| r.4 && matches!(r.1, Ln::Col(..) | Ln::Val(..) | Ln::Table(_))) { 1.0 } else { 0.0 };
+        if tr.ev.len() == tr.repairs.len() && !tr.repairs.is_empty() && NF3_R2 > NF3 {
+            // round-2 extras (zero for round-1 models, which ignore them)
+            f.push(tr.repairs.iter().filter(|r| r.4).count() as f64 / MAX_REPAIRS as f64);
+            f.push(tr.ev.iter().cloned().fold(1.0, f64::min));
+        } else {
+            f.push(0.0);
+            f.push(1.0);
+        }
         f
+    }
+
+    /// Round 2 guard against the rule grammar's one-edit fuzzy link on short words: a 4-letter word that is
+    /// unknown (no alias, not a stopword or keyword, not a name) and differs from a 4-letter column name or name
+    /// part by one substituted letter is more likely another real word (rate/date, team/term) than a typo.
+    fn weak_fuzzy(&self, q: &str, world: &World) -> Option<String> {
+        let known_kw: Vec<&str> = KWS.iter().flat_map(|k| kw_words(k).iter().copied()).collect();
+        for w in raw_tokens(q) {
+            if w.chars().count() != 4 || w.chars().any(|c| !c.is_ascii_alphabetic()) { continue; }
+            if STOP.contains(&w.as_str()) || known_kw.contains(&w.as_str()) || self.alias.m.contains_key(&stem(&w)) { continue; }
+            let mut exact = false;
+            let mut near = false;
+            for t in &world.tables {
+                if same(&w, &t.name.to_lowercase()) { exact = true; }
+                for (c, _) in &t.columns {
+                    let lc = c.to_lowercase();
+                    let mut ns = vec![lc.clone()];
+                    if lc.contains('_') { ns.extend(lc.split('_').filter(|p| !p.is_empty()).map(str::to_string)); }
+                    for n in ns {
+                        if same(&w, &n) { exact = true; }
+                        if n.chars().count() == 4 && lev(&w, &n) == 1 { near = true; }
+                    }
+                }
+            }
+            if world.values.iter().any(|(_, _, lv, _)| same(&w, lv)) { exact = true; }
+            if near && !exact { return Some(w); }
+        }
+        None
     }
 
     /// Rules + B1/B2 + B3: the answer, or a refusal.
     pub fn answer(&mut self, r: &Reasoner, q: &str, world: &World) -> Result<Out, Refuse> {
         let (mut o, tr, b2) = self.repair(r, q, world)?;
-        let p = self.b3.predict(&Self::b3_features(&o, &tr, &b2, q))[1];
+        if self.r2 {
+            if let Some(w) = self.weak_fuzzy(q, world) {
+                return Err(Refuse::Other(format!("models: '{w}' only matches a column by a one-letter change of a 4-letter word")));
+            }
+        }
+        let mut x3 = Self::b3_features(&o, &tr, &b2, q);
+        if !self.r2 { x3.truncate(NF3); }
+        let p = self.b3.predict(&x3)[1];
         if p < self.theta {
             return Err(Refuse::Other(format!("models: p(correct) {p:.2} < {:.2}", self.theta)));
         }
@@ -338,6 +439,11 @@ impl Models {
 
     pub fn rows(&self) -> Vec<Value> {
         let mut v = Vec::new();
+        if self.r2 {
+            for (i, x) in [1.0, self.g.e_min, self.g.m_oov, self.g.rel].iter().enumerate() {
+                v.push(json!({"model": "r2", "i": i as i64, "w": x, "word": "", "target": ""}));
+            }
+        }
         for (name, m) in [("b1", &self.b1), ("b2", &self.b2), ("b3", &self.b3)] {
             for (i, w) in m.params().unwrap_or_default().iter().enumerate() {
                 v.push(json!({"model": name, "i": i as i64, "w": w, "word": "", "target": ""}));
@@ -353,13 +459,18 @@ impl Models {
     }
 
     pub fn from_rows(rows: &[Value]) -> Result<Models, String> {
-        let mut m = Models::empty();
+        let mut r2: BTreeMap<i64, f64> = BTreeMap::new();
+        for r in rows {
+            if r["model"].as_str() == Some("r2") { r2.insert(r["i"].as_i64().unwrap_or(0), r["w"].as_f64().unwrap_or(0.0)); }
+        }
+        let mut m = if r2.is_empty() { Models::empty() } else { Models::empty_r2(Guard { e_min: r2[&1], m_oov: r2[&2], rel: r2[&3] }) };
         let mut ps: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
         for r in rows {
             let name = r["model"].as_str().ok_or("row without model")?;
             let w = r["w"].as_f64().ok_or("row without w")?;
             match name {
                 "theta" => m.theta = w,
+                "r2" => {}
                 "alias" => {
                     let (a, b) = (r["word"].as_str().unwrap_or(""), r["target"].as_str().unwrap_or(""));
                     m.alias.m.entry(a.to_string()).or_default().insert(b.to_string(), w);
@@ -420,8 +531,11 @@ fn fit(l: &mut Logit, xs: &mut Vec<(Vec<f64>, usize)>, seed: u64) {
 }
 
 /// Fit alias counts, B2 and B1 on the given schemas (B3 untouched).
-pub fn fit_b1_b2(sets: &[&Loaded]) -> Models {
-    let mut m = Models::empty();
+pub fn fit_b1_b2(sets: &[&Loaded]) -> Models { fit_b1_b2_g(sets, None) }
+
+/// `g` Some: round-2 models (extra features, guards).
+pub fn fit_b1_b2_g(sets: &[&Loaded], g: Option<Guard>) -> Models {
+    let mut m = match g { Some(g) => Models::empty_r2(g), None => Models::empty() };
     for s in sets {
         for q in &s.qs {
             for (w, l) in &q.links { m.alias.add(w, l); }
@@ -439,7 +553,7 @@ pub fn fit_b1_b2(sets: &[&Loaded]) -> Models {
             for (w, gold) in &q.links {
                 let Some(pos) = raw.iter().position(|x| x == w) else { continue };
                 for l in &cands {
-                    x1.push((b1_features(w, pos, &c, l, &world, &m.alias), usize::from(l == gold)));
+                    x1.push((b1_features(w, pos, &c, l, &world, &m.alias, m.r2), usize::from(l == gold)));
                 }
             }
         }
@@ -479,7 +593,7 @@ pub fn train(today: i64) -> Models {
                     (Some(a), Some(b)) => crate::reasoner::rows_equal(&a, &b),
                     _ => false,
                 };
-                x3.push((Models::b3_features(&o, &tr, &b2, &q.text), usize::from(ok)));
+                { let mut x = Models::b3_features(&o, &tr, &b2, &q.text); x.truncate(NF3); x3.push((x, usize::from(ok))); }
             }
         }
     }
@@ -493,6 +607,57 @@ pub fn train(today: i64) -> Models {
     for t in (10..=19).map(|i| i as f64 * 0.05) {
         let wrong = ps.iter().filter(|(p, y)| *p >= t && *y == 0).count();
         if wrong as f64 <= 0.005 * n_train as f64 {
+            m.theta = t;
+            break;
+        }
+    }
+    m
+}
+
+/// Round 2: the guard-independent part of the training (cross-fold and final B1/B2, alias counts).
+pub struct Pre {
+    pub sets: Vec<Loaded>,
+    pub folds: Vec<Models>,
+    pub full: Models,
+}
+
+pub fn pre_r2() -> Pre {
+    let sets: Vec<Loaded> = data::TRAIN.iter().map(|&i| load_schema(i)).collect();
+    let folds = (0..sets.len()).map(|k| {
+        let others: Vec<&Loaded> = sets.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, s)| s).collect();
+        fit_b1_b2_g(&others, Some(GUARD0))
+    }).collect();
+    let all: Vec<&Loaded> = sets.iter().collect();
+    let full = fit_b1_b2_g(&all, Some(GUARD0));
+    Pre { sets, folds, full }
+}
+
+/// Round 2 training for one guard setting: cross-fitted B3 and theta (smallest theta with 0 cross-fitted wrong).
+pub fn train_r2(today: i64, g: Guard, pre: &Pre) -> Models {
+    let r = Reasoner::new(today);
+    let mut x3: Vec<(Vec<f64>, usize)> = Vec::new();
+    for (k, s) in pre.sets.iter().enumerate() {
+        let mut m = pre.folds[k].dup();
+        m.g = g;
+        let world = World::new(&s.schemas, &s.blocks);
+        for q in &s.qs {
+            if let Ok((o, tr, b2)) = m.repair(&r, &q.text, &world) {
+                let ok = match (run_rows(&s.ctx, &o.sql), run_rows(&s.ctx, &q.sql)) {
+                    (Some(a), Some(b)) => crate::reasoner::rows_equal(&a, &b),
+                    _ => false,
+                };
+                x3.push((Models::b3_features(&o, &tr, &b2, &q.text), usize::from(ok)));
+            }
+        }
+    }
+    let mut m = pre.full.dup();
+    m.g = g;
+    let mut xs = x3.clone();
+    fit(&mut m.b3, &mut xs, 3);
+    let ps: Vec<(f64, usize)> = x3.iter().map(|(x, y)| (m.b3.predict(x)[1], *y)).collect();
+    m.theta = 0.95;
+    for t in (10..=19).map(|i| i as f64 * 0.05) {
+        if ps.iter().filter(|(p, y)| *p >= t && *y == 0).count() == 0 {
             m.theta = t;
             break;
         }
