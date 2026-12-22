@@ -112,6 +112,7 @@ fn today() -> i64 { ex::today() }
 
 #[test]
 fn l32_exit_e1_e2_e3_heldout_rises_with_n() {
+    crate::safety::test_support::init();
     let sets = s78();
     let base = Reasoner::new(today());
     let held: std::collections::BTreeSet<String> = sets.iter().flat_map(|s| {
