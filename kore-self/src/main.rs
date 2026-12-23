@@ -70,6 +70,8 @@ mod aliaslearn;
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;
 #[cfg(test)]
+mod h2h_export;
+#[cfg(test)]
 #[path = "ask_exit_tests.rs"]
 mod ask_exit_tests;
 mod round_ledger;
