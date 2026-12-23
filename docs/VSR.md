@@ -62,3 +62,24 @@ Coverage is reported either way; if the rule fails, that is the result.
 K (top candidates per branched word) = 3, D (max branched words) = 3 (fixed, not tuned).
 M in {0.6, 0.75, 0.9}; S_MIN in {0.05, 0.2, 0.4, 0.6}; E_MIN in {0.0, 0.3, 0.5}; P_OOV in {0.7, 0.9}.
 Choice rule: fewest wrong over train + S4 (VSR standalone), tie -> most correct, tie -> larger values.
+
+## Results (single run of vsr_final_experiment; knobs chosen on train S1-S3 + S4: m 0.9, s_min 0.2, e_min 0.5, p_oov 0.9; 0 wrong, 259 correct of 480 standalone)
+
+Deployed combination (baseline answer, else VSR) vs baseline, correct/wrong/refused:
+
+| set | n | baseline | baseline + VSR | VSR alone |
+|---|---|---|---|---|
+| S4 | 120 | 66/0/54 | 66/0/54 | 65/0/55 |
+| S5-S6 | 240 | 158/0/82 | 158/0/82 | 155/0/85 |
+| S7 | 120 | 50/0/70 | 50/0/70 | 50/0/70 |
+| S8 | 120 | 47/0/73 | 47/0/73 | 45/0/75 |
+| S7-S8 (frozen) | 240 | 97/0/143 | 97/0/143 | 95/0/145 |
+| 60-set | 60 | 55/0/5 | 55/1/4 | 55/1/4 |
+
+- S7-S8 difference 0.0 points, paired bootstrap 95% CI [0.0, 0.0]. 60-set wrong = 1 ("how many symbols":
+  COUNT(DISTINCT symbol), the baseline refuses it, gold expects a refusal).
+- WIN = false (correct not above 97; 60-set wrong 1). VSR does not win. Not tuned afterwards.
+- Why: the search only branches over words the rules refuse, and the baseline models already answer every question
+  where one link dominates; the questions still refused have unseen vocabulary where no candidate dominates, so
+  the margin rule (correctly) refuses them. Verification by execution cannot tell a plausible wrong column from
+  the right one when both give non-degenerate results. Default stays off.
