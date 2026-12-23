@@ -37,3 +37,29 @@ owner's own LLM is installed and its gates in docs/LLM_PLAN.md pass. Nothing her
 ## Reporting
 
 Each fix lands with its test, its commit and a line in the results section below (k of n per level).
+
+## Results (appended 2026-12-23; text above unchanged)
+
+### L2.8 live soak: PASS
+
+Live brain, binary kore-self-9ba4b7b1, `autonomy = on`, `auto_approve_per_hour = 3`, loop tick 60 s, real sources
+(engine docs checkout). Window: 2026-12-21 16:12 to 2026-12-23 00:46 local (about 32 h by the wall clock; the machine may
+have slept for part of it, ticks were still running at the end: loop_state updated at the check time).
+
+| Check | Observed |
+|---|---|
+| Crash / restart | 0. watchbee.log has no entry after the pre-soak switch-over (20:42 log time) |
+| Duplicate plan items | 0 (10 steps, 0 duplicates after normalising "do:" prefixes) |
+| Log growth | 117 -> 119 events (+2 in 32 h, about 0.06 per hour). Stated bound: 2 events per hour |
+| Disk growth | brain home 1634 KB -> 1640 KB (+6 KB) |
+| Actions | 10 done, all `by policy:L2`, no cap hit, no failures |
+
+Limit: the soak was idle (no failing test, regression or low-disk signal occurred), so it shows stability and
+bounded writes, not how the detectors behave under real signals; that is covered by the L2.1/L2.2/L2.4 tests only.
+
+### Scorecard
+
+- L2: 8 of 8 pass.
+- L3: 1 of 6 pass (L3.1 real self-train run, commit 4886d7e1). L3.2 learner and gate pass their tests
+  (held-out correct 0 / 13 / 25 / 29 at N = 0 / 20 / 50 / 100, wrong 0), automatic hooks not merged yet, so L3.2 is not
+  counted. L3.3 to L3.6 not started.
