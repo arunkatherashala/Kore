@@ -1001,6 +1001,8 @@ pub struct ReasonerProposer {
     last: RefCell<Option<Value>>,
     /// task models (docs/TASK_MODELS.md), only when the controller sets `reasoner_models = on`
     pub models: RefCell<Option<crate::taskm::Models>>,
+    /// Verified Search Reasoner as an extra proposer (docs/VSR.md), only when the controller sets `vsr = on`
+    pub vsr: std::cell::Cell<bool>,
 }
 
 fn store_dir(owner: &str) -> PathBuf {
@@ -1009,7 +1011,7 @@ fn store_dir(owner: &str) -> PathBuf {
 
 impl ReasonerProposer {
     pub fn new(r: Reasoner) -> ReasonerProposer {
-        ReasonerProposer { today: r.today, r, last: RefCell::new(None), models: RefCell::new(None) }
+        ReasonerProposer { today: r.today, r, last: RefCell::new(None), models: RefCell::new(None), vsr: std::cell::Cell::new(false) }
     }
     /// The owner's learned aliases and mappings (none yet = empty).
     pub fn load(owner: &str, today: i64) -> ReasonerProposer {
@@ -1027,6 +1029,7 @@ impl ReasonerProposer {
         }
         let p = ReasonerProposer::new(r);
         *p.models.borrow_mut() = crate::taskm::for_owner(owner, today);
+        p.vsr.set(crate::vsr::enabled(owner));
         p
     }
 }
@@ -1038,10 +1041,16 @@ impl SqlProposer for ReasonerProposer {
     }
     fn propose_data(&self, question: &str, tables: &[TableSchema], blocks: &[DataBlock]) -> Option<String> {
         let world = if blocks.len() == tables.len() { World::new(tables, blocks) } else { World { tables: tables.iter().filter(|t| ident_ok(&t.name)).collect(), values: vec![] } };
-        let got = match self.models.borrow_mut().as_mut() {
+        let mut got = match self.models.borrow_mut().as_mut() {
             Some(m) => m.answer(&self.r, question, &world),
             None => self.r.answer(question, &world),
         };
+        if got.is_err() && self.vsr.get() && blocks.len() == tables.len() {
+            let mut ctx = kore_sql::KqlContext::new();
+            for (t, b) in tables.iter().zip(blocks) { ctx.register(t.name.clone(), b.clone()); }
+            let run = |sql: &str| run_rows(&ctx, sql);
+            if let Ok((o, _)) = crate::vsr::answer(&self.r, self.models.borrow_mut().as_mut(), question, &world, &run, &crate::vsr::CHOSEN) { got = Ok(o); }
+        }
         match got {
             Ok(o) => {
                 let mut p = o.plan;

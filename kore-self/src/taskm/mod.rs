@@ -90,7 +90,7 @@ impl Alias {
     pub fn add(&mut self, w: &str, l: &Ln) {
         *self.m.entry(stem(w)).or_default().entry(tkey(l)).or_insert(0.0) += 1.0;
     }
-    fn get(&self, w: &str, l: &Ln) -> (f64, f64) {
+    pub(crate) fn get(&self, w: &str, l: &Ln) -> (f64, f64) {
         match self.m.get(&stem(w)) {
             None => (0.0, 0.0),
             Some(t) => (t.get(&tkey(l)).copied().unwrap_or(0.0), t.values().sum()),
@@ -198,7 +198,7 @@ fn b1_features(w: &str, pos: usize, c: &Ctx, cand: &Ln, world: &World, alias: &A
 }
 
 /// Lexical evidence for a word -> target link: best of 3-gram Jaccard, edit similarity, prefix ratio.
-fn evidence(w: &str, cand: &Ln) -> f64 {
+pub(crate) fn evidence(w: &str, cand: &Ln) -> f64 {
     let mut e = 0.0f64;
     for n in names(cand) {
         let m = w.chars().count().max(n.chars().count()).max(1) as f64;
@@ -234,7 +234,7 @@ pub fn b2_features(q: &str) -> Vec<f64> {
 }
 
 /// Every target an unknown word may stand for.
-fn all_cands(world: &World) -> Vec<Ln> {
+pub(crate) fn all_cands(world: &World) -> Vec<Ln> {
     let mut v = Vec::new();
     for t in &world.tables {
         v.push(Ln::Table(t.name.clone()));
@@ -298,7 +298,7 @@ impl Models {
     pub fn intent(&mut self, q: &str) -> Vec<f64> { self.b2.predict(&b2_features(q)) }
 
     /// Probabilities over the candidates of one word.
-    fn rank(&mut self, w: &str, pos: usize, c: &Ctx, cands: &[Ln], world: &World) -> Vec<f64> {
+    pub(crate) fn rank(&mut self, w: &str, pos: usize, c: &Ctx, cands: &[Ln], world: &World) -> Vec<f64> {
         let mut z: Vec<f64> = cands.iter().map(|l| { let x = b1_features(w, pos, c, l, world, &self.alias, self.r2); logit_of(&self.b1.predict(&x)) }).collect();
         softmax(&mut z);
         z
@@ -389,7 +389,7 @@ impl Models {
     /// Round 2 guard against the rule grammar's one-edit fuzzy link on short words: a 4-letter word that is
     /// unknown (no alias, not a stopword or keyword, not a name) and differs from a 4-letter column name or name
     /// part by one substituted letter is more likely another real word (rate/date, team/term) than a typo.
-    fn weak_fuzzy(&self, q: &str, world: &World) -> Option<String> {
+    pub(crate) fn weak_fuzzy(&self, q: &str, world: &World) -> Option<String> {
         let known_kw: Vec<&str> = KWS.iter().flat_map(|k| kw_words(k).iter().copied()).collect();
         for w in raw_tokens(q) {
             if w.chars().count() != 4 || w.chars().any(|c| !c.is_ascii_alphabetic()) { continue; }

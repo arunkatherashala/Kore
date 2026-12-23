@@ -63,6 +63,7 @@ mod recall_v3_exit_tests;
 mod ask;
 mod reasoner;
 mod taskm;
+mod vsr;
 mod llmbridge;
 mod aliaslearn;
 // compiled outside tests too: the self-train regression guard reads the 60-set from it
