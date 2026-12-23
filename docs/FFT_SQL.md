@@ -64,3 +64,17 @@ E6 Existing engine tests: cargo test --offline --release --no-fail-fast -p kore-
 -p kore-ffi -p kore-io -p kore-parquet -p kore-store -p kore-object-store -p kore-iceberg: 0 failed (a wall-clock flake is
 rerun alone and both outcomes are reported). New unit tests for fft.rs (in-crate) must pass.
 E7 guard.py (base = origin/master-kore-engine build) reports PASS.
+
+## Results (measured after the pre-registration; tests above unchanged)
+
+Harness: scripts/fft_sql_check.py against the release kore_ffi built from this branch.
+
+* E1 PASS: 68 series, 1008 bins compared, max error 1.24e-15 relative to the spectrum peak (limit 1e-9); out-of-range k NULL.
+* E2 PASS: 14 series skipped as ties (impulse bins equal) and constants returned NULL; all others equal numpy, rate 1.0 and 250.0.
+* E3 PASS: SPECTRAL_ENERGY equals sum(x^2) and the numpy-spectrum value on all 68 series.
+* E4 PASS: GROUP BY returns 68 rows matching; NULL rule, all-NULL group, n=1, empty FILTER, error cases OK.
+* E5: 1e6 points, FFT_MAG sorted t 247.9 ms (gate < 2 s MET); t shuffled 792.8 ms (sort cost); plain SUM(x) scan 3.5 ms;
+  numpy rfft 26.7 ms; ratio 9.3x numpy, so the <= 5x target is NOT MET (reported honestly; the length is 2^6 * 5^6, handled by
+  generic radix-5 butterflies and per-row value extraction; a hard-coded radix-4/5 kernel is the obvious next step).
+* E6: engine suite, 799 passed, 0 failed (incl. fft::tests::matches_naive_dft and fft::tests::parseval); no flakes.
+* E7: guard.py GUARD: PASS (36 queries, geomean base 19.7 ms, new 19.8 ms).
