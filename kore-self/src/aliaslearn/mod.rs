@@ -55,6 +55,12 @@ pub fn log_opportunity(owner: &str, question: &str, reason: &str) {
     let _ = put(owner, "opportunities.kore", &all);
 }
 
+/// True when a refusal of this question was logged as an open learning opportunity.
+pub fn has_opportunity(owner: &str, question: &str) -> bool {
+    let id = format!("op-{}", hash8(question));
+    rows(owner, "opportunities.kore").iter().any(|r| gs(r, "id") == id)
+}
+
 pub struct Req<'a> {
     pub owner: &'a str,
     pub question: &'a str,
@@ -120,6 +126,7 @@ pub fn submit(r: &Req) -> Result<Value, String> {
         return Ok(json!({"status": "noop", "reason": "the aliases are already stored"}));
     }
     let eid = evidence(owner, json!({"event": "alias_apply", "question": crate::safety::trunc(r.question, 200), "sql": crate::safety::trunc(r.sql, 400), "source": r.source,
+        "tables": r.tables.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>(),
         "aliases": todo.iter().map(|(t, l)| json!({"token": t, "target": l.enc()})).collect::<Vec<_>>()}), "apply")?;
     let version = next_version(&all);
     let mut out = Vec::new();

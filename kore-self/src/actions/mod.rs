@@ -187,16 +187,32 @@ fn resolve_script(wt: &Path, s: &str) -> Result<PathBuf, String> {
     Ok(c)
 }
 
-/// Check kind + params against the allow-list; returns the normalised params.
-pub fn validate(owner: &str, kind: &str, params: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
-    let (req, opt): (&[&str], &[&str]) = match kind {
+/// (required, optional) param names of an allowed kind.
+pub fn param_spec(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match kind {
         "run_tests" => (&["worktree", "crate"], &["filter"]),
         "run_benchmark" => (&["worktree", "script"], &[]),
         "write_aru_cases" => (&[], &[]),
         "ingest_source" => (&["path"], &[]),
         "open_work_item" => (&["title"], &[]),
         "train_model" => (&["corpus"], &["budget_minutes", "threads"]),
-        _ => return Err(format!("kind '{}' is not allowed (allowed: {})", safety::trunc(kind, 40), KINDS.join(", "))),
+        _ => return None,
+    })
+}
+
+/// Pure part of `validate`: the kind is allowed and every param key is on its allow-list.
+pub fn param_keys_ok(kind: &str, params: &BTreeMap<String, String>) -> Result<(), String> {
+    let (req, opt) = param_spec(kind).ok_or_else(|| format!("kind '{}' is not allowed", safety::trunc(kind, 40)))?;
+    match params.keys().find(|k| !req.contains(&k.as_str()) && !opt.contains(&k.as_str())) {
+        Some(k) => Err(format!("param '{}' is not allowed for {kind}", safety::trunc(k, 40))),
+        None => Ok(()),
+    }
+}
+
+/// Check kind + params against the allow-list; returns the normalised params.
+pub fn validate(owner: &str, kind: &str, params: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let Some((req, opt)) = param_spec(kind) else {
+        return Err(format!("kind '{}' is not allowed (allowed: {})", safety::trunc(kind, 40), KINDS.join(", ")));
     };
     for k in params.keys() {
         if !req.contains(&k.as_str()) && !opt.contains(&k.as_str()) {

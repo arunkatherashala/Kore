@@ -49,3 +49,11 @@ generator output can never inject code into the build.
 - (vi) every file name the writer produced ends with `_aru` (before the extension).
 
 Not in this round: vpr SQL claims and failed round outcomes as sources (next round).
+
+## L3.3 failure kinds (docs/L3_3.md)
+
+The table has optional columns `kind` and `payload` (old 6-column tables load as `fact_contradicted`). `action_failed`
+cases (from failed `self_action` runs) check that the recorded failure is classified failed by `autonomy::outcome::judge`
+and that the params stay on the allow-list; `question_corrected` cases (from `alias_apply` evidence events of refused
+questions) rerun the Reasoner on an in-memory CSV sample and expect the corrected rows only when the alias is applied.
+Code: `src/aru_failures.rs`; exit tests `src/aru_l33_exit_tests.rs`.

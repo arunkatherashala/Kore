@@ -103,6 +103,7 @@ mod vpr;
 mod daily;
 mod vpr_tools;
 mod aru_writer;
+mod aru_failures;
 mod actions;
 mod selftrain;
 #[cfg(test)]
@@ -110,6 +111,8 @@ mod aru_regress_harness;
 #[cfg(test)]
 #[path = "aru_writer_exit_tests.rs"]
 mod aru_writer_exit_tests;
+#[cfg(test)]
+mod aru_l33_exit_tests;
 #[cfg(test)]
 mod synth;
 #[cfg(test)]

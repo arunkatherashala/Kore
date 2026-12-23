@@ -62,4 +62,4 @@ bounded writes, not how the detectors behave under real signals; that is covered
 - L2: 8 of 8 pass.
 - L3: 1 of 6 pass (L3.1 real self-train run, commit 4886d7e1). L3.2 learner and gate pass their tests
   (held-out correct 0 / 13 / 25 / 29 at N = 0 / 20 / 50 / 100, wrong 0), automatic hooks not merged yet, so L3.2 is not
-  counted. L3.3 to L3.6 not started.
+  counted. L3.3 pass (exit tests in docs/L3_3.md); L3.4 to L3.6 not started.

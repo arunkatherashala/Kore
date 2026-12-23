@@ -16,6 +16,9 @@ use std::path::{Component, Path, PathBuf};
 pub const TOOLS: [&str; 1] = ["self_aru_write"];
 pub const DEFAULT_FILE: &str = "regress_cases_aru.kore";
 pub const CTL_KEY: &str = "aru_writer";
+pub const KIND_FACT: &str = "fact_contradicted";
+pub const KIND_ACTION: &str = "action_failed";
+pub const KIND_QUESTION: &str = "question_corrected";
 const COLS: [&str; 6] = ["case_id", "key", "expected", "old", "obs", "cites"];
 
 /// One observation of a fact: when, which value, and whether it cites an existing evidence event.
@@ -34,6 +37,10 @@ pub struct Case {
     pub old: String,
     pub obs: Vec<Obs>,
     pub cites: Vec<String>,
+    /// `fact_contradicted` (default for old tables), `action_failed` or `question_corrected` (docs/L3_3.md)
+    pub kind: String,
+    /// JSON detail of the new kinds (empty for facts)
+    pub payload: String,
 }
 
 /// The brain's fact resolver: the latest evidenced observation wins; with no evidence, the latest.
@@ -43,7 +50,7 @@ pub fn resolve(obs: &[Obs]) -> Option<String> {
 
 /// Harness check of one case against a resolver (the subject under test).
 pub fn check_case(c: &Case, subject: impl Fn(&[Obs]) -> Option<String>) -> Result<(), String> {
-    if case_hash(&c.key, &c.obs, &c.expected) != c.case_id {
+    if case_hash_of(c) != c.case_id {
         return Err(format!("case {}: content hash mismatch", c.case_id));
     }
     match subject(&c.obs) {
@@ -54,6 +61,14 @@ pub fn check_case(c: &Case, subject: impl Fn(&[Obs]) -> Option<String>) -> Resul
 
 fn obs_text(obs: &[Obs]) -> String {
     obs.iter().map(|o| format!("{}|{}|{}", o.at, o.value, if o.evidenced { 1 } else { 0 })).collect::<Vec<_>>().join("\n")
+}
+
+/// Content hash of any case; facts keep the original hash so old tables stay valid.
+pub fn case_hash_of(c: &Case) -> String {
+    if c.kind == KIND_FACT || c.kind.is_empty() {
+        return case_hash(&c.key, &c.obs, &c.expected);
+    }
+    vl::sha256_hex(&[format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", c.kind, c.key, c.payload, c.expected).as_bytes()])[..16].to_string()
 }
 
 pub fn case_hash(key: &str, obs: &[Obs], expected: &str) -> String {
@@ -97,7 +112,7 @@ pub fn cases_from_events(events: &BTreeMap<String, vl::EventRow>) -> Vec<Case> {
         let mut cites: Vec<String> = rows.iter().flat_map(|r| std::iter::once(r.0.event_id.clone()).chain(r.2.clone())).collect();
         cites.sort();
         cites.dedup();
-        out.push(Case { case_id: case_hash(&key, &obs, &expected), key, expected, old, obs, cites });
+        out.push(Case { case_id: case_hash(&key, &obs, &expected), key, expected, old, obs, cites, kind: KIND_FACT.into(), payload: String::new() });
     }
     out
 }
@@ -115,16 +130,19 @@ pub fn read_table(path: &Path) -> Result<Vec<Case>, String> {
             if p.len() != 3 { return Err(format!("{}: bad observation '{l}'", path.display())); }
             Ok(Obs { at: p[0].into(), value: p[1].into(), evidenced: p[2] == "1" })
         }).collect::<Result<Vec<_>, _>>()?;
-        out.push(Case { case_id: g(0), key: g(1), expected: g(2), old: g(3), obs, cites: g(5).split(',').filter(|s| !s.is_empty()).map(str::to_string).collect() });
+        let opt = |n: &str| b.columns.iter().find(|c| c.name == n).and_then(|c| c.data.get_str(i)).unwrap_or("").to_string();
+        let kind = Some(opt("kind")).filter(|k| !k.is_empty()).unwrap_or_else(|| KIND_FACT.to_string());
+        out.push(Case { case_id: g(0), key: g(1), expected: g(2), old: g(3), obs, cites: g(5).split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(), kind, payload: opt("payload") });
     }
     Ok(out)
 }
 
-fn write_table(path: &Path, cases: &[Case]) -> Result<(), String> {
+pub(crate) fn write_table(path: &Path, cases: &[Case]) -> Result<(), String> {
     let col = |n: &str, f: &dyn Fn(&Case) -> String| Column::str_col(n, cases.iter().map(|c| Some(f(c))).collect());
     let b = DataBlock::new(vec![
         col("case_id", &|c| c.case_id.clone()), col("key", &|c| c.key.clone()), col("expected", &|c| c.expected.clone()),
         col("old", &|c| c.old.clone()), col("obs", &|c| obs_text(&c.obs)), col("cites", &|c| c.cites.join(",")),
+        col("kind", &|c| c.kind.clone()), col("payload", &|c| c.payload.clone()),
     ]).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("kore.tmp");
     KoreWriter::write_file(&tmp, &b).map_err(|e| e.to_string())?;
@@ -171,10 +189,12 @@ pub fn write(owner: &str, out_dir: Option<&str>, file: Option<&str>, dry_run: bo
     let path = check_target(owner, &dir, file.unwrap_or(DEFAULT_FILE))?;
     let view = crate::vpr::open_verified(owner)?;
     let events: BTreeMap<String, vl::EventRow> = view.events.into_iter().collect();
-    let found = cases_from_events(&events);
+    let mut found = cases_from_events(&events);
+    found.extend(crate::aru_failures::action_cases(&events));
+    found.extend(crate::aru_failures::question_cases(owner, &events));
     let mut existing = if path.exists() { read_table(&path).map_err(|e| format!("refused: existing file is not an aru table ({e})"))? } else { Vec::new() };
     let new: Vec<Case> = found.iter().filter(|c| !existing.iter().any(|x| x.case_id == c.case_id)).cloned().collect();
-    let list: Vec<Value> = new.iter().map(|c| json!({"case_id": c.case_id, "key": c.key, "old": c.old, "expected": c.expected, "cites": c.cites})).collect();
+    let list: Vec<Value> = new.iter().map(|c| json!({"case_id": c.case_id, "kind": c.kind, "key": c.key, "old": c.old, "expected": c.expected, "cites": c.cites})).collect();
     let mut r = json!({"path": path.display().to_string(), "dry_run": dry_run, "contradicted": found.len(), "new_cases": list, "written": false});
     if dry_run || new.is_empty() {
         return Ok(r);
