@@ -158,6 +158,12 @@ pub fn handle(name: &str, args: &Value, owner: &str) -> Option<Value> {
     if let Some(r) = crate::actions::handle(name, args, owner) {
         return Some(r);
     }
+    if let Some(r) = crate::patches::handle(name, args, owner) {
+        return Some(r);
+    }
+    if let Some(r) = crate::rollback::handle(name, args, owner) {
+        return Some(r);
+    }
     if let Some(r) = crate::selftrain::handle(name, args, owner) {
         return Some(r);
     }
@@ -559,6 +565,8 @@ Example 2: SELECT r.key, r.stance, e.occurred_at, e.text FROM revisions r JOIN r
     .chain(crate::aru_writer::tool_defs())
     .chain(crate::actions::tool_defs())
     .chain(crate::selftrain::tool_defs())
+    .chain(crate::patches::tool_defs())
+    .chain(crate::rollback::tool_defs())
     .chain(crate::daily::tool_defs())
     .chain(crate::learners::tools::tool_defs())
     .chain(crate::kg::tools::tool_defs())

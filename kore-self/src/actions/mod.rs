@@ -419,7 +419,7 @@ thread_local! {
     pub static SHIM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn build_cmd(a: &Action, owner: &str) -> Result<Cmd, String> {
+pub(crate) fn build_cmd(a: &Action, owner: &str) -> Result<Cmd, String> {
     let p = validate(owner, &a.kind, &a.params)?; // re-checked at run time (roots may have changed)
     #[cfg(test)]
     if let Some(f) = SHIM.with(|s| *s.borrow()) {

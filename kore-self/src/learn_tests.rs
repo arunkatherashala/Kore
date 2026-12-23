@@ -512,7 +512,9 @@ fn tools_learn_explain_ledger_and_refuse_rule_entity() {
 fn no_tool_can_write_code() {
     let names: Vec<String> = crate::tool_list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     for n in &names {
-        for bad in ["write_code", "write_source", "codegen", "generate_code", "self_modify", "self_patch", "edit_source", "apply_patch", "self_rewrite", "compile", "self_exec", "shell"] {
+        // L3.5: the three bounded-patch tools (closed catalogue, sandbox only, owner approval) are the one allowed exception
+        if crate::patches::TOOLS.contains(&n.as_str()) { continue; }
+        for bad in ["write_code", "write_source", "codegen", "generate_code", "self_modify", "edit_source", "apply_patch", "self_rewrite", "compile", "self_exec", "shell"] {
             assert!(!n.contains(bad), "tool {n} looks like a code-writing tool");
         }
     }

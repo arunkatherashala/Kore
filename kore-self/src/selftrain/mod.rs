@@ -498,7 +498,7 @@ fn list(owner: &str, corpus: Option<&str>) -> Result<Value, String> {
     Ok(json!({"count": items.len(), "models": items}))
 }
 
-fn rollback(owner: &str, corpus: &str, reason: &str) -> Result<Value, String> {
+pub(crate) fn rollback(owner: &str, corpus: &str, reason: &str) -> Result<Value, String> {
     if !CORPORA.contains(&corpus) {
         return Err(format!("corpus must be one of {}", CORPORA.join(", ")));
     }

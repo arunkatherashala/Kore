@@ -123,6 +123,10 @@ This table is generated from the tool registry (`kore-self --tool-table`); a tes
 | `self_train_propose` | Propose a train_model action when at least N (default 500) verified examples are new since the last promoted model; the round prediction is recorded first |
 | `self_model_list` | Read-only list of the self-trained model registry: name, corpus, sha256, size, parent, data counts, metrics, status (promoted, rejected, rolled_back) and which row is current |
 | `self_model_rollback` | Roll back the current promoted model of a corpus: its row becomes rolled_back and the previous promoted row (hash re-checked against the registry) becomes current again |
+| `self_patch_propose` | Propose a bounded patch of one of 5 template types (doc_section, probe_row, tune_constant, aru_case, alias_row): validated against its schema, saved as a unified diff plus a metadata event, applied only inside an allow-listed sandbox worktree, tested with the run_tests action path and left pending (a failing test restores the file) |
+| `self_patch_list` | List patches with status (proposed, applied, pending, failed_reverted, accepted), file hashes, diff file and test summary |
+| `self_patch_approve` | Mark a pending patch accepted only when its id is listed by hand in the owner's patch_approvals.txt; otherwise it stays pending |
+| `self_rollback` | Uniform rollback of a promoted artifact to its prior version, audited with the state hash before and after: kind model (id = corpus), rule (version = log version of the rule set to restore, default the previous set), alias (id = alias id, or version = revert to) or config (version = tuned-config version, default undo the last change) |
 | `self_loop_tick` | One deterministic self loop tick (no LLM, no network): ingest numeric facts from watched files (content-hash idempotent), re-check facts, resolve round predictions only through loop_map.txt, run rule evolution and the plan (throttled), write one summary event |
 | `self_daily_run` | Alias of self_loop_tick |
 | `self_learner_predict` | Class probabilities from the online learner that passed the pre-registered win rule for the task (docs/LEARNERS.md) |

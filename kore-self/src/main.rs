@@ -106,6 +106,8 @@ mod aru_writer;
 mod aru_failures;
 mod actions;
 mod selftrain;
+mod patches;
+mod rollback;
 #[cfg(test)]
 mod aru_regress_harness;
 #[cfg(test)]

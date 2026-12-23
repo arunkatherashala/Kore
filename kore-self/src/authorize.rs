@@ -62,7 +62,7 @@ pub const HUMAN_ONLY: [&str; 4] = ["chat_say", "chat_approve", "chat_history", "
 const KILL_ALLOWED: [&str; 4] = ["being_status", "chat_history", "chat_pending", "being_observe"];
 
 pub fn is_reserved_source(source: &str) -> bool {
-    source == SOURCE || source == "thinker" || source == "advisor" || source.starts_with("chat:") || source == crate::actions::SOURCE || source == crate::selftrain::SOURCE
+    source == SOURCE || source == "thinker" || source == "advisor" || source.starts_with("chat:") || source == crate::actions::SOURCE || source == crate::selftrain::SOURCE || source == crate::patches::SOURCE || source == crate::rollback::SOURCE
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
