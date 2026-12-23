@@ -74,6 +74,8 @@ mod reasoner_exit_tests;
 mod ask_exit_tests;
 mod round_ledger;
 mod planrank;
+#[cfg(test)]
+mod calib_fix_tests;
 mod proof;
 #[cfg(test)]
 #[path = "recall_v2_exit_tests.rs"]

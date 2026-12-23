@@ -185,3 +185,32 @@ fn vii_hundred_idle_ticks_no_events_under_budget() {
     assert_eq!(r["status"], "ran", "{r}");
     assert_eq!(r["counts"]["facts_stale"], 9, "{r}");
 }
+
+/// CALIB_FIX exit test 4: a stale fact whose source is available is re-verified and closed by a tick.
+#[test]
+fn calib_stale_fact_with_available_source_is_reverified() {
+    let o = "loop-calib-reverify";
+    let od = setup(o, true);
+    std::fs::write(od.join("src/bench.md"), BENCH).unwrap();
+    std::fs::write(od.join("src/summary.txt"), SUMMARY).unwrap();
+    assert_eq!(tick(o, json!({ "sources": srcs(&od) }))["status"], "ran");
+    let later = iso(epoch(&vl::now_iso()).unwrap() + FACT_TTL_S + 60);
+    let r = tick(o, json!({ "now": later }));
+    assert_eq!(r["counts"]["facts_stale"], 9, "{r}");
+    assert_eq!(r["counts"]["facts_reverified"], 9, "{r}");
+    assert_eq!(status_count(o, "current"), 9);
+    assert_eq!(status_count(o, "stale"), 0);
+    let now = later.clone();
+    let view = vpr::open_verified(o).unwrap();
+    for c in vpr::load_claims(o).unwrap().iter().filter(|c| c.origin == SOURCE) {
+        assert_eq!(check_fact(&view, c, &now), "verified", "{}", c.claim_id);
+        assert!(c.evidence.starts_with("reverified"), "{}", c.evidence);
+    }
+    // a source that is gone stays stale (nothing to verify against)
+    std::fs::remove_file(od.join("src/summary.txt")).unwrap();
+    let much_later = iso(epoch(&vl::now_iso()).unwrap() + 2 * FACT_TTL_S + 3600);
+    let r = tick(o, json!({ "now": much_later }));
+    assert_eq!(r["counts"]["facts_stale"], 9, "{r}");
+    assert_eq!(r["counts"]["facts_reverified"], 6, "{r}");
+    assert_eq!(status_count(o, "stale"), 3);
+}
