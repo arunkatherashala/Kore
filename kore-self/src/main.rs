@@ -65,7 +65,8 @@ mod reasoner;
 mod taskm;
 mod llmbridge;
 mod aliaslearn;
-#[cfg(test)]
+// compiled outside tests too: the self-train regression guard reads the 60-set from it
+#[allow(dead_code, unused_imports)]
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;
 #[cfg(test)]

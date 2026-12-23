@@ -371,6 +371,9 @@ pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
     let sql = args.get("sql").and_then(|v| v.as_str());
     let reasoner = crate::reasoner::ReasonerProposer::load(owner, crate::reasoner::today_days(&vl::now_iso()));
     let a = answer(owner, question, &tables, sql, &reasoner).map_err(|e| {
+        if e.starts_with(REFUSAL) {
+            crate::aliaslearn::log_opportunity(owner, question, &e);
+        }
         let queued = if e.starts_with(REFUSAL) { crate::llmbridge::on_refusal(owner, question, &tables) } else { None };
         err(match queued { Some(id) => format!("{e} (queued for an LLM source: {id})"), None => e })
     })?;

@@ -775,7 +775,7 @@ Generated from the tool registry with `kore-self --tool-table`. A test (`docs_ma
 | `self_action_approve` | Approve a proposed action (by = who approves; being, thinker, self and policy are refused) |
 | `self_action_reject` | Reject a proposed action (recorded with reason); lowers the proposal pattern's Beta prior, and a pattern below 0.25 is not proposed again |
 | `self_action_run` | Run an approved action with a time budget (default 600 s, max 3600); captures exit code and summary, resolves its round prediction, updates the belief action_success:<kind> and adds a KG edge |
-| `self_train_export` | Export the verified examples of a corpus from the log as a typed .kore table with counts: ask_data answers with verify ok and a stored evidence file (sql); passing *_aru cases and lessons that cite evidence (code) |
+| `self_train_export` | Export the verified examples of a corpus from the log as a typed .kore table with counts: ask_data answers with verify ok and a stored evidence file (sql); passing *_aru cases and lessons that cite evidence (code); confirmed Reasoner answers whose gold SQL runs in KORE (reasoner) |
 | `self_train_propose` | Propose a train_model action when at least N (default 500) verified examples are new since the last promoted model; the round prediction is recorded first |
 | `self_model_list` | Read-only list of the self-trained model registry: name, corpus, sha256, size, parent, data counts, metrics, status (promoted, rejected, rolled_back) and which row is current |
 | `self_model_rollback` | Roll back the current promoted model of a corpus: its row becomes rolled_back and the previous promoted row (hash re-checked against the registry) becomes current again |

@@ -284,7 +284,7 @@ fn answer_tool(a: &Value, owner: &str) -> Result<Value, String> {
             return Ok(json!({"id": id, "status": "needs_approval", "note": format!("owner approval missing: list the id in {APPROVALS_FILE} by hand")}));
         }
         let src = gs(&rows[i], "source").to_string();
-        let out = apply(owner, &rows[i], &src, &kind)?;
+        let out = apply(owner, &rows[i], &src, &kind, true)?;
         rows[i]["status"] = json!("verified");
         rows[i]["evidence"] = json!(out["evidence_hash"].as_str().unwrap_or(""));
         save(owner, &rows)?;
@@ -350,7 +350,7 @@ fn answer_tool(a: &Value, owner: &str) -> Result<Value, String> {
         out["note"] = json!(format!("source trust {:.3} is below llm_trust_min; verified but nothing applied until the owner lists {id} in {APPROVALS_FILE}", before.mean()));
         return Ok(out);
     }
-    let applied = apply(owner, &rows[i], &name, &kind)?;
+    let applied = apply(owner, &rows[i], &name, &kind, false)?;
     rows[i]["status"] = json!("verified");
     rows[i]["evidence"] = json!(applied["evidence_hash"].as_str().unwrap_or(""));
     save(owner, &rows)?;
@@ -376,17 +376,26 @@ fn verify(owner: &str, question: &str, tables: &[(String, String)], sql: &str, w
 }
 
 /// Save a verified answer: the answer event with evidence (self_ask_data path), a source-tagged belief, and for alias the Reasoner lesson.
-fn apply(owner: &str, row: &Value, src: &str, kind: &str) -> Result<Value, String> {
+fn apply(owner: &str, row: &Value, src: &str, kind: &str, confirmed: bool) -> Result<Value, String> {
     let tables = parse_tables(row.get("tables"))?;
-    let mut args = json!({"question": gs(row, "question"), "sql": gs(row, "proposal"),
+    let args = json!({"question": gs(row, "question"), "sql": gs(row, "proposal"),
         "tables": tables.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>()});
-    if kind == "alias" {
-        args["learn"] = json!(true);
-    }
     let r = crate::ask::handle("self_ask_data", &args, owner).map_err(|e| format!("save failed: {}", e["content"][0]["text"].as_str().unwrap_or("")))?;
     let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
-    if kind == "alias" && v["learning"]["learned"] != json!(true) {
-        return Err("alias not learned: the Reasoner could not reproduce the result".into());
+    if kind == "alias" {
+        // L3.2: the alias gate (executes, equals the expectation or the owner confirmed, no ambiguity, evidence + rollback)
+        let g = crate::aliaslearn::submit(&crate::aliaslearn::Req {
+            owner,
+            question: gs(row, "question"),
+            tables: &tables,
+            sql: gs(row, "proposal"),
+            expect: row.get("expect").and_then(expect_rows),
+            confirmed,
+            source: src,
+        })?;
+        if g["status"] != "applied" && g["status"] != "noop" {
+            return Err(format!("alias not applied ({}): {}", g["status"].as_str().unwrap_or("?"), g["reason"].as_str().unwrap_or("")));
+        }
     }
     let ehash = v["evidence_hash"].as_str().unwrap_or("").to_string();
     let ev = audit(owner, "saved", json!({"id": gs(row, "id"), "kind": kind, "source": src, "evidence_hash": ehash, "tag": format!("src:{src}")}))?;
