@@ -29,17 +29,19 @@ public class Encryption {
      * @return 256-bit AES key
      */
     public static SecretKey deriveKey(String password, byte[] salt, int iterations) {
+        if (password == null || salt == null) {
+            throw new IllegalArgumentException("password and salt are required");
+        }
+        if (iterations < 1) {
+            throw new IllegalArgumentException("iterations must be >= 1");
+        }
         try {
-            // Note: Java's standard PBKDF2 is limited. For production, use Bouncy Castle:
-            // PBEParametersGenerator generator = new PKCS5S2ParametersGenerator(new SHA256Digest());
-            // generator.init(password.getBytes(StandardCharsets.UTF_8), salt, iterations);
-            // KeyParameter key = (KeyParameter) generator.generateDerivedParameters(AES_KEY_SIZE_BITS);
-            
-            // Simplified version: Use PBKDF2 from javax.crypto
-            byte[] keyBytes = new byte[AES_KEY_SIZE_BITS / 8];
-            java.security.SecureRandom rng = new SecureRandom();
-            rng.nextBytes(keyBytes); // Placeholder: should use actual PBKDF2
-            
+            javax.crypto.SecretKeyFactory factory =
+                javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            javax.crypto.spec.PBEKeySpec spec =
+                new javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, iterations, AES_KEY_SIZE_BITS);
+            byte[] keyBytes = factory.generateSecret(spec).getEncoded();
+            spec.clearPassword();
             return new SecretKeySpec(keyBytes, 0, keyBytes.length, "AES");
         } catch (Exception e) {
             throw new RuntimeException("Key derivation failed", e);
