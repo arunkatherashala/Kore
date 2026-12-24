@@ -1,0 +1,11 @@
+# Rust-only kore-3 profile and encoding prototypes. Own workspace: not part of the product build.
+[workspace]
+[package]
+name = "kore3_speed"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[dependencies]
+kore-core = { path = "../../kore-core" }
+kore-store = { path = "../../kore-store", features = ["zstd"] }
+rayon = "1"
