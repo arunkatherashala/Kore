@@ -101,6 +101,9 @@ module Kore
       end
     end
 
+    # Raised when data cannot be stored faithfully. Never swallowed.
+    class UnsupportedColumnError < StandardError; end
+
     # Multi-column data structure.
     class DataBlock
       attr_reader :columns, :num_rows
@@ -112,7 +115,7 @@ module Kore
 
       # Add a column to the data block.
       def add_column(name, dtype, data)
-        if @num_rows.zero?
+        if @columns.empty?
           @num_rows = data.length
         elsif data.length != @num_rows
           raise ArgumentError, "Column '#{name}' has #{data.length} rows, expected #{@num_rows}"
@@ -221,6 +224,7 @@ module Kore
           File.join(here, '..', 'target', 'release', 'libkore_ffi.dylib'), # macOS
           'libkore_ffi.so', 'libkore_ffi.dylib', 'kore_ffi.dll',
         ]
+        candidates.unshift(ENV['KORE_FFI_PATH']) if ENV['KORE_FFI_PATH']
         path = candidates.find { |c| File.exist?(c) }
         raise 'kore_ffi not found. Build: cargo build --release -p kore-ffi' unless path
         @_lib = Fiddle.dlopen(path)
@@ -240,44 +244,138 @@ module Kore
         fn.call(data, data.bytesize) & 0xFFFF_FFFF
       end
 
+      TYPE_NAMES = DataType.constants.to_h { |n| [DataType.const_get(n), n.to_s] }.freeze
+      INT64_RANGE = (-(2**63))..(2**63 - 1)
+
+      def type_name(dtype)
+        TYPE_NAMES[dtype] || "unknown(#{dtype.inspect})"
+      end
+
+      def last_error
+        p = ffi_fn(:kore_last_error, Fiddle::TYPE_VOIDP, []).call
+        p.null? ? 'unknown error' : p.to_s
+      end
+
+      def u64
+        -Fiddle::TYPE_LONG_LONG
+      end
+
+      # Validate and pack one column into [kind, buffers...]. Raises on anything
+      # that cannot be stored exactly; never drops or coerces silently.
+      def pack_column(col)
+        name = col.name.to_s
+        data = col.data
+        unless data.is_a?(Array)
+          raise UnsupportedColumnError, "column '#{name}': data must be an Array (got #{data.class})"
+        end
+        validity = data.map { |v| v.nil? ? 0 : 1 }
+        vbuf = validity.all? { |x| x == 1 } ? nil : validity.pack('C*')
+        case col.dtype
+        when DataType::I64
+          data.each_with_index do |v, i|
+            next if v.nil?
+            ok = v.is_a?(Integer) && INT64_RANGE.cover?(v)
+            raise UnsupportedColumnError, "column '#{name}' (I64) row #{i}: not an int64 value (#{v.class})" unless ok
+          end
+          [:i64, data.map { |v| v || 0 }.pack('q*'), vbuf]
+        when DataType::F64
+          data.each_with_index do |v, i|
+            next if v.nil?
+            raise UnsupportedColumnError, "column '#{name}' (F64) row #{i}: not numeric (#{v.class})" unless v.is_a?(Numeric) && !v.is_a?(Complex)
+          end
+          [:f64, data.map { |v| v.nil? ? 0.0 : v.to_f }.pack('d*'), vbuf]
+        when DataType::BOOL
+          data.each_with_index do |v, i|
+            next if v.nil?
+            raise UnsupportedColumnError, "column '#{name}' (BOOL) row #{i}: not true/false (#{v.class})" unless v == true || v == false
+          end
+          [:bool, data.map { |v| v ? 1 : 0 }.pack('C*'), vbuf]
+        when DataType::STR
+          offsets = [0]
+          bytes = String.new(encoding: Encoding::BINARY)
+          data.each_with_index do |v, i|
+            unless v.nil?
+              raise UnsupportedColumnError, "column '#{name}' (STR) row #{i}: not a String (#{v.class})" unless v.is_a?(String)
+              u = v.encode(Encoding::UTF_8)
+              raise UnsupportedColumnError, "column '#{name}' (STR) row #{i}: invalid UTF-8" unless u.valid_encoding?
+              bytes << u.b
+            end
+            raise UnsupportedColumnError, "column '#{name}' (STR): exceeds 4 GiB" if bytes.bytesize > 0xFFFF_FFFF
+            offsets << bytes.bytesize
+          end
+          [:str, offsets.pack('L*'), bytes, vbuf]
+        else
+          raise UnsupportedColumnError,
+                "column '#{name}' has type #{type_name(col.dtype)}, which the Ruby SDK cannot store " \
+                '(supported: I64, F64, BOOL, STR); refusing to drop it'
+        end
+      end
+
       def write_file(path, data_block)
-        block_new  = ffi_fn(:kore_block_new,     Fiddle::TYPE_VOIDP, [])
-        block_free = ffi_fn(:kore_block_free,    Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
-        add_f64    = ffi_fn(:kore_block_add_f64, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
-        add_i64    = ffi_fn(:kore_block_add_i64, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
-        write_fn   = ffi_fn(:kore_write_file,    Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP])
+        # Pack everything first so a bad column fails before any file is touched.
+        packed = data_block.columns.map { |c| [c, pack_column(c)] }
+        nrows = data_block.num_rows
+
+        block_new  = ffi_fn(:kore_block_new,  Fiddle::TYPE_VOIDP, [])
+        block_free = ffi_fn(:kore_block_free, Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
+        p4 = [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, u64]
+        add = {
+          i64: ffi_fn(:kore_block_add_i64_v,  Fiddle::TYPE_INT, p4),
+          f64: ffi_fn(:kore_block_add_f64_v,  Fiddle::TYPE_INT, p4),
+          bool: ffi_fn(:kore_block_add_bool_v, Fiddle::TYPE_INT, p4),
+          str: ffi_fn(:kore_block_add_str_v, Fiddle::TYPE_INT,
+                      [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP,
+                       u64, Fiddle::TYPE_VOIDP, u64]),
+        }
+        write_fn = ffi_fn(:kore_write_file, Fiddle::TYPE_INT, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP])
 
         handle = block_new.call
+        raise "kore_block_new failed: #{last_error}" if handle.null?
         begin
-          data_block.columns.each do |col|
-            name_ptr = Fiddle::Pointer[col.name + "\0"]
-            case col.dtype
-            when DataType::F64
-              buf = col.data.map(&:to_f).pack('d*')
-              add_f64.call(handle, name_ptr, Fiddle::Pointer[buf], col.data.length)
-            when DataType::I64
-              buf = col.data.map(&:to_i).pack('q*')
-              add_i64.call(handle, name_ptr, Fiddle::Pointer[buf], col.data.length)
-            end
+          packed.each do |col, pk|
+            name_ptr = Fiddle::Pointer[col.name.to_s + "\0"]
+            n = col.data.length
+            nullp = Fiddle::Pointer.new(0)
+            rc =
+              if pk[0] == :str
+                _kind, offs, bytes, vbuf = pk
+                add[:str].call(handle, name_ptr, Fiddle::Pointer[offs],
+                               bytes.empty? ? nullp : Fiddle::Pointer[bytes], bytes.bytesize,
+                               vbuf ? Fiddle::Pointer[vbuf] : nullp, n)
+              else
+                kind, buf, vbuf = pk
+                add[kind].call(handle, name_ptr, buf.empty? ? Fiddle::Pointer[' ' * 8] : Fiddle::Pointer[buf],
+                               vbuf ? Fiddle::Pointer[vbuf] : nullp, n)
+              end
+            raise "kore: adding column '#{col.name}' (#{type_name(col.dtype)}) failed: #{last_error}" unless rc == 0
           end
+          raise "kore: block row count #{nrows} mismatch" if packed.any? && packed.first[0].data.length != nrows
           rc = write_fn.call(Fiddle::Pointer[path + "\0"], handle)
-          raise "kore_write_file failed (rc=#{rc})" unless rc == 0
+          raise "kore_write_file failed (rc=#{rc}): #{last_error}" unless rc == 0
         ensure
           block_free.call(handle)
         end
       end
 
       def read_file(path)
-        read_fn   = ffi_fn(:kore_read_file,      Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP])
-        block_free= ffi_fn(:kore_block_free,     Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
-        num_rows  = ffi_fn(:kore_block_num_rows, Fiddle::TYPE_LONG,  [Fiddle::TYPE_VOIDP])
-        num_cols  = ffi_fn(:kore_block_num_cols, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP])
-        col_name  = ffi_fn(:kore_block_col_name, Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
-        get_f64   = ffi_fn(:kore_block_get_f64,  Fiddle::TYPE_LONG,  [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, -Fiddle::TYPE_LONG_LONG])
-        free_str  = ffi_fn(:kore_free_string,    Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
+        read_fn    = ffi_fn(:kore_read_file,      Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP])
+        block_free = ffi_fn(:kore_block_free,     Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
+        num_rows   = ffi_fn(:kore_block_num_rows, Fiddle::TYPE_LONG_LONG, [Fiddle::TYPE_VOIDP])
+        num_cols   = ffi_fn(:kore_block_num_cols, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP])
+        col_name   = ffi_fn(:kore_block_col_name, Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
+        col_type   = ffi_fn(:kore_block_col_type, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
+        free_str   = ffi_fn(:kore_free_string,    Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
+        getv = [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, u64]
+        get_i64 = ffi_fn(:kore_block_get_i64_v, Fiddle::TYPE_LONG_LONG, getv)
+        get_f64 = ffi_fn(:kore_block_get_f64_v, Fiddle::TYPE_LONG_LONG, getv)
+        get_bool = ffi_fn(:kore_block_get_bool_v, Fiddle::TYPE_LONG_LONG, getv)
+        str_bytes = ffi_fn(:kore_block_str_bytes, Fiddle::TYPE_LONG_LONG, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
+        get_str = ffi_fn(:kore_block_get_str_v, Fiddle::TYPE_LONG_LONG,
+                         [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP,
+                          u64, Fiddle::TYPE_VOIDP])
 
         handle = read_fn.call(Fiddle::Pointer[path + "\0"])
-        raise "kore_read_file failed: #{path}" if handle.null?
+        raise "kore_read_file failed: #{path}: #{last_error}" if handle.null?
         begin
           nrows = num_rows.call(handle)
           ncols = num_cols.call(handle)
@@ -286,13 +384,44 @@ module Kore
 
           ncols.times do |ci|
             name_ptr = col_name.call(handle, ci)
-            cname = name_ptr.null? ? "col#{ci}" : name_ptr.to_s
-            free_str.call(name_ptr) unless name_ptr.null?
+            raise "kore: column #{ci} has no readable name" if name_ptr.null?
+            cname = name_ptr.to_s
+            free_str.call(name_ptr)
 
-            buf_ptr = Fiddle::Pointer.malloc(nrows * 8)
-            n = get_f64.call(handle, Fiddle::Pointer[cname + "\0"], buf_ptr, nrows)
-            data = buf_ptr.to_str(n * 8).unpack("d#{n}") if n > 0
-            block.add_column(cname, DataType::F64, data || []) if data
+            vbuf = Fiddle::Pointer.malloc([nrows, 1].max)
+            ty = col_type.call(handle, ci)
+            case ty
+            when 0, 1
+              buf = Fiddle::Pointer.malloc([nrows, 1].max * 8)
+              n = (ty.zero? ? get_i64 : get_f64).call(handle, ci, buf, vbuf, nrows)
+              raise "kore: reading column '#{cname}' failed: #{last_error}" if n < 0
+              vals = buf.to_str(n * 8).unpack((ty.zero? ? 'q' : 'd') + n.to_s)
+              dtype = ty.zero? ? DataType::I64 : DataType::F64
+            when 2
+              buf = Fiddle::Pointer.malloc([nrows, 1].max)
+              n = get_bool.call(handle, ci, buf, vbuf, nrows)
+              raise "kore: reading column '#{cname}' failed: #{last_error}" if n < 0
+              vals = buf.to_str(n).unpack("C#{n}").map { |x| x != 0 }
+              dtype = DataType::BOOL
+            when 3, 4
+              total = str_bytes.call(handle, ci)
+              raise "kore: reading column '#{cname}' failed: #{last_error}" if total < 0
+              offs = Fiddle::Pointer.malloc((nrows + 1) * 4)
+              bytes = Fiddle::Pointer.malloc([total, 1].max)
+              n = get_str.call(handle, ci, offs, bytes, total, vbuf)
+              raise "kore: reading column '#{cname}' failed: #{last_error}" if n < 0
+              o = offs.to_str((n + 1) * 4).unpack("L#{n + 1}")
+              all = total.zero? ? '' : bytes.to_str(total)
+              vals = (0...n).map { |i| all.byteslice(o[i], o[i + 1] - o[i]).force_encoding(Encoding::UTF_8) }
+              dtype = DataType::STR
+            else
+              raise UnsupportedColumnError, "column '#{cname}' has unknown native type code #{ty}; refusing to return lossy data"
+            end
+            if n.positive? || ty >= 2
+              valid = vbuf.to_str(n).unpack("C#{n}")
+              vals = vals.each_with_index.map { |v, i| valid[i].zero? ? nil : v }
+            end
+            block.add_column(cname, dtype, vals)
           end
           block
         ensure
@@ -300,25 +429,30 @@ module Kore
         end
       end
 
-      def read_at_version(data, timestamp)
-        raise NotImplementedError, 'Phase 3: Time travel API pending'
+      def unsupported(name)
+        raise NotImplementedError,
+              "#{name} is not supported by the Ruby SDK (it is not bound to the native library yet)"
       end
 
-      def encrypt_aes256(password, data)
-        raise NotImplementedError, 'Phase 3: Encryption API pending'
+      def read_at_version(_data, _timestamp)
+        unsupported('read_at_version')
       end
 
-      def decrypt_aes256(password, encrypted_data)
-        raise NotImplementedError, 'Phase 3: Decryption API pending'
+      def encrypt_aes256(_password, _data)
+        unsupported('encrypt_aes256')
       end
 
-      def get_column_stats(data, column_name)
-        raise NotImplementedError, 'Phase 3: Stats API pending'
+      def decrypt_aes256(_password, _encrypted_data)
+        unsupported('decrypt_aes256')
+      end
+
+      def get_column_stats(_data, _column_name)
+        unsupported('get_column_stats')
       end
 
       # Get Bloom filter for a column.
-      def get_bloom_filter(data, column_name)
-        raise NotImplementedError, 'Phase 3: Bloom filter API pending'
+      def get_bloom_filter(_data, _column_name)
+        unsupported('get_bloom_filter')
       end
     end
 

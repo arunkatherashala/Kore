@@ -40,7 +40,7 @@ class TestKoreDataBlock < Minitest::Test
 
     assert_equal 5, block.num_rows
     assert_equal 1, block.num_columns
-    assert_not_nil block.get_column('numbers')
+    refute_nil block.get_column('numbers')
   end
 
   def test_add_multiple_columns
@@ -68,7 +68,7 @@ class TestKoreDataBlock < Minitest::Test
     block.add_column('test', Kore::FileFormat::DataType::I64, [10, 20, 30])
 
     col = block.get_column('test')
-    assert_not_nil col
+    refute_nil col
     assert_equal 'test', col.name
     assert_equal Kore::FileFormat::DataType::I64, col.dtype
     assert_equal [10, 20, 30], col.data
@@ -207,22 +207,19 @@ class TestKoreVersion < Minitest::Test
 end
 
 class TestKoreWriteFile < Minitest::Test
-  def test_write_file_json_fallback
-    require 'tempfile'
-    require 'json'
+  def test_write_file_is_binary_kore_not_json
+    require 'tmpdir'
 
     block = Kore::FileFormat::DataBlock.new
     block.add_column('numbers', Kore::FileFormat::DataType::I64, [1, 2, 3])
 
-    Tempfile.create do |f|
-      Kore.write_file(f.path, block)
-
-      content = File.read(f.path)
-      data = JSON.parse(content)
-
-      assert_equal 3, data['num_rows']
-      assert_equal 1, data['num_columns']
-      assert_equal 'numbers', data['columns'][0]['name']
+    Dir.mktmpdir do |d|
+      path = File.join(d, 'x.kore')
+      Kore.write_file(path, block)
+      assert_equal 'KORE', File.binread(path, 4)
+      restored = Kore.read_file(path)
+      assert_equal 3, restored.num_rows
+      assert_equal [1, 2, 3], restored.get_column('numbers').data
     end
   end
 end
@@ -241,7 +238,7 @@ class TestKorePhaseThree < Minitest::Test
 
   def test_encrypt_decrypt_pending
     skip('Phase 3: Encryption API pending')
-    Kore.encrypt_aes256('password', b'data')
+    Kore.encrypt_aes256('password', 'data')
   end
 
   def test_get_column_stats_pending
