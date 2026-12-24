@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-12-24) by [docs/spec/KORE-FORMAT.md](spec/KORE-FORMAT.md).** This document contradicts the code in places and is kept for history only; it is not normative. See docs/reviews/REVIEW-2026-12-24.md section 3.
+
 # KORE File Format Specification v3.0
 
 ## 1. Overview
