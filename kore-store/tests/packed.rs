@@ -201,11 +201,15 @@ fn packed_fixtures_match_committed_bytes_and_the_table() {
     let t = conformance_table();
     let with = |c: &str, tr, st| kc::write(&t, &CanonicalOptions::default()
         .with_codecs(WriteOptions::plain().with_column(c, ColumnCodec::new(tr, st)))).unwrap();
+    let raw = |f: Vec<u8>| kc::parse_envelope(&f).unwrap().unwrap().payload.to_vec();
     let dir = repo().join("tests/fixtures/canonical/packed");
     for (name, bytes) in [
         ("packed_i64.kore", with("i", Transform::Packed, Stage::None)),
         ("packed_delta_i64.kore", with("q", Transform::PackedDelta, Stage::Lz4)),
         ("packed_dict_str.kore", with("s", Transform::PackedDict, Stage::None)),
+        ("raw_packed_i64.kore", raw(with("i", Transform::Packed, Stage::None))),
+        ("raw_packed_delta_i64.kore", raw(with("q", Transform::PackedDelta, Stage::Lz4))),
+        ("raw_packed_dict_str.kore", raw(with("s", Transform::PackedDict, Stage::None))),
         ("packed_table.kore", kc::write_table(&t).unwrap())] {
         if std::env::var("KORE_REGEN_CANONICAL").as_deref() == Ok("1") {
             std::fs::create_dir_all(&dir).unwrap();

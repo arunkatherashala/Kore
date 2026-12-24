@@ -1,6 +1,6 @@
 # PR: kore-3 speed and size (Rust kore-store)
 
-Status: profile done, exit tests registered, **no kore-store code changed yet**.
+Status: implemented; see Results at the end. The exit tests below are unchanged since registration.
 
 ## Evidence (before)
 Harness: `scripts/kore3_speed` (outside the product workspace, public API only). 1M rows, same column
@@ -44,3 +44,18 @@ in memory, shared machine (not idle). Two runs.
 ## Known conflict to settle first
 The spec requires byte-identical Rust and Python envelopes, and an older Python reader refuses new
 transform ids. The Python side must gain the new ids before a Rust writer emits them by default.
+
+## Results
+Three harness runs, 1M rows; `write_table` / `read_table` (the new fast writer, not the default `write`).
+
+| | size KB | write ms | read ms | 1-col ms |
+|---|---|---|---|---|
+| `write` (auto, bytes unchanged) | 7,499 | 3,952 / 4,683 / 4,220 | 31.0 / 39.8 / 37.0 | 27.3 / 24.8 / 29.1 |
+| `write_table_compat` (ids 0-4) | 7,660 | 78.1 / 60.6 / 75.4 | 22.5 / 30.8 / 33.8 | 18.3 / 16.0 / 24.0 |
+| `write_table` (ids 0-4, 7-9) | 6,649 | 47.9 / 48.1 / 53.3 | 16.0 / 14.6 / 22.9 | 2.2 / 2.8 / 2.6 |
+
+- X1-X4 met by `write_table`. `write` misses X1, X2 and X4: its bytes are pinned by the committed
+  fixtures and by the Python writer, so it keeps the exhaustive search.
+- The machine was quieter than for the "before" table; compare rows inside this table.
+- First conformance run failed on the four new manifest rows: the Rust runner uses `KoreReader`, which
+  refuses envelopes by design. Those rows now expect a refusal and `raw_*` fixtures must decode.

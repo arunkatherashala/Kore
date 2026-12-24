@@ -446,8 +446,9 @@ int32_t    kore_detect_layout(const uint8_t* data, size_t len, char* buf, size_t
   edge values; empty table; escapes + preview; raw payload) with sha256 and digest in `expected.txt`.
   A conformant kore-3 reader decodes all of them to the pinned digests (Zstd fixtures need a Zstandard
   decoder) and a conformant writer reproduces the header bytes (3.2) for the same table.
-- `tests/fixtures/canonical/packed/`: 4 files of the same conformance table using transforms 7, 8, 9 and
-  the fast writer. A reader that does not know these ids MUST refuse them.
+- `tests/fixtures/canonical/packed/`: the same conformance table with transform 7, 8 and 9 (one file each,
+  plus `raw_*` = the same payload without envelope; a reader that does not know the id MUST refuse
+  the file) and `packed_table.kore`, the output of the fast writer (it picks ids 0-4 for this table).
 - `conformance/*.kore` and `kore-store/tests/fixtures/old_files.digest`: pre-canonical files; their
   pinned digests never change.
 

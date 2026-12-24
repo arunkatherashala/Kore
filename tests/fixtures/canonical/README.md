@@ -22,7 +22,7 @@ escape, so they never contain a space) and refuses the damaged variants listed i
 Checked by `kore-store/tests/canonical_fixtures.rs` (Rust: bytes and digests) and
 `kore-python/test_canonical_kore3.py` (Python, pure and native paths: digests).
 
-`packed/` holds four more files of the same table for the bit-packed transforms 7-9 (spec 6.3), checked by
+`packed/` holds more files of the same table for the bit-packed transforms 7-9 (spec 6.3), checked by
 `kore-store/tests/packed.rs` and the conformance v2 runners.
 
 Regenerate only when the format changes on purpose:

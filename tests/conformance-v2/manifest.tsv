@@ -24,7 +24,10 @@ fixtures/java_legacy.kore	accept	J	-	either	either	ok	-	Java KoreWriter output (
 fixtures/py_native1.kore#read_hybrid	refuse	-	-	na	refuse	na	-	Python read_hybrid on an envelope file (K2RW never verified per review)
 fixtures/py_native1.kore#read_kore	refuse	-	-	na	refuse	na	-	Python read_kore on a KORE2 envelope (prefix magic match per review)
 fixtures/py_python1.kore#read_hybrid	refuse	-	-	na	refuse	na	-	Python read_hybrid on a python-1 envelope
-../fixtures/canonical/packed/packed_i64.kore	accept	T	-	ok	either	either	-	kore-3 transform 7 (Packed); readers without it must refuse
-../fixtures/canonical/packed/packed_delta_i64.kore	accept	T	-	ok	either	either	-	kore-3 transform 8 (PackedDelta), LZ4
-../fixtures/canonical/packed/packed_dict_str.kore	accept	T	-	ok	either	either	-	kore-3 transform 9 (PackedDict)
-../fixtures/canonical/packed/packed_table.kore	accept	T	-	ok	either	either	-	kore-3 fast writer (write_table)
+../fixtures/canonical/packed/packed_i64.kore	accept	T	-	refuse	either	either	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 7 (Packed); readers without it must refuse
+../fixtures/canonical/packed/packed_delta_i64.kore	accept	T	-	refuse	either	either	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 8 (PackedDelta), LZ4
+../fixtures/canonical/packed/packed_dict_str.kore	accept	T	-	refuse	either	either	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 9 (PackedDict)
+../fixtures/canonical/packed/packed_table.kore	accept	T	-	refuse	either	either	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 fast writer (write_table)
+../fixtures/canonical/packed/raw_packed_i64.kore	accept	T	-	ok	either	either	-	the same payload without envelope: transform 7
+../fixtures/canonical/packed/raw_packed_delta_i64.kore	accept	T	-	ok	either	either	-	the same payload without envelope: transform 8
+../fixtures/canonical/packed/raw_packed_dict_str.kore	accept	T	-	ok	either	either	-	the same payload without envelope: transform 9
