@@ -1,0 +1,45 @@
+# PR: Python SDK speed of the default kore-3 path (pre-registered)
+
+Branch `perf/python-native-path`. Scope: `kore-python/kore_fileformat.py` only (plus tests, bench script).
+No change to kore-store, kore-core, or the 55 kore-ffi exports; the profile below shows no new export is needed.
+
+## Profile (baseline, 1M rows: id/views/likes int64, title string with 5000 distinct; this machine, medians)
+
+Command: `scripts/bench_py_native.py` (new, committed with this doc).
+
+| step | native lib loaded | no native lib |
+|---|---|---|
+| write_file (kore-3) | 869 ms | 828 ms |
+| read_file to lists | 384 ms | 226 ms |
+| to_arrow | 463 ms | 319 ms |
+| read_file 1 column | 54 ms | 55 ms |
+| SHA-256 of written file | 3d9ac3133a4eb2d640780f50744d00bc60cd49ed6f9ed9b71646a84d06b913ce (both) | same |
+
+Where the time goes:
+- Read, native: Rust `kore_read_bytes` about 220 ms (decompress + build Rust block), ctypes marshalling
+  (zeroed output buffers, copies, `string_at`) about 100 ms, 1M str objects built from offsets about 150 ms.
+  The FFI is already bulk (one call per column, no per-element calls). The pure-Python decoder of the
+  same file takes 176 ms, i.e. the native hop is slower than not using it for the transforms Python already decodes
+  vectorised (raw, dictionary).
+- Write: not native at all (kore-3 is encoded in Python): 1M `str.encode` calls (175 ms), 1M-iteration dictionary
+  scan on fresh bytes (hashing), `next()` generator code build (98 ms), then 5 zstd compressions in series (183 ms).
+- to_arrow on a kore-3 file builds Python lists then `pa.array` (no buffer sharing).
+
+## Changes (all additive; defaults and return types unchanged)
+1. Read: per column, decode in Python when stage is none/zstd/lz4 (module present) and transform is raw or dictionary;
+   other columns (delta, hex, hz stage, missing module) go through the native call with a column projection. Same results.
+2. Cheaper string decode and bulk string encode (one `encode` of the joined text when ASCII, words encoded once for the dictionary).
+3. Write: column encodes and compressions run in a thread pool (zstd/lz4 release the GIL).
+4. `to_arrow` of a kore-3 file: numeric buffers shared, strings from dictionary codes, no Python str objects.
+5. `read_arrays(path, columns=None)`: dict name -> array.array for I64/F64 without nulls, list otherwise.
+
+## Exit tests (numbers fixed before code; 1M rows, same machine, native lib loaded, median of 5)
+- E1 write_file kore-3 <= 450 ms (baseline 869).
+- E2 read_file to lists <= 200 ms (baseline 384).
+- E3 to_arrow <= 130 ms (baseline 463).
+- E4 read_file 1 column <= 40 ms (baseline 54).
+- E5 read_arrays of the 3 numeric columns <= 60 ms.
+- E6 written file SHA-256 unchanged (above) and identical to the old encoder for: stage none and auto, nulls in every column type,
+  non-ASCII strings, high-cardinality strings, empty table, 1-row table (test compares against a frozen copy of the old encoder).
+- E7 reads identical to the old decoder on the same fixtures (lists equal, types equal).
+- E8 full kore-python pytest suite, kore-ffi cargo tests, conformance runner, validate_kore.py: no new failures vs baseline.
