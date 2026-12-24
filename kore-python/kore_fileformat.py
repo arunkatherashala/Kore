@@ -177,10 +177,41 @@ class DeleteVector:
 # FFI BINDINGS
 # -----------------------------------------------------------------------------
 
+class KoreNativeUnavailable(RuntimeError):
+    """The Rust kore-ffi native library could not be loaded.
+
+    Raised instead of a bare RuntimeError so callers (write_file/read_file)
+    can fall back to the pure-Python implementation when it is safe to do so.
+    """
+
+
 class KoreFFI:
     """FFI wrapper for calling Rust KORE library functions."""
 
     _lib = None
+
+    @classmethod
+    def _candidates(cls) -> List[str]:
+        """Library locations to try, most explicit first."""
+        _here = Path(__file__).resolve().parent
+        _target = _here.parent / 'target' / 'release'  # repo checkout build
+
+        lib_names = []
+        env_lib = os.environ.get('KORE_FFI_LIB')
+        if env_lib:
+            lib_names.append(env_lib)                  # explicit override
+        lib_names += [
+            str(_here / 'libkore_ffi.so'),             # Linux   (bundled with module)
+            str(_here / 'libkore_ffi.dylib'),          # macOS   (bundled with module)
+            str(_here / 'kore_ffi.dll'),               # Windows (bundled with module)
+            str(_target / 'kore_ffi.dll'),             # Windows (built locally)
+            str(_target / 'libkore_ffi.so'),           # Linux   (built locally)
+            str(_target / 'libkore_ffi.dylib'),        # macOS   (built locally)
+            'libkore_ffi.so',                          # Linux   (system library path)
+            'libkore_ffi.dylib',                       # macOS   (system library path)
+            'kore_ffi.dll',                            # Windows (system library path)
+        ]
+        return lib_names
 
     @classmethod
     def _load_library(cls) -> ctypes.CDLL:
@@ -188,20 +219,7 @@ class KoreFFI:
         if cls._lib is not None:
             return cls._lib
 
-        # Resolve the DLL relative to this file's location (works when installed)
-        _here = Path(__file__).resolve().parent
-        _repo_root = _here.parent  # kore/ root
-        _target = _repo_root / 'target' / 'release'
-
-        lib_names = [
-            str(_target / 'kore_ffi.dll'),       # Windows (built locally)
-            str(_target / 'libkore_ffi.so'),      # Linux   (built locally)
-            str(_target / 'libkore_ffi.dylib'),   # macOS   (built locally)
-            'libkore_ffi.so',                     # Linux   (installed)
-            'libkore_ffi.dylib',                  # macOS   (installed)
-            'kore_ffi.dll',                       # Windows (installed)
-        ]
-
+        lib_names = cls._candidates()
         for lib_name in lib_names:
             try:
                 cls._lib = ctypes.CDLL(lib_name)
@@ -209,9 +227,10 @@ class KoreFFI:
             except OSError:
                 continue
 
-        raise RuntimeError(
+        raise KoreNativeUnavailable(
             f"Could not load kore-ffi library. "
-            f"Build it with: cargo build --release -p kore-ffi\n"
+            f"Build it with: cargo build --release -p kore-ffi, "
+            f"or point KORE_FFI_LIB at a built library.\n"
             f"Tried: {[str(n) for n in lib_names]}"
         )
 
@@ -221,6 +240,34 @@ class KoreFFI:
         if cls._lib is None:
             cls._load_library()
         return cls._lib
+
+    @classmethod
+    def is_available(cls) -> bool:
+        """True when the native library can be loaded (loading it if needed)."""
+        try:
+            cls.get_library()
+            return True
+        except KoreNativeUnavailable:
+            return False
+
+
+_native_fallback_warned = False
+
+
+def _warn_native_fallback() -> None:
+    """Warn once per process that the pure-Python path is being used."""
+    global _native_fallback_warned
+    if _native_fallback_warned:
+        return
+    _native_fallback_warned = True
+    import warnings
+    warnings.warn(
+        "kore-fileformat: native kore-ffi library not found, using the "
+        "pure-Python implementation (slower; files are marked "
+        "'# Layout: python-1'). Build the library with "
+        "'cargo build --release -p kore-ffi' or set KORE_FFI_LIB to use "
+        "the native Rust path.",
+        RuntimeWarning, stacklevel=3)
 
 
 # -----------------------------------------------------------------------------
@@ -439,6 +486,148 @@ def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_ro
         f.write(text_body)
         f.write(_KORE_V3_MARKER)
         f.write(kore_bytes)
+
+
+# -----------------------------------------------------------------------------
+# PYTHON LAYOUT: same v3 envelope as the native layout (KORE2 text header +
+# marker), but the binary section is the pure-Python write_kore payload instead
+# of Rust KORE bytes, marked "# Layout: python-1". Written by write_file when
+# the native library is unavailable (e.g. a plain `pip install` with no Rust
+# toolchain), and readable by read_file with or without the native library.
+# Bool/null restoration uses the same header lines as the legacy layout.
+# -----------------------------------------------------------------------------
+_PYTHON_LAYOUT = 'python-1'
+
+
+def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_rows: int = 5) -> None:
+    """write_file fallback used when the native kore-ffi library is missing."""
+    import datetime, tempfile
+    import array as _array
+
+    cols = data_block.columns
+    for col in cols:
+        if _dtype_name(col) not in _NATIVE_DTYPES:
+            raise KoreNativeUnavailable(
+                f"column '{col.name}' has type {_dtype_name(col)}, which needs the "
+                f"native kore-ffi library; build it with "
+                f"'cargo build --release -p kore-ffi' or set KORE_FFI_LIB")
+    _warn_native_fallback()
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nrows, ncols = data_block.num_rows, data_block.num_columns
+    n_prev = min(preview_rows, nrows)
+
+    null_positions = {}
+    bool_cols = set()
+    encode_block = DataBlock()
+    for col in cols:
+        dn = _dtype_name(col)
+        d = col.data
+        if dn in ('STR', 'STR_DICT'):
+            if any(v is None for v in d):
+                null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
+            encode_block.add_column(col.name, DataType.STR,
+                                    ['' if v is None else v if type(v) is str else str(v) for v in d])
+        elif dn == 'BOOL':
+            bool_cols.add(col.name)
+            if any(v is None for v in d):
+                null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
+            encode_block.add_column(col.name, DataType.I64,
+                                    [0 if v is None else int(bool(v)) for v in d])
+        elif dn == 'F64':
+            if not isinstance(d, _array.array) and None in d:
+                null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
+                d = [float('nan') if v is None else v for v in d]
+            encode_block.add_column(col.name, DataType.F64, d)
+        else:  # I64
+            if not isinstance(d, _array.array) and None in d:
+                null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
+                d = [0 if v is None else v for v in d]
+            encode_block.add_column(col.name, DataType.I64, d)
+    encode_block.num_rows = nrows
+
+    fd, tmp = tempfile.mkstemp(suffix='.kore')
+    os.close(fd)
+    try:
+        # zlib is stdlib, so the payload is compressed on every install
+        # (write_kore's zstd default silently stores raw without zstandard).
+        write_kore(tmp, encode_block, compression='zlib')
+        payload = Path(tmp).read_bytes()
+    finally:
+        os.unlink(tmp)
+
+    def one_line(v):
+        return str(v).replace(chr(10), ' ').replace(chr(13), ' ')
+
+    text_lines = [
+        "# KORE Format v3.0",
+        f"# Created: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"# Rows: {nrows:,}  Columns: {ncols}",
+        f"# Compressed: {len(payload):,} bytes (pure Python, zlib)",
+        f"# Layout: {_PYTHON_LAYOUT}",
+        "# Schema:",
+    ]
+    for col in cols:
+        text_lines.append(f"#   {one_line(col.name):<20} {_dtype_name(col)}")
+    for col_name, positions in null_positions.items():
+        text_lines.append(f"# NullRows {col_name}: {','.join(map(str, positions))}")
+    for col_name in bool_cols:
+        text_lines.append(f"# BoolCol {col_name}")
+    text_lines.append(f"# Preview (first {n_prev} rows):")
+    for i in range(n_prev):
+        parts = [f"{one_line(col.name)}={one_line(col.data[i])}" for col in cols]
+        text_lines.append(f"#   [{' | '.join(parts)}]")
+    text_lines.append("")
+    text_body = chr(10).join(text_lines).encode('utf-8')
+
+    binary_start = _HKORE_OFFSET_LINE + len(text_body) + len(_KORE_V3_MARKER)
+    offset_line = f"KORE2 offset={binary_start:010d}{chr(10)}".encode('utf-8')
+    assert len(offset_line) == _HKORE_OFFSET_LINE
+
+    with open(str(path), 'wb') as f:
+        f.write(offset_line)
+        f.write(text_body)
+        f.write(_KORE_V3_MARKER)
+        f.write(payload)
+
+
+def _read_file_python(payload: bytes, null_positions, bool_cols, schema_order,
+                      columns=None) -> DataBlock:
+    """Decode a python-1 layout payload (see _write_file_python)."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(suffix='.kore')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(payload)
+        raw_block = read_kore(tmp)
+    finally:
+        os.unlink(tmp)
+
+    raw_by_name = {col.name: col for col in raw_block.columns}
+    result = DataBlock(num_rows=raw_block.num_rows)
+    for orig_name, dtype_str in schema_order:
+        col = raw_by_name.get(orig_name)
+        if col is None:
+            continue
+        data = list(col.data)
+        if null_positions.get(orig_name):
+            for idx in null_positions[orig_name]:
+                if 0 <= idx < len(data):
+                    data[idx] = None
+        if orig_name in bool_cols:
+            data = [None if v is None else bool(v) for v in data]
+            result.add_column(orig_name, DataType.BOOL, data)
+        elif dtype_str in ('STR', 'STR_DICT'):
+            result.add_column(orig_name, DataType.STR, data)
+        else:
+            result.add_column(orig_name, col.dtype, data)
+    result.num_rows = raw_block.num_rows
+    if result.num_columns == 0 and raw_block.num_columns > 0:
+        result = raw_block
+    if columns is not None:
+        result = _select_columns(result, columns)
+    return result
 
 
 # -----------------------------------------------------------------------------
@@ -769,11 +958,24 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: int 
 
     `row_group_rows` (or env KORE_ROW_GROUP_ROWS) splits the table into row groups of that many rows
     with per-group min/max, so `read_file(..., where=...)` can skip groups. Off by default; readers
-    that predate row groups cannot open such files."""
+    that predate row groups cannot open such files.
+
+    When the native kore-ffi library is unavailable (e.g. a plain pip install
+    with no Rust toolchain), falls back to the pure-Python "python-1" layout
+    with a one-time RuntimeWarning instead of raising; read_file reads either
+    layout. Row groups need the native library and are ignored in that case."""
     import datetime
     if row_group_rows is None:
         env = os.environ.get('KORE_ROW_GROUP_ROWS')
         row_group_rows = int(env) if env and env.isdigit() else None
+    if not KoreFFI.is_available():
+        if row_group_rows:
+            import warnings
+            warnings.warn(
+                "kore-fileformat: row_group_rows needs the native kore-ffi "
+                "library and is ignored in the pure-Python fallback",
+                RuntimeWarning, stacklevel=2)
+        return _write_file_python(path, data_block, preview_rows)
     if os.environ.get('KORE_LEGACY_LAYOUT') == '1' or \
             any(_dtype_name(c) not in _NATIVE_DTYPES for c in data_block.columns):
         return _write_file_legacy(path, data_block, preview_rows)
@@ -908,15 +1110,34 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
     file written with row groups, and rows inside surviving groups are returned unfiltered.
 
     Read .kore � auto-detects v3 (text header) vs legacy (raw Rust KORE).
-    Decodes string columns and restores column order from header."""
+    Decodes string columns and restores column order from header.
+
+    Files in the pure-Python "python-1" layout (written when the native
+    library was unavailable) are decoded without the native library; native
+    files raise KoreNativeUnavailable with instructions when it is missing."""
+    _legacy, _payload, _str_dicts, _nulls, _bools, _schema, _layout = _load_v3(path)
+    if _layout == _PYTHON_LAYOUT:
+        if where is not None:
+            raise ValueError("where= needs the native layout (rewrite the file "
+                             "with write_file where the kore-ffi library is available)")
+        return _read_file_python(_payload, _nulls, _bools, _schema, columns)
+    if not KoreFFI.is_available():
+        raise KoreNativeUnavailable(
+            "this .kore file uses the native Rust layout, but the kore-ffi "
+            "library could not be loaded. Build it with "
+            "'cargo build --release -p kore-ffi', point KORE_FFI_LIB at a "
+            "built library, or rewrite the file with write_file on a machine "
+            "without the library to get the pure-Python layout. "
+            "(Files written by write_kore can be read with read_kore.)")
+    legacy, kore_bytes = _legacy, _payload
+    str_dicts, null_positions = _str_dicts, _nulls
+    bool_cols, schema_order, layout = _bools, _schema, _layout
     if columns is not None or where is not None:
-        legacy, kore_bytes, *_rest, layout = _load_v3(path)
         if legacy or layout == _NATIVE_LAYOUT:
             return _block_from_native(kore_bytes, columns, where)
         if where is not None:
             raise ValueError("where= needs the native layout (rewrite the file with write_file)")
         return _select_columns(read_file(path), columns)
-    legacy, kore_bytes, str_dicts, null_positions, bool_cols, schema_order, layout = _load_v3(path)
     if legacy:  # raw Rust KORE bytes, no text header: every column type is native
         return _block_from_native(kore_bytes)
     if layout is not None:
@@ -1167,6 +1388,7 @@ __all__ = [
     'PartitionSpec',
     'DeleteVector',
     'KoreFFI',
+    'KoreNativeUnavailable',
     'crc32',
     'write_file',
     'read_file',
@@ -1792,6 +2014,8 @@ def _read_arrow_all(path):
     rebuilt from the dictionary without creating Python str objects."""
     import pyarrow as pa
     legacy, kore_bytes, str_dicts, null_positions, bool_cols, schema_order, layout = _load_v3(path)
+    if layout == _PYTHON_LAYOUT:
+        return to_arrow(read_file(path))
     if layout is not None:
         if layout != _NATIVE_LAYOUT:
             raise ValueError(f"unsupported .kore layout {layout!r}")
@@ -2443,7 +2667,12 @@ def can_skip_file(footers: list, col_name: str, lo: float, hi: float) -> bool:
 
 
 def read_file_mmap(path: Union[str, Path]) -> DataBlock:
-    """Read .kore via mmap � OS page-cache zero-copy to Rust buffer."""
+    """Read .kore via mmap � OS page-cache zero-copy to Rust buffer.
+
+    Pure-Python layout files (and any file when the native library is
+    unavailable) are read via read_file instead."""
+    if _load_v3(path)[6] == _PYTHON_LAYOUT or not KoreFFI.is_available():
+        return read_file(path)
     import mmap as _mmap
     with open(str(path), 'rb') as f:
         with _mmap.mmap(f.fileno(), 0, access=_mmap.ACCESS_READ) as mm:
