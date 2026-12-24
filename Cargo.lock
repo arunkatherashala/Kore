@@ -1133,6 +1133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kore-canonical"
+version = "0.1.0"
+dependencies = [
+ "kore-core",
+ "kore-store",
+ "kore_fileformat",
+]
+
+[[package]]
 name = "kore-catalog"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,13 @@
+[package]
+name    = "kore-canonical"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical .kore files: KORE2 envelope + kore-store v3 payload (# Layout: kore-3); reads every older layout"
+license = "MIT"
+
+[dependencies]
+kore-core  = { workspace = true }
+kore-store = { workspace = true }
+
+[dev-dependencies]
+kore_fileformat = { path = "../kore-standalone" }

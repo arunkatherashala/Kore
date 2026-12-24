@@ -10,6 +10,7 @@ members = [
     "kore-bench",
     "kore-sql",      # Layer 21 — KQL query language
     "kore-store",    # Layer 22 — columnar storage engine
+    "kore-canonical", # canonical .kore: KORE2 envelope + kore-3 payload
     "kore-ml3",      # Layer 23 — more ML: LinReg, KNN, SVM, LogReg
     "kore-ffi",      # Layer 24 — C ABI + 7-language bindings
     "kore-api",      # Layer 25 — Axum REST / WebSocket API
