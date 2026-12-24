@@ -199,9 +199,14 @@ class KoreFFI:
         _target = _here.parent / 'target' / 'release'  # repo checkout build
 
         lib_names = []
+        # 1. library bundled in the platform wheel (package dir _kore_native/)
+        _pkg = _here / '_kore_native'
+        lib_names += [str(_pkg / n) for n in ('kore_ffi.dll', 'libkore_ffi.so', 'libkore_ffi.dylib')
+                      if (_pkg / n).is_file()]
+        # 2. explicit override
         env_lib = os.environ.get('KORE_FFI_LIB')
         if env_lib:
-            lib_names.append(env_lib)                  # explicit override
+            lib_names.append(env_lib)
         lib_names += [
             str(_here / 'libkore_ffi.so'),             # Linux   (bundled with module)
             str(_here / 'libkore_ffi.dylib'),          # macOS   (bundled with module)

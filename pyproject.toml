@@ -4,7 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 py-modules = ["kore_fileformat"]
+packages = ["_kore_native"]
 package-dir = {"" = "kore-python"}
+
+[tool.setuptools.package-data]
+_kore_native = ["*.dll", "*.so", "*.dylib"]
 
 [project]
 name = "kore-fileformat"

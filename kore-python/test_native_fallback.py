@@ -114,6 +114,22 @@ def test_where_needs_native_layout(no_native, tmp_path):
 def test_loader_candidates_env_and_bundled(monkeypatch):
     monkeypatch.setenv("KORE_FFI_LIB", "/opt/kore/libkore_ffi.so")
     candidates = kore.KoreFFI._candidates()
-    assert candidates[0] == "/opt/kore/libkore_ffi.so"
+    # the bundled _kore_native/ library (present only in a platform wheel) comes before the override
+    first_other = [c for c in candidates if "_kore_native" not in c][0]
+    assert first_other == "/opt/kore/libkore_ffi.so"
     module_dir = str(Path(kore.__file__).resolve().parent)
     assert any(c.startswith(module_dir) for c in candidates)
+
+
+def test_w6_bundled_library_is_tried_before_env_and_other_paths(monkeypatch, tmp_path):
+    """Order: package-dir _kore_native/ first, then KORE_FFI_LIB, then the older locations."""
+    pkg = tmp_path / "_kore_native"
+    pkg.mkdir()
+    bundled = pkg / ("kore_ffi.dll" if __import__("sys").platform == "win32" else "libkore_ffi.so")
+    bundled.write_bytes(b"")
+    monkeypatch.setattr(kore, "__file__", str(tmp_path / "kore_fileformat.py"))
+    monkeypatch.setenv("KORE_FFI_LIB", "/opt/kore/libkore_ffi.so")
+    candidates = kore.KoreFFI._candidates()
+    assert candidates[0] == str(bundled.resolve()) or Path(candidates[0]) == bundled.resolve()
+    assert candidates[1] == "/opt/kore/libkore_ffi.so"
+    assert candidates.index("/opt/kore/libkore_ffi.so") < len(candidates) - 1

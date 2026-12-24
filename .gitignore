@@ -89,3 +89,8 @@ obj/
 /test_memories.delta/
 /kore-fileformat-*-bundle.zip
 /kore-fileformat-*-jar-pom.zip
+
+# Staged native library for wheel builds (scripts/stage_native_lib.py)
+kore-python/_kore_native/*.dll
+kore-python/_kore_native/*.so
+kore-python/_kore_native/*.dylib

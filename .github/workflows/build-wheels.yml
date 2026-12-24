@@ -1,0 +1,110 @@
+name: Build Python wheels
+
+# Builds platform wheels that bundle the kore-ffi shared library and smoke-tests each one.
+# This workflow NEVER publishes. Publishing stays in publish-pypi.yml.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "pyproject.toml"
+      - "setup.py"
+      - "kore-python/**"
+      - "kore-ffi/**"
+      - "scripts/stage_native_lib.py"
+      - "scripts/wheel_smoke_test.py"
+      - ".github/workflows/build-wheels.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: Wheel ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64,   os: windows-latest, archs: AMD64,  expect: win_amd64 }
+          - { name: linux-x86_64,  os: ubuntu-latest,  archs: x86_64, expect: manylinux }
+          - { name: macos-arm64,   os: macos-14,       archs: arm64,  expect: macosx }
+          - { name: macos-x64,     os: macos-13,       archs: x86_64, expect: macosx }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel with cibuildwheel
+        uses: pypa/cibuildwheel@v2.21.3
+        env:
+          # one wheel per platform: the library is loaded through ctypes, so the tag is py3-none-<platform>
+          CIBW_BUILD: "cp312-*"
+          CIBW_SKIP: "*-musllinux_*"
+          CIBW_ARCHS: ${{ matrix.archs }}
+          CIBW_ENVIRONMENT: KORE_REQUIRE_NATIVE=1
+          CIBW_ENVIRONMENT_LINUX: KORE_REQUIRE_NATIVE=1 PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/project/target
+          # the library is built once per platform (inside the manylinux container on Linux)
+          CIBW_BEFORE_ALL_LINUX: >
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal &&
+            . "$HOME/.cargo/env" &&
+            cargo build --release -p kore-ffi &&
+            python3 scripts/stage_native_lib.py
+          CIBW_BEFORE_ALL_WINDOWS: cargo build --release -p kore-ffi && python scripts/stage_native_lib.py
+          CIBW_BEFORE_ALL_MACOS: cargo build --release -p kore-ffi && python3 scripts/stage_native_lib.py
+          CIBW_TEST_SKIP: "*"   # smoke test runs in a separate clean venv below
+        with:
+          output-dir: wheelhouse
+
+      - name: Check the wheel has the platform tag and contains the library
+        shell: bash
+        run: |
+          set -eu
+          ls wheelhouse
+          n=$(ls wheelhouse/*.whl | wc -l)
+          if [ "$n" != "1" ]; then echo "::error::expected exactly one wheel, found $n"; exit 1; fi
+          w=$(ls wheelhouse/*.whl)
+          case "$w" in *none-any*) echo "::error::pure wheel built, native library missing: $w"; exit 1;; esac
+          case "$w" in *"${{ matrix.expect }}"*) ;; *) echo "::error::wheel tag does not contain ${{ matrix.expect }}: $w"; exit 1;; esac
+          if ! python -m zipfile -l "$w" | grep -E "_kore_native/(kore_ffi\.dll|libkore_ffi\.(so|dylib))"; then
+            echo "::error::native library not inside $w"; exit 1
+          fi
+
+      - name: Install into a clean venv and run the smoke test
+        shell: bash
+        run: |
+          set -eu
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then VPY="$RUNNER_TEMP/venv/Scripts/python"; else VPY="$RUNNER_TEMP/venv/bin/python"; fi
+          "$VPY" -m pip install --no-index --find-links wheelhouse kore-fileformat
+          unset KORE_FFI_LIB
+          cd "$RUNNER_TEMP"   # away from the checkout so the source tree cannot be imported
+          "$VPY" "$GITHUB_WORKSPACE/scripts/wheel_smoke_test.py" "$GITHUB_WORKSPACE/tests/fixtures/canonical"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Pure-Python sdist and fallback wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and universal wheel (no native library)
+        run: |
+          python -m pip install build
+          python -m build --sdist --wheel
+          ls dist
+          case "$(ls dist/*.whl)" in *py3-none-any*) ;; *) echo "::error::fallback wheel is not py3-none-any"; exit 1;; esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist-and-fallback-wheel
+          path: dist/*
+          if-no-files-found: error
