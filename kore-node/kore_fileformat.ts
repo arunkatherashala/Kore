@@ -190,7 +190,7 @@ function getNativeBinding(): any {
     nativeBinding = require('../native/index.node');
     return nativeBinding;
   } catch (e) {
-    console.warn('Native addon not found, using fallback JSON serialization');
+    // No native addon: callers that need it get an explicit error.
     return null;
   }
 }
@@ -198,6 +198,14 @@ function getNativeBinding(): any {
 // ─────────────────────────────────────────────────────────────────────────────
 // HIGH-LEVEL API
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Error text for APIs that need the N-API addon (native/index.node), which is
+ * not shipped with this package. They always throw; they never return partial data.
+ */
+function unsupportedMessage(name: string): string {
+  return `${name} is not supported by this SDK build: it needs the native addon (native/index.node), which is not available`;
+}
 
 /**
  * Compute CRC32 checksum.
@@ -219,16 +227,9 @@ export function crc32(data: Buffer): number {
  * @param data - DataBlock to serialize
  */
 export async function writeFile(path: string, data: DataBlock): Promise<void> {
-  try {
-    // Use koffi-based real FFI (no compilation needed)
-    const koreFfi = require('./kore_ffi.js');
-    koreFfi.writeFile(path, data);
-    return;
-  } catch (_) { /* fall through to JSON */ }
-
-  // Fallback: JSON serialization
-  const fs = require('fs').promises;
-  await fs.writeFile(path, JSON.stringify(data.toObject(), null, 2));
+  // No fallback: errors propagate. A .kore file is only ever written by the native library.
+  const koreFfi = require('./kore_ffi.js');
+  koreFfi.writeFile(path, data);
 }
 
 /**
@@ -236,25 +237,17 @@ export async function writeFile(path: string, data: DataBlock): Promise<void> {
  *
  * @param path - Input file path
  * @returns DataBlock with deserialized data
+ * @throws if a column type is not readable exactly (never returns lossy data)
  */
 export async function readFile(path: string): Promise<DataBlock> {
-  try {
-    // Use koffi-based real FFI
-    const koreFfi = require('./kore_ffi.js');
-    const raw = koreFfi.readFile(path);
-    const block = new DataBlock();
-    block.numRows = raw.numRows;
-    for (const col of raw.columns) {
-      block.columns.push(new Column(col.name, DataType.F64, col.data));
-    }
-    return block;
-  } catch (_) { /* fall through to JSON */ }
-
-  // Fallback: JSON deserialization
-  const fs = require('fs').promises;
-  const content = await fs.readFile(path, 'utf-8');
-  const data = JSON.parse(content);
-  return parseDataBlock(data);
+  const koreFfi = require('./kore_ffi.js');
+  const raw = koreFfi.readFile(path);
+  const block = new DataBlock();
+  block.numRows = raw.numRows;
+  for (const col of raw.columns) {
+    block.columns.push(new Column(col.name, col.dtype as DataType, col.data));
+  }
+  return block;
 }
 
 /**
@@ -298,7 +291,7 @@ export async function readAtVersion(
     });
   }
 
-  throw new Error('Phase 3: Time travel API pending native implementation');
+  throw new Error(unsupportedMessage('readAtVersion'));
 }
 
 /**
@@ -319,7 +312,7 @@ export async function encryptAes256(
     });
   }
 
-  throw new Error('Phase 3: Encryption API pending native implementation');
+  throw new Error(unsupportedMessage('encryptAes256'));
 }
 
 /**
@@ -344,7 +337,7 @@ export async function decryptAes256(
     });
   }
 
-  throw new Error('Phase 3: Decryption API pending native implementation');
+  throw new Error(unsupportedMessage('decryptAes256'));
 }
 
 /**
@@ -365,7 +358,7 @@ export async function getColumnStats(
     });
   }
 
-  throw new Error('Phase 3: Stats API pending native implementation');
+  throw new Error(unsupportedMessage('getColumnStats'));
 }
 
 /**
@@ -386,9 +379,7 @@ export async function getBloomFilter(
     });
   }
 
-  throw new Error(
-    'Phase 3: Bloom filter API pending native implementation'
-  );
+  throw new Error(unsupportedMessage('getBloomFilter'));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -408,8 +399,7 @@ export function createDataBlock(): DataBlock {
 export async function columnStatsFromBytes(
   data: Buffer
 ): Promise<{ [columnName: string]: ColumnStats }> {
-  // TODO: Parse footer JSON from file
-  throw new Error('Phase 3: Stats extraction pending');
+  throw new Error(unsupportedMessage('columnStatsFromBytes'));
 }
 
 // Export version
