@@ -46,7 +46,49 @@ function crc32(data) {
   return fn(buf, buf.length);
 }
 
+const TYPE_NAMES = { 1: 'I64', 2: 'F64', 3: 'BOOL', 4: 'STR', 5: 'STR_DICT', 6: 'ARRAY', 7: 'STRUCT' };
+const typeName = (t) => TYPE_NAMES[t] || `unknown(${t})`;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+// Validate and convert one column. Throws (naming column and type) on anything
+// that cannot be stored exactly; nothing is ever dropped or coerced silently.
+function packColumn(col) {
+  const name = String(col.name);
+  if (col.dtype !== 1 && col.dtype !== 2) {
+    throw new Error(
+      `column '${name}' has type ${typeName(col.dtype)}, which the Node SDK cannot store ` +
+      '(supported: I64, F64); refusing to drop it');
+  }
+  if (!Array.isArray(col.data)) {
+    throw new Error(`column '${name}' (${typeName(col.dtype)}): data must be an Array`);
+  }
+  if (col.data.length === 0) {
+    throw new Error(`column '${name}' (${typeName(col.dtype)}): empty columns are not supported`);
+  }
+  if (col.dtype === 2) {
+    col.data.forEach((v, i) => {
+      if (typeof v !== 'number') {
+        throw new Error(`column '${name}' (F64) row ${i}: expected number, got ${typeof v}`);
+      }
+    });
+    return Float64Array.from(col.data);
+  }
+  const out = new BigInt64Array(col.data.length);
+  col.data.forEach((v, i) => {
+    let b;
+    if (typeof v === 'bigint') b = v;
+    else if (typeof v === 'number' && Number.isSafeInteger(v)) b = BigInt(v);
+    else throw new Error(`column '${name}' (I64) row ${i}: expected a safe integer or BigInt, got ${typeof v} ${String(v)}`);
+    if (b < -(2n ** 63n) || b > 2n ** 63n - 1n) {
+      throw new Error(`column '${name}' (I64) row ${i}: out of int64 range`);
+    }
+    out[i] = b;
+  });
+  return out;
+}
+
 function writeFile(filePath, dataBlock) {
+  const packed = dataBlock.columns.map((c) => [c, packColumn(c)]); // validate before touching the file
   const lib = getLib();
   const blockNew   = lib.func('kore_block_new',    'void *', []);
   const blockFree  = lib.func('kore_block_free',   'void',   ['void *']);
@@ -56,15 +98,10 @@ function writeFile(filePath, dataBlock) {
 
   const handle = blockNew();
   try {
-    for (const col of dataBlock.columns) {
-      if (col.dtype === 2 /* F64 */) {
-        const arr = new Float64Array(col.data.map(Number));
-        addF64(handle, col.name, Buffer.from(arr.buffer), col.data.length);
-      } else if (col.dtype === 1 /* I64 */) {
-        const arr = new BigInt64Array(col.data.map(BigInt));
-        addI64(handle, col.name, Buffer.from(arr.buffer), col.data.length);
-      }
-      // STR columns: TODO kore_block_add_str
+    for (const [col, arr] of packed) {
+      const add = col.dtype === 2 ? addF64 : addI64;
+      const rc = add(handle, col.name, Buffer.from(arr.buffer), arr.length);
+      if (rc !== 0) throw new Error(`adding column '${col.name}' (${typeName(col.dtype)}) failed (rc=${rc})`);
     }
     const rc = writeFileFn(filePath, handle);
     if (rc !== 0) throw new Error(`kore_write_file failed (rc=${rc})`);
@@ -80,7 +117,9 @@ function readFile(filePath) {
   const numRows    = lib.func('kore_block_num_rows', 'uint64', ['void *']);
   const numCols    = lib.func('kore_block_num_cols', 'uint32', ['void *']);
   const colName    = lib.func('kore_block_col_name', 'str',    ['void *', 'size_t']);
+  const colType    = lib.func('kore_block_col_type', 'int',    ['void *', 'size_t']);
   const getF64     = lib.func('kore_block_get_f64',  'int64',  ['void *', 'str', 'double *', 'uint64']);
+  const getI64     = lib.func('kore_block_get_i64',  'int64',  ['void *', 'str', 'int64 *',  'uint64']);
 
   const handle = readFileFn(filePath);
   if (!handle) throw new Error(`kore_read_file failed: ${filePath}`);
@@ -92,9 +131,29 @@ function readFile(filePath) {
 
     for (let ci = 0; ci < ncols; ci++) {
       const name = colName(handle, ci);
-      const buf  = new Float64Array(nrows);
-      const n    = Number(getF64(handle, name, Buffer.from(buf.buffer), nrows));
-      columns.push({ name, dtype: 2, data: Array.from(buf.subarray(0, n)) });
+      const ty = colType(handle, ci); // native codes: 0 i64, 1 f64, 2 bool, 3 str, 4 str-dict
+      if (ty === 1) {
+        const buf = new Float64Array(nrows);
+        const n   = Number(getF64(handle, name, Buffer.from(buf.buffer), nrows));
+        if (n !== nrows) throw new Error(`column '${name}' (F64): read ${n} of ${nrows} rows`);
+        columns.push({ name, dtype: 2, data: Array.from(buf) });
+      } else if (ty === 0) {
+        const buf = new BigInt64Array(nrows);
+        const n   = Number(getI64(handle, name, Buffer.from(buf.buffer), nrows));
+        if (n !== nrows) throw new Error(`column '${name}' (I64): read ${n} of ${nrows} rows`);
+        const data = Array.from(buf, (v, i) => {
+          if (v > MAX_SAFE || v < -MAX_SAFE) {
+            throw new Error(`column '${name}' (I64) row ${i}: ${v} exceeds 2^53 and cannot be represented exactly as a JS number`);
+          }
+          return Number(v);
+        });
+        columns.push({ name, dtype: 1, data });
+      } else {
+        const names = ['I64', 'F64', 'BOOL', 'STR', 'STR_DICT'];
+        throw new Error(
+          `column '${name}' has type ${names[ty] || 'unknown(' + ty + ')'}, which the Node SDK cannot read ` +
+          '(supported: I64, F64); refusing to return lossy data');
+      }
     }
 
     return { columns, numRows: nrows };
