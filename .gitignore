@@ -42,3 +42,50 @@ _tpch_tables/
 tpch_lineitem.csv
 tpch_*.csv
 tests/conformance-v2/last_*.log
+
+# Local environments and dependency trees
+venv_build/
+/node_modules/
+node_modules/
+
+# .NET build output
+bin/
+obj/
+*.dll
+*.exe
+*.nupkg
+
+# Compiled Java
+*.class
+
+# Generated benchmark and test output at the repo root
+/tpch_1m.csv
+/tpch_1m_preview.*
+/.kore_bench_meta
+/test_data.csv
+/kore_bench.json
+/kore_bench.csv
+/kore_tpch_results.json
+/kore_format_benchmark.json
+/kore_full_metrics.json
+/kore_self*_demo.jsonl
+/bench_limitations_results.json
+/final_report.json
+/full_report.json
+/genuine_limits_results.json
+/test_v160_report.json
+/bench_*_out*.txt
+/bench_output.txt
+/bench_result.txt
+/build_err.txt
+/build_out.txt
+/err.txt
+/out.txt
+/ffi_build.txt
+/final_build.txt
+/last_test.txt
+/test_out.txt
+/test_results.txt
+/test_memories.delta/
+/kore-fileformat-*-bundle.zip
+/kore-fileformat-*-jar-pom.zip
