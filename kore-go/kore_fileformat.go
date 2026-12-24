@@ -57,6 +57,8 @@ extern uint64_t kore_block_num_rows(KoreBlock block);
 extern uint32_t kore_block_num_cols(KoreBlock block);
 extern char*    kore_block_col_name(KoreBlock block, size_t idx);
 extern int64_t  kore_block_get_f64(KoreBlock block, const char* col, double* out, uint64_t maxlen);
+extern int      kore_block_col_type(KoreBlock block, size_t idx);
+extern int64_t  kore_block_get_i64(KoreBlock block, const char* col, int64_t* out, uint64_t maxlen);
 extern void     kore_free_string(char* s);
 */
 import "C"
@@ -266,7 +268,17 @@ func CRC32(data []byte) uint32 {
 }
 
 // WriteFile writes a DataBlock to KORE binary file via CGo kore-ffi.
+//
+// It never drops data: a column the SDK cannot store (anything but []float64 or
+// []int64, or an empty column) makes WriteFile return an error naming the column
+// and its type, before any file is written.
 func WriteFile(path string, db *DataBlock) error {
+	for _, col := range db.Columns {
+		if err := checkWritable(col); err != nil {
+			return err
+		}
+	}
+
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
 
@@ -278,17 +290,17 @@ func WriteFile(path string, db *DataBlock) error {
 
 	for _, col := range db.Columns {
 		cName := C.CString(col.Name)
+		var rc C.int
 		switch d := col.Data.(type) {
 		case []float64:
-			if len(d) > 0 {
-				C.kore_block_add_f64(handle, cName, (*C.double)(&d[0]), C.size_t(len(d)))
-			}
+			rc = C.kore_block_add_f64(handle, cName, (*C.double)(&d[0]), C.size_t(len(d)))
 		case []int64:
-			if len(d) > 0 {
-				C.kore_block_add_i64(handle, cName, (*C.int64_t)(&d[0]), C.size_t(len(d)))
-			}
+			rc = C.kore_block_add_i64(handle, cName, (*C.int64_t)(&d[0]), C.size_t(len(d)))
 		}
 		C.free(unsafe.Pointer(cName))
+		if rc != 0 {
+			return fmt.Errorf("adding column %q (%s) failed (rc=%d)", col.Name, col.Type, int(rc))
+		}
 	}
 
 	rc := C.kore_write_file(cPath, handle)
@@ -298,7 +310,34 @@ func WriteFile(path string, db *DataBlock) error {
 	return nil
 }
 
+// checkWritable returns an error unless the column can be stored exactly.
+func checkWritable(col *Column) error {
+	switch d := col.Data.(type) {
+	case []float64:
+		if col.Type != F64 {
+			return fmt.Errorf("column %q declared %s but holds []float64", col.Name, col.Type)
+		}
+		if len(d) == 0 {
+			return fmt.Errorf("column %q (%s): empty columns are not supported", col.Name, col.Type)
+		}
+	case []int64:
+		if col.Type != I64 {
+			return fmt.Errorf("column %q declared %s but holds []int64", col.Name, col.Type)
+		}
+		if len(d) == 0 {
+			return fmt.Errorf("column %q (%s): empty columns are not supported", col.Name, col.Type)
+		}
+	default:
+		return fmt.Errorf("column %q has type %s (%T), which the Go SDK cannot store (supported: I64, F64); refusing to drop it",
+			col.Name, col.Type, col.Data)
+	}
+	return nil
+}
+
 // ReadFile reads KORE binary file into DataBlock via CGo kore-ffi.
+//
+// It returns an error for any column that cannot be read exactly (anything but
+// int64 or float64); it never returns lossy data.
 func ReadFile(path string) (*DataBlock, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
@@ -317,48 +356,86 @@ func ReadFile(path string) (*DataBlock, error) {
 	for ci := 0; ci < ncols; ci++ {
 		cName := C.kore_block_col_name(handle, C.size_t(ci))
 		if cName == nil {
-			continue
+			return nil, fmt.Errorf("column %d has no readable name", ci)
 		}
 		colName := C.GoString(cName)
 		C.kore_free_string(cName)
 
-		vals := make([]float64, nrows)
-		n := int64(C.kore_block_get_f64(handle, C.CString(colName), (*C.double)(&vals[0]), C.uint64_t(nrows)))
-		if n > 0 {
-			_ = db.AddColumn(colName, F64, vals[:n])
+		ty := int(C.kore_block_col_type(handle, C.size_t(ci))) // 0 i64, 1 f64, 2 bool, 3 str, 4 str-dict
+		cCol := C.CString(colName)
+		var err error
+		switch ty {
+		case 1:
+			vals := make([]float64, nrows)
+			var n int64
+			if nrows > 0 {
+				n = int64(C.kore_block_get_f64(handle, cCol, (*C.double)(&vals[0]), C.uint64_t(nrows)))
+			}
+			if n != nrows {
+				err = fmt.Errorf("column %q (F64): read %d of %d rows", colName, n, nrows)
+			} else {
+				err = db.AddColumn(colName, F64, vals)
+			}
+		case 0:
+			vals := make([]int64, nrows)
+			var n int64
+			if nrows > 0 {
+				n = int64(C.kore_block_get_i64(handle, cCol, (*C.int64_t)(&vals[0]), C.uint64_t(nrows)))
+			}
+			if n != nrows {
+				err = fmt.Errorf("column %q (I64): read %d of %d rows", colName, n, nrows)
+			} else {
+				err = db.AddColumn(colName, I64, vals)
+			}
+		default:
+			names := []string{"I64", "F64", "BOOL", "STR", "STR_DICT"}
+			tn := fmt.Sprintf("unknown(%d)", ty)
+			if ty >= 0 && ty < len(names) {
+				tn = names[ty]
+			}
+			err = fmt.Errorf("column %q has type %s, which the Go SDK cannot read (supported: I64, F64); refusing to return lossy data", colName, tn)
+		}
+		C.free(unsafe.Pointer(cCol))
+		if err != nil {
+			return nil, err
 		}
 	}
 	return db, nil
 }
 
+// errUnsupported is returned by APIs that are not bound to the native library.
+func errUnsupported(name string) error {
+	return fmt.Errorf("%s is not supported by the Go SDK (it is not bound to the native library yet)", name)
+}
+
 // ReadAtVersion reads KORE data at specific timestamp (time travel).
 func ReadAtVersion(data []byte, timestamp uint64) (*DataBlock, error) {
 	// TODO: Implement FFI call to kore_read_at_version
-	return nil, errors.New("Phase 3: Time travel API pending")
+	return nil, errUnsupported("ReadAtVersion")
 }
 
 // EncryptAES256 encrypts data with AES-256-GCM.
 func EncryptAES256(password string, data []byte) ([]byte, error) {
 	// TODO: Implement FFI call to kore_encrypt_aes256_gcm
-	return nil, errors.New("Phase 3: Encryption API pending")
+	return nil, errUnsupported("EncryptAES256")
 }
 
 // DecryptAES256 decrypts data with AES-256-GCM.
 func DecryptAES256(password string, encryptedData []byte) ([]byte, error) {
 	// TODO: Implement FFI call to kore_decrypt_aes256_gcm
-	return nil, errors.New("Phase 3: Decryption API pending")
+	return nil, errUnsupported("DecryptAES256")
 }
 
 // GetColumnStats retrieves statistics for a column.
 func GetColumnStats(data []byte, columnName string) (*ColumnStats, error) {
 	// TODO: Implement FFI call to kore_get_column_stats
-	return nil, errors.New("Phase 3: Stats API pending")
+	return nil, errUnsupported("GetColumnStats")
 }
 
 // GetBloomFilter retrieves Bloom filter for a column.
 func GetBloomFilter(data []byte, columnName string) ([]byte, error) {
 	// TODO: Implement FFI call to kore_get_bloom_filter
-	return nil, errors.New("Phase 3: Bloom filter API pending")
+	return nil, errUnsupported("GetBloomFilter")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
