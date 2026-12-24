@@ -391,6 +391,43 @@ public final class KoreCanonicalReader {
         }
     }
 
+    /** Packed blocks (spec 6.3): fills out[from .. from+count) from 4096-value blocks of
+     *  min:i64 | width:u8 | ceil(len*width/8) bytes. Refuses width > 64, stray bits and truncation. */
+    private static void unpack(Cursor c, long[] out, int from, int count) {
+        int done = 0;
+        while (done < count) {
+            int len = Math.min(count - done, 4096);
+            if (c.left() < 9) throw bad("truncated packed block");
+            long min = u(c.d, c.pos, 8);
+            int w = c.d[c.pos + 8] & 0xFF;
+            c.pos += 9;
+            if (w > 64) throw bad("bad packed width");
+            long bits = (long) len * w;
+            long nb = (bits + 7) / 8;
+            if (c.left() < nb) throw bad("truncated packed block");
+            int base = c.pos;
+            int used = (int) (bits % 8);
+            if (used != 0 && ((c.d[base + (int) nb - 1] & 0xFF) >>> used) != 0) throw bad("stray bits in packed block");
+            for (int i = 0; i < len; i++) {
+                long v = 0;
+                long bp = (long) i * w;
+                int got = 0;
+                while (got < w) {
+                    int idx = base + (int) (bp >> 3);
+                    int off = (int) (bp & 7);
+                    int take = Math.min(8 - off, w - got);
+                    long b = ((c.d[idx] & 0xFF) >>> off) & ((1 << take) - 1);
+                    v |= b << got;
+                    got += take;
+                    bp += take;
+                }
+                out[from + done + i] = min + v;
+            }
+            c.pos += (int) nb;
+            done += len;
+        }
+    }
+
     // ── transforms (spec 6) ──────────────────────────────────────────────────
 
     private static ColumnData transform(String name, byte[] d, int dtype, int t, int n) {
@@ -410,6 +447,23 @@ public final class KoreCanonicalReader {
                 out[i] = x;
             }
             if (c.left() != 0) throw bad("trailing bytes in column payload");
+            return new ColumnData(name, DataType.I64, out, null);
+        }
+        if (dtype == 1 && (t == 7 || t == 8)) {
+            byte[] bm = nulls(c, n);
+            int nn = nonNull(bm, n);
+            long[] vals = new long[nn];
+            if (t == 7) unpack(c, vals, 0, nn);
+            else if (nn > 0) {
+                vals[0] = u(d, c.pos, 8);
+                c.pos += 8;
+                unpack(c, vals, 1, nn - 1);
+                for (int k = 1; k < nn; k++) vals[k] += vals[k - 1];  // wrapping, like the writer's differences
+            }
+            if (c.left() != 0) throw bad("trailing bytes in column payload");
+            Long[] out = new Long[n];
+            int k = 0;
+            for (int i = 0; i < n; i++) if (!isNull(bm, i)) out[i] = vals[k++];
             return new ColumnData(name, DataType.I64, out, null);
         }
         if (dtype == 2 && t == 0) {
@@ -468,6 +522,26 @@ public final class KoreCanonicalReader {
             }
             return new ColumnData(name, DataType.STR, out, null);
         }
+        if (dtype == 4 && t == 9) {
+            int cnt = c.length();
+            if (cnt > d.length) throw bad("implausible dictionary size");
+            int[] lens = new int[cnt];
+            long total = 0;
+            for (int k = 0; k < cnt; k++) { lens[k] = c.length(); total += lens[k]; }
+            if (total > c.left()) throw bad("truncated dictionary");
+            String[] words = new String[cnt];
+            for (int k = 0; k < cnt; k++) { words[k] = utf8(d, c.pos, lens[k]); c.pos += lens[k]; }
+            long[] codes = new long[n];
+            unpack(c, codes, 0, n);
+            if (c.left() != 0) throw bad("trailing bytes in column payload");
+            String[] out = new String[n];
+            for (int i = 0; i < n; i++) {
+                if (codes[i] == 0) continue;
+                if (codes[i] < 0 || codes[i] > cnt) throw bad("dictionary code out of range");
+                out[i] = words[(int) codes[i] - 1];
+            }
+            return new ColumnData(name, DataType.STR, out, null);
+        }
         if (dtype == 4 && t == 3) {
             int cnt = c.length();
             if (cnt > d.length) throw bad("implausible dictionary size");
@@ -512,7 +586,7 @@ public final class KoreCanonicalReader {
             }
             return new ColumnData(name, DataType.STR, out, null);
         }
-        if (t > 4) throw bad("unknown transform " + t);
+        if (t > 9) throw bad("unknown transform " + t);
         throw bad("transform " + t + " is not valid for dtype " + dtype);
     }
 

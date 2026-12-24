@@ -172,4 +172,41 @@ public class KoreCanonicalReaderTest {
         assertTrue(n >= 5);
         refused(Files.readAllBytes(dir.resolve("unknown_escape.kore")), "header escape");
     }
+
+    @Test
+    public void packedTransformsDecodeToTheSameTableAsTheAutoFixture() throws Exception {
+        List<String> want = pinned().get("table_auto.kore");
+        assertNotNull(want);
+        Path dir = fixtures().resolve("packed");
+        int n = 0;
+        try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+            for (Path p : (Iterable<Path>) s.filter(x -> x.toString().endsWith(".kore"))::iterator) {
+                assertEquals(p.getFileName().toString(), want, digest(KoreCanonicalReader.readFile(p)));
+                n++;
+            }
+        }
+        assertEquals(7, n);
+        DataBlock b = KoreCanonicalReader.readFile(dir.resolve("packed_delta_i64.kore"));
+        Long[] i = (Long[]) b.getColumn("i").getData();
+        assertEquals(Long.valueOf(Long.MIN_VALUE), i[0]);
+        assertEquals(Long.valueOf(Long.MAX_VALUE), i[1]);
+    }
+
+    @Test
+    public void damagedPackedFilesAreRefused() throws Exception {
+        for (String name : new String[]{"packed_i64.kore", "packed_delta_i64.kore", "packed_dict_str.kore"}) {
+            byte[] f = Files.readAllBytes(fixtures().resolve("packed").resolve(name));
+            int off = Integer.parseInt(new String(f, 13, 10, StandardCharsets.US_ASCII));
+            refused(Arrays.copyOf(f, f.length + 1), "trailing");
+            for (int cut = 0; cut < f.length; cut += 7) {
+                try { KoreCanonicalReader.read(Arrays.copyOf(f, cut)); fail(name + " cut " + cut); }
+                catch (KoreCanonicalReader.KoreFormatException expected) { /* refused */ }
+            }
+            for (int i = off; i < f.length; i += 3) {
+                byte[] g = f.clone(); g[i] ^= 1;
+                try { KoreCanonicalReader.read(g); fail(name + " flipped byte " + i); }
+                catch (KoreCanonicalReader.KoreFormatException expected) { /* refused */ }
+            }
+        }
+    }
 }

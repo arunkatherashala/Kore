@@ -43,10 +43,39 @@ public class ConformanceV2 {
         return out.toString();
     }
 
+    /** kore-3 files (envelope with Layout kore-3, or a raw version-3 payload) go to the canonical reader. */
+    static boolean isKore3(byte[] bytes) {
+        try { String l = com.github.arunkatherashala.kore.KoreCanonicalReader.detectLayout(bytes); return l.equals("kore-3") || l.equals("raw-v3"); }
+        catch (RuntimeException e) { return false; }
+    }
+
+    /** Same digest text as digests.tsv, for the canonical reader's model (boxed values, nulls as null). */
+    static String canonicalDigest(com.github.arunkatherashala.kore.DataBlock b) {
+        StringBuilder out = new StringBuilder("rows " + b.getNumRows());
+        for (com.github.arunkatherashala.kore.ColumnData c : b.getColumns()) {
+            long[] h = {0xcbf29ce484222325L};
+            int nulls = 0;
+            String ty = c.getType() == com.github.arunkatherashala.kore.DataType.I64 ? "i64"
+                : c.getType() == com.github.arunkatherashala.kore.DataType.F64 ? "f64"
+                : c.getType() == com.github.arunkatherashala.kore.DataType.BOOL ? "bool" : "str";
+            for (Object v : (Object[]) c.getData()) {
+                if (v == null) { nulls++; fnv(h, new byte[]{0}); continue; }
+                fnv(h, new byte[]{1});
+                if (v instanceof Long) fnv(h, le((Long) v, 8));
+                else if (v instanceof Double) { double d = (Double) v; fnv(h, le(d != d ? 0x7FF8000000000001L : Double.doubleToRawLongBits(d), 8)); }
+                else if (v instanceof Boolean) fnv(h, new byte[]{(byte) ((Boolean) v ? 1 : 0)});
+                else { byte[] u = ((String) v).getBytes(java.nio.charset.StandardCharsets.UTF_8); fnv(h, le(u.length, 4)); fnv(h, u); }
+            }
+            out.append(";").append(c.getName()).append(" ").append(ty).append(" ").append(nulls).append(" ").append(String.format("%016x", h[0]));
+        }
+        return out.toString();
+    }
+
     static String attempt(byte[] bytes, String kind, String want) {
         ExecutorService ex = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r); t.setDaemon(true); return t; });
         Future<String> f = ex.submit(() -> {
-            try { String got = digest(KoreReader.fromBytes(bytes)); return kind.equals("refuse") ? "accepted" : (got.equals(want) ? "ok" : "wrongdata"); }
+            try { String got = isKore3(bytes) ? canonicalDigest(com.github.arunkatherashala.kore.KoreCanonicalReader.read(bytes))
+                                              : digest(KoreReader.fromBytes(bytes)); return kind.equals("refuse") ? "accepted" : (got.equals(want) ? "ok" : "wrongdata"); }
             catch (Exception e) { return "refuse"; }
             catch (Throwable t) { return "crash"; }
         });
