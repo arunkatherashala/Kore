@@ -51,3 +51,30 @@ Where the time goes:
 - E6 SHA-256 unchanged (3d9ac313...) and frozen-encoder equality tests pass: met. E7 met (hybrid vs pure-Python vs native decoders agree). E8 174 passed / 2 skipped (baseline 162/2), kore-ffi 9 passed, validate_kore 15/15.
 - Added export kore_write_kore3_payload(block, stage, out_len) (56 exports; header regenerated; guard/panic tests extended). Rust writer through Python:
   7.7 MB (17% smaller) but 430-535 ms (marshalling about 140 ms + Rust encode about 290 ms), slower than the Python encoder, so it is opt-in (KORE_K3_WRITER=rust) pending the kore-store speed work. Rust auto stage (with hz) took 4.5 s.
+
+---
+
+## Round 2 (pre-registered before coding): Rust write_table / read_table through Python
+
+Base: `fileformat` at dc975e35 (kore-3 transforms 7-9, `kore_store::canonical::{write_table, write_table_compat, read_table}`).
+Owner decisions: ids 7-9 are approved pre-release additions to kore-3; the Python default writer becomes the Rust
+`write_table` when the native lib is loaded; `KORE_K3_WRITER=python` forces the old Python path. A reader without
+7-9 refuses loudly (still true until each reader is updated in this round).
+
+Changes: additive FFI exports in kore-ffi (write_table, write_table_compat, read_table with projection, bulk buffer
+getters; existing exports untouched; kore.h regenerated); Python write/read/arrow/read_arrays use them; pure-Python
+and Java canonical decoders for 7-9; pure-Python writer keeps the old-compatible encodings (0-4).
+
+Exit tests (1M rows, same table as the Round 1 bench, native lib loaded, median of 5, this machine; fixed now):
+- R1 write_file default <= 150 ms (Round 1 result about 380, Rust-only 48).
+- R2 file size <= 7,000 KB (Rust-only 6,649; Parquet zstd 8,963).
+- R3 read_file to lists <= 150 ms.
+- R4 to_arrow <= 60 ms.
+- R5 read_file 1 column <= 15 ms.
+- R6 read_arrays of 3 numeric columns <= 25 ms.
+- R7 cross: file written via native is read exactly by pure Python (no native lib) and by Java; exact round trip
+  with nulls in every dtype, unicode, int64 beyond 2^53 and extremes, NaN payload/-0.0, empty table, 1-row table.
+- R8 pure-Python writer output bytes unchanged (SHA-256 3d9ac313... of the Round 1 table; frozen-encoder tests).
+- R9 conformance manifest: python and java expectations for the 7 packed fixtures become ok and the runner passes.
+- R10 no new failures: kore-python pytest, kore-ffi cargo tests, kore-store cargo tests, conformance run_all, validate_kore.py, Java junit.
+If a target is missed it is reported as missed with the number; the targets are not edited.
