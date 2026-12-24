@@ -1,3 +1,13 @@
+> **Correction (2026-12-24):** Performance and capability claims in this
+> document are historical and partly retracted. Large Spark speedup figures
+> (e.g. "339x", "75x") were not measured against a running Spark and must
+> not be quoted. There is no SIMD-intrinsics implementation (scalar batching
+> only), no production GPU acceleration (experimental/simulated), no Spark
+> cluster parity (single-node/coarse distributed, experimental), and
+> enterprise features are planning-stage. The verified comparison and
+> current status are in `README.md`, `docs/ENGINE_STATUS_2026-10-04.md`,
+> and `docs/reviews/ENGINE-FIX-PLAN-2026-12-24.md`.
+
 # KORE v1.8.0 - RELEASE CHECKLIST & EXECUTION COMMANDS
 
 **Start Date:** August 29, 2026  
