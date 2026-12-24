@@ -24,3 +24,12 @@ Scope: kore-ffi/ only (source, include/kore.h, tests, docs). No ABI change.
 - E7 Python suite run with KORE_FFI_LIB pointing at the new DLL: same pass/fail counts as with the baseline DLL built from origin/fileformat (no new failures).
 - E8 Fixture bytes: kore_write_bytes / kore_encrypt-free paths on fixed blocks produce byte-identical output from baseline and new DLLs (SHA-256 equal); baseline-written bytes read back identically by the new DLL.
 - E9 Exported symbol set of the new DLL == baseline DLL (name-for-name), parsed from the PE export table.
+
+## Results (appended after measuring; tests above unchanged)
+- E1 pass: 55/55 exports guarded. E2 pass: 55/55 return type default under forced panic, error text "panic in <fn>: ...".
+- E3 pass: real panic (predict with fewer features than fit) returns -1 with "panic in kore_model_predict".
+- E4 pass: header 55/55, single guard, nothing after final #endif (regenerate with `python -I kore-ffi/scripts/gen_kore_h.py`).
+- E5 pass with MSVC cl (/W4 /WX, C and C++); the test skips with a message if no compiler is on PATH.
+- E6 pass: cargo test -p kore-ffi 9 passed, 0 failed (baseline 4).
+- E7 pass: kore-python suite 99 passed with baseline DLL and 99 passed with new DLL.
+- E8 pass: fixture bytes SHA-256 identical (403 bytes), cross-read OK. E9 pass: 55 exported symbols identical.

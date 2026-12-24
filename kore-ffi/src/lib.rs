@@ -33,7 +33,39 @@ fn set_error(msg: impl Into<Vec<u8>>) {
 /// The pointer is valid until the next KORE call on this thread.
 #[no_mangle]
 pub extern "C" fn kore_last_error() -> *const c_char {
+    ffi_guard("kore_last_error", std::ptr::null(), || {
     LAST_ERROR.with(|e| e.borrow().as_ref().map_or(std::ptr::null(), |s| s.as_ptr()))
+    })
+}
+
+// ─── Panic containment ────────────────────────────────────────────────────────
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: when set, every guarded export panics on entry.
+    static FORCE_PANIC: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Run an export body so that a panic never unwinds across the C boundary.
+/// On panic: record "panic in <fn>: <msg>" for `kore_last_error` and return
+/// `default`, which is the export's existing error value (null / -1 / 0 / unit).
+fn ffi_guard<T>(name: &str, default: T, f: impl FnOnce() -> T) -> T {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if FORCE_PANIC.with(|c| c.get()) { panic!("injected test panic"); }
+        f()
+    }));
+    match r {
+        Ok(v) => v,
+        Err(p) => {
+            let msg = p.downcast_ref::<&str>().map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown".to_string());
+            // set_error itself must not panic (it cannot: CString::new errors are defaulted).
+            set_error(format!("panic in {}: {}", name, msg).replace('\0', " "));
+            default
+        }
+    }
 }
 
 // ─── DataBlock handle ─────────────────────────────────────────────────────────
@@ -45,29 +77,37 @@ pub struct KoreBlock {
 /// Create an empty DataBlock.
 #[no_mangle]
 pub extern "C" fn kore_block_new() -> *mut KoreBlock {
+    ffi_guard("kore_block_new", std::ptr::null_mut(), || {
     Box::into_raw(Box::new(KoreBlock {
         inner: DataBlock { columns: vec![], num_rows: 0 },
     }))
+    })
 }
 
 /// Free a DataBlock handle.
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_free(ptr: *mut KoreBlock) {
+    ffi_guard("kore_block_free", (), || {
     if !ptr.is_null() { drop(Box::from_raw(ptr)); }
+    })
 }
 
 /// Returns the number of rows in the block.
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_num_rows(ptr: *const KoreBlock) -> u64 {
+    ffi_guard("kore_block_num_rows", 0, || {
     if ptr.is_null() { return 0; }
     (*ptr).inner.num_rows as u64
+    })
 }
 
 /// Returns the number of columns in the block.
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_num_cols(ptr: *const KoreBlock) -> u32 {
+    ffi_guard("kore_block_num_cols", 0, || {
     if ptr.is_null() { return 0; }
     (*ptr).inner.columns.len() as u32
+    })
 }
 
 /// Add an f64 column to a block.
@@ -79,6 +119,7 @@ pub unsafe extern "C" fn kore_block_add_f64(
     data: *const c_double,
     len:  u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_f64", -1, || {
     if ptr.is_null() || name.is_null() || data.is_null() { return -1; }
     let name = match CStr::from_ptr(name).to_str() { Ok(s) => s.to_string(), Err(_) => return -1 };
     let slice = std::slice::from_raw_parts(data, len as usize);
@@ -87,6 +128,7 @@ pub unsafe extern "C" fn kore_block_add_f64(
     (*ptr).inner.columns.push(Column { name, data: ColumnData::Float64(vals) });
     (*ptr).inner.num_rows = num_rows;
     0
+    })
 }
 
 /// Add an i64 column (i64::MIN = null sentinel).
@@ -97,6 +139,7 @@ pub unsafe extern "C" fn kore_block_add_i64(
     data: *const c_longlong,
     len:  u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_i64", -1, || {
     if ptr.is_null() || name.is_null() || data.is_null() { return -1; }
     let name = match CStr::from_ptr(name).to_str() { Ok(s) => s.to_string(), Err(_) => return -1 };
     let slice = std::slice::from_raw_parts(data, len as usize);
@@ -106,6 +149,7 @@ pub unsafe extern "C" fn kore_block_add_i64(
     (*ptr).inner.columns.push(Column { name, data: ColumnData::Int64(vals) });
     (*ptr).inner.num_rows = num_rows;
     0
+    })
 }
 
 /// Add a string column. `data` is an array of C string pointers (NULL = null).
@@ -116,6 +160,7 @@ pub unsafe extern "C" fn kore_block_add_str(
     data: *const *const c_char,
     len:  u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_str", -1, || {
     if ptr.is_null() || name.is_null() || data.is_null() { return -1; }
     let name = match CStr::from_ptr(name).to_str() { Ok(s) => s.to_string(), Err(_) => return -1 };
     let ptrs = std::slice::from_raw_parts(data, len as usize);
@@ -127,6 +172,7 @@ pub unsafe extern "C" fn kore_block_add_str(
     (*ptr).inner.columns.push(Column { name, data: ColumnData::Str(vals) });
     (*ptr).inner.num_rows = num_rows;
     0
+    })
 }
 
 /// Read f64 column values into a caller-provided buffer.  Returns number of values written.
@@ -137,6 +183,7 @@ pub unsafe extern "C" fn kore_block_get_f64(
     out:    *mut c_double,
     maxlen: u64,
 ) -> i64 {
+    ffi_guard("kore_block_get_f64", -1, || {
     if ptr.is_null() || col.is_null() || out.is_null() { return -1; }
     let col_name = match CStr::from_ptr(col).to_str() { Ok(s) => s, Err(_) => return -1 };
     let block = &(*ptr).inner;
@@ -154,6 +201,7 @@ pub unsafe extern "C" fn kore_block_get_f64(
         }
         _ => { set_error("column is not f64"); -1 }
     }
+    })
 }
 
 /// Read a string column value at index. Returns a C string (caller must free with kore_free_string).
@@ -163,6 +211,7 @@ pub unsafe extern "C" fn kore_block_get_str(
     col: *const c_char,
     idx: u64,
 ) -> *mut c_char {
+    ffi_guard("kore_block_get_str", std::ptr::null_mut(), || {
     if ptr.is_null() || col.is_null() { return std::ptr::null_mut(); }
     let col_name = match CStr::from_ptr(col).to_str() { Ok(s) => s, Err(_) => return std::ptr::null_mut() };
     let block = &(*ptr).inner;
@@ -179,6 +228,7 @@ pub unsafe extern "C" fn kore_block_get_str(
         Some(val) => CString::new(val.as_str()).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
+    })
 }
 
 // ─── HashJoin ─────────────────────────────────────────────────────────────────
@@ -193,6 +243,7 @@ pub unsafe extern "C" fn kore_hash_join(
     right_key:  *const c_char,
     join_type:  c_int,
 ) -> *mut KoreBlock {
+    ffi_guard("kore_hash_join", std::ptr::null_mut(), || {
     if left.is_null() || right.is_null() || left_key.is_null() || right_key.is_null() {
         set_error("null pointer");
         return std::ptr::null_mut();
@@ -205,6 +256,7 @@ pub unsafe extern "C" fn kore_hash_join(
         Ok(block) => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e)    => { set_error(format!("{e}")); std::ptr::null_mut() }
     }
+    })
 }
 
 // ─── ML model handle ──────────────────────────────────────────────────────────
@@ -226,6 +278,7 @@ pub struct KoreModel {
 /// model_type: 0=RF-reg  1=RF-clf  2=GBM  3=LinReg  4=Logistic  5=KNN-reg  6=KNN-clf  7=SVM
 #[no_mangle]
 pub extern "C" fn kore_model_new(model_type: c_int, param1: c_int, param2: c_int) -> *mut KoreModel {
+    ffi_guard("kore_model_new", std::ptr::null_mut(), || {
     let inner = match model_type {
         0 => KoreModelInner::RfReg(RandomForestRegressor::new(param1 as usize, param2 as usize)),
         1 => KoreModelInner::RfClf(RandomForestClassifier::new(param1 as usize, param2 as usize)),
@@ -238,11 +291,14 @@ pub extern "C" fn kore_model_new(model_type: c_int, param1: c_int, param2: c_int
         _ => { set_error(format!("unknown model_type {model_type}")); return std::ptr::null_mut(); }
     };
     Box::into_raw(Box::new(KoreModel { inner }))
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kore_model_free(ptr: *mut KoreModel) {
+    ffi_guard("kore_model_free", (), || {
     if !ptr.is_null() { drop(Box::from_raw(ptr)); }
+    })
 }
 
 /// Fit a model.  x_flat is a row-major flat array of n_rows×n_cols doubles.
@@ -255,6 +311,7 @@ pub unsafe extern "C" fn kore_model_fit(
     n_cols: u64,
     y:      *const c_double,
 ) -> c_int {
+    ffi_guard("kore_model_fit", -1, || {
     if model.is_null() || x_flat.is_null() || y.is_null() { return -1; }
     let nr = n_rows as usize;
     let nc = n_cols as usize;
@@ -273,6 +330,7 @@ pub unsafe extern "C" fn kore_model_fit(
         KoreModelInner::SVM(m)     => m.fit_raw(&x, &y_vec),
     }
     0
+    })
 }
 
 /// Predict.  out must have space for n_rows doubles.  Returns 0 on success.
@@ -284,6 +342,7 @@ pub unsafe extern "C" fn kore_model_predict(
     n_cols: u64,
     out:    *mut c_double,
 ) -> c_int {
+    ffi_guard("kore_model_predict", -1, || {
     if model.is_null() || x_flat.is_null() || out.is_null() { return -1; }
     let nr = n_rows as usize;
     let nc = n_cols as usize;
@@ -301,6 +360,7 @@ pub unsafe extern "C" fn kore_model_predict(
     let out_slice = std::slice::from_raw_parts_mut(out, nr);
     out_slice.copy_from_slice(&preds);
     0
+    })
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -318,13 +378,17 @@ pub struct KoreSession {
 /// Create a new SQL session.  Returns an opaque handle; free with kore_session_free.
 #[no_mangle]
 pub extern "C" fn kore_session_new() -> *mut KoreSession {
+    ffi_guard("kore_session_new", std::ptr::null_mut(), || {
     Box::into_raw(Box::new(KoreSession { ctx: KqlContext::new() }))
+    })
 }
 
 /// Free a session created by kore_session_new.
 #[no_mangle]
 pub unsafe extern "C" fn kore_session_free(ptr: *mut KoreSession) {
+    ffi_guard("kore_session_free", (), || {
     if !ptr.is_null() { drop(Box::from_raw(ptr)); }
+    })
 }
 
 /// Load a CSV file as a named table.  Returns 0 on success, -1 on error.
@@ -334,6 +398,7 @@ pub unsafe extern "C" fn kore_session_load_csv(
     table: *const c_char,
     path:  *const c_char,
 ) -> c_int {
+    ffi_guard("kore_session_load_csv", -1, || {
     let s = match (ptr_to_str(table), ptr_to_str(path)) {
         (Some(t), Some(p)) => (t, p),
         _ => { set_error("null pointer in kore_session_load_csv"); return -1; }
@@ -343,6 +408,7 @@ pub unsafe extern "C" fn kore_session_load_csv(
         Ok(_)  => 0,
         Err(e) => { set_error(e); -1 }
     }
+    })
 }
 
 /// Load a .kore native binary file as a named table. Returns 0 on success, -1 on error.
@@ -353,6 +419,7 @@ pub unsafe extern "C" fn kore_session_load_kore(
     table: *const c_char,
     path:  *const c_char,
 ) -> c_int {
+    ffi_guard("kore_session_load_kore", -1, || {
     let s = match (ptr_to_str(table), ptr_to_str(path)) {
         (Some(t), Some(p)) => (t, p),
         _ => { set_error("null pointer in kore_session_load_kore"); return -1; }
@@ -362,6 +429,7 @@ pub unsafe extern "C" fn kore_session_load_kore(
         Ok(block) => { (*sess).ctx.register(s.0, block); 0 }
         Err(e) => { set_error(format!("{e}")); -1 }
     }
+    })
 }
 
 /// Save a registered table to .kore native binary format. Returns 0 on success, -1 on error.
@@ -371,6 +439,7 @@ pub unsafe extern "C" fn kore_session_save_kore(
     table: *const c_char,
     path:  *const c_char,
 ) -> c_int {
+    ffi_guard("kore_session_save_kore", -1, || {
     let s = match (ptr_to_str(table), ptr_to_str(path)) {
         (Some(t), Some(p)) => (t, p),
         _ => { set_error("null pointer in kore_session_save_kore"); return -1; }
@@ -385,6 +454,7 @@ pub unsafe extern "C" fn kore_session_save_kore(
             }
         }
     }
+    })
 }
 
 /// Load an Apache Parquet file as a named table. Returns 0 on success, -1 on error.
@@ -394,6 +464,7 @@ pub unsafe extern "C" fn kore_session_load_parquet(
     table: *const c_char,
     path:  *const c_char,
 ) -> c_int {
+    ffi_guard("kore_session_load_parquet", -1, || {
     let s = match (ptr_to_str(table), ptr_to_str(path)) {
         (Some(t), Some(p)) => (t, p),
         _ => { set_error("null pointer in kore_session_load_parquet"); return -1; }
@@ -403,6 +474,7 @@ pub unsafe extern "C" fn kore_session_load_parquet(
         Ok(block) => { (*sess).ctx.register(s.0, block); 0 }
         Err(e) => { set_error(format!("{e}")); -1 }
     }
+    })
 }
 
 /// Register a DataBlock as a named table inside a session.
@@ -413,10 +485,12 @@ pub unsafe extern "C" fn kore_session_register_block(
     table: *const c_char,
     block: *const KoreBlock,
 ) -> c_int {
+    ffi_guard("kore_session_register_block", -1, || {
     if sess.is_null() || block.is_null() { return -1; }
     let name = match ptr_to_str(table) { Some(s) => s, None => return -1 };
     (*sess).ctx.register(name, (*block).inner.clone());
     0
+    })
 }
 
 /// Execute a SQL query and return the result as a JSON UTF-8 string.
@@ -427,6 +501,7 @@ pub unsafe extern "C" fn kore_session_query(
     sess: *mut KoreSession,
     sql:  *const c_char,
 ) -> *mut c_char {
+    ffi_guard("kore_session_query", std::ptr::null_mut(), || {
     if sess.is_null() { set_error("null session"); return std::ptr::null_mut(); }
     let sql_str = match ptr_to_str(sql) { Some(s) => s, None => { set_error("null sql"); return std::ptr::null_mut(); } };
     match kore_sql::query(sql_str, &(*sess).ctx) {
@@ -436,6 +511,7 @@ pub unsafe extern "C" fn kore_session_query(
         }
         Err(e) => { set_error(format!("{e}")); std::ptr::null_mut() }
     }
+    })
 }
 
 /// Return the row count of a registered table, or -1 if not found.
@@ -444,15 +520,19 @@ pub unsafe extern "C" fn kore_session_row_count(
     sess:  *const KoreSession,
     table: *const c_char,
 ) -> i64 {
+    ffi_guard("kore_session_row_count", -1, || {
     if sess.is_null() { return -1; }
     let name = match ptr_to_str(table) { Some(s) => s, None => return -1 };
     (*sess).ctx.get(name).map(|b| b.num_rows as i64).unwrap_or(-1)
+    })
 }
 
 /// Free a string returned by kore_session_query.
 #[no_mangle]
 pub unsafe extern "C" fn kore_free_string(s: *mut c_char) {
+    ffi_guard("kore_free_string", (), || {
     if !s.is_null() { drop(CString::from_raw(s)); }
+    })
 }
 
 // ── File I/O — kore_write_file / kore_read_file / kore_crc32 ─────────────────
@@ -464,6 +544,7 @@ pub unsafe extern "C" fn kore_write_file(
     path: *const c_char,
     block: *const KoreBlock,
 ) -> c_int {
+    ffi_guard("kore_write_file", -1, || {
     let path = match ptr_to_str(path) {
         Some(p) => p,
         None => { set_error("kore_write_file: null path"); return -1; }
@@ -476,6 +557,7 @@ pub unsafe extern "C" fn kore_write_file(
         Ok(_)  => 0,
         Err(e) => { set_error(e.to_string()); -1 }
     }
+    })
 }
 
 /// Read a .kore binary file into a new DataBlock handle.
@@ -483,6 +565,7 @@ pub unsafe extern "C" fn kore_write_file(
 /// Caller must free with kore_block_free().
 #[no_mangle]
 pub unsafe extern "C" fn kore_read_file(path: *const c_char) -> *mut KoreBlock {
+    ffi_guard("kore_read_file", std::ptr::null_mut(), || {
     let path = match ptr_to_str(path) {
         Some(p) => p,
         None => { set_error("kore_read_file: null path"); return std::ptr::null_mut(); }
@@ -491,6 +574,7 @@ pub unsafe extern "C" fn kore_read_file(path: *const c_char) -> *mut KoreBlock {
         Ok(block)  => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e)     => { set_error(e.to_string()); std::ptr::null_mut() }
     }
+    })
 }
 
 /// Write a DataBlock to bytes in memory.
@@ -501,6 +585,7 @@ pub unsafe extern "C" fn kore_write_bytes(
     block: *const KoreBlock,
     out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_write_bytes", std::ptr::null_mut(), || {
     let block = match block.as_ref() {
         Some(b) => &b.inner,
         None    => { set_error("kore_write_bytes: null block"); return std::ptr::null_mut(); }
@@ -512,6 +597,7 @@ pub unsafe extern "C" fn kore_write_bytes(
     let ptr = v.as_mut_ptr();
     std::mem::forget(v);
     ptr
+    })
 }
 
 /// Read a DataBlock from a byte buffer.
@@ -521,12 +607,14 @@ pub unsafe extern "C" fn kore_read_bytes(
     data: *const u8,
     len: usize,
 ) -> *mut KoreBlock {
+    ffi_guard("kore_read_bytes", std::ptr::null_mut(), || {
     if data.is_null() { set_error("kore_read_bytes: null data"); return std::ptr::null_mut(); }
     let slice = std::slice::from_raw_parts(data, len);
     match kore_store::reader::KoreReader::from_bytes(slice) {
         Ok(block)  => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e)     => { set_error(e.to_string()); std::ptr::null_mut() }
     }
+    })
 }
 
 /// Encrypt bytes with AES-256-GCM (PBKDF2 key). Returns a buffer to free with kore_free_bytes.
@@ -536,6 +624,7 @@ pub unsafe extern "C" fn kore_encrypt_bytes(
     data: *const u8, len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_encrypt_bytes", std::ptr::null_mut(), || {
     if password.is_null() || data.is_null() || out_len.is_null() {
         set_error("kore_encrypt_bytes: null argument");
         return std::ptr::null_mut();
@@ -544,6 +633,7 @@ pub unsafe extern "C" fn kore_encrypt_bytes(
         std::slice::from_raw_parts(data, len),
         std::slice::from_raw_parts(password, pw_len));
     leak_result(r.map_err(|e| e.to_string()), out_len)
+    })
 }
 
 /// Decrypt a buffer produced by kore_encrypt_bytes. Returns NULL on wrong password or corrupt data.
@@ -553,6 +643,7 @@ pub unsafe extern "C" fn kore_decrypt_bytes(
     data: *const u8, len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_decrypt_bytes", std::ptr::null_mut(), || {
     if password.is_null() || data.is_null() || out_len.is_null() {
         set_error("kore_decrypt_bytes: null argument");
         return std::ptr::null_mut();
@@ -561,6 +652,7 @@ pub unsafe extern "C" fn kore_decrypt_bytes(
         std::slice::from_raw_parts(data, len),
         std::slice::from_raw_parts(password, pw_len));
     leak_result(r.map_err(|e| e.to_string()), out_len)
+    })
 }
 
 unsafe fn leak_result(r: Result<Vec<u8>, String>, out_len: *mut usize) -> *mut u8 {
@@ -586,6 +678,7 @@ pub unsafe extern "C" fn kore_version_append(
     timestamp: u64,
     out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_version_append", std::ptr::null_mut(), || {
     if entry.is_null() || out_len.is_null() {
         set_error("kore_version_append: null argument");
         return std::ptr::null_mut();
@@ -593,6 +686,7 @@ pub unsafe extern "C" fn kore_version_append(
     let ex = if existing.is_null() { None } else { Some(std::slice::from_raw_parts(existing, existing_len)) };
     let r = kore_store::versioned::append_raw(ex, std::slice::from_raw_parts(entry, entry_len), timestamp);
     leak_result(r.map_err(|e| e.to_string()), out_len)
+    })
 }
 
 /// Copy out the newest version with timestamp <= `target`. Free with kore_free_bytes.
@@ -600,12 +694,14 @@ pub unsafe extern "C" fn kore_version_append(
 pub unsafe extern "C" fn kore_version_select(
     data: *const u8, len: usize, target: u64, out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_version_select", std::ptr::null_mut(), || {
     if data.is_null() || out_len.is_null() {
         set_error("kore_version_select: null argument");
         return std::ptr::null_mut();
     }
     let r = kore_store::versioned::select_raw(std::slice::from_raw_parts(data, len), target);
     leak_result(r.map(|b| b.to_vec()).map_err(|e| e.to_string()), out_len)
+    })
 }
 
 /// Read only the named columns (in the given order) from a byte buffer; other columns are skipped
@@ -617,6 +713,7 @@ pub unsafe extern "C" fn kore_read_bytes_columns(
     names: *const *const c_char,
     n_names: usize,
 ) -> *mut KoreBlock {
+    ffi_guard("kore_read_bytes_columns", std::ptr::null_mut(), || {
     if data.is_null() || (names.is_null() && n_names > 0) {
         set_error("kore_read_bytes_columns: null argument");
         return std::ptr::null_mut();
@@ -633,6 +730,7 @@ pub unsafe extern "C" fn kore_read_bytes_columns(
         Ok(block) => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e)    => { set_error(e.to_string()); std::ptr::null_mut() }
     }
+    })
 }
 
 // ── Row groups (opt-in container with per-group min/max) ──────────────────────
@@ -651,19 +749,23 @@ unsafe fn rg_range(col: *const c_char, lo: f64, hi: f64, flags: u32) -> Option<k
 pub unsafe extern "C" fn kore_write_bytes_groups(
     block: *const KoreBlock, group_rows: u64, out_len: *mut usize,
 ) -> *mut u8 {
+    ffi_guard("kore_write_bytes_groups", std::ptr::null_mut(), || {
     let Some(b) = block.as_ref() else { set_error("kore_write_bytes_groups: null block"); return std::ptr::null_mut() };
     if out_len.is_null() { set_error("kore_write_bytes_groups: null out_len"); return std::ptr::null_mut(); }
     leak_result(kore_store::rowgroups::write(&b.inner, group_rows as usize).map_err(|e| e.to_string()), out_len)
+    })
 }
 
 /// Number of row groups in a container, or -1 if `data` is not one.
 #[no_mangle]
 pub unsafe extern "C" fn kore_rowgroup_count(data: *const u8, len: usize) -> i64 {
+    ffi_guard("kore_rowgroup_count", -1, || {
     if data.is_null() { return -1; }
     match kore_store::rowgroups::index(std::slice::from_raw_parts(data, len)) {
         Ok(i) => i.groups.len() as i64,
         Err(e) => { set_error(e.to_string()); -1 }
     }
+    })
 }
 
 /// Number of groups that may contain values of `col` inside [lo, hi] (flags: bit0 = lo set, bit1 = hi set).
@@ -671,6 +773,7 @@ pub unsafe extern "C" fn kore_rowgroup_count(data: *const u8, len: usize) -> i64
 pub unsafe extern "C" fn kore_rowgroup_matching(
     data: *const u8, len: usize, col: *const c_char, lo: f64, hi: f64, flags: u32,
 ) -> i64 {
+    ffi_guard("kore_rowgroup_matching", -1, || {
     if data.is_null() { return -1; }
     let Some(range) = rg_range(col, lo, hi, flags) else { set_error("invalid column name"); return -1 };
     let idx = match kore_store::rowgroups::index(std::slice::from_raw_parts(data, len)) {
@@ -680,6 +783,7 @@ pub unsafe extern "C" fn kore_rowgroup_matching(
         Ok(g) => g.len() as i64,
         Err(e) => { set_error(e.to_string()); -1 }
     }
+    })
 }
 
 /// Read a row-group container, skipping groups whose min/max cannot match [lo, hi] on `col`.
@@ -690,6 +794,7 @@ pub unsafe extern "C" fn kore_read_bytes_where(
     names: *const *const c_char, n_names: usize,
     col: *const c_char, lo: f64, hi: f64, flags: u32,
 ) -> *mut KoreBlock {
+    ffi_guard("kore_read_bytes_where", std::ptr::null_mut(), || {
     if data.is_null() { set_error("kore_read_bytes_where: null data"); return std::ptr::null_mut(); }
     let Some(range) = rg_range(col, lo, hi, flags) else { set_error("invalid column name"); return std::ptr::null_mut() };
     let mut wanted: Vec<&str> = Vec::new();
@@ -716,19 +821,23 @@ pub unsafe extern "C" fn kore_read_bytes_where(
         Ok(block) => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e) => { set_error(e.to_string()); std::ptr::null_mut() }
     }
+    })
 }
 
 /// Free a byte buffer returned by kore_write_bytes.
 #[no_mangle]
 pub unsafe extern "C" fn kore_free_bytes(ptr: *mut u8, len: usize) {
+    ffi_guard("kore_free_bytes", (), || {
     if !ptr.is_null() {
         drop(Vec::from_raw_parts(ptr, len, len));
     }
+    })
 }
 
 /// Compute CRC32 checksum of a byte buffer.
 #[no_mangle]
 pub unsafe extern "C" fn kore_crc32(data: *const u8, len: usize) -> u32 {
+    ffi_guard("kore_crc32", 0, || {
     if data.is_null() { return 0; }
     let slice = std::slice::from_raw_parts(data, len);
     // Simple CRC32 using the standard polynomial
@@ -741,6 +850,7 @@ pub unsafe extern "C" fn kore_crc32(data: *const u8, len: usize) -> u32 {
         }
     }
     !crc
+    })
 }
 
 /// Get column name by index from a DataBlock.
@@ -750,11 +860,13 @@ pub unsafe extern "C" fn kore_block_col_name(
     block: *const KoreBlock,
     idx: usize,
 ) -> *mut c_char {
+    ffi_guard("kore_block_col_name", std::ptr::null_mut(), || {
     let block = match block.as_ref() { Some(b) => b, None => return std::ptr::null_mut() };
     match block.inner.columns.get(idx) {
         Some(col) => CString::new(col.name.clone()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
         None      => std::ptr::null_mut(),
     }
+    })
 }
 
 // ── Nullable column import/export (explicit validity, NaN stays NaN) ───────────
@@ -784,11 +896,13 @@ pub unsafe extern "C" fn kore_block_add_f64_v(
     ptr: *mut KoreBlock, name: *const c_char,
     data: *const c_double, validity: *const u8, len: u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_f64_v", -1, || {
     if ptr.is_null() || data.is_null() { set_error("kore_block_add_f64_v: null argument"); return -1; }
     let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
     let v = std::slice::from_raw_parts(data, len as usize);
     let vals = v.iter().enumerate().map(|(i, &x)| if is_valid(validity, i) { Some(x) } else { None }).collect();
     push_column(ptr, name, ColumnData::Float64(vals), len as usize)
+    })
 }
 
 /// Add an i64 column with explicit validity (i64::MIN is an ordinary value here).
@@ -797,11 +911,13 @@ pub unsafe extern "C" fn kore_block_add_i64_v(
     ptr: *mut KoreBlock, name: *const c_char,
     data: *const c_longlong, validity: *const u8, len: u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_i64_v", -1, || {
     if ptr.is_null() || data.is_null() { set_error("kore_block_add_i64_v: null argument"); return -1; }
     let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
     let v = std::slice::from_raw_parts(data, len as usize);
     let vals = v.iter().enumerate().map(|(i, &x)| if is_valid(validity, i) { Some(x) } else { None }).collect();
     push_column(ptr, name, ColumnData::Int64(vals), len as usize)
+    })
 }
 
 /// Add a bool column; `data` holds one byte per row (0 or 1).
@@ -810,11 +926,13 @@ pub unsafe extern "C" fn kore_block_add_bool_v(
     ptr: *mut KoreBlock, name: *const c_char,
     data: *const u8, validity: *const u8, len: u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_bool_v", -1, || {
     if ptr.is_null() || data.is_null() { set_error("kore_block_add_bool_v: null argument"); return -1; }
     let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
     let v = std::slice::from_raw_parts(data, len as usize);
     let vals = v.iter().enumerate().map(|(i, &x)| if is_valid(validity, i) { Some(x != 0) } else { None }).collect();
     push_column(ptr, name, ColumnData::Bool(vals), len as usize)
+    })
 }
 
 /// Add a string column from `len + 1` offsets into `bytes` (UTF-8). Null rows ignore their bytes.
@@ -824,6 +942,7 @@ pub unsafe extern "C" fn kore_block_add_str_v(
     offsets: *const u32, bytes: *const u8, bytes_len: u64,
     validity: *const u8, len: u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_str_v", -1, || {
     if ptr.is_null() || offsets.is_null() { set_error("kore_block_add_str_v: null argument"); return -1; }
     let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
     let n = len as usize;
@@ -840,6 +959,7 @@ pub unsafe extern "C" fn kore_block_add_str_v(
         }
     }
     push_column(ptr, name, ColumnData::Str(vals), n)
+    })
 }
 
 unsafe fn nth_column<'a>(ptr: *const KoreBlock, idx: usize) -> Option<&'a Column> {
@@ -856,12 +976,14 @@ unsafe fn write_validity<T>(vals: &[Option<T>], validity_out: *mut u8) {
 pub unsafe extern "C" fn kore_block_get_f64_v(
     ptr: *const KoreBlock, idx: usize, out: *mut c_double, validity_out: *mut u8, maxlen: u64,
 ) -> i64 {
+    ffi_guard("kore_block_get_f64_v", -1, || {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let ColumnData::Float64(v) = &col.data else { set_error("column is not f64"); return -1 };
     if out.is_null() || (v.len() as u64) > maxlen { set_error("output buffer too small"); return -1; }
     for (i, x) in v.iter().enumerate() { *out.add(i) = x.unwrap_or(f64::NAN); }
     write_validity(v, validity_out);
     v.len() as i64
+    })
 }
 
 /// Copy an i64 column (by index) and its validity. Null slots hold 0. Returns row count or -1.
@@ -869,12 +991,14 @@ pub unsafe extern "C" fn kore_block_get_f64_v(
 pub unsafe extern "C" fn kore_block_get_i64_v(
     ptr: *const KoreBlock, idx: usize, out: *mut c_longlong, validity_out: *mut u8, maxlen: u64,
 ) -> i64 {
+    ffi_guard("kore_block_get_i64_v", -1, || {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let ColumnData::Int64(v) = &col.data else { set_error("column is not i64"); return -1 };
     if out.is_null() || (v.len() as u64) > maxlen { set_error("output buffer too small"); return -1; }
     for (i, x) in v.iter().enumerate() { *out.add(i) = x.unwrap_or(0); }
     write_validity(v, validity_out);
     v.len() as i64
+    })
 }
 
 /// Copy a bool column (by index) as bytes 0/1 and its validity. Returns row count or -1.
@@ -882,12 +1006,14 @@ pub unsafe extern "C" fn kore_block_get_i64_v(
 pub unsafe extern "C" fn kore_block_get_bool_v(
     ptr: *const KoreBlock, idx: usize, out: *mut u8, validity_out: *mut u8, maxlen: u64,
 ) -> i64 {
+    ffi_guard("kore_block_get_bool_v", -1, || {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let ColumnData::Bool(v) = &col.data else { set_error("column is not bool"); return -1 };
     if out.is_null() || (v.len() as u64) > maxlen { set_error("output buffer too small"); return -1; }
     for (i, x) in v.iter().enumerate() { *out.add(i) = x.unwrap_or(false) as u8; }
     write_validity(v, validity_out);
     v.len() as i64
+    })
 }
 
 fn str_at(data: &ColumnData, i: usize) -> Option<&str> {
@@ -910,9 +1036,11 @@ fn str_rows(data: &ColumnData) -> Option<usize> {
 /// Total UTF-8 bytes of a string (or string-dict) column, or -1 if it is not a string column.
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_str_bytes(ptr: *const KoreBlock, idx: usize) -> i64 {
+    ffi_guard("kore_block_str_bytes", -1, || {
     let Some(col) = nth_column(ptr, idx) else { return -1 };
     let Some(n) = str_rows(&col.data) else { return -1 };
     (0..n).map(|i| str_at(&col.data, i).map_or(0, |s| s.len() as i64)).sum()
+    })
 }
 
 /// Export a string column: `offsets_out` gets rows + 1 entries, `bytes_out` the concatenated UTF-8
@@ -922,6 +1050,7 @@ pub unsafe extern "C" fn kore_block_get_str_v(
     ptr: *const KoreBlock, idx: usize,
     offsets_out: *mut u32, bytes_out: *mut u8, bytes_cap: u64, validity_out: *mut u8,
 ) -> i64 {
+    ffi_guard("kore_block_get_str_v", -1, || {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let Some(n) = str_rows(&col.data) else { set_error("column is not a string column"); return -1 };
     if offsets_out.is_null() { set_error("null offsets buffer"); return -1; }
@@ -941,6 +1070,7 @@ pub unsafe extern "C" fn kore_block_get_str_v(
         *offsets_out.add(i + 1) = pos as u32;
     }
     n as i64
+    })
 }
 
 /// Add a dictionary-encoded string column: one `codes` byte per row (255 = null) indexing into a
@@ -951,6 +1081,7 @@ pub unsafe extern "C" fn kore_block_add_strdict_v(
     codes: *const u8, len: u64,
     dict_offsets: *const u32, dict_bytes: *const u8, dict_bytes_len: u64, dict_len: u64,
 ) -> c_int {
+    ffi_guard("kore_block_add_strdict_v", -1, || {
     if ptr.is_null() || codes.is_null() || dict_offsets.is_null() {
         set_error("kore_block_add_strdict_v: null argument");
         return -1;
@@ -975,6 +1106,7 @@ pub unsafe extern "C" fn kore_block_add_strdict_v(
     }
     let codes = codes.iter().map(|&c| if c == u8::MAX { kore_core::DICT_NULL } else { c as u32 }).collect();
     push_column(ptr, name, ColumnData::StrDict { codes, dict }, len as usize)
+    })
 }
 
 /// For a dictionary-encoded string column returns 1 and writes the entry count and total dictionary
@@ -983,6 +1115,7 @@ pub unsafe extern "C" fn kore_block_add_strdict_v(
 pub unsafe extern "C" fn kore_block_strdict_info(
     ptr: *const KoreBlock, idx: usize, dict_len_out: *mut u64, dict_bytes_out: *mut u64,
 ) -> c_int {
+    ffi_guard("kore_block_strdict_info", -1, || {
     let Some(col) = nth_column(ptr, idx) else { return -1 };
     match &col.data {
         ColumnData::StrDict { codes, dict } if codes_fit_u8(codes) => {
@@ -992,6 +1125,7 @@ pub unsafe extern "C" fn kore_block_strdict_info(
         }
         _ => 0,
     }
+    })
 }
 
 /// Export a dictionary-encoded string column: `codes_out` one byte per row (255 = null),
@@ -1002,6 +1136,7 @@ pub unsafe extern "C" fn kore_block_get_strdict_v(
     ptr: *const KoreBlock, idx: usize,
     codes_out: *mut u8, dict_offsets_out: *mut u32, dict_bytes_out: *mut u8,
 ) -> i64 {
+    ffi_guard("kore_block_get_strdict_v", -1, || {
     let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
     let ColumnData::StrDict { codes, dict } = &col.data else { set_error("column is not dictionary-encoded"); return -1 };
     if !codes_fit_u8(codes) { set_error("column is not dictionary-encoded"); return -1; }
@@ -1015,6 +1150,7 @@ pub unsafe extern "C" fn kore_block_get_strdict_v(
         *dict_offsets_out.add(i + 1) = pos as u32;
     }
     codes.len() as i64
+    })
 }
 
 /// True when a dictionary column's codes fit the one-byte C layout (255 = null). Columns read from a
@@ -1027,6 +1163,7 @@ fn codes_fit_u8(codes: &[u32]) -> bool {
 /// Column type by index: 0=int64, 1=float64, 2=bool, 3=string, 4=string-dict; -1 if out of range.
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_col_type(block: *const KoreBlock, idx: usize) -> c_int {
+    ffi_guard("kore_block_col_type", -1, || {
     let block = match block.as_ref() { Some(b) => b, None => return -1 };
     match block.inner.columns.get(idx).map(|c| &c.data) {
         Some(ColumnData::Int64(_))   => 0,
@@ -1037,6 +1174,7 @@ pub unsafe extern "C" fn kore_block_col_type(block: *const KoreBlock, idx: usize
         Some(ColumnData::StrDict { .. }) => 3,
         None => -1,
     }
+    })
 }
 
 /// Get Int64 column data by name.
@@ -1048,6 +1186,7 @@ pub unsafe extern "C" fn kore_block_get_i64(
     out:    *mut c_longlong,
     maxlen: u64,
 ) -> i64 {
+    ffi_guard("kore_block_get_i64", -1, || {
     if ptr.is_null() || col.is_null() || out.is_null() { return -1; }
     let col_name = match CStr::from_ptr(col).to_str() { Ok(s) => s, Err(_) => return -1 };
     let block = &(*ptr).inner;
@@ -1074,6 +1213,7 @@ pub unsafe extern "C" fn kore_block_get_i64(
         }
         _ => { set_error("column is not numeric"); -1 }
     }
+    })
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -1410,5 +1550,273 @@ mod native_column_tests {
             assert_eq!(kore_block_add_str_v(b, n.as_ptr(), offs.as_ptr(), bad.as_ptr(), 2, std::ptr::null(), 1), -1);
             kore_block_free(b);
         }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    fn last_err() -> Option<String> {
+        let p = kore_last_error();
+        if p.is_null() { None } else { Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()) }
+    }
+
+    /// Every export in the source, in order, with the text of its body.
+    fn export_names(src: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut rest = src;
+        let key = "extern \"C\" fn ";
+        while let Some(i) = rest.find(key) {
+            let after = &rest[i + key.len()..];
+            let end = after.find('(').unwrap();
+            // only count real exports (preceded by #[no_mangle]) - checked below
+            v.push(after[..end].to_string());
+            rest = &after[end..];
+        }
+        v
+    }
+
+    fn production_src() -> &'static str {
+        let s = include_str!("lib.rs");
+        &s[..s.find("#[cfg(test)]\nmod native_column_tests").or_else(|| s.find("#[cfg(test)]\r\nmod native_column_tests")).unwrap()]
+    }
+
+    #[test]
+    fn e1_every_export_is_guarded() {
+        let src = production_src();
+        let names = export_names(src);
+        assert_eq!(names.len(), 55, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 55, "no_mangle count");
+        for n in &names {
+            assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
+        }
+        // one guard call per export (+ none elsewhere)
+        assert_eq!(src.matches("ffi_guard(\"").count(), 55);
+    }
+
+    /// Call all 55 exports with null/zero arguments while every guard is forced to panic.
+    #[test]
+    fn e2_forced_panic_returns_error_not_abort() {
+        FORCE_PANIC.with(|c| c.set(true));
+        let mut checked = 0;
+        let mut chk = |name: &str, ok: bool| {
+            assert!(ok, "{}: wrong default under panic", name);
+            FORCE_PANIC.with(|c| c.set(false));
+            let e = last_err().unwrap_or_default();
+            FORCE_PANIC.with(|c| c.set(true));
+            assert!(e.starts_with(&format!("panic in {}:", name)), "{}: error was {:?}", name, e);
+            checked += 1;
+        };
+        unsafe {
+            chk("kore_last_error", kore_last_error().is_null());
+            chk("kore_block_new", kore_block_new().is_null());
+            chk("kore_block_free", { kore_block_free(std::ptr::null_mut()); true });
+            chk("kore_block_num_rows", kore_block_num_rows(std::ptr::null_mut()) == 0);
+            chk("kore_block_num_cols", kore_block_num_cols(std::ptr::null_mut()) == 0);
+            chk("kore_block_add_f64", kore_block_add_f64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_add_i64", kore_block_add_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_add_str", kore_block_add_str(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_f64", kore_block_get_f64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_str", kore_block_get_str(std::ptr::null_mut(), std::ptr::null_mut(), 0).is_null());
+            chk("kore_hash_join", kore_hash_join(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0).is_null());
+            chk("kore_model_new", kore_model_new(0, 0, 0).is_null());
+            chk("kore_model_free", { kore_model_free(std::ptr::null_mut()); true });
+            chk("kore_model_fit", kore_model_fit(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, std::ptr::null_mut()) == -1);
+            chk("kore_model_predict", kore_model_predict(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, std::ptr::null_mut()) == -1);
+            chk("kore_session_new", kore_session_new().is_null());
+            chk("kore_session_free", { kore_session_free(std::ptr::null_mut()); true });
+            chk("kore_session_load_csv", kore_session_load_csv(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_session_load_kore", kore_session_load_kore(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_session_save_kore", kore_session_save_kore(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_session_load_parquet", kore_session_load_parquet(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_session_register_block", kore_session_register_block(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_session_query", kore_session_query(std::ptr::null_mut(), std::ptr::null_mut()).is_null());
+            chk("kore_session_row_count", kore_session_row_count(std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_free_string", { kore_free_string(std::ptr::null_mut()); true });
+            chk("kore_write_file", kore_write_file(std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_read_file", kore_read_file(std::ptr::null_mut()).is_null());
+            chk("kore_write_bytes", kore_write_bytes(std::ptr::null_mut(), std::ptr::null_mut()).is_null());
+            chk("kore_read_bytes", kore_read_bytes(std::ptr::null_mut(), 0).is_null());
+            chk("kore_encrypt_bytes", kore_encrypt_bytes(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_decrypt_bytes", kore_decrypt_bytes(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_version_append", kore_version_append(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, 0, std::ptr::null_mut()).is_null());
+            chk("kore_version_select", kore_version_select(std::ptr::null_mut(), 0, 0, std::ptr::null_mut()).is_null());
+            chk("kore_read_bytes_columns", kore_read_bytes_columns(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0).is_null());
+            chk("kore_write_bytes_groups", kore_write_bytes_groups(std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_rowgroup_count", kore_rowgroup_count(std::ptr::null_mut(), 0) == -1);
+            chk("kore_rowgroup_matching", kore_rowgroup_matching(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0.0, 0.0, 0) == -1);
+            chk("kore_read_bytes_where", kore_read_bytes_where(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0.0, 0.0, 0).is_null());
+            chk("kore_free_bytes", { kore_free_bytes(std::ptr::null_mut(), 0); true });
+            chk("kore_crc32", kore_crc32(std::ptr::null_mut(), 0) == 0);
+            chk("kore_block_col_name", kore_block_col_name(std::ptr::null_mut(), 0).is_null());
+            chk("kore_block_add_f64_v", kore_block_add_f64_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_add_i64_v", kore_block_add_i64_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_add_bool_v", kore_block_add_bool_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_add_str_v", kore_block_add_str_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_f64_v", kore_block_get_f64_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_i64_v", kore_block_get_i64_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_bool_v", kore_block_get_bool_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_str_bytes", kore_block_str_bytes(std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_str_v", kore_block_get_str_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut()) == -1);
+            chk("kore_block_add_strdict_v", kore_block_add_strdict_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_block_strdict_info", kore_block_strdict_info(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_block_get_strdict_v", kore_block_get_strdict_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_block_col_type", kore_block_col_type(std::ptr::null_mut(), 0) == -1);
+            chk("kore_block_get_i64", kore_block_get_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+        }
+        FORCE_PANIC.with(|c| c.set(false));
+        assert_eq!(checked, 55);
+    }
+
+    /// E3: a genuine (non-injected) panic inside the model code is contained.
+    /// Fitting on 3 features then predicting with 1 feature indexes out of bounds.
+    #[test]
+    fn e3_real_panic_is_contained() {
+        unsafe {
+            let x: Vec<f64> = (0..30).map(|i| (i * 7 % 11) as f64).collect();
+            let y: Vec<f64> = (0..10).map(|i| (i % 2) as f64).collect();
+            let m = kore_model_new(0, 3, 3);
+            assert!(!m.is_null());
+            assert_eq!(kore_model_fit(m, x.as_ptr(), 10, 3, y.as_ptr()), 0);
+            let mut out = vec![0.0f64; 10];
+            let r = kore_model_predict(m, x.as_ptr(), 10, 1, out.as_mut_ptr());
+            assert_eq!(r, -1);
+            let e = last_err().unwrap_or_default();
+            assert!(e.starts_with("panic in kore_model_predict:"), "{e}");
+            kore_model_free(m);
+        }
+    }
+
+    // ── E4: header must match the exports ────────────────────────────────────
+
+    const HEADER: &str = include_str!("../include/kore.h");
+
+    fn c_type(t: &str) -> String {
+        let t = t.trim();
+        if let Some(r) = t.strip_prefix("*const ") {
+            let i = c_type(r);
+            return if i.contains('*') { format!("{i} const*") } else { format!("const {i}*") };
+        }
+        if let Some(r) = t.strip_prefix("*mut ") { return format!("{}*", c_type(r)); }
+        match t {
+            "c_char" => "char", "c_int" => "int", "c_double" => "double", "c_longlong" => "long long",
+            "u8" => "uint8_t", "u16" => "uint16_t", "u32" => "uint32_t", "u64" => "uint64_t",
+            "i8" => "int8_t", "i16" => "int16_t", "i32" => "int32_t", "i64" => "int64_t",
+            "usize" => "size_t", "f64" => "double", other => other,
+        }.to_string()
+    }
+
+    /// (name, [param c types], return c type) for every export in the Rust source.
+    fn rust_exports() -> Vec<(String, Vec<String>, String)> {
+        let src = production_src().replace("\r\n", "\n");
+        let mut v = Vec::new();
+        for chunk in src.split("#[no_mangle]\n").skip(1) {
+            let at = chunk.find("extern \"C\" fn ").unwrap() + "extern \"C\" fn ".len();
+            let rest = &chunk[at..];
+            let name = rest[..rest.find('(').unwrap()].to_string();
+            let open = rest.find('(').unwrap();
+            let mut depth = 0; let mut close = 0;
+            for (i, ch) in rest[open..].char_indices() {
+                if ch == '(' { depth += 1 }
+                if ch == ')' { depth -= 1; if depth == 0 { close = open + i; break; } }
+            }
+            let params: Vec<String> = rest[open + 1..close].split(',').map(|p| p.trim()).filter(|p| !p.is_empty())
+                .map(|p| c_type(p.split_once(':').unwrap().1)).collect();
+            let tail = &rest[close + 1..rest.find('{').unwrap()];
+            let ret = tail.trim().strip_prefix("->").map(|r| c_type(r)).unwrap_or_else(|| "void".into());
+            v.push((name, params, ret));
+        }
+        v
+    }
+
+    /// (name, [param c types], return c type) for every prototype in kore.h.
+    fn header_protos() -> Vec<(String, Vec<String>, String)> {
+        let mut v = Vec::new();
+        let mut text = String::new();
+        let mut in_comment = false;
+        for line in HEADER.lines() {
+            let l = line.trim();
+            if in_comment { if l.contains("*/") { in_comment = false; } continue; }
+            if l.starts_with("/*") { if !l.contains("*/") { in_comment = true; } continue; }
+            if l.starts_with('#') || l.starts_with("typedef") || l.starts_with("extern") || l == "}" || l.is_empty() { continue; }
+            text.push_str(l); text.push(' ');
+        }
+        for proto in text.split(';').map(|p| p.trim()).filter(|p| !p.is_empty()) {
+            let open = proto.find('(').unwrap();
+            let head = proto[..open].trim();
+            let split = head.rfind(|c: char| c == ' ' || c == '*').unwrap();
+            let name = head[split + 1..].to_string();
+            let ret = head[..split + 1].trim().replace(" *", "*").to_string();
+            let args = proto[open + 1..proto.rfind(')').unwrap()].trim();
+            let params: Vec<String> = if args == "void" { vec![] } else {
+                args.split(',').map(|a| {
+                    let a = a.trim();
+                    // drop the trailing parameter name
+                    let cut = a.rfind(|c: char| c == ' ' || c == '*').unwrap();
+                    a[..cut + 1].trim().replace(" *", "*").to_string()
+                }).collect()
+            };
+            v.push((name, params, ret));
+        }
+        v
+    }
+
+    #[test]
+    fn e4_header_matches_exports() {
+        let r = rust_exports();
+        let h = header_protos();
+        assert_eq!(r.len(), 55);
+        assert_eq!(h.len(), 55, "header declares {} functions", h.len());
+        let names = |v: &Vec<(String, Vec<String>, String)>| {
+            let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
+        };
+        assert_eq!(names(&r), names(&h));
+        for (n, p, ret) in &r {
+            let (_, hp, hret) = h.iter().find(|x| &x.0 == n).unwrap();
+            assert_eq!(p, hp, "params of {n}");
+            assert_eq!(ret, hret, "return of {n}");
+        }
+        let hdr = HEADER.replace("\r\n", "\n");
+        assert_eq!(hdr.matches("#ifndef KORE_H").count(), 1);
+        assert_eq!(hdr.matches("#define KORE_H").count(), 1);
+        let end = hdr.rfind("#endif").unwrap();
+        let tail = &hdr[end..];
+        assert!(tail.trim_end().ends_with("#endif /* KORE_H */") || tail.trim_end() == "#endif", "tail: {tail}");
+        assert_eq!(hdr.matches("#endif /* KORE_H */").count(), 1);
+        assert!(hdr[end..].lines().skip(1).all(|l| l.trim().is_empty()), "content after final #endif");
+    }
+
+    /// E5: kore.h must compile cleanly as C (and C++) with warnings as errors.
+    /// Uses gcc, clang or cl if found on PATH; reports "skipped" if none exists.
+    #[test]
+    fn e5_header_compiles_as_c() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("kore_h_check_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // header included twice: the include guard must hold
+        std::fs::write(dir.join("t.c"), "#include \"kore.h\"\n#include \"kore.h\"\nint main(void){return 0;}\n").unwrap();
+        let inc = concat!(env!("CARGO_MANIFEST_DIR"), "/include");
+        let mut ran = false;
+        for cc in ["gcc", "clang"] {
+            if Command::new(cc).arg("--version").output().is_err() { continue; }
+            for (lang, std) in [("c", "-std=c99"), ("c++", "-std=c++11")] {
+                let o = Command::new(cc).current_dir(&dir)
+                    .args(["-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-pedantic", std, "-x", lang, "-I", inc, "t.c"])
+                    .output().unwrap();
+                assert!(o.status.success(), "{cc} {lang}: {}", String::from_utf8_lossy(&o.stderr));
+            }
+            ran = true; break;
+        }
+        if !ran && Command::new("cl").arg("/?").output().is_ok() {
+            for lang in ["/TC", "/TP"] {
+                let o = Command::new("cl").current_dir(&dir)
+                    .args(["/nologo", "/W4", "/WX", "/c", lang, &format!("/I{inc}"), "t.c"]).output().unwrap();
+                assert!(o.status.success(), "cl {lang}: {}", String::from_utf8_lossy(&o.stdout));
+            }
+            ran = true;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        if !ran { eprintln!("e5: no C compiler on PATH; header compile check skipped"); }
     }
 }
