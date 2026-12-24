@@ -38,6 +38,7 @@ Example:
 import ctypes
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, List, Optional, Tuple, Union
@@ -403,8 +404,52 @@ def _block_from_bytes_ffi(data: bytes) -> 'DataBlock':
 # .kore v3: KORE2 text header + Rust KORE binary (one format, human-readable + compressed)
 _KORE_V3_MARKER = b'\x00KORE_V3\x00'
 
+# Plaintext row preview in the header is OFF by default (privacy): pass
+# preview_rows=5 to opt in. None / 0 / negative mean "no preview"; an explicit
+# number is capped at MAX_PREVIEW_ROWS.
+MAX_PREVIEW_ROWS = 100
 
-def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_rows: int = 5) -> None:
+
+def _preview_count(preview_rows, nrows: int) -> int:
+    if preview_rows is None:
+        return 0
+    return max(0, min(int(preview_rows), MAX_PREVIEW_ROWS, nrows))
+
+
+_ESCAPE_MARK = '# HeaderEscape: 1'
+
+
+def _esc_name(name) -> str:
+    """Escape a column name for a header line: no whitespace, control chars, '#'
+    or newline survives, and a leading '[' (preview lines) is escaped too."""
+    out = []
+    for i, ch in enumerate(str(name)):
+        o = ord(ch)
+        if ch == '\\':
+            out.append('\\\\')
+        elif ch.isspace() or o < 32 or o == 127 or ch == '#' or (i == 0 and ch == '['):
+            out.append('\\x%02x' % o if o < 256 else '\\u%04x' % o if o < 65536 else '\\U%08x' % o)
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+_UNESC_RE = re.compile(r'\\(\\|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})')
+
+
+def _unesc_name(text: str) -> str:
+    def sub(m):
+        g = m.group(1)
+        return '\\' if g == '\\' else chr(int(g[1:], 16))
+    return _UNESC_RE.sub(sub, text)
+
+
+def _one_line(v) -> str:
+    return str(v).replace(chr(10), ' ').replace(chr(13), ' ')
+
+
+
+def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0) -> None:
     """Legacy layout: string dictionaries and null positions in the text header. Write .kore v3 � KORE2 text header + Rust KORE binary (compressed + ACID).
     Supports F64, I64, STR columns and None/null values."""
     import datetime, math
@@ -415,7 +460,7 @@ def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_ro
 
     cols = data_block.columns
     nrows, ncols = data_block.num_rows, data_block.num_columns
-    n_prev = min(preview_rows, nrows)
+    n_prev = _preview_count(preview_rows, nrows)
 
     str_dicts = {}      # col_name ? list of unique strings
     null_positions = {} # col_name ? sorted list of null row indices
@@ -462,17 +507,20 @@ def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_ro
     ]
     for col in cols:
         dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
-        text_lines.append(f"#   {col.name:<20} {dn}")
-    # Embed string dicts and null position maps in header
+        text_lines.append(f"#   {_esc_name(col.name):<20} {dn}")
+    # Embed string dicts and null position maps in header. NOTE (format question):
+    # the string dictionary here is REQUIRED for decoding this dialect (the binary
+    # holds ids only), so unique strings are in the header even with preview off.
     for col_name, strings in str_dicts.items():
-        text_lines.append(f"# StringDictJ {col_name}: {json.dumps(strings)}")
+        text_lines.append(f"# StringDictJ {_esc_name(col_name)}: {json.dumps(strings)}")
     for col_name, positions in null_positions.items():
-        text_lines.append(f"# NullRows {col_name}: {','.join(map(str, positions))}")
+        text_lines.append(f"# NullRows {_esc_name(col_name)}: {','.join(map(str, positions))}")
     for col_name in bool_cols:
-        text_lines.append(f"# BoolCol {col_name}")
+        text_lines.append(f"# BoolCol {_esc_name(col_name)}")
+    text_lines.append(_ESCAPE_MARK)
     text_lines.append(f"# Preview (first {n_prev} rows):")
     for i in range(n_prev):
-        parts = [f"{col.name}={col.data[i]}" for col in cols]
+        parts = [f"{_one_line(col.name)}={_one_line(col.data[i])}" for col in cols]
         text_lines.append(f"#   [{' | '.join(parts)}]")
     text_lines.append("")
     text_body = '\n'.join(text_lines).encode('utf-8')
@@ -499,7 +547,7 @@ def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_ro
 _PYTHON_LAYOUT = 'python-1'
 
 
-def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_rows: int = 5) -> None:
+def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0) -> None:
     """write_file fallback used when the native kore-ffi library is missing."""
     import datetime, tempfile
     import array as _array
@@ -516,7 +564,7 @@ def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_ro
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     nrows, ncols = data_block.num_rows, data_block.num_columns
-    n_prev = min(preview_rows, nrows)
+    n_prev = _preview_count(preview_rows, nrows)
 
     null_positions = {}
     bool_cols = set()
@@ -569,14 +617,15 @@ def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_ro
         "# Schema:",
     ]
     for col in cols:
-        text_lines.append(f"#   {one_line(col.name):<20} {_dtype_name(col)}")
+        text_lines.append(f"#   {_esc_name(col.name):<20} {_dtype_name(col)}")
     for col_name, positions in null_positions.items():
-        text_lines.append(f"# NullRows {col_name}: {','.join(map(str, positions))}")
+        text_lines.append(f"# NullRows {_esc_name(col_name)}: {','.join(map(str, positions))}")
     for col_name in bool_cols:
-        text_lines.append(f"# BoolCol {col_name}")
+        text_lines.append(f"# BoolCol {_esc_name(col_name)}")
+    text_lines.append(_ESCAPE_MARK)
     text_lines.append(f"# Preview (first {n_prev} rows):")
     for i in range(n_prev):
-        parts = [f"{one_line(col.name)}={one_line(col.data[i])}" for col in cols]
+        parts = [f"{_one_line(col.name)}={_one_line(col.data[i])}" for col in cols]
         text_lines.append(f"#   [{' | '.join(parts)}]")
     text_lines.append("")
     text_body = chr(10).join(text_lines).encode('utf-8')
@@ -950,9 +999,10 @@ def _arrow_from_native(kore_bytes: bytes, columns=None, where=None):
     return pa.table(arrays)
 
 
-def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: int = 5,
+def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0,
                row_group_rows: Optional[int] = None) -> None:
-    """Write .kore v3: a short text header (schema + preview) followed by the Rust KORE binary,
+    """Write .kore v3: a short text header (schema; plaintext row preview only with
+    preview_rows=N, default 0 = none, capped at MAX_PREVIEW_ROWS) followed by the Rust KORE binary,
     in which strings, bools and nulls are stored natively. Set KORE_LEGACY_LAYOUT=1 to write the
     older layout that kept string dictionaries and null positions in the text header.
 
@@ -989,7 +1039,7 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: int 
     def one_line(v):
         return str(v).replace(chr(10), ' ').replace(chr(13), ' ')
 
-    n_prev = min(preview_rows, nrows)
+    n_prev = _preview_count(preview_rows, nrows)
     text_lines = [
         "# KORE Format v3.0",
         f"# Created: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
@@ -1001,10 +1051,11 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: int 
         text_lines.append(f"# RowGroups: {int(row_group_rows)} rows each")
     text_lines.append("# Schema:")
     for col in cols:
-        text_lines.append(f"#   {one_line(col.name):<20} {_dtype_name(col)}")
+        text_lines.append(f"#   {_esc_name(col.name):<20} {_dtype_name(col)}")
+    text_lines.append(_ESCAPE_MARK)
     text_lines.append(f"# Preview (first {n_prev} rows):")
     for i in range(n_prev):
-        parts = [f"{one_line(col.name)}={one_line(col.data[i])}" for col in cols]
+        parts = [f"{_one_line(col.name)}={_one_line(col.data[i])}" for col in cols]
         text_lines.append(f"#   [{' | '.join(parts)}]")
     text_lines.append("")
     text_body = chr(10).join(text_lines).encode('utf-8')
@@ -1077,9 +1128,12 @@ def _load_v3(path):
     bool_cols = set()    # col names to decode as bool
     schema_order = []
     layout = None
+    escaped = False
     for line in header_bytes.decode('utf-8', errors='replace').split('\n'):
         if line.startswith('# Layout: '):
             layout = line[10:].strip()
+        elif line.rstrip() == _ESCAPE_MARK:
+            escaped = True
         elif line.startswith('# StringDictJ '):
             col_name, vals_str = line[14:].split(': ', 1)
             str_dicts[col_name] = json.loads(vals_str)
@@ -1095,10 +1149,20 @@ def _load_v3(path):
             bool_cols.add(line[10:].strip())
         elif line.startswith('# NullableI64 '):
             null_positions.setdefault(line[14:].strip(), [])
-        elif line.startswith('#   ') and not line.startswith('#   [') and '  ' in line[4:]:
+        elif line.startswith('#   ') and not line.startswith('#   ['):
             parts = line[4:].split()
             if len(parts) >= 2:
                 schema_order.append((parts[0], parts[1]))
+    if layout is not None and layout not in (_NATIVE_LAYOUT, _PYTHON_LAYOUT):
+        raise ValueError(
+            f"unsupported .kore layout {layout!r}: this reader knows "
+            f"{_NATIVE_LAYOUT!r} and {_PYTHON_LAYOUT!r} (file written by a newer "
+            f"or foreign writer; upgrade kore-fileformat)")
+    if escaped:
+        str_dicts = {_unesc_name(k): v for k, v in str_dicts.items()}
+        null_positions = {_unesc_name(k): v for k, v in null_positions.items()}
+        bool_cols = {_unesc_name(k) for k in bool_cols}
+        schema_order = [(_unesc_name(n), t) for n, t in schema_order]
     return False, kore_bytes, str_dicts, null_positions, bool_cols, schema_order, layout
 
 
@@ -3942,6 +4006,11 @@ def read_kore(path, columns=None):
         return data
     want = set(columns) if columns else None
     with open(str(path), 'rb') as f:
+        head = f.read(5)
+        if head == b'KORE2':
+            raise ValueError("this is a KORE2 envelope file (.kore v3 / .hkore); "
+                             "read_kore only reads raw write_kore files - use read_file")
+        f.seek(0)
         magic = f.read(4)
         if magic != b'KORE':
             raise ValueError('Not a .kore file')
@@ -3994,7 +4063,7 @@ _HKORE_RAW_MARKER    = b'\x00KORE_RAW_V2\x00'          # v2 raw IEEE-754
 _HKORE_OFFSET_LINE = 24   # "KORE2 offset=0000000000\n" is always exactly 24 bytes
 
 
-def write_hybrid(path, block, preview_rows=5):
+def write_hybrid(path, block, preview_rows=0):
     """Write .hkore v2 � O(1) seek offset in header, raw IEEE-754 binary columns."""
     import array as _arr, struct, datetime
 
@@ -4042,32 +4111,23 @@ def write_hybrid(path, block, preview_rows=5):
         bin_hdr += struct.pack('<BH', dtype_tag, len(nb)) + nb
 
     # Text body (everything after the 24-byte offset line)
-    n_prev = nrows if preview_rows is None else min(preview_rows, nrows)
+    n_prev = _preview_count(preview_rows, nrows)  # None/0 = none, capped
 
     # Build text body efficiently
     import io
     buf = io.BytesIO()
-    ver = "v3.0" if preview_rows is None else "v2.0"
+    ver = "v2.0"
     buf.write(f"# KORE Hybrid Format {ver}\n".encode())
     buf.write(f"# Created: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
     buf.write(f"# Rows: {nrows:,}  Columns: {ncols}\n# Schema:\n".encode())
     for col in cols:
         dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
-        buf.write(f"#   {col.name:<20} {dn}\n".encode())
-    if preview_rows is None:
-        buf.write(b"# Data (ALL rows):\n")
-        # Fast path: pre-build column string arrays, then zip
-        col_strs = []
-        for col in cols:
-            col_strs.append([str(col.data[i]) for i in range(nrows)])
-        names = [col.name for col in cols]
-        for i in range(nrows):
-            row = '|'.join(f"{names[j]}={col_strs[j][i]}" for j in range(ncols))
-            buf.write(f"# {row}\n".encode())
-    else:
+        buf.write(f"#   {_esc_name(col.name):<20} {dn}\n".encode())
+    if True:
+        buf.write(f"{_ESCAPE_MARK}\n".encode())
         buf.write(f"# Preview (first {n_prev} rows):\n".encode())
         for i in range(n_prev):
-            parts = [f"{col.name}={col.data[i]}" for col in cols]
+            parts = [f"{_one_line(col.name)}={_one_line(col.data[i])}" for col in cols]
             buf.write(f"#   [{' | '.join(parts)}]\n".encode())
     buf.write(b"\n")
     text_body = buf.getvalue()
@@ -4098,6 +4158,10 @@ def read_hybrid(path, columns=None):
             f.seek(binary_start)
             k2rw = f.read(10)
             _magic, nrows, ncols = struct.unpack('<4sIH', k2rw)
+            if _magic != b'K2RW':
+                raise ValueError(
+                    "not an .hkore (K2RW) payload: this looks like a .kore v3 file "
+                    "(native-1 / python-1 / legacy layout); read it with read_file")
             cols_meta = []
             for _ in range(ncols):
                 dtype_byte, name_len = struct.unpack('<BH', f.read(3))
