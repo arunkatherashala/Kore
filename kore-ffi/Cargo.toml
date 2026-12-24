@@ -19,3 +19,4 @@ kore-store   = { path = "../kore-store", features = ["zstd"] }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }
 libc         = { workspace = true }
+rayon        = { workspace = true }

@@ -781,6 +781,152 @@ pub unsafe extern "C" fn kore_write_kore3_payload(
     })
 }
 
+/// Fast canonical writer (kore-3 envelope): `compat` 0 = `write_table` (may use the bit-packed transforms
+/// 7-9), nonzero = `write_table_compat` (transforms 0-4 only, every kore-3 reader decodes it).
+/// Free the result with kore_free_bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kore_write_table(
+    block: *const KoreBlock, compat: u32, out_len: *mut usize,
+) -> *mut u8 {
+    ffi_guard("kore_write_table", std::ptr::null_mut(), || {
+    let Some(b) = block.as_ref() else { set_error("kore_write_table: null block"); return std::ptr::null_mut() };
+    if out_len.is_null() { set_error("kore_write_table: null out_len"); return std::ptr::null_mut(); }
+    let r = if compat != 0 { kore_store::canonical::write_table_compat(&b.inner) }
+            else { kore_store::canonical::write_table(&b.inner) };
+    leak_result(r.map_err(|e| e.to_string()), out_len)
+    })
+}
+
+/// Read any supported .kore file (canonical kore-3 with transforms 0-9, or a pre-canonical layout the
+/// canonical reader supports). `names` NULL reads every column; otherwise only the `n_names` named
+/// columns, in that order. Returns NULL on error (unknown column included).
+#[no_mangle]
+pub unsafe extern "C" fn kore_read_table(
+    data: *const u8, len: usize, names: *const *const c_char, n_names: usize,
+) -> *mut KoreBlock {
+    ffi_guard("kore_read_table", std::ptr::null_mut(), || {
+    if data.is_null() || (names.is_null() && n_names > 0) { set_error("kore_read_table: null argument"); return std::ptr::null_mut(); }
+    let mut wanted: Vec<&str> = Vec::with_capacity(n_names);
+    if !names.is_null() {
+        for i in 0..n_names {
+            match ptr_to_str(*names.add(i)) {
+                Some(s) => wanted.push(s),
+                None => { set_error("kore_read_table: invalid column name"); return std::ptr::null_mut(); }
+            }
+        }
+    }
+    let slice = std::slice::from_raw_parts(data, len);
+    let cols = if names.is_null() { None } else { Some(wanted.as_slice()) };
+    match kore_store::canonical::read_table(slice, cols) {
+        Ok(block) => Box::into_raw(Box::new(KoreBlock { inner: block })),
+        Err(e) => { set_error(e.to_string()); std::ptr::null_mut() }
+    }
+    })
+}
+
+/// Turn string column `idx` into a dictionary column in place when it has at most `max_distinct`
+/// distinct values (and at least one non-null). Returns the dictionary length, 0 when the column was
+/// left as it is (not a string column, too many distinct values, all null) and -1 on a bad index.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_dictify(ptr: *mut KoreBlock, idx: usize, max_distinct: u64) -> i64 {
+    ffi_guard("kore_block_dictify", -1, || {
+    let Some(b) = ptr.as_mut() else { set_error("kore_block_dictify: null block"); return -1 };
+    let Some(col) = b.inner.columns.get_mut(idx) else { set_error("column index out of range"); return -1 };
+    if let ColumnData::StrDict { dict, .. } = &col.data { return dict.len() as i64; }
+    let ColumnData::Str(v) = &col.data else { return 0 };
+    let n = v.len();
+    match kore_core::dict::dict_encode(n, max_distinct as usize, |i| v[i].as_deref()) {
+        Some(ColumnData::StrDict { codes, dict }) => {
+            let k = dict.len() as i64;
+            col.data = ColumnData::StrDict { codes, dict };
+            k
+        }
+        _ => 0,
+    }
+    })
+}
+
+/// For a dictionary string column of any size returns 1 and writes the entry count and total dictionary
+/// bytes; 0 for any other column; -1 if the index is out of range.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_strdict32_info(
+    ptr: *const KoreBlock, idx: usize, dict_len_out: *mut u64, dict_bytes_out: *mut u64,
+) -> c_int {
+    ffi_guard("kore_block_strdict32_info", -1, || {
+    let Some(col) = nth_column(ptr, idx) else { return -1 };
+    match &col.data {
+        ColumnData::StrDict { dict, .. } => {
+            if !dict_len_out.is_null() { *dict_len_out = dict.len() as u64; }
+            if !dict_bytes_out.is_null() { *dict_bytes_out = dict.iter().map(|s| s.len() as u64).sum(); }
+            1
+        }
+        _ => 0,
+    }
+    })
+}
+
+/// Export a dictionary string column with 32-bit codes: `codes_out` one u32 per row (0 = null, c = entry
+/// c - 1), `dict_offsets_out` dict_len + 1 entries, `dict_bytes_out` the concatenated entries. Size the
+/// buffers with kore_block_strdict32_info. Returns the row count or -1.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_get_strdict32_v(
+    ptr: *const KoreBlock, idx: usize,
+    codes_out: *mut u32, dict_offsets_out: *mut u32, dict_bytes_out: *mut u8,
+) -> i64 {
+    ffi_guard("kore_block_get_strdict32_v", -1, || {
+    let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
+    let ColumnData::StrDict { codes, dict } = &col.data else { set_error("column is not dictionary-encoded"); return -1 };
+    if codes_out.is_null() || dict_offsets_out.is_null() { set_error("null output buffer"); return -1; }
+    for (i, &c) in codes.iter().enumerate() { *codes_out.add(i) = if c == kore_core::DICT_NULL { 0 } else { c + 1 }; }
+    let mut pos = 0usize;
+    *dict_offsets_out = 0;
+    for (i, s) in dict.iter().enumerate() {
+        if pos + s.len() > u32::MAX as usize { set_error("dictionary exceeds 4 GiB"); return -1; }
+        if !dict_bytes_out.is_null() { std::ptr::copy_nonoverlapping(s.as_ptr(), dict_bytes_out.add(pos), s.len()); }
+        pos += s.len();
+        *dict_offsets_out.add(i + 1) = pos as u32;
+    }
+    codes.len() as i64
+    })
+}
+
+/// Add a string column given as a dictionary: `codes` one u32 per row (0 = null, c = entry c - 1) and
+/// `dict_len + 1` offsets into `dict_bytes` (UTF-8). A code above `dict_len` is refused. The column is held
+/// as plain strings (expanded in parallel when large).
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_add_strdict32_v(
+    ptr: *mut KoreBlock, name: *const c_char,
+    codes: *const u32, len: u64,
+    dict_offsets: *const u32, dict_bytes: *const u8, dict_bytes_len: u64, dict_len: u64,
+) -> c_int {
+    ffi_guard("kore_block_add_strdict32_v", -1, || {
+    if ptr.is_null() || codes.is_null() || dict_offsets.is_null() { set_error("kore_block_add_strdict32_v: null argument"); return -1; }
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
+    let offs = std::slice::from_raw_parts(dict_offsets, dict_len as usize + 1);
+    let buf: &[u8] = if dict_bytes.is_null() { &[] } else { std::slice::from_raw_parts(dict_bytes, dict_bytes_len as usize) };
+    let mut dict = Vec::with_capacity(dict_len as usize);
+    for i in 0..dict_len as usize {
+        let (a, b) = (offs[i] as usize, offs[i + 1] as usize);
+        match buf.get(a..b).filter(|_| a <= b).map(std::str::from_utf8) {
+            Some(Ok(s)) => dict.push(s.to_string()),
+            Some(Err(_)) => { set_error("dictionary contains invalid UTF-8"); return -1; }
+            None => { set_error("dictionary offsets out of range"); return -1; }
+        }
+    }
+    let src = std::slice::from_raw_parts(codes, len as usize);
+    if src.iter().any(|&c| c as u64 > dict_len) { set_error("string code out of dictionary range"); return -1; }
+    // Held as plain strings (the writer picks its own dictionary); expanded in parallel for large columns.
+    let one = |&c: &u32| if c == 0 { None } else { Some(dict[c as usize - 1].clone()) };
+    let vals: Vec<Option<String>> = if src.len() >= 65_536 {
+        use rayon::prelude::*;
+        src.par_iter().map(one).collect()
+    } else {
+        src.iter().map(one).collect()
+    };
+    push_column(ptr, name, ColumnData::Str(vals), len as usize)
+    })
+}
+
 /// Number of row groups in a container, or -1 if `data` is not one.
 #[no_mangle]
 pub unsafe extern "C" fn kore_rowgroup_count(data: *const u8, len: usize) -> i64 {
@@ -1434,6 +1580,81 @@ mod native_column_tests {
     }
 
     #[test]
+    fn table_exports_roundtrip_with_projection_and_dictionary_codes() {
+        unsafe {
+            let n = 70_000usize; // above the parallel-expansion threshold
+            let words = ["alpha", "b\u{e9}ta \u{1F33C}", "", "gamma"];
+            let codes: Vec<u32> = (0..n).map(|i| if i % 17 == 0 { 0 } else { 1 + (i % 4) as u32 }).collect();
+            let dict_bytes: Vec<u8> = words.iter().flat_map(|w| w.bytes()).collect();
+            let mut doffs = vec![0u32];
+            for w in &words { doffs.push(doffs.last().unwrap() + w.len() as u32); }
+            let ints: Vec<i64> = (0..n as i64).map(|i| if i == 3 { i64::MAX } else { i - 1000 }).collect();
+            let b = kore_block_new();
+            assert_eq!(kore_block_add_i64_v(b, cname("n").as_ptr(), ints.as_ptr(), std::ptr::null(), n as u64), 0);
+            assert_eq!(kore_block_add_strdict32_v(b, cname("s").as_ptr(), codes.as_ptr(), n as u64, doffs.as_ptr(),
+                                                  dict_bytes.as_ptr(), dict_bytes.len() as u64, 4), 0);
+            let bad = vec![5u32; 3];
+            assert_eq!(kore_block_add_strdict32_v(b, cname("x").as_ptr(), bad.as_ptr(), 3, doffs.as_ptr(),
+                                                  dict_bytes.as_ptr(), dict_bytes.len() as u64, 4), -1);
+            for compat in [0u32, 1] {
+                let mut len = 0usize;
+                let p = kore_write_table(b, compat, &mut len);
+                assert!(!p.is_null());
+                let bytes = std::slice::from_raw_parts(p, len).to_vec();
+                kore_free_bytes(p, len);
+                assert_eq!(&bytes[..5], b"KORE2");
+                // all columns
+                let r = kore_read_table(bytes.as_ptr(), bytes.len(), std::ptr::null(), 0);
+                assert!(!r.is_null());
+                assert_eq!(kore_block_num_rows(r), n as u64);
+                let back = read_strs(r, 1);
+                assert_eq!(back[0], None);
+                assert_eq!(back[1].as_deref(), Some("b\u{e9}ta \u{1F33C}"));
+                assert_eq!(back[2].as_deref(), Some(""));
+                assert_eq!(back[4].as_deref(), Some("alpha"));
+                // dictionary view of the string column: 32-bit codes, 0 = null
+                assert_eq!(kore_block_strdict32_info(r, 1, std::ptr::null_mut(), std::ptr::null_mut()), 0);
+                assert_eq!(kore_block_dictify(r, 1, 10), 4);
+                assert_eq!(kore_block_dictify(r, 0, 10), 0); // not a string column
+                assert_eq!(kore_block_dictify(r, 9, 10), -1);
+                let (mut dl, mut db) = (0u64, 0u64);
+                assert_eq!(kore_block_strdict32_info(r, 1, &mut dl, &mut db), 1);
+                assert_eq!(dl, 4);
+                assert_eq!(db as usize, dict_bytes.len());
+                let mut c2 = vec![0u32; n];
+                let mut o2 = vec![0u32; 5];
+                let mut b2 = vec![0u8; db as usize];
+                assert_eq!(kore_block_get_strdict32_v(r, 1, c2.as_mut_ptr(), o2.as_mut_ptr(), b2.as_mut_ptr()), n as i64);
+                // dictionary order is first-seen, so compare decoded rows
+                for i in 0..n {
+                    let got = if c2[i] == 0 { None } else {
+                        let k = c2[i] as usize - 1;
+                        Some(String::from_utf8(b2[o2[k] as usize..o2[k + 1] as usize].to_vec()).unwrap())
+                    };
+                    let want = if codes[i] == 0 { None } else { Some(words[codes[i] as usize - 1].to_string()) };
+                    assert_eq!(got, want, "row {i}");
+                }
+                let mut out = vec![0i64; n];
+                assert_eq!(kore_block_get_i64_v(r, 0, out.as_mut_ptr(), std::ptr::null_mut(), n as u64), n as i64);
+                assert_eq!(out, ints);
+                kore_block_free(r);
+                // projection: one column, then an unknown name
+                let names = [cname("s")];
+                let ptrs = [names[0].as_ptr()];
+                let r = kore_read_table(bytes.as_ptr(), bytes.len(), ptrs.as_ptr(), 1);
+                assert!(!r.is_null());
+                assert_eq!(kore_block_num_cols(r), 1);
+                kore_block_free(r);
+                let nope = [cname("nope")];
+                let pn = [nope[0].as_ptr()];
+                assert!(kore_read_table(bytes.as_ptr(), bytes.len(), pn.as_ptr(), 1).is_null());
+                assert!(kore_read_table(bytes.as_ptr(), 20, std::ptr::null(), 0).is_null()); // truncated
+            }
+            kore_block_free(b);
+        }
+    }
+
+    #[test]
     fn nullable_columns_roundtrip_through_the_file_format() {
         unsafe {
             let n = 3000usize;
@@ -1611,16 +1832,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 56, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 56, "no_mangle count");
+        assert_eq!(names.len(), 62, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 62, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 56);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 62);
     }
 
-    /// Call all 56 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 62 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -1690,9 +1911,15 @@ mod hardening_tests {
             chk("kore_block_get_strdict_v", kore_block_get_strdict_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_col_type", kore_block_col_type(std::ptr::null_mut(), 0) == -1);
             chk("kore_block_get_i64", kore_block_get_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
+            chk("kore_write_table", kore_write_table(std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_read_table", kore_read_table(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0).is_null());
+            chk("kore_block_dictify", kore_block_dictify(std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_block_strdict32_info", kore_block_strdict32_info(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_block_get_strdict32_v", kore_block_get_strdict32_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_block_add_strdict32_v", kore_block_add_strdict32_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 56);
+        assert_eq!(checked, 62);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -1792,8 +2019,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 56);
-        assert_eq!(h.len(), 56, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 62);
+        assert_eq!(h.len(), 62, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };

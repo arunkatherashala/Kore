@@ -146,6 +146,35 @@ uint8_t* kore_write_bytes_groups(const KoreBlock* block, uint64_t group_rows, si
 /* Free the result with kore_free_bytes. */
 uint8_t* kore_write_kore3_payload(const KoreBlock* block, uint32_t stage, size_t* out_len);
 
+/* Fast canonical writer (kore-3 envelope): `compat` 0 = `write_table` (may use the bit-packed transforms */
+/* 7-9), nonzero = `write_table_compat` (transforms 0-4 only, every kore-3 reader decodes it). */
+/* Free the result with kore_free_bytes. */
+uint8_t* kore_write_table(const KoreBlock* block, uint32_t compat, size_t* out_len);
+
+/* Read any supported .kore file (canonical kore-3 with transforms 0-9, or a pre-canonical layout the */
+/* canonical reader supports). `names` NULL reads every column; otherwise only the `n_names` named */
+/* columns, in that order. Returns NULL on error (unknown column included). */
+KoreBlock* kore_read_table(const uint8_t* data, size_t len, const char* const* names, size_t n_names);
+
+/* Turn string column `idx` into a dictionary column in place when it has at most `max_distinct` */
+/* distinct values (and at least one non-null). Returns the dictionary length, 0 when the column was */
+/* left as it is (not a string column, too many distinct values, all null) and -1 on a bad index. */
+int64_t kore_block_dictify(KoreBlock* ptr, size_t idx, uint64_t max_distinct);
+
+/* For a dictionary string column of any size returns 1 and writes the entry count and total dictionary */
+/* bytes; 0 for any other column; -1 if the index is out of range. */
+int kore_block_strdict32_info(const KoreBlock* ptr, size_t idx, uint64_t* dict_len_out, uint64_t* dict_bytes_out);
+
+/* Export a dictionary string column with 32-bit codes: `codes_out` one u32 per row (0 = null, c = entry */
+/* c - 1), `dict_offsets_out` dict_len + 1 entries, `dict_bytes_out` the concatenated entries. Size the */
+/* buffers with kore_block_strdict32_info. Returns the row count or -1. */
+int64_t kore_block_get_strdict32_v(const KoreBlock* ptr, size_t idx, uint32_t* codes_out, uint32_t* dict_offsets_out, uint8_t* dict_bytes_out);
+
+/* Add a string column given as a dictionary: `codes` one u32 per row (0 = null, c = entry c - 1) and */
+/* `dict_len + 1` offsets into `dict_bytes` (UTF-8). A code above `dict_len` is refused. The column is held */
+/* as plain strings (expanded in parallel when large). */
+int kore_block_add_strdict32_v(KoreBlock* ptr, const char* name, const uint32_t* codes, uint64_t len, const uint32_t* dict_offsets, const uint8_t* dict_bytes, uint64_t dict_bytes_len, uint64_t dict_len);
+
 /* Number of row groups in a container, or -1 if `data` is not one. */
 int64_t kore_rowgroup_count(const uint8_t* data, size_t len);
 
