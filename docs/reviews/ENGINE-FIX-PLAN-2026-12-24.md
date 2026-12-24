@@ -4,8 +4,28 @@ Date: 2026-12-24. Branch `master-kore-engine` @ `ed670f4` (2026-12-23),
 669 files, 129,873 LOC Rust, 91 workspace crates (+2 non-member dirs).
 Private, read-only, text-only audit. No code run/built/tested (no Rust
 toolchain on this machine); wrong-answer findings are code-path deductions,
-each phrased to become a failing test first. Private dataset/S3 details and
+each phrased to become a failing test first. Private dataset details and
 personal-data fixtures were not opened/quoted — existence only.
+
+## Status (updated 2026-12-24)
+
+- **E2 honest docs: done** — PR #24 merged (`0dfb34b`): retracted-number
+  banners on the 8 un-bannered docs, this plan committed.
+- **E1 CI: proposed, blocked** — PR #25 merged (`3c3a07d`) with
+  `docs/reviews/E1-CI-PROPOSED.md`; the `ci.yml` change itself could
+  not be pushed (the GitHub App lacks Workflows permission, 403).
+  Until that permission is granted, this branch still has no CI and
+  merges land with 0 checks.
+- **E13 hygiene: .gitignore done, untrack pending** — ignore rules for
+  parquet data/logs/build outputs/results landed with fixture
+  negations; tracked heavy files are inventoried with exact
+  `git rm --cached` commands in `docs/reviews/E13-UNTRACK-LIST.md`,
+  to run on a machine with a real checkout.
+- **E5/E6 silent-wrong-answer fixes: spec done, code pending** —
+  pre-registered failing-test cases D1–D8 / J1–J6 in
+  `docs/reviews/PR_ENGINE_E5_E6.md`, ready to implement test-first
+  where a Rust toolchain is available.
+- Everything else (E3–E4, E7–E12, E14–E18): not started.
 
 ## Verdict in one line
 
@@ -248,8 +268,8 @@ with tier3 rewiring. Workspace 91 -> ~45 crates.
   *.parquet, *.log, binaries). 32 force-added .kore fixtures contradicting
   ignore rules with no negations. Committed logs/results (53 files),
   duplicate results JSON in src/. 38 root files, 22 markdown, overlapping
-  contradictory release docs. S3/private-dataset specifics in ~22 files —
-  scrub review before any external sharing. Digital-Life-shaped fixtures
+  contradictory release docs. Private-dataset specifics in ~22 files —
+  scrub review before any external sharing. Personal-data-shaped fixtures
   present — confirm synthetic before showing branch.
 - Divergence from fileformat @36ae3ff (tree diff): kore-store IDENTICAL,
   kore-core IDENTICAL — shared storage core has not drifted. kore-sql:

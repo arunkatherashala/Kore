@@ -60,3 +60,38 @@ scale_demo.py
 genuine_limits_test.py
 test_acid.delta/
 test_memories.delta/
+
+# E13 hygiene (2026-12-24): data files, logs, build outputs.
+# Test fixtures stay tracked via the negations below; already-tracked
+# heavy files are listed in docs/reviews/E13-UNTRACK-LIST.md (ignore
+# rules alone do not untrack them).
+*.parquet
+!kore-parquet/tests/empty_files/*.parquet
+*.hkore
+!conformance/*.kore
+!kore-store/tests/fixtures/**/*.kore
+*.log
+*.so
+*.dylib
+*.dll
+*.exe
+*.o
+*.a
+*.rlib
+*.profraw
+.coverage
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.env.*
+!.env.example
+/benchmark_results/
+/*_results.json
+/kore_bench.json
+/kore_bench.csv
+*.delta/
+!conformance/expected.txt
+!kore-store/tests/*_writer_bytes.txt
