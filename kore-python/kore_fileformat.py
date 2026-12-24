@@ -417,6 +417,14 @@ def _preview_count(preview_rows, nrows: int) -> int:
 
 
 _ESCAPE_MARK = '# HeaderEscape: 1'
+_ESCAPE_PREFIX = '# HeaderEscape: '
+
+
+def _k3_check_escape_version(line: str) -> None:
+    """Refuse a header escape version this reader does not know (never misparse the names)."""
+    if line.rstrip() != _ESCAPE_MARK:
+        raise ValueError(f"unknown header escape version in {line.rstrip()!r} (this reader knows 1): "
+                         f"file written by a newer or foreign writer; upgrade kore-fileformat")
 
 
 def _esc_name(name) -> str:
@@ -1006,7 +1014,7 @@ def _arrow_from_native(kore_bytes: bytes, columns=None, where=None):
 # against the payload on read. This is write_file's default layout. The encoder
 # and decoder below are pure Python (zlib for CRC-32; optional `zstandard` /
 # `lz4` modules for compression stages), so the layout is written and read the
-# same with or without the native library, and Rust (kore-canonical) reads it.
+# same with or without the native library, and Rust (kore_store::canonical) reads it.
 # -----------------------------------------------------------------------------
 import struct as _struct
 import sys as _sys
@@ -1087,7 +1095,7 @@ _K3_CREATED_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 
 
 def _k3_header(cols, nrows: int, preview_rows, created=None) -> str:
-    """cols: list of (name, dtype name, data). Byte-identical to kore-canonical's header::build."""
+    """cols: list of (name, dtype name, data). Byte-identical to kore_store::canonical header::build."""
     lines = ['# KORE Format v3.0', '# Layout: kore-3']
     if created is not None:
         if not _K3_CREATED_RE.fullmatch(created):
@@ -1140,7 +1148,10 @@ def _k3_parse_header(text: str):
                 if ty not in ('I64', 'F64', 'BOOL', 'STR'):
                     raise ValueError(f"unknown dtype '{ty}' in header")
                 schema.append((name, ty))
-        elif line == _ESCAPE_MARK:
+        elif line.startswith(_ESCAPE_PREFIX):
+            _k3_check_escape_version(line)
+            if escaped:
+                raise ValueError("duplicate '# HeaderEscape:' line")
             escaped = True
         i += 1
     if rows_cols is None:
@@ -1258,6 +1269,9 @@ def _k3_lz4():
     return m if hasattr(m, 'compress') and hasattr(m, 'decompress') else None
 
 
+_ZSTD_EXTRA_MSG = "install the zstd extra: pip install 'kore-fileformat[zstd]'"
+
+
 def _k3_zstd():
     """The `zstandard` module when a working one is installed, else None."""
     try:
@@ -1278,7 +1292,7 @@ def _k3_stage(raw: bytes, stage: int) -> bytes:
     elif stage == 3:
         m = _k3_zstd()
         if m is None:
-            raise KoreNativeUnavailable("stage 'zstd' needs the 'zstandard' package")
+            raise KoreNativeUnavailable(_ZSTD_EXTRA_MSG + " (stage 'zstd' needs the 'zstandard' package)")
         body = m.ZstdCompressor(level=3).compress(raw)
     else:
         raise ValueError('the pure-Python writer has no hz encoder; use stage none, lz4 or zstd')
@@ -1601,8 +1615,8 @@ def _k3_unstage(p: bytes, stage: int, name: str) -> bytes:
         zstandard = _k3_zstd()
         if zstandard is None:
             raise KoreNativeUnavailable(
-                f"column '{name}' uses the Zstandard stage: install the 'zstandard' package "
-                f"or the native kore-ffi library to read it")
+                f"column '{name}' uses the Zstandard stage: {_ZSTD_EXTRA_MSG} "
+                f"(the 'zstandard' package), or use the native kore-ffi library, to read it")
         try:
             out = zstandard.ZstdDecompressor().decompress(body, max_output_size=raw_len)
         except zstandard.ZstdError as e:
@@ -2089,7 +2103,8 @@ def _load_v3(path):
     for line in header_bytes.decode('utf-8', errors='replace').split('\n'):
         if line.startswith('# Layout: '):
             layout = line[10:].strip()
-        elif line.rstrip() == _ESCAPE_MARK:
+        elif line.startswith(_ESCAPE_PREFIX):
+            _k3_check_escape_version(line)
             escaped = True
         elif line.startswith('# StringDictJ '):
             col_name, vals_str = line[14:].split(': ', 1)

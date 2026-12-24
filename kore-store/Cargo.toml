@@ -7,7 +7,7 @@ edition = "2021"
 kore-core = { workspace = true }
 thiserror = { workspace = true }
 lz4_flex  = { workspace = true }
-zstd      = "0.13.1"
+zstd      = { version = "0.13.1", optional = true }
 crc       = "3.2.1"
 aes-gcm   = "0.10.3"
 sha2      = "0.10.8"
@@ -19,3 +19,67 @@ memchr    = "2.7"
 
 [dev-dependencies]
 serde_json = { workspace = true }
+kore_fileformat = { path = "../kore-standalone" }
+
+[features]
+# zstd is optional (default off). Without it kore-store writes lz4/raw/hz only and refuses, with a
+# clear error, to read a column that was compressed with zstd. The other crates of this workspace
+# depend on kore-store with this feature on (see the workspace Cargo.toml).
+default = []
+zstd = ["dep:zstd"]
+
+# These examples call zstd directly.
+[[example]]
+name = "bench_v4_int_select"
+required-features = ["zstd"]
+[[example]]
+name = "prof_read"
+required-features = ["zstd"]
+[[example]]
+name = "prof_v4_small"
+required-features = ["zstd"]
+[[example]]
+name = "prof_v4_write"
+required-features = ["zstd"]
+[[test]]
+name = "canonical"
+required-features = ["zstd"]
+[[test]]
+name = "canonical_fixtures"
+required-features = ["zstd"]
+[[test]]
+name = "codecs"
+required-features = ["zstd"]
+[[test]]
+name = "compact"
+required-features = ["zstd"]
+[[test]]
+name = "conformance"
+required-features = ["zstd"]
+[[test]]
+name = "keyindex"
+required-features = ["zstd"]
+[[test]]
+name = "old_files"
+required-features = ["zstd"]
+[[test]]
+name = "rules"
+required-features = ["zstd"]
+[[test]]
+name = "shuffle"
+required-features = ["zstd"]
+[[test]]
+name = "speed_compat"
+required-features = ["zstd"]
+[[test]]
+name = "u32_codes"
+required-features = ["zstd"]
+[[test]]
+name = "v4_rows"
+required-features = ["zstd"]
+[[test]]
+name = "v4_writer"
+required-features = ["zstd"]
+[[test]]
+name = "v4_int_select"
+required-features = ["zstd"]

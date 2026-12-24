@@ -5,7 +5,7 @@
 superseded; kept for history only).
 **Decision record:** `docs/reviews/REVIEW-2026-12-24.md` section 7 (owner decision D1: the canonical
 `.kore` file is the `KORE2` envelope wrapping a kore-store version-3 payload, `# Layout: kore-3`).
-**Reference implementations:** Rust `kore-canonical` (writer + reader, on `kore-store`), Java
+**Reference implementations:** Rust `kore_store::canonical` (writer + reader, a module of `kore-store`), Java
 `KoreCanonicalReader` (reader), Python
 `kore-python/kore_fileformat.py` (`write_file`, `read_file`, `kore3_bytes`, `kore3_read_bytes`).
 **Conformance fixtures:** `tests/fixtures/canonical/` (section 12).
@@ -300,7 +300,7 @@ Python decoder: `_hz_decompress` in `kore_fileformat.py`; Rust: `kore-store/src/
 | `KIDX` | — | a key index, not a data file: refuse |
 | anything else | — | refuse ("not a KORE file") |
 
-Mandatory refusals (each covered by a test in `kore-canonical/tests/canonical.rs` E5 and
+Mandatory refusals (each covered by a test in `kore-store/tests/canonical.rs` E5 and `kore-store/tests/canonical_refusals.rs` and
 `kore-python/test_canonical_kore3.py`; refusal fixtures for every SDK belong to conformance suite v2):
 unknown layout; missing or duplicate layout line in a reader without the legacy dialect; layout/payload
 mismatch; malformed offset line; offset outside the file; marker missing; any truncation; any flipped
@@ -309,6 +309,20 @@ transform or stage; files of the deprecated standalone crate (they start `KORE` 
 version, and are not `.kore`; a reader MUST NOT return data from them and SHOULD say what they
 are); Python `write_kore` raw files and the variant magics (`KOREV`, `KOREN`, ... `KORMD`, `KORET`):
 refuse.
+
+Unknown or ambiguous input is always refused, never guessed: a reader that does not know the layout
+name, the `# HeaderEscape:` version (only `1` exists) or a stage/transform id MUST fail with an error
+that says so; header/payload disagreement is an error; a kore-3 file handed to a reader of the older
+raw-container path (e.g. `kore_store::KoreReader::from_bytes`) is refused by name. Shared refusal
+fixtures: `tests/fixtures/canonical/refusals/`. **Compatibility note:** Python `kore-fileformat`
+<= 1.8.21 (already installed copies cannot be changed) refuses kore-3 files loudly
+(`unsupported .kore layout 'kore-3'`); release notes say so (docs/reviews/PR_CANONICAL_KORE3.md).
+
+**Optional zstd.** Stage 3 (Zstandard) is an optional capability of an implementation: Rust cargo
+feature `zstd` of `kore-store` (default off), Python extra `kore-fileformat[zstd]`. An implementation
+without it writes only the stages it has (so the bytes of the `auto` writer depend on the available
+compressors) and MUST refuse a stage-3 column with a message that names the missing capability
+("install the zstd extra" / "build with the zstd feature"); it must never skip or zero-fill it.
 
 ---
 
@@ -334,12 +348,12 @@ refuse.
 
 | Name | Bytes | Who reads it |
 |---|---|---|
-| raw v2 | `KORE` + u16 2 + kore-store v2 body (+ optional readable trailer) | Rust `kore-store`/`kore-canonical`, FFI, Python (native) |
+| raw v2 | `KORE` + u16 2 + kore-store v2 body (+ optional readable trailer) | Rust `kore-store` (`canonical` module), FFI, Python (native) |
 | `KRGP` | row groups of v2 blocks with min/max footer | same |
 | `KVLG` | version log: `KVLG count:u32 (ts:u64 len:u64 bytes)*` of complete files | same (latest version by default) |
 | `KENC` | AES-256-GCM wrapper, PBKDF2-HMAC-SHA256 | same, with the password |
 | raw v4/v5/v6 | kore-store opt-in containers | same (v4/v5 may need dictionary sidecars) |
-| `native-1` | envelope + raw v2 / `KRGP` payload | Rust `kore-canonical`, Python |
+| `native-1` | envelope + raw v2 / `KRGP` payload | Rust `kore_store::canonical`, Python |
 | `python-1` | envelope + Python `write_kore` payload; nulls/bools in header lines | Python only |
 | `legacy` (no layout line) | envelope + numeric v2 payload; dictionaries/nulls/bools in header lines | Python only |
 
@@ -355,7 +369,7 @@ module documentation in `kore-store/src/` (`lib.rs`, `v3.rs`, `v4.rs`, `rowgroup
 Defaults of every canonical writer: envelope + kore-3; no preview rows; no `# Created:` line unless
 requested; per-column codec chosen automatically (smallest; deterministic).
 
-**Rust** (`kore-canonical`): `write(&DataBlock, &CanonicalOptions) -> Vec<u8>` (default writer),
+**Rust** (`kore_store::canonical`): `write(&DataBlock, &CanonicalOptions) -> Vec<u8>` (default writer),
 `write_file`, `write_raw` (raw kore-3), `read(&[u8])` (every readable layout, section 8),
 `read_columns`, `read_encrypted`, `detect` (layout name), `parse_envelope`, `legacy::write_v2`
 (previous default, explicit). `CanonicalOptions { preview_rows, created, codecs }`. F64 preview

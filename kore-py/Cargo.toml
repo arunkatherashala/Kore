@@ -10,4 +10,4 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module"] }
 kore-core = { path = "../kore-core" }
-kore-store = { path = "../kore-store" }
+kore-store = { path = "../kore-store", features = ["zstd"] }

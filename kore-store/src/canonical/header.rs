@@ -194,7 +194,9 @@ pub fn parse_kore3(text: &str) -> Result<Declared, KoreError> {
                 s.push((name.to_string(), ty.to_string()));
             }
             schema = Some(s);
-        } else if l == ESCAPE_LINE {
+        } else if let Some(v) = l.strip_prefix("# HeaderEscape: ") {
+            if v != "1" { return Err(bad(format!("unknown header escape version '{v}' (this reader knows 1): file written by a newer or foreign writer"))); }
+            if escaped { return Err(bad("duplicate '# HeaderEscape:' line")); }
             escaped = true;
         }
         i += 1;

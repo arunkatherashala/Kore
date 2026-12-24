@@ -38,11 +38,11 @@ pub fn columns(b: &DataBlock) -> Vec<(String, &'static str, usize, u64)> {
 }
 
 /// The digest as text, one line each, `\n`-terminated (the `expected.txt` format). Names are written
-/// with the header escape (`crate::header::escape_name`), so a name never contains a space.
+/// with the header escape (`crate::canonical::header::escape_name`), so a name never contains a space.
 pub fn text(b: &DataBlock) -> String {
     let mut out = format!("rows {}\n", b.num_rows);
     for (n, t, nulls, h) in columns(b) {
-        out.push_str(&format!("{} {t} {nulls} {h:016x}\n", crate::header::escape_name(&n)));
+        out.push_str(&format!("{} {t} {nulls} {h:016x}\n", crate::canonical::header::escape_name(&n)));
     }
     out
 }

@@ -48,10 +48,10 @@ pub fn empty_block() -> DataBlock {
 
 /// The 3000-row conformance table.
 pub fn conformance_table() -> DataBlock {
-    kore_canonical::read_file(&repo().join("conformance").join("default.kore")).unwrap()
+    kore_store::canonical::read_file(&repo().join("conformance").join("default.kore")).unwrap()
 }
 
 /// Dtype class per column (StrDict and Str are both "str").
 pub fn dtypes(b: &DataBlock) -> Vec<&'static str> {
-    kore_canonical::digest::columns(b).into_iter().map(|c| c.1).collect()
+    kore_store::canonical::digest::columns(b).into_iter().map(|c| c.1).collect()
 }

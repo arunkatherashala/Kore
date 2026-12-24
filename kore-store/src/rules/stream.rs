@@ -73,11 +73,13 @@ fn best_stage(raw: &[u8], lv: Levels) -> (u8, Option<Vec<u8>>) {
         if b.len() < *best_len { *best_len = b.len(); *best = (s, Some(b)); }
     };
     consider(1, codec::encode_stage(raw, Stage::Lz4), &mut best, &mut best_len);
+    if crate::zs::AVAILABLE {
     let lvl = if raw.len() < SMALL { lv.small } else { lv.large };
     let mut z = Vec::new();
     put_varint(&mut z, raw.len() as u64);
-    z.extend_from_slice(&zstd::bulk::compress(raw, lvl).expect("zstd in-memory compress"));
+    z.extend_from_slice(&crate::zs::compress(raw, lvl));
     consider(3, z, &mut best, &mut best_len);
+    }
     if raw.len() < HZ_MAX { consider(2, codec::encode_stage(raw, Stage::Hz), &mut best, &mut best_len); }
     best
 }
@@ -267,5 +269,5 @@ pub(crate) fn windows(m: usize, w: usize) -> Vec<std::ops::Range<usize>> {
 /// Cheap size score of a byte buffer: min(raw, zstd level 1).
 pub(crate) fn score(raw: &[u8]) -> usize {
     if raw.len() < 64 { return raw.len(); }
-    raw.len().min(zstd::bulk::compress(raw, 1).expect("zstd").len() + 4)
+    raw.len().min(crate::zs::score_len(raw, 1) + 4)
 }

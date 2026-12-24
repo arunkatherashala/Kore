@@ -26,6 +26,8 @@ pub mod v4;
 pub mod dict;
 pub mod keyindex;
 pub mod rules;
+pub mod zs;
+pub mod canonical;
 
 pub use reader::KoreReader;
 pub use writer::KoreWriter;

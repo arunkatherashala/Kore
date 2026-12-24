@@ -782,7 +782,7 @@ pub fn encode_stage(raw: &[u8], s: Stage) -> Vec<u8> {
         Stage::None | Stage::Auto => return raw.to_vec(),
         Stage::Lz4 => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&lz4_flex::block::compress(raw)); }
         Stage::Hz => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&hz::compress_segmented(raw)); }
-        Stage::Zstd => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&zstd::bulk::compress(raw, 3).expect("zstd in-memory compress")); }
+        Stage::Zstd => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&crate::zs::compress(raw, 3)); }
     }
     out
 }
@@ -800,7 +800,7 @@ pub fn decode_stage(payload: &[u8], s: Stage) -> Result<std::borrow::Cow<'_, [u8
             lz4_flex::block::decompress(body, raw_len).map_err(|e| bad(format!("LZ4: {e}")))?
         }
         Stage::Hz => hz::decompress_segmented(body, raw_len).map_err(bad)?,
-        Stage::Zstd => zstd::bulk::decompress(body, raw_len).map_err(|e| bad(format!("ZSTD: {e}")))?,
+        Stage::Zstd => crate::zs::decompress(body, raw_len).map_err(bad)?,
         _ => unreachable!(),
     };
     if out.len() != raw_len { return Err(bad("decoded stage length mismatch")); }
@@ -834,8 +834,9 @@ pub fn encode_column(data: &ColumnData, codec: ColumnCodec) -> Result<(u8, u8, V
         t => vec![t],
     };
     let stages: Vec<Stage> = match codec.stage {
-        Stage::Auto => vec![Stage::None, Stage::Lz4, Stage::Hz, Stage::Zstd],
-        s => vec![s],
+        Stage::Auto if crate::zs::AVAILABLE => vec![Stage::None, Stage::Lz4, Stage::Hz, Stage::Zstd],
+        Stage::Auto => vec![Stage::None, Stage::Lz4, Stage::Hz],
+        s => { if s == Stage::Zstd { crate::zs::require()?; } vec![s] }
     };
     let mut best: Option<(u8, u8, Vec<u8>)> = None;
     for t in transforms {
@@ -892,6 +893,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "zstd")] // uses Stage::Zstd
     fn empty_columns() {
         for d in [ColumnData::Int64(vec![]), ColumnData::Str(vec![]), ColumnData::Float64(vec![]), ColumnData::Bool(vec![])] {
             let (t, s, p) = encode_column(&d, ColumnCodec::AUTO).unwrap();

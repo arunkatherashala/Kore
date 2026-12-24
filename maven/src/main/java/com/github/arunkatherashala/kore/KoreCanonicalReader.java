@@ -134,7 +134,7 @@ public final class KoreCanonicalReader {
         if (env.layout.equals("python-1"))
             throw bad("'python-1' is a Python-only .kore dialect; read it with the Python kore-fileformat read_file, or rewrite it as kore-3");
         if (!env.layout.equals(LAYOUT))
-            throw bad("unsupported .kore layout '" + env.layout + "': this Java reader knows kore-3 (rewrite the file as kore-3, or read it with kore-canonical / kore-fileformat)");
+            throw bad("unsupported .kore layout '" + env.layout + "': this Java reader knows kore-3 (rewrite the file as kore-3, or read it with kore-store (canonical module) / kore-fileformat)");
         if (!isV3(d, env.offset)) throw bad("layout kore-3 but the payload is not a version-3 container");
         return env;
     }
@@ -148,7 +148,7 @@ public final class KoreCanonicalReader {
         if (d.length >= 8 && d[0] == 'K' && d[1] == 'O' && d[2] == 'R' && d[3] == 'E' && d[4] == 2 && d[5] == 0 && d[6] == 0 && d[7] == 0)
             return "not a kore-3 file: this looks like a file of the deprecated standalone crate (a different format under the same magic)";
         if (d.length >= 6 && d[0] == 'K' && d[1] == 'O' && d[2] == 'R' && d[3] == 'E')
-            return "not a kore-3 file: raw KORE container version " + ((d[4] & 0xFF) | (d[5] & 0xFF) << 8) + " (pre-canonical; read it with kore-canonical / kore-fileformat)";
+            return "not a kore-3 file: raw KORE container version " + ((d[4] & 0xFF) | (d[5] & 0xFF) << 8) + " (pre-canonical; read it with kore-store (canonical module) / kore-fileformat)";
         return "not a KORE file (unknown magic)";
     }
 
@@ -212,7 +212,10 @@ public final class KoreCanonicalReader {
                         throw bad("unknown dtype '" + ty + "' in header");
                     schema.add(new String[]{unescape(e.substring(0, sp)), ty});
                 }
-            } else if (l.equals("# HeaderEscape: 1")) {
+            } else if (l.startsWith("# HeaderEscape: ")) {
+                if (!l.equals("# HeaderEscape: 1"))
+                    throw bad("unknown header escape version in '" + l + "' (this reader knows 1): file written by a newer or foreign writer");
+                if (escaped) throw bad("duplicate '# HeaderEscape:' line");
                 escaped = true;
             }
         }
@@ -531,6 +534,8 @@ public final class KoreCanonicalReader {
         } else {
             try {
                 out = Zstd.decompress(body, (int) raw);
+            } catch (NoClassDefFoundError e) {
+                throw bad("this file uses zstd compression, but the zstd-jni library is not on the class path (add com.github.luben:zstd-jni)");
             } catch (RuntimeException | UnsatisfiedLinkError e) {
                 throw bad("ZSTD: " + e.getMessage());
             }

@@ -17,7 +17,7 @@ pub mod header;
 
 use std::borrow::Cow;
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
-use kore_store::{v3, KoreReader, WriteOptions};
+use crate::{v3, KoreReader, WriteOptions};
 
 pub use header::MAX_PREVIEW_ROWS;
 
@@ -128,9 +128,9 @@ pub fn write_file(path: &std::path::Path, block: &DataBlock, opts: &CanonicalOpt
 
 /// The pre-canonical writers, kept for callers that need the older layouts on purpose.
 pub mod legacy {
-    pub use kore_store::KoreWriter;
+    pub use crate::KoreWriter;
     /// Raw kore-store version 2 (what `KoreWriter::to_bytes` and the FFI wrote before kore-3).
-    pub fn write_v2(block: &kore_core::DataBlock) -> Vec<u8> { kore_store::KoreWriter::to_bytes(block) }
+    pub fn write_v2(block: &kore_core::DataBlock) -> Vec<u8> { crate::KoreWriter::to_bytes(block) }
 }
 
 /// A parsed envelope.

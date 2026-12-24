@@ -11,6 +11,17 @@ const READABLE_FOOTER_PREFIX: &[u8] = b"KORE-READABLE-FOOTER trailer_len=";
 /// tiny files the rayon hand-off costs more than it saves.
 const PAR_MIN_BYTES: usize = 16 * 1024;
 
+/// A canonical file (KORE2 envelope, kore-3) is not a raw container: say so instead of failing on a
+/// meaningless version number.
+fn refuse_envelope(data: &[u8]) -> Result<(), KoreError> {
+    if data.starts_with(b"KORE2 offset=") {
+        return Err(KoreError::InvalidArgument(
+            "this is a canonical .kore file (KORE2 envelope, kore-3), not a raw container: \
+             open it with kore_store::canonical::read".into()));
+    }
+    Ok(())
+}
+
 pub struct KoreReader;
 
 impl KoreReader {
@@ -26,6 +37,7 @@ impl KoreReader {
     }
 
     fn from_bytes_columns_opt(data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreError> {
+        refuse_envelope(data)?;
         if crate::versioned::is_version_log(data) {
             let latest = crate::versioned::select_raw(data, u64::MAX)?;
             return Self::from_bytes_columns_opt(latest, wanted);
@@ -71,6 +83,7 @@ impl KoreReader {
     }
 
     fn from_bytes_columns_with_dicts_opt(data: &[u8], wanted: Option<&[&str]>, dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+        refuse_envelope(data)?;
         if crate::versioned::is_version_log(data) {
             let latest = crate::versioned::select_raw(data, u64::MAX)?;
             return Self::from_bytes_columns_with_dicts_opt(latest, wanted, dicts);

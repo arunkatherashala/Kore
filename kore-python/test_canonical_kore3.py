@@ -1,7 +1,7 @@
 """Canonical kore-3 layout: exit tests E6-E9 of docs/reviews/PR_CANONICAL_KORE3.md.
 
-E8 runs the Rust reader on Python-written files through the kore-canonical digest example; set
-KORE_DIGEST_BIN to the built example (cargo build -p kore-canonical --example kore_digest)."""
+E8 runs the Rust reader on Python-written files through the kore-store kore_digest example; set
+KORE_DIGEST_BIN to the built example (cargo build -p kore-store --example kore_digest)."""
 import math
 import os
 import struct
@@ -226,7 +226,7 @@ def test_e7_rust_fixtures_native(name):
 def _rust_digest(paths):
     exe = os.environ.get("KORE_DIGEST_BIN")
     if not exe:
-        pytest.skip("KORE_DIGEST_BIN not set (cargo build -p kore-canonical --example kore_digest)")
+        pytest.skip("KORE_DIGEST_BIN not set (cargo build -p kore-store --example kore_digest)")
     r = subprocess.run([exe, *map(str, paths)], capture_output=True, text=True, encoding="utf-8")
     out, cur = {}, None
     for line in r.stdout.splitlines():
@@ -287,7 +287,7 @@ def test_e6_without_optional_compressors(no_native, monkeypatch, tmp_path):
 
 @pytest.mark.skipif(not NATIVE, reason="native library unavailable")
 def test_e4_native1_envelope_read_by_rust(tmp_path):
-    """Rust kore_canonical::read opens Python native-1 envelopes (previously readable layout)."""
+    """Rust kore_store::canonical::read opens Python native-1 envelopes (previously readable layout)."""
     cases = {}
     for name, kw in (("n1.kore", {}), ("n1_groups.kore", {"row_group_rows": 1000})):
         p = tmp_path / name
@@ -296,3 +296,55 @@ def test_e4_native1_envelope_read_by_rust(tmp_path):
     got = _rust_digest(cases)
     for path, want in cases.items():
         assert got[path] == ["native-1"] + want, path
+
+
+# ── refusals and the optional zstd extra ───────────────────────────────────────
+
+REFUSALS = FIXTURES / "refusals"
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in REFUSALS.glob("*.kore")))
+def test_refusal_fixtures_are_refused_loudly(no_native, name):
+    with pytest.raises((ValueError, KeyError)) as ei:
+        kore.read_file(REFUSALS / name)
+    assert str(ei.value)
+
+
+def test_refusal_fixture_set_is_present():
+    assert len(list(REFUSALS.glob("*.kore"))) >= 5
+
+
+def test_unknown_header_escape_version_message(no_native):
+    with pytest.raises(ValueError, match="header escape"):
+        kore.read_file(REFUSALS / "unknown_escape.kore")
+    with pytest.raises(ValueError, match="unsupported .kore layout"):
+        kore.read_file(REFUSALS / "unknown_layout.kore")
+
+
+def test_zstd_extra_is_optional_in_pyproject():
+    text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    deps = text.split("[project.optional-dependencies]")[1].split("[project.urls]")[0]
+    assert "zstd = [" in deps and "zstandard" in deps
+    head = text.split("[project.optional-dependencies]")[0]
+    assert "dependencies = [" not in head  # no default dependency at all
+
+
+def test_without_zstandard_writes_uncompressed_and_reads_zstd_with_clear_error(no_native, monkeypatch, tmp_path):
+    monkeypatch.setattr(kore, "_k3_zstd", lambda: None)
+    p = tmp_path / "nozstd.kore"
+    kore.write_file(p, repeat_block())
+    data = p.read_bytes()
+    _same(kore.read_file(p), repeat_block())
+    with pytest.raises(kore.KoreNativeUnavailable, match="zstd extra"):
+        kore.read_file(FIXTURES / "table_zstd.kore")
+    with pytest.raises(kore.KoreNativeUnavailable, match="zstd extra"):
+        kore.write_file(tmp_path / "z.kore", repeat_block(), stage="zstd")
+    assert data[:5] == b"KORE2"
+
+
+def test_with_zstandard_present_zstd_stage_round_trips(no_native, tmp_path):
+    pytest.importorskip("zstandard")
+    p = tmp_path / "z.kore"
+    kore.write_file(p, repeat_block(), stage="zstd")
+    _same(kore.read_file(p), repeat_block())
+    assert digest(kore.read_file(FIXTURES / "table_zstd.kore")) == pinned()["table_zstd.kore"][1]

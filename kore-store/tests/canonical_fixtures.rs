@@ -1,10 +1,11 @@
 //! Canonical fixtures (tests/fixtures/canonical/, exit test E12): every file is regenerated in memory
 //! and must match the committed bytes (sha256 pinned in expected.txt) and decode to its digest.
-//! Regenerate (only when the format changes on purpose): KORE_REGEN_CANONICAL=1 cargo test -p kore-canonical --test fixtures
+//! Regenerate (only when the format changes on purpose): KORE_REGEN_CANONICAL=1 cargo test -p kore-store --test canonical_fixtures
 
+#[path = "common/canonical_helpers.rs"]
 mod common;
 use common::*;
-use kore_canonical::{self as kc, digest, CanonicalOptions};
+use kore_store::canonical::{self as kc, digest, CanonicalOptions};
 use kore_core::{ColumnData, DataBlock};
 use kore_store::{codec::{ColumnCodec, Stage, Transform}, WriteOptions};
 

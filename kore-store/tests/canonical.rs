@@ -1,8 +1,9 @@
 //! Exit tests E2-E5 of docs/reviews/PR_CANONICAL_KORE3.md.
 
+#[path = "common/canonical_helpers.rs"]
 mod common;
 use common::*;
-use kore_canonical::{self as kc, digest, CanonicalOptions};
+use kore_store::canonical::{self as kc, digest, CanonicalOptions};
 use kore_core::{ColumnData, DataBlock};
 use kore_store::{codec::{ColumnCodec, Stage, Transform}, v3, WriteOptions};
 
@@ -155,7 +156,7 @@ fn small() -> DataBlock {
     block(vec![col("id", ColumnData::Int64(vec![Some(1), None, Some(3)])), col("s", ColumnData::Str(vec![Some("a".into()), Some("b".into()), None]))])
 }
 
-fn header_of(b: &DataBlock) -> String { kore_canonical::header::build(b, 0, None).unwrap() }
+fn header_of(b: &DataBlock) -> String { kore_store::canonical::header::build(b, 0, None).unwrap() }
 
 #[test]
 fn e5_layout_refusals() {
@@ -179,7 +180,7 @@ fn e5_layout_refusals() {
     assert!(err(kc::read(&s("#   s STR", "#   t STR"))).contains("disagrees"));
     assert!(kc::read(&s("# HeaderEscape: 1\n", "")).is_err());
     // Python-only dialects written by the Python package
-    let py1 = std::fs::read(repo().join("kore-canonical/tests/data/python1_sample.kore")).unwrap();
+    let py1 = std::fs::read(repo().join("kore-store/tests/data/python1_sample.kore")).unwrap();
     assert!(err(kc::read(&py1)).contains("python-1"));
     let legacy = std::fs::read(repo().join("kore-python/fixtures/legacy_v3.kore")).unwrap();
     assert!(err(kc::read(&legacy)).contains("legacy"));
@@ -214,7 +215,7 @@ fn e5_foreign_files_refused() {
     let standalone = kore_fileformat::to_bytes(&sb);
     let e = err(kc::read(&standalone));
     assert!(e.contains("standalone"), "{e}");
-    let wk = std::fs::read(repo().join("kore-canonical/tests/data/write_kore_sample.kore")).unwrap();
+    let wk = std::fs::read(repo().join("kore-store/tests/data/write_kore_sample.kore")).unwrap();
     let e = err(kc::read(&wk));
     assert!(!e.is_empty());
     assert!(kc::read(b"PAR1....").is_err());

@@ -10,7 +10,6 @@ members = [
     "kore-bench",
     "kore-sql",      # Layer 21 — KQL query language
     "kore-store",    # Layer 22 — columnar storage engine
-    "kore-canonical", # canonical .kore: KORE2 envelope + kore-3 payload
     "kore-ml3",      # Layer 23 — more ML: LinReg, KNN, SVM, LogReg
     "kore-ffi",      # Layer 24 — C ABI + 7-language bindings
     "kore-api",      # Layer 25 — Axum REST / WebSocket API
@@ -84,7 +83,7 @@ kore-ml2    = { path = "kore-ml2" }
 kore-pipeline = { path = "kore-pipeline" }
 kore-cluster  = { path = "kore-cluster" }
 kore-sql    = { path = "kore-sql" }
-kore-store  = { path = "kore-store" }
+kore-store  = { path = "kore-store", features = ["zstd"] }  # zstd is optional in kore-store; the workspace crates keep it on
 kore-ml3    = { path = "kore-ml3" }
 kore-window = { path = "kore-window" }
 kore-io     = { path = "kore-io" }

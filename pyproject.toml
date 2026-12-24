@@ -28,6 +28,13 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 
+[project.optional-dependencies]
+# zstd: write/read Zstandard-staged kore-3 columns in pure Python. The default install has no
+# compression dependency: it writes uncompressed (or lz4, when the lz4 module is present) kore-3 and
+# refuses a zstd file with an "install the zstd extra" error.
+zstd = ["zstandard>=0.20"]
+lz4 = ["lz4>=4"]
+
 [project.urls]
 Homepage = "https://github.com/arunkatherashala/Kore"
 Repository = "https://github.com/arunkatherashala/Kore"

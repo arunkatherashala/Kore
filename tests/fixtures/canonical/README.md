@@ -1,7 +1,7 @@
 # Canonical kore-3 fixtures
 
 Files in the canonical layout of `docs/spec/KORE-FORMAT.md` (KORE2 envelope + kore-store v3 payload,
-`# Layout: kore-3`), written by `kore-canonical` with no `# Created:` line, so the bytes are a pure
+`# Layout: kore-3`), written by `kore_store::canonical` with no `# Created:` line, so the bytes are a pure
 function of the table. A reader is conformant for kore-3 when it decodes every file to the digest
 in `expected.txt` (same digest as `conformance/README.md`; column names are written with the header
 escape, so they never contain a space) and refuses the damaged variants listed in the spec, section 8.
@@ -19,9 +19,9 @@ escape, so they never contain a space) and refuses the damaged variants listed i
 | `preview_escape.kore` | opt-in preview of 3 rows; column names needing every escape (space, newline, `#`, `=`, `|`, `]`, leading `[`, backslash, U+2028) |
 | `raw_kore3.kore` | the table as a raw kore-3 payload without envelope (allowed for machine pipelines) |
 
-Checked by `kore-canonical/tests/fixtures.rs` (Rust: bytes and digests) and
+Checked by `kore-store/tests/canonical_fixtures.rs` (Rust: bytes and digests) and
 `kore-python/test_canonical_kore3.py` (Python, pure and native paths: digests).
 
 Regenerate only when the format changes on purpose:
 
-    KORE_REGEN_CANONICAL=1 cargo test -p kore-canonical --test fixtures
+    KORE_REGEN_CANONICAL=1 cargo test -p kore-store --features zstd --test canonical_fixtures

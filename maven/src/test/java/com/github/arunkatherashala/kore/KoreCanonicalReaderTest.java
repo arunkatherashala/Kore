@@ -157,4 +157,19 @@ public class KoreCanonicalReaderTest {
         refused(new byte[]{'K', 'O', 'R', 'E', 2, 0, 0, 0, 1, 0, 0, 0}, "standalone");
         refused("PAR1".getBytes(StandardCharsets.US_ASCII), "not a KORE file");
     }
+
+    @Test
+    public void refusalFixturesAreRefusedLoudly() throws Exception {
+        java.nio.file.Path dir = fixtures().resolve("refusals");
+        int n = 0;
+        try (java.util.stream.Stream<java.nio.file.Path> s = Files.list(dir)) {
+            for (java.nio.file.Path p : (Iterable<java.nio.file.Path>) s.filter(x -> x.toString().endsWith(".kore"))::iterator) {
+                try { KoreCanonicalReader.read(Files.readAllBytes(p)); fail(p + " was read"); }
+                catch (KoreCanonicalReader.KoreFormatException e) { assertTrue(e.getMessage().length() > 0); }
+                n++;
+            }
+        }
+        assertTrue(n >= 5);
+        refused(Files.readAllBytes(dir.resolve("unknown_escape.kore")), "header escape");
+    }
 }

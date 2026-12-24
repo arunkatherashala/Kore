@@ -77,6 +77,11 @@ jobs:
       - name: Run all workspace tests
         run: cargo test --release --workspace
 
+      - name: "kore-store without zstd (default features) and with it"
+        run: |
+          cargo test --release -p kore-store
+          cargo test --release -p kore-store --features zstd
+
   # ════════════════════════════════════════════════════════════════════════════
   # JOB 3 — BENCHMARK (informational — tracks performance, non-blocking)
   # ════════════════════════════════════════════════════════════════════════════
@@ -213,7 +218,7 @@ jobs:
         run: python -I scripts/check_versions.py
 
       - name: "(a) Rust: every committed old .kore file opens with the current reader"
-        run: cargo test --release -p kore-store --test old_files
+        run: cargo test --release -p kore-store --features zstd --test old_files
 
       - name: Build kore-ffi (current code)
         run: cargo build --release -p kore-ffi

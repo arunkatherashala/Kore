@@ -1133,15 +1133,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kore-canonical"
-version = "0.1.0"
-dependencies = [
- "kore-core",
- "kore-store",
- "kore_fileformat",
-]
-
-[[package]]
 name = "kore-catalog"
 version = "0.1.0"
 dependencies = [
@@ -1610,6 +1601,7 @@ dependencies = [
  "aes-gcm",
  "crc",
  "kore-core",
+ "kore_fileformat",
  "lz4_flex 0.11.6",
  "memchr",
  "memmap2",
