@@ -5,7 +5,8 @@
 superseded; kept for history only).
 **Decision record:** `docs/reviews/REVIEW-2026-12-24.md` section 7 (owner decision D1: the canonical
 `.kore` file is the `KORE2` envelope wrapping a kore-store version-3 payload, `# Layout: kore-3`).
-**Reference implementations:** Rust `kore-canonical` (writer + reader, on `kore-store`), Python
+**Reference implementations:** Rust `kore-canonical` (writer + reader, on `kore-store`), Java
+`KoreCanonicalReader` (reader), Python
 `kore-python/kore_fileformat.py` (`write_file`, `read_file`, `kore3_bytes`, `kore3_read_bytes`).
 **Conformance fixtures:** `tests/fixtures/canonical/` (section 12).
 

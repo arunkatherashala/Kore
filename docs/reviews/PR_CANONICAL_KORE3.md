@@ -71,3 +71,17 @@ i64 extremes, empty and non-ASCII strings).
 
 Refusal fixtures (unknown layout, standalone, variants, truncated, bad CRC) belong to the
 conformance-v2 branch; E5 tests them in-process here.
+
+## Results (appended after measurement; the tests above are unchanged)
+
+| # | Result |
+|---|---|
+| E1 | done: `docs/spec/KORE-FORMAT.md`; banners on both old specs |
+| E2, E3, E5 | pass: `kore-canonical/tests/canonical.rs` (10 tests) |
+| E4 | pass: all 27 non-`needs-dicts` entries of `old_files.digest` (encrypted via password) read to the pinned digest; Python `native-1` files (plain and row groups) read by Rust to Python's digest |
+| E6, E7, E9 | pass: `kore-python/test_canonical_kore3.py`, pure path; E7 native path with a `kore_ffi` built from the base commit |
+| E8 | pass: stages auto/none/zstd (the `lz4` Python module is not installed here; LZ4 decode is covered by E7) |
+| E10 | pass: `test_conformance.py`, `test_old_fixtures.py`, `compat_check.py fixtures/selftest` with the native library; "new files, old code": base module reads `native.kore`, `legacy_layout.kore`, `row_groups.kore`, `versions.kore` and refuses `kore3.kore` naming the layout |
+| E11 | pass: `cargo test -p kore-store` 116/116 before and after; Python with native library: base 99/99, branch 139/139; without native library: the same 31 native-only tests fail on base and branch, no new failure. Retargeted tests (old default pinned explicitly): `test_native_fallback.py` (fixture), `test_preview_default.py` (fixture, layout patch helper), `test_kore_fileformat.py::TestNativeLayout::test_native_values_roundtrip`, `test_str_lengths.py` (baseline file), `compat_check.py` (`native.kore` written `native-1`, new `kore3.kore` case) |
+| E12 | pass: `kore-canonical/tests/fixtures.rs` |
+| Java | `KoreCanonicalReader` + `KoreCanonicalReaderTest` (3 tests: 10 fixtures, edge values, refusals) pass with javac/JUnit 4 offline |
