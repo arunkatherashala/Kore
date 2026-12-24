@@ -554,6 +554,136 @@ def _write_file_legacy(path: Union[str, Path], data_block: DataBlock, preview_ro
 # -----------------------------------------------------------------------------
 _PYTHON_LAYOUT = 'python-1'
 
+import struct as _struct_mod
+import zlib as _zlib_mod
+
+_U32_LE = _struct_mod.Struct('<I')
+
+
+def _str_raw_bytes(strs) -> bytes:
+    """u32-LE length + UTF-8 bytes per string, joined (no per-element Python loop)."""
+    if set(map(type, strs)) <= {str}:
+        enc = list(map(str.encode, strs))
+    else:
+        enc = [str(s).encode('utf-8') for s in strs]
+    return b''.join(_itertools.chain.from_iterable(
+        zip(map(_U32_LE.pack, map(len, enc)), enc)))
+
+
+def _decode_str_raw(raw, n: int) -> list:
+    """Inverse of _str_raw_bytes for n strings."""
+    u = _U32_LE.unpack_from
+    out = []
+    ap = out.append
+    pos = 0
+    for _ in range(n):
+        e = pos + 4 + u(raw, pos)[0]
+        ap(raw[pos + 4:e])
+        pos = e
+    return list(map(bytes.decode, out))
+
+
+def _kore_payload(block, compression='zstd') -> bytes:
+    """Bytes of a write_kore file (same bytes write_kore has always produced)."""
+    def _compress(data, comp):
+        if comp == 'zstd':
+            try:
+                import zstandard as zstd
+                return 6, zstd.ZstdCompressor(level=3).compress(data)
+            except ImportError:
+                pass
+        if comp == 'zlib':
+            return 5, _zlib_mod.compress(data, 6)
+        return 0, data  # Raw
+    pack = _struct_mod.pack
+    parts = [b'KORE', pack('<HIQ', 2, block.num_columns, block.num_rows)]
+    for col in block.columns:
+        dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
+        nb = col.name.encode('utf-8')
+        dt = 2 if dn in ('F64', 'FLOAT64', '2') else (4 if dn in ('STR', 'STRING', '3') else 1)
+        parts.append(pack('<H', len(nb)) + nb + pack('<B', dt))
+    raws = []
+    for col in block.columns:
+        dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
+        if dn in ('STR', 'STRING', '3'):
+            raws.append(_str_raw_bytes(col.data))
+        else:
+            tc = 'd' if dn in ('F64', 'FLOAT64', '2') else 'q'
+            if isinstance(col.data, _array_mod.array):
+                raws.append(col.data.tobytes())
+            else:
+                raws.append(_array_mod.array(tc, col.data).tobytes())
+    # zlib/zstd release the GIL on large buffers: compress the columns on threads. Each column is
+    # still compressed on its own with the same settings, so the output bytes do not change.
+    workers = min(len(raws), os.cpu_count() or 1, 8)
+    if workers > 1 and sum(map(len, raws)) >= (1 << 20):
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            packed = list(ex.map(lambda r: _compress(r, compression), raws))
+    else:
+        packed = [_compress(r, compression) for r in raws]
+    for raw, (comp_id, compressed) in zip(raws, packed):
+        parts.append(pack('<BQQ', comp_id, len(raw), len(compressed)))
+        parts.append(compressed)
+    return b''.join(parts)
+
+
+def _kore_parse_bytes(buf, want=None, as_list=False) -> 'DataBlock':
+    """Decode write_kore bytes in memory; columns not in `want` (a set, None = all) are skipped
+    by their stored length, never decompressed or decoded. `as_list` returns numeric columns as lists
+    (decoded straight from the buffer) instead of arrays."""
+    mv = memoryview(buf)
+    if bytes(mv[:4]) != b'KORE':
+        raise ValueError('Not a .kore file')
+    _ver, ncols, nrows = _struct_mod.unpack_from('<HIQ', mv, 4)
+    pos = 18
+    schema = []
+    for _ in range(ncols):
+        nl = _struct_mod.unpack_from('<H', mv, pos)[0]
+        pos += 2
+        name = bytes(mv[pos:pos + nl]).decode('utf-8')
+        pos += nl
+        schema.append((name, mv[pos]))
+        pos += 1
+    todo = []
+    for name, dtype in schema:
+        comp_id, orig_len, comp_len = _struct_mod.unpack_from('<BQQ', mv, pos)
+        pos += 17
+        data = mv[pos:pos + comp_len]
+        pos += comp_len
+        if want is None or name in want:
+            todo.append((name, dtype, comp_id, orig_len, data))
+
+    def _inflate(item):
+        _n, _d, comp_id, orig_len, data = item
+        if comp_id == 6:
+            import zstandard as zstd
+            return zstd.ZstdDecompressor().decompress(data, max_output_size=orig_len)
+        if comp_id == 5:
+            return _zlib_mod.decompress(data)
+        return bytes(data)
+
+    workers = min(len(todo), os.cpu_count() or 1, 8)
+    if workers > 1 and sum(t[3] for t in todo) >= (1 << 20):
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            raws = list(ex.map(_inflate, todo))
+    else:
+        raws = [_inflate(t) for t in todo]
+    block = DataBlock()
+    for (name, dtype, _c, _o, _d), raw in zip(todo, raws):
+        if dtype == 4:
+            block.add_column(name, DataType.STR, _decode_str_raw(raw, nrows))
+        elif as_list:
+            block.add_column(name, DataType.F64 if dtype == 2 else DataType.I64,
+                             memoryview(raw).cast('d' if dtype == 2 else 'q').tolist())
+        else:
+            a = _array_mod.array('d' if dtype == 2 else 'q')
+            a.frombytes(raw)
+            block.add_column(name, DataType.F64 if dtype == 2 else DataType.I64, a)
+    block.num_rows = nrows
+    return block
+
 
 def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0) -> None:
     """write_file fallback used when the native kore-ffi library is missing."""
@@ -581,16 +711,20 @@ def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_ro
         dn = _dtype_name(col)
         d = col.data
         if dn in ('STR', 'STR_DICT'):
-            if any(v is None for v in d):
+            if None in d:
                 null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
-            encode_block.add_column(col.name, DataType.STR,
-                                    ['' if v is None else v if type(v) is str else str(v) for v in d])
+                d = ['' if v is None else v if type(v) is str else str(v) for v in d]
+            elif not set(map(type, d)) <= {str}:
+                d = [v if type(v) is str else str(v) for v in d]
+            encode_block.add_column(col.name, DataType.STR, d)
         elif dn == 'BOOL':
             bool_cols.add(col.name)
-            if any(v is None for v in d):
+            if None in d:
                 null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
-            encode_block.add_column(col.name, DataType.I64,
-                                    [0 if v is None else int(bool(v)) for v in d])
+                d = [0 if v is None else int(bool(v)) for v in d]
+            else:
+                d = [int(bool(v)) for v in d]
+            encode_block.add_column(col.name, DataType.I64, d)
         elif dn == 'F64':
             if not isinstance(d, _array.array) and None in d:
                 null_positions[col.name] = [i for i, v in enumerate(d) if v is None]
@@ -603,15 +737,9 @@ def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_ro
             encode_block.add_column(col.name, DataType.I64, d)
     encode_block.num_rows = nrows
 
-    fd, tmp = tempfile.mkstemp(suffix='.kore')
-    os.close(fd)
-    try:
-        # zlib is stdlib, so the payload is compressed on every install
-        # (write_kore's zstd default silently stores raw without zstandard).
-        write_kore(tmp, encode_block, compression='zlib')
-        payload = Path(tmp).read_bytes()
-    finally:
-        os.unlink(tmp)
+    # zlib is stdlib, so the payload is compressed on every install
+    # (write_kore's zstd default silently stores raw without zstandard).
+    payload = _kore_payload(encode_block, 'zlib')
 
     def one_line(v):
         return str(v).replace(chr(10), ' ').replace(chr(13), ' ')
@@ -652,14 +780,7 @@ def _write_file_python(path: Union[str, Path], data_block: DataBlock, preview_ro
 def _read_file_python(payload: bytes, null_positions, bool_cols, schema_order,
                       columns=None) -> DataBlock:
     """Decode a python-1 layout payload (see _write_file_python)."""
-    import tempfile
-    fd, tmp = tempfile.mkstemp(suffix='.kore')
-    try:
-        with os.fdopen(fd, 'wb') as f:
-            f.write(payload)
-        raw_block = read_kore(tmp)
-    finally:
-        os.unlink(tmp)
+    raw_block = _kore_parse_bytes(payload, None if columns is None else set(columns), as_list=True)
 
     raw_by_name = {col.name: col for col in raw_block.columns}
     result = DataBlock(num_rows=raw_block.num_rows)
@@ -667,7 +788,7 @@ def _read_file_python(payload: bytes, null_positions, bool_cols, schema_order,
         col = raw_by_name.get(orig_name)
         if col is None:
             continue
-        data = list(col.data)
+        data = col.data if type(col.data) is list else list(col.data)
         if null_positions.get(orig_name):
             for idx in null_positions[orig_name]:
                 if 0 <= idx < len(data):
@@ -4933,104 +5054,21 @@ def parallel_read(paths: list, max_workers: int = 4) -> 'DataBlock':
 
 def write_kore(path, block, compression='zstd'):
     """Write .kore binary file — supports zstd/zlib/none compression."""
-    import struct, array as _arr
-    def _compress(data, comp):
-        if comp == 'zstd':
-            try:
-                import zstandard as zstd
-                return 6, zstd.ZstdCompressor(level=3).compress(data)
-            except ImportError:
-                pass
-        if comp == 'zlib':
-            import zlib
-            return 5, zlib.compress(data, 6)
-        return 0, data  # Raw
+    data = _kore_payload(block, compression)
     with open(str(path), 'wb') as f:
-        ncols = block.num_columns
-        nrows = block.num_rows
-        f.write(b'KORE')
-        f.write(struct.pack('<HIQ', 2, ncols, nrows))
-        for col in block.columns:
-            dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
-            nb = col.name.encode('utf-8')
-            f.write(struct.pack('<H', len(nb)))
-            f.write(nb)
-            dt = 2 if dn in ('F64','FLOAT64','2') else (4 if dn in ('STR','STRING','3') else 1)
-            f.write(struct.pack('<B', dt))
-        for col in block.columns:
-            dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
-            if dn in ('STR','STRING','3'):
-                buf = bytearray()
-                for s in col.data:
-                    sb = str(s).encode('utf-8')
-                    buf += struct.pack('<I', len(sb)) + sb
-                raw = bytes(buf)
-            else:
-                tc = 'd' if dn in ('F64','FLOAT64','2') else 'q'
-                if isinstance(col.data, _arr.array):
-                    raw = col.data.tobytes()
-                else:
-                    raw = _arr.array(tc, col.data).tobytes()
-            comp_id, compressed = _compress(raw, compression)
-            f.write(struct.pack('<B', comp_id))
-            f.write(struct.pack('<Q', len(raw)))      # original size
-            f.write(struct.pack('<Q', len(compressed))) # compressed size
-            f.write(compressed)
+        f.write(data)
 
 
 def read_kore(path, columns=None):
     """Read .kore binary file with zstd/zlib decompression support."""
-    import struct, array as _arr
-    def _decompress(data, comp_id, orig_len):
-        if comp_id == 6:
-            import zstandard as zstd
-            return zstd.ZstdDecompressor().decompress(data, max_output_size=orig_len)
-        if comp_id == 5:
-            import zlib
-            return zlib.decompress(data)
-        return data
-    want = set(columns) if columns else None
     with open(str(path), 'rb') as f:
         head = f.read(5)
         if head == b'KORE2':
             raise ValueError("this is a KORE2 envelope file (.kore v3 / .hkore); "
                              "read_kore only reads raw write_kore files - use read_file")
         f.seek(0)
-        magic = f.read(4)
-        if magic != b'KORE':
-            raise ValueError('Not a .kore file')
-        ver, ncols, nrows = struct.unpack('<HIQ', f.read(14))
-        schema = []
-        for _ in range(ncols):
-            nl = struct.unpack('<H', f.read(2))[0]
-            name = f.read(nl).decode('utf-8')
-            dtype = struct.unpack('<B', f.read(1))[0]
-            schema.append((name, dtype))
-        block = DataBlock()
-        for name, dtype in schema:
-            skip = want is not None and name not in want
-            comp_id = struct.unpack('<B', f.read(1))[0]
-            orig_len = struct.unpack('<Q', f.read(8))[0]
-            comp_len = struct.unpack('<Q', f.read(8))[0]
-            if skip:
-                f.seek(comp_len, 1)
-                continue
-            compressed = f.read(comp_len)
-            raw = _decompress(compressed, comp_id, orig_len)
-            if dtype == 4:
-                strings, pos = [], 0
-                for _ in range(nrows):
-                    sl = struct.unpack_from('<I', raw, pos)[0]; pos += 4
-                    strings.append(raw[pos:pos+sl].decode('utf-8')); pos += sl
-                block.add_column(name, DataType.STR, strings)
-            else:
-                tc = 'd' if dtype == 2 else 'q'
-                a = _arr.array(tc)
-                a.frombytes(raw)
-                dt = DataType.F64 if dtype == 2 else DataType.I64
-                block.add_column(name, dt, a)
-        block.num_rows = nrows
-        return block
+        data = f.read()
+    return _kore_parse_bytes(data, set(columns) if columns else None)
 
 # -- HKORE: World-First Hybrid Format (Human Readable + Binary Fast) -----------
 

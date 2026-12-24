@@ -17,6 +17,10 @@ native path, build the library with `cargo build --release -p kore-ffi` —
 it is picked up from `target/release`, from next to the installed module, or
 from the path in the `KORE_FFI_LIB` environment variable.
 
+In the fallback, `read_file(path, columns=[...])` decodes only the requested columns (the others are
+skipped by their stored length), and column compression runs on threads. The bytes written are
+unchanged.
+
 ## .kore v3 — One Format, Everything
 
 ```
