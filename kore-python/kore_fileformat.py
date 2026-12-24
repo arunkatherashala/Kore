@@ -891,6 +891,20 @@ def _bind_native(lib):
     lib.kore_read_bytes_where.restype = ct.c_void_p
     lib.kore_free_bytes.argtypes = [ct.c_void_p, ct.c_size_t]
     lib.kore_last_error.restype = ct.c_char_p
+    if hasattr(lib, 'kore_write_table'):  # added with kore-3 transforms 7-9; older libraries lack them
+        lib.kore_write_table.argtypes = [ct.c_void_p, ct.c_uint32, p(ct.c_size_t)]
+        lib.kore_write_table.restype = ct.c_void_p
+        lib.kore_read_table.argtypes = [ct.c_char_p, ct.c_size_t, p(ct.c_char_p), ct.c_size_t]
+        lib.kore_read_table.restype = ct.c_void_p
+        lib.kore_block_dictify.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_uint64]
+        lib.kore_block_dictify.restype = ct.c_int64
+        lib.kore_block_strdict32_info.argtypes = [ct.c_void_p, ct.c_size_t, p(ct.c_uint64), p(ct.c_uint64)]
+        lib.kore_block_strdict32_info.restype = ct.c_int
+        lib.kore_block_get_strdict32_v.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+        lib.kore_block_get_strdict32_v.restype = ct.c_int64
+        lib.kore_block_add_strdict32_v.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.c_uint64, ct.c_void_p,
+                                                   ct.c_char_p, ct.c_uint64, ct.c_uint64]
+        lib.kore_block_add_strdict32_v.restype = ct.c_int
     lib._kore_native_bound = True
 
 
@@ -1097,8 +1111,11 @@ def _block_from_native(kore_bytes: bytes, columns=None, where=None) -> 'DataBloc
 
 
 def _arrow_from_native(kore_bytes: bytes, columns=None, where=None):
+    return _arrow_from_cols(*_native_cols(kore_bytes, columns, where))
+
+
+def _arrow_from_cols(n, cols):
     import pyarrow as pa
-    n, cols = _native_cols(kore_bytes, columns, where)
 
     def bitmap(valid):
         if valid is None:
@@ -1828,6 +1845,74 @@ def _k3_varint_list(d, pos: int, count: int, fast_only: bool):
     return out, pos
 
 
+_K3_I64_MAX = (1 << 63) - 1
+_K3_U64 = (1 << 64) - 1
+_K3_PACK_BLOCK = 4096
+
+
+def _k3_wrap64(vals):
+    return [((v + (1 << 63)) & _K3_U64) - (1 << 63) for v in vals]
+
+
+def _k3_unpack_w(body, ln: int, w: int):
+    """`ln` unsigned `w`-bit numbers (LSB first) from `body`."""
+    if w == 0:
+        return [0] * ln
+    if w in (8, 16, 32, 64):
+        return _k3_from({8: 'B', 16: 'H', 32: 'I', 64: 'Q'}[w], body)
+    mask = (1 << w) - 1
+    shifts = range(0, 64 * w, w)
+    step = 8 * w  # bytes per 64 values
+    out = []
+    full = ln // 64
+    fb = int.from_bytes
+    for g in range(full):
+        x = fb(body[g * step:(g + 1) * step], 'little')
+        out.extend([(x >> sh) & mask for sh in shifts])
+    rest = ln - full * 64
+    if rest:
+        x = fb(body[full * step:], 'little')
+        out.extend([(x >> sh) & mask for sh in range(0, rest * w, w)])
+    return out
+
+
+def _k3_unpack_blocks(d, pos: int, count: int):
+    """(array('q') of `count` values from packed blocks (spec 6.3), new pos). Refuses truncated blocks,
+    widths above 64 and non-zero unused bits; the caller checks for trailing bytes."""
+    out = _array_mod.array('q')
+    left = count
+    n = len(d)
+    while left > 0:
+        ln = min(left, _K3_PACK_BLOCK)
+        if pos + 9 > n:
+            raise ValueError('truncated packed block')
+        mn = int.from_bytes(d[pos:pos + 8], 'little', signed=True)
+        w = d[pos + 8]
+        if w > 64:
+            raise ValueError('bad packed width')
+        pos += 9
+        nb = (ln * w + 7) // 8
+        if pos + nb > n:
+            raise ValueError('truncated packed block')
+        body = d[pos:pos + nb]
+        used = ln * w % 8
+        if used and body[-1] >> used:
+            raise ValueError('stray bits in packed block')
+        pos += nb
+        us = _k3_unpack_w(body, ln, w)
+        if w == 0:
+            vals = [mn] * ln
+        elif mn + max(us) > _K3_I64_MAX:
+            vals = _k3_wrap64([mn + u for u in us])
+        elif mn:
+            vals = list(map(mn.__add__, us))
+        else:
+            vals = us
+        out.extend(vals)
+        left -= ln
+    return out, pos
+
+
 def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool = False):
     """(DataType, values) of one column. With fast_only, raises _K3Slow instead of decoding in a
     Python loop what the native library does faster (delta/varint integers, multi-byte lengths, hex)."""
@@ -1852,6 +1937,24 @@ def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool =
                 vals.append(x)
             if pos != len(d):
                 raise ValueError('trailing bytes in column payload')
+        return DataType.I64, _k3_spread(bm, n, vals)
+    if dtype == 1 and t in (7, 8):
+        bm, nn, pos = _k3_get_nulls(d, pos, n)
+        if t == 7:
+            vals, pos = _k3_unpack_blocks(d, pos, nn)
+        elif nn == 0:
+            vals = _array_mod.array('q')
+        else:
+            if pos + 8 > len(d):
+                raise ValueError('truncated packed block')
+            first = int.from_bytes(d[pos:pos + 8], 'little', signed=True)
+            diffs, pos = _k3_unpack_blocks(d, pos + 8, nn - 1)
+            acc = list(_itertools.accumulate(diffs, initial=first))
+            if min(acc) < -(1 << 63) or max(acc) > _K3_I64_MAX:
+                acc = _k3_wrap64(acc)
+            vals = _array_mod.array('q', acc)
+        if pos != len(d):
+            raise ValueError('trailing bytes in column payload')
         return DataType.I64, _k3_spread(bm, n, vals)
     if dtype == 2 and t == 0:
         bm, nn, pos = _k3_get_nulls(d, pos, n)
@@ -1901,6 +2004,26 @@ def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool =
         except UnicodeDecodeError:
             raise ValueError('invalid UTF-8 in string column') from None
         return DataType.STR, _k3_spread(bm, n, vals)
+    if dtype == 4 and t == 9:
+        cnt, pos = _k3_get_varint(d, pos)
+        if cnt > len(d):
+            raise ValueError('implausible dictionary size')
+        lens, pos = _k3_varint_list(d, pos, cnt, False)
+        if pos + sum(lens) > len(d):
+            raise ValueError('truncated dictionary')
+        words = [None]
+        try:
+            for ln in lens:
+                words.append(d[pos:pos + ln].decode('utf-8'))
+                pos += ln
+        except UnicodeDecodeError:
+            raise ValueError('invalid UTF-8 in dictionary') from None
+        codes, pos = _k3_unpack_blocks(d, pos, n)
+        if pos != len(d):
+            raise ValueError('trailing bytes in column payload')
+        if codes and (min(codes) < 0 or max(codes) > cnt):
+            raise ValueError('dictionary code out of range')
+        return DataType.STR, list(map(words.__getitem__, codes))
     if dtype == 4 and t == 3:
         cnt, pos = _k3_get_varint(d, pos)
         if cnt > len(d):
@@ -1942,7 +2065,7 @@ def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool =
             raise ValueError('hex payload length mismatch')
         vals = [d[pos + i * h:pos + (i + 1) * h].hex() for i in range(nn)]
         return DataType.STR, _k3_spread(bm, n, vals)
-    if t not in (0, 1, 2, 3, 4):
+    if t not in (0, 1, 2, 3, 4, 7, 8, 9):
         raise ValueError(f'unknown transform {t}')
     raise ValueError(f'transform {t} is not valid for dtype {dtype}')
 
@@ -2101,6 +2224,9 @@ def _k3_arrow_strings(payload: bytes, entry, nrows: int):
 def _arrow_from_k3(payload: bytes, columns=None):
     """Arrow table of a kore-3 payload: numeric buffers shared, strings built from buffers."""
     import pyarrow as pa
+    table = _k3_table_arrow(payload, columns)
+    if table is not None:
+        return table
     nrows, entries = _k3_directory(payload)
     names = [e[0] for e in entries]
     if len(set(names)) != len(names) or (columns is not None and (
@@ -2215,7 +2341,8 @@ def kore3_read_bytes(data: bytes, columns: Optional[List[str]] = None) -> 'DataB
         _k3_verify_header(split[0], split[1])
         payload = split[1]
     if KoreFFI.is_available():
-        return _k3_read_hybrid(payload, columns)
+        block = _k3_table_block(payload, columns)
+        return block if block is not None else _k3_read_hybrid(payload, columns)
     return kore3_decode(payload, columns)
 
 
@@ -2291,14 +2418,249 @@ def _native_kore3_payload(block: 'DataBlock', rust_stage: int = 3):
         lib.kore_block_free(handle)
 
 
+def _table_lib():
+    """The native library when it has the kore-3 table exports (kore_write_table / kore_read_table), else None."""
+    if not KoreFFI.is_available():
+        return None
+    lib = KoreFFI.get_library()
+    if not hasattr(lib, 'kore_write_table'):
+        return None
+    _bind_native(lib)
+    return lib
+
+
+def _native_fill(lib, handle, cols) -> bool:
+    """Add the columns of `_k3_columns` to a native block, one buffer per column. False when a column
+    cannot be handed over (the pure-Python writer then runs and raises the usual errors).
+    The no-null case is tried first (the conversion itself raises on a None), which skips a scan."""
+    import ctypes as ct
+    for name, dn, d in cols:
+        n = len(d)
+        nb = name.encode('utf-8')
+        valid = None
+        if dn in ('I64', 'F64'):
+            tc, cty, add = ('q', ct.c_longlong, lib.kore_block_add_i64_v) if dn == 'I64' else \
+                           ('d', ct.c_double, lib.kore_block_add_f64_v)
+            if isinstance(d, _array_mod.array) and d.typecode == tc:
+                a = d
+            else:
+                try:
+                    a = _array_mod.array(tc, d)
+                except TypeError:  # None among the values
+                    valid = _validity(d)
+                    zero = 0 if dn == 'I64' else 0.0
+                    a = _array_mod.array(tc, [zero if v is None else v for v in d])
+            rc = add(handle, nb, (cty * n).from_buffer(a) if n else (cty * 1)(), valid, n)
+        elif dn == 'BOOL':
+            valid = _validity(d)
+            rc = lib.kore_block_add_bool_v(handle, nb, bytes(map(bool, d)) or b'\0', valid, n)
+        else:
+            try:
+                joined = ''.join(d)
+                seq = d
+            except TypeError:
+                valid = _validity(d)
+                seq = ['' if v is None else v for v in d]
+                try:
+                    joined = ''.join(seq)
+                except TypeError:
+                    seq = [v if type(v) is str else str(v) for v in seq]
+                    joined = ''.join(seq)
+            rc = None
+            if valid is None and n >= 8 and n >= 4 * len(set(seq[:4096])):
+                # repeated values: hand over a dictionary (codes + distinct strings), no per-row encode
+                words = dict.fromkeys(seq)
+                if 4 * len(words) <= n:
+                    index = {w: i + 1 for i, w in enumerate(words)}
+                    try:
+                        enc = [w.encode('utf-8') for w in words]
+                    except UnicodeEncodeError:
+                        return False
+                    codes = _array_mod.array('I', _operator.itemgetter(*seq)(index))
+                    doffs = _array_mod.array('I', [0])
+                    doffs.extend(_itertools.accumulate(map(len, enc)))
+                    dbytes = b''.join(enc)
+                    rc = lib.kore_block_add_strdict32_v(
+                        handle, nb, codes.buffer_info()[0], n, doffs.buffer_info()[0],
+                        dbytes, len(dbytes), len(words))
+            if rc is None:
+                if joined.isascii():
+                    data = joined.encode('ascii')
+                    offsets = _array_mod.array('I', [0])
+                    offsets.extend(_itertools.accumulate(map(len, seq)))
+                else:
+                    try:
+                        enc = [v.encode('utf-8') for v in seq]
+                    except UnicodeEncodeError:
+                        return False
+                    data = b''.join(enc)
+                    offsets = _array_mod.array('I', [0])
+                    offsets.extend(_itertools.accumulate(map(len, enc)))
+                if len(data) > 0xFFFFFFFF:
+                    return False
+                rc = lib.kore_block_add_str_v(handle, nb, (ct.c_uint32 * (n + 1)).from_buffer(offsets),
+                                              data, len(data), valid, n)
+        if rc != 0:
+            return False
+    return True
+
+
+def _native_table_file(block: 'DataBlock', compat: bool = False):
+    """The complete kore-3 file (envelope, no preview) written by the Rust fast writer
+    (kore_write_table; compat=True keeps to transforms 0-4), or None when the native library or its
+    table exports are unavailable or the block needs the pure-Python path."""
+    import ctypes as ct
+    lib = _table_lib()
+    if lib is None:
+        return None
+    try:
+        cols = _k3_columns(block)
+        handle = lib.kore_block_new()
+    except Exception:
+        return None
+    try:
+        if not _native_fill(lib, handle, cols):
+            return None
+        out_len = ct.c_size_t(0)
+        ptr = lib.kore_write_table(handle, 1 if compat else 0, ct.byref(out_len))
+        if not ptr:
+            return None
+        try:
+            return ct.string_at(ptr, out_len.value)
+        finally:
+            lib.kore_free_bytes(ptr, out_len.value)
+    except Exception:
+        return None
+    finally:
+        lib.kore_block_free(handle)
+
+
+def _empty_buf(typecode: str, n: int):
+    """A zeroed array.array of max(n, 1) items (ctypes refuses to wrap an empty buffer)."""
+    return _array_mod.array(typecode, [0]) * max(n, 1)
+
+
+def _table_read_cols(lib, payload, columns, dictify: bool):
+    """Decode with kore_read_table (all transforms and stages): (rows, [(name, kind, values, valid, extra)])
+    like `_native_cols`, plus kind 'dict32' for string columns with a dictionary (values = u32 codes,
+    0 = null; extra = (dict offsets, dict bytes)) when `dictify`. None when the native read fails
+    (the caller then runs the Python decoder, which raises the precise error)."""
+    import ctypes as ct
+    if columns is None:
+        handle = lib.kore_read_table(payload, len(payload), None, 0)
+    else:
+        enc = [c.encode('utf-8') for c in columns]
+        handle = lib.kore_read_table(payload, len(payload), (ct.c_char_p * len(enc))(*enc), len(enc))
+    if not handle:
+        return None
+    cols = []
+    try:
+        n = int(lib.kore_block_num_rows(handle))
+        for ci in range(int(lib.kore_block_num_cols(handle))):
+            name = lib.kore_block_col_name(handle, ci).decode('utf-8')
+            ctype = lib.kore_block_col_type(handle, ci)
+            vbuf = bytearray(max(n, 1))
+            vptr = (ct.c_ubyte * max(n, 1)).from_buffer(vbuf)
+            if ctype in (0, 1):
+                tc, getter, kind, cty = (('q', lib.kore_block_get_i64_v, 'i64', ct.c_longlong) if ctype == 0
+                                         else ('d', lib.kore_block_get_f64_v, 'f64', ct.c_double))
+                arr = _empty_buf(tc, n)
+                if getter(handle, ci, (cty * len(arr)).from_buffer(arr), vptr, n) < 0:
+                    return None
+                values, extra = (arr if n else _array_mod.array(tc)), None
+            elif ctype == 2:
+                out = bytearray(max(n, 1))
+                if lib.kore_block_get_bool_v(handle, ci, (ct.c_ubyte * len(out)).from_buffer(out), vptr, n) < 0:
+                    return None
+                kind, values, extra = 'bool', (out if len(out) == n else bytes(out[:n])), None
+            elif ctype in (3, 4):
+                if dictify and n and lib.kore_block_dictify(handle, ci, max(n // 2, 1)) > 0:
+                    dl, db = ct.c_uint64(0), ct.c_uint64(0)
+                    if lib.kore_block_strdict32_info(handle, ci, ct.byref(dl), ct.byref(db)) != 1:
+                        return None
+                    codes = _empty_buf('I', n)
+                    doffs = _empty_buf('I', dl.value + 1)
+                    dbuf = bytearray(max(db.value, 1))
+                    if lib.kore_block_get_strdict32_v(handle, ci, codes.buffer_info()[0], doffs.buffer_info()[0],
+                                                      (ct.c_ubyte * len(dbuf)).from_buffer(dbuf)) < 0:
+                        return None
+                    cols.append((name, 'dict32', codes, None, (doffs, bytes(dbuf[:db.value]))))
+                    continue
+                total = lib.kore_block_str_bytes(handle, ci)
+                if total < 0:
+                    return None
+                offs = _empty_buf('I', n + 1)
+                sbuf = bytearray(max(total, 1))
+                if lib.kore_block_get_str_v(handle, ci, (ct.c_uint32 * len(offs)).from_buffer(offs),
+                                            (ct.c_ubyte * len(sbuf)).from_buffer(sbuf), total, vptr) < 0:
+                    return None
+                kind, values, extra = 'str', offs, (sbuf if len(sbuf) == total else bytes(sbuf[:total]))
+            else:
+                return None
+            cols.append((name, kind, values, None if (n == 0 or 0 not in vbuf) else (vbuf if len(vbuf) == n else bytes(vbuf[:n])), extra))
+        return n, cols
+    finally:
+        lib.kore_block_free(handle)
+
+
+def _block_from_cols(n, cols) -> 'DataBlock':
+    block = DataBlock(num_rows=n)
+    for name, kind, values, valid, extra in cols:
+        if kind == 'dict32':
+            words = [None]
+            words += _decode_strings(extra[0], extra[1], None)
+            block.add_column(name, DataType.STR, list(_operator.itemgetter(*values)(words)) if len(values) > 1
+                             else list(map(words.__getitem__, values)))
+        elif kind == 'str':
+            block.add_column(name, DataType.STR, _decode_strings(values, extra, valid))
+        elif kind == 'bool':
+            data = [bool(v) for v in values] if valid is None else [bool(v) if ok else None for v, ok in zip(values, valid)]
+            block.add_column(name, DataType.BOOL, data)
+        else:
+            data = values if valid is None else [v if ok else None for v, ok in zip(values, valid)]
+            block.add_column(name, DataType.I64 if kind == 'i64' else DataType.F64, data)
+    return block
+
+
+def _k3_table_block(payload: bytes, columns=None):
+    """DataBlock of a kore-3 payload decoded by the Rust table reader, or None (no library, forced
+    pure Python with KORE_K3_READER=python, or the native read failed: use the Python decoders)."""
+    if os.environ.get('KORE_K3_READER') == 'python':
+        return None
+    lib = _table_lib()
+    if lib is None:
+        return None
+    r = _table_read_cols(lib, payload, columns, True)
+    return None if r is None else _block_from_cols(*r)
+
+
+def _k3_table_arrow(payload: bytes, columns=None):
+    """Arrow table of a kore-3 payload decoded by the Rust table reader, or None like _k3_table_block."""
+    if os.environ.get('KORE_K3_READER') == 'python':
+        return None
+    lib = _table_lib()
+    if lib is None:
+        return None
+    r = _table_read_cols(lib, payload, columns, False)
+    if r is None:
+        return None
+    return _arrow_from_cols(*r)
+
+
 def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 'auto') -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = _native_kore3_payload(data_block) if stage == 'auto' else None
-    if payload is not None:
-        cols = _k3_columns(data_block)
-        data = kore3_envelope(_k3_header(cols, data_block.num_rows, preview_rows, None), payload)
-    else:
+    mode = os.environ.get('KORE_K3_WRITER')
+    data = None
+    if stage == 'auto' and mode != 'python':
+        if mode == 'rust':  # opt-in: the Rust payload encoder under the Python header
+            payload = _native_kore3_payload(data_block)
+            if payload is not None:
+                cols = _k3_columns(data_block)
+                data = kore3_envelope(_k3_header(cols, data_block.num_rows, preview_rows, None), payload)
+        elif not preview_rows:  # default: the Rust fast writer (bit-packed transforms 7-9 allowed)
+            data = _native_table_file(data_block)
+    if data is None:
         data = kore3_bytes(data_block, preview_rows, stage)
     with open(str(path), 'wb') as f:
         f.write(data)
@@ -2454,14 +2816,16 @@ def _k3_open(path):
     with open(str(path), 'rb') as f:
         head = f.read(_HKORE_OFFSET_LINE)
         if head[:4] == b'KORE' and head[4:6] == b'\x03\x00':
-            return head + f.read()
+            f.seek(0)
+            return f.read()
         if (len(head) < _HKORE_OFFSET_LINE or head[:13] != b'KORE2 offset='
                 or not head[13:23].isdigit()):
             return None
         text = f.read(max(0, int(head[13:23]) - _HKORE_OFFSET_LINE))
         if b'\n# Layout: kore-3\n' not in b'\n' + text:
             return None
-        return head + text + f.read()
+        f.seek(0)  # one read of the whole file (no concatenation copy)
+        return f.read()
 
 
 def _load_v3(path):

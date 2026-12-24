@@ -78,3 +78,36 @@ Exit tests (1M rows, same table as the Round 1 bench, native lib loaded, median 
 - R9 conformance manifest: python and java expectations for the 7 packed fixtures become ok and the runner passes.
 - R10 no new failures: kore-python pytest, kore-ffi cargo tests, kore-store cargo tests, conformance run_all, validate_kore.py, Java junit.
 If a target is missed it is reported as missed with the number; the targets are not edited.
+
+### Round 2 results (appended after measuring; the targets above are unchanged)
+Machine shared with other jobs, so timings swing up to 2x between runs. Paired, interleaved run
+(`scripts/bench_py_round2.py`, 1M rows, median of 5; Round 1 path = `KORE_K3_WRITER=python KORE_K3_READER=python`):
+
+| ms (size KB) | Round 1 path | Round 2 default | Parquet zstd |
+|---|---|---|---|
+| write_file | 471 | 334 | 301 |
+| read to lists | 251 | 172 | (to_pydict 2410) |
+| to_arrow | 189 | 107 | 42 |
+| read 1 column | 41 | 20 | 22 |
+| read_arrays 3 numeric | 96 | 48 | 27 |
+| size | 9,079 | 6,650 | 8,963 |
+
+Best quiet-machine runs of the Round 2 path (profiling script): write 190-200, lists 126-144, to_arrow 107-123,
+1 column 18, read_arrays 33.
+- R1 write <= 150: MISSED (190-334). Floor in Python: three list-to-array conversions (about 15 ms each), the string dictionary (about 50 ms), Rust 30-50 ms.
+- R2 size <= 7,000 KB: met, 6,650 KB (-27% vs Round 1, -26% vs Parquet zstd).
+- R3 lists <= 150: met on quiet runs (126-144), MISSED in the loaded paired run (172).
+- R4 to_arrow <= 60: MISSED (107-123). Rust read_table builds 1M Strings (33 ms) before Python copies them out.
+- R5 1 column <= 15: MISSED (18-23); about 7 ms of it is reading the file bytes.
+- R6 read_arrays <= 25: MISSED (33-48).
+- R7 met: `kore-python/test_native_table_cross.py` (native write -> native read, pure Python decoder, `KORE_K3_READER=python`,
+  no-library install, Arrow; nulls in every dtype, unicode, int64 beyond 2^53 and extremes, NaN payload, -0.0, empty, 1-row,
+  more than two packed blocks, 700-entry dictionary), Java junit `KoreCanonicalReaderTest` (packed fixtures decode to the
+  table_auto digest; every flipped byte / cut of packed files refused), conformance v2 fixture `native_edge.kore` written by `write_table`.
+- R8 met: with `KORE_K3_WRITER=python` the table's SHA-256 is still 3d9ac313...; frozen-encoder tests pass.
+- R9 met: python and java are `ok` for the 7 packed fixtures (java runner routes kore-3 files to `KoreCanonicalReader`).
+- R10 met: kore-python pytest 247 passed / 2 skipped (was 174/2 plus 73 new), kore-ffi 10 passed (62 exports, header regenerated),
+  kore-store 144 passed (`--features zstd`), conformance run_all exit 0, validate_kore.py 15/15, Java junit 6 passed.
+
+New exports (additive, 62 total): `kore_write_table`, `kore_read_table`, `kore_block_dictify`, `kore_block_strdict32_info`,
+`kore_block_get_strdict32_v`, `kore_block_add_strdict32_v`. Python falls back to the Round 1 paths when a library lacks them.

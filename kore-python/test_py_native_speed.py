@@ -183,12 +183,22 @@ def test_write_file_roundtrip_and_arrow(tmp_path):
 
 def test_writer_switch(tmp_path, monkeypatch):
     blk = _fixtures()[3000]
+    py = tmp_path / 'py.kore'
+    monkeypatch.setenv('KORE_K3_WRITER', 'python')  # forces the Python encoder, bytes unchanged
+    kf.write_file(str(py), blk)
+    assert open(py, 'rb').read() == kf.kore3_bytes(blk)
+    monkeypatch.delenv('KORE_K3_WRITER')
     a = tmp_path / 'a.kore'
-    kf.write_file(str(a), blk)  # default: the Python encoder, bytes unchanged
-    assert open(a, 'rb').read() == kf.kore3_bytes(blk)
+    kf.write_file(str(a), blk)  # default: the Rust fast writer when the native table exports exist
+    if kf._table_lib() is not None:
+        assert open(a, 'rb').read() == kf._native_table_file(blk)
+        assert open(a, 'rb').read() != open(py, 'rb').read()
+    else:
+        assert open(a, 'rb').read() == open(py, 'rb').read()
+    _same(kf.read_file(str(a)), kf.read_file(str(py)))
     if NATIVE:
-        monkeypatch.setenv('KORE_K3_WRITER', 'rust')
+        monkeypatch.setenv('KORE_K3_WRITER', 'rust')  # opt-in payload encoder under the Python header
         b = tmp_path / 'b.kore'
         kf.write_file(str(b), blk)
-        assert open(b, 'rb').read() != open(a, 'rb').read()
-        _same(kf.read_file(str(b)), kf.read_file(str(a)))
+        assert open(b, 'rb').read() != open(py, 'rb').read()
+        _same(kf.read_file(str(b)), kf.read_file(str(py)))

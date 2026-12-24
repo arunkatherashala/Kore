@@ -354,8 +354,8 @@ compressors) and MUST refuse a stage-3 column with a message that names the miss
   inside the envelope) get a **new container version and layout name**; they are never added under
   an existing name. kore-3 readers refuse unknown transform/stage/dtype ids, so this is enforced.
   **One exception, made before the first release of kore-3:** transforms 7-9 (6.3) were added to
-  kore-3 itself. Pre-release readers refuse such files loudly. After the first release the rule holds
-  without exception.
+  kore-3 itself. Readers without them refuse such files loudly; the Rust, Python (pure decoder) and
+  Java canonical readers decode them. After the first release the rule holds without exception.
 - Reserved profile names: `kore-4` (adds TsText/Tokens transforms and shared dictionaries, needs
   dictionary sidecars), `kore-5` (kore-4 with a varint directory), `kore-6` (rule mode). They are
   opt-in, never written by default.
@@ -406,8 +406,11 @@ never try hz; their files are deterministic too, but not always the smallest can
 byte-identity rule of 3.2 covers their header, not their payload.
 
 **Python** (`kore_fileformat`): `write_file(path, block, preview_rows=0, row_group_rows=None,
-layout=None, stage='auto')` writes kore-3 by default, with or without the native library (pure-Python
-encoder; compression stages use the optional `zstandard`/`lz4` modules, else stage None);
+layout=None, stage='auto')` writes kore-3 by default. With the native library it uses the Rust
+`write_table` (transforms 7-9 allowed; `KORE_K3_WRITER=python` forces the encoder below; a preview or an
+explicit `stage` also use it); without the library it is the pure-Python encoder (transforms 0-4;
+compression stages use the optional `zstandard`/`lz4` modules, else stage None). `read_file` decodes every
+transform in pure Python when the library is absent (`KORE_K3_READER=python` forces that);
 `layout='native-1' | 'python-1' | 'legacy'` (or `$KORE_LAYOUT`) writes an older layout on purpose;
 `row_group_rows`, `KORE_SHUFFLE=1`, `KORE_STR_LENGTHS=1` imply `native-1` (version-2-only features).
 `read_file` reads kore-3 (native library when present, else pure Python incl. LZ4 and hz; Zstd needs

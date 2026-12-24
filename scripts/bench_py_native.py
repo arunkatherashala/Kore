@@ -42,6 +42,8 @@ def main():
     except ImportError:
         res['read_arrow_ms'] = None
     res['read_1col_ms'] = med(lambda: kf.read_file(p, columns=['views']), a.reps)
+    if hasattr(kf, 'read_arrays'):
+        res['read_arrays3_ms'] = med(lambda: kf.read_arrays(p, ['id', 'views', 'likes']), a.reps)
     got = kf.read_file(p)
     res['roundtrip_exact'] = all(list(got.get_column(k).data) == v for k, v in d.items())
     print(json.dumps(res))
