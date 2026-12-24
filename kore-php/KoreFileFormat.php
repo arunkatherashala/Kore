@@ -333,6 +333,8 @@ class FileFormat
             uint32_t   kore_block_num_cols(const KoreBlock* block);
             char*      kore_block_col_name(const KoreBlock* block, size_t idx);
             int64_t    kore_block_get_f64(const KoreBlock* block, const char* col, double* out, uint64_t maxlen);
+            int        kore_block_col_type(const KoreBlock* block, size_t idx);
+            int64_t    kore_block_get_i64(const KoreBlock* block, const char* col, int64_t* out, uint64_t maxlen);
             void       kore_free_string(char* s);
 EOH, $dll);
         return self::$ffi;
@@ -350,21 +352,60 @@ EOH, $dll);
         return $ffi->kore_crc32($buf, strlen($data));
     }
 
+    private static function typeName(int $dtype): string
+    {
+        $names = [1 => 'I64', 2 => 'F64', 3 => 'BOOL', 4 => 'STR', 5 => 'STR_DICT', 6 => 'ARRAY', 7 => 'STRUCT'];
+        return $names[$dtype] ?? "unknown($dtype)";
+    }
+
+    /**
+     * Validate one column before anything is written. Throws (naming column and
+     * type) on anything that cannot be stored exactly; never drops or coerces.
+     */
+    private static function checkWritable(Column $col): void
+    {
+        $tn = self::typeName($col->dtype);
+        if ($col->dtype !== DataType::F64 && $col->dtype !== DataType::I64) {
+            throw new \RuntimeException(
+                "column '{$col->name}' has type $tn, which the PHP SDK cannot store "
+                . "(supported: I64, F64); refusing to drop it"
+            );
+        }
+        if (count($col->data) === 0) {
+            throw new \RuntimeException("column '{$col->name}' ($tn): empty columns are not supported");
+        }
+        foreach ($col->data as $i => $v) {
+            if ($col->dtype === DataType::I64 && !is_int($v)) {
+                throw new \RuntimeException("column '{$col->name}' (I64) row $i: expected int, got " . gettype($v));
+            }
+            if ($col->dtype === DataType::F64 && !is_int($v) && !is_float($v)) {
+                throw new \RuntimeException("column '{$col->name}' (F64) row $i: expected number, got " . gettype($v));
+            }
+        }
+    }
+
     public static function writeFile(string $path, DataBlock $dataBlock): void
     {
+        foreach ($dataBlock->columns as $col) {
+            self::checkWritable($col);
+        }
         $ffi    = self::getFfi();
         $handle = $ffi->kore_block_new();
         if (\FFI::isNull($handle)) throw new \RuntimeException('kore_block_new failed');
         try {
             foreach ($dataBlock->columns as $col) {
-                if ($col->dtype === DataType::F64 && count($col->data) > 0) {
-                    $arr = \FFI::new('double[' . count($col->data) . ']');
-                    foreach ($col->data as $i => $v) $arr[$i] = (float)$v;
-                    $ffi->kore_block_add_f64($handle, $col->name, $arr, count($col->data));
-                } elseif ($col->dtype === DataType::I64 && count($col->data) > 0) {
-                    $arr = \FFI::new('int64_t[' . count($col->data) . ']');
-                    foreach ($col->data as $i => $v) $arr[$i] = (int)$v;
-                    $ffi->kore_block_add_i64($handle, $col->name, $arr, count($col->data));
+                $n = count($col->data);
+                if ($col->dtype === DataType::F64) {
+                    $arr = \FFI::new("double[$n]");
+                    foreach (array_values($col->data) as $i => $v) $arr[$i] = (float)$v;
+                    $rc = $ffi->kore_block_add_f64($handle, $col->name, $arr, $n);
+                } else {
+                    $arr = \FFI::new("int64_t[$n]");
+                    foreach (array_values($col->data) as $i => $v) $arr[$i] = $v;
+                    $rc = $ffi->kore_block_add_i64($handle, $col->name, $arr, $n);
+                }
+                if ($rc !== 0) {
+                    throw new \RuntimeException("adding column '{$col->name}' (" . self::typeName($col->dtype) . ") failed (rc=$rc)");
                 }
             }
             $rc = $ffi->kore_write_file($path, $handle);
@@ -374,6 +415,10 @@ EOH, $dll);
         }
     }
 
+    /**
+     * Read a KORE file. Only int64 and float64 columns are readable; any other
+     * column type throws instead of being skipped or converted lossily.
+     */
     public static function readFile(string $path): DataBlock
     {
         $ffi    = self::getFfi();
@@ -386,16 +431,36 @@ EOH, $dll);
 
             for ($ci = 0; $ci < $ncols; $ci++) {
                 $rawName = $ffi->kore_block_col_name($handle, $ci);
-                $colName = \FFI::isNull($rawName) ? "col$ci" : \FFI::string($rawName);
-                if (!\FFI::isNull($rawName)) $ffi->kore_free_string($rawName);
+                if (\FFI::isNull($rawName)) throw new \RuntimeException("column $ci has no readable name");
+                $colName = \FFI::string($rawName);
+                $ffi->kore_free_string($rawName);
 
-                $buf = \FFI::new("double[$nrows]");
-                $n   = $ffi->kore_block_get_f64($handle, $colName, $buf, $nrows);
-                if ($n > 0) {
-                    $data = [];
-                    for ($i = 0; $i < $n; $i++) $data[] = $buf[$i];
-                    $block->addColumn($colName, DataType::F64, $data);
+                $ty = $ffi->kore_block_col_type($handle, $ci); // 0 i64, 1 f64, 2 bool, 3 str, 4 str-dict
+                if ($ty !== 0 && $ty !== 1) {
+                    $names = ['I64', 'F64', 'BOOL', 'STR', 'STR_DICT'];
+                    $tn = $names[$ty] ?? "unknown($ty)";
+                    throw new \RuntimeException(
+                        "column '$colName' has type $tn, which the PHP SDK cannot read "
+                        . "(supported: I64, F64); refusing to return lossy data"
+                    );
                 }
+                if ($nrows === 0) {
+                    $block->addColumn($colName, $ty === 0 ? DataType::I64 : DataType::F64, []);
+                    continue;
+                }
+                if ($ty === 1) {
+                    $buf = \FFI::new("double[$nrows]");
+                    $n   = $ffi->kore_block_get_f64($handle, $colName, $buf, $nrows);
+                } else {
+                    $buf = \FFI::new("int64_t[$nrows]");
+                    $n   = $ffi->kore_block_get_i64($handle, $colName, $buf, $nrows);
+                }
+                if ($n !== $nrows) {
+                    throw new \RuntimeException("column '$colName': read $n of $nrows rows");
+                }
+                $data = [];
+                for ($i = 0; $i < $n; $i++) $data[] = $buf[$i];
+                $block->addColumn($colName, $ty === 0 ? DataType::I64 : DataType::F64, $data);
             }
             return $block;
         } finally {
@@ -403,19 +468,26 @@ EOH, $dll);
         }
     }
 
+    private static function unsupported(string $name): \RuntimeException
+    {
+        return new \RuntimeException(
+            "$name is not supported by the PHP SDK (it is not bound to the native library yet)"
+        );
+    }
+
     public static function readAtVersion(string $data, int $timestamp): DataBlock
     {
-        throw new \RuntimeException('Phase 3: Time travel API pending');
+        throw self::unsupported('readAtVersion');
     }
 
     public static function encryptAes256(string $password, string $data): string
     {
-        throw new \RuntimeException('Phase 3: Encryption API pending');
+        throw self::unsupported('encryptAes256');
     }
 
     public static function decryptAes256(string $password, string $encryptedData): string
     {
-        throw new \RuntimeException('Phase 3: Decryption API pending');
+        throw self::unsupported('decryptAes256');
     }
 
     /**
@@ -423,7 +495,7 @@ EOH, $dll);
      */
     public static function getColumnStats(string $data, string $columnName): ColumnStats
     {
-        throw new \RuntimeException('Phase 3: Stats API pending');
+        throw self::unsupported('getColumnStats');
     }
 
     /**
@@ -431,7 +503,7 @@ EOH, $dll);
      */
     public static function getBloomFilter(string $data, string $columnName): string
     {
-        throw new \RuntimeException('Phase 3: Bloom filter API pending');
+        throw self::unsupported('getBloomFilter');
     }
 }
 

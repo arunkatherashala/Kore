@@ -274,38 +274,76 @@ class WriteFileTest extends TestCase
 
 class PhaseThreeTest extends TestCase
 {
-    public function testCrc32Pending(): void
+    public function testUnsupportedApisSayNotSupportedNotPending(): void
     {
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Phase 3: CRC32 FFI pending');
-        FileFormat::crc32('test');
+        $calls = [
+            fn () => FileFormat::readAtVersion('d', 1),
+            fn () => FileFormat::encryptAes256('password', 'data'),
+            fn () => FileFormat::decryptAes256('password', 'data'),
+            fn () => FileFormat::getColumnStats('', 'column_name'),
+            fn () => FileFormat::getBloomFilter('', 'column_name'),
+        ];
+        foreach ($calls as $call) {
+            try {
+                $call();
+                $this->fail('expected RuntimeException');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('not supported', $e->getMessage());
+                $this->assertStringNotContainsStringIgnoringCase('pending', $e->getMessage());
+            }
+        }
+    }
+}
+
+/**
+ * Exit tests X1-X3 (docs/reviews/PR_SDK_LOUD_FAILURE.md).
+ * UNVERIFIED: written without a PHP toolchain; not run.
+ * Validation tests fail before touching the native library.
+ */
+class LoudFailureTest extends TestCase
+{
+    /** @dataProvider unsupportedTypes */
+    public function testUnsupportedColumnThrowsNamingColumnAndType(int $dtype, string $typeName, array $data): void
+    {
+        $block = new DataBlock();
+        $block->addColumn('my_col', $dtype, $data);
+        $path = sys_get_temp_dir() . '/kore_php_loud_' . uniqid() . '.kore';
+        try {
+            FileFormat::writeFile($path, $block);
+            $this->fail('expected RuntimeException (column silently dropped)');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('my_col', $e->getMessage());
+            $this->assertStringContainsString($typeName, $e->getMessage());
+        }
+        $this->assertFileDoesNotExist($path);
     }
 
-    public function testReadFilePending(): void
+    public static function unsupportedTypes(): array
     {
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Phase 3: Binary format reading pending');
-        FileFormat::readFile('/tmp/test.kore');
+        return [
+            'str' => [DataType::STR, 'STR', ['a', 'b']],
+            'bool' => [DataType::BOOL, 'BOOL', [true, false]],
+            'array' => [DataType::ARRAY, 'ARRAY', [[1], [2]]],
+            'struct' => [DataType::STRUCT, 'STRUCT', [[], []]],
+            'dict' => [DataType::STR_DICT, 'STR_DICT', ['a', 'a']],
+        ];
     }
 
-    public function testEncryptDecryptPending(): void
+    public function testEmptyNumericColumnThrows(): void
     {
+        $block = new DataBlock();
+        $block->addColumn('empty_col', DataType::F64, []);
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Phase 3: Encryption API pending');
-        FileFormat::encryptAes256('password', 'data');
+        $this->expectExceptionMessage('empty_col');
+        FileFormat::writeFile(sys_get_temp_dir() . '/kore_php_empty.kore', $block);
     }
 
-    public function testGetColumnStatsPending(): void
+    public function testNonNumericValueInF64ColumnThrows(): void
     {
+        $block = new DataBlock();
+        $block->addColumn('c', DataType::F64, [1.5, 'x']);
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Phase 3: Stats API pending');
-        FileFormat::getColumnStats('', 'column_name');
-    }
-
-    public function testGetBloomFilterPending(): void
-    {
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Phase 3: Bloom filter API pending');
-        FileFormat::getBloomFilter('', 'column_name');
+        $this->expectExceptionMessage("'c'");
+        FileFormat::writeFile(sys_get_temp_dir() . '/kore_php_nonnum.kore', $block);
     }
 }
