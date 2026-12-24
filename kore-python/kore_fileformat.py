@@ -999,9 +999,940 @@ def _arrow_from_native(kore_bytes: bytes, columns=None, where=None):
     return pa.table(arrays)
 
 
+# -----------------------------------------------------------------------------
+# CANONICAL LAYOUT "kore-3" (docs/spec/KORE-FORMAT.md): the KORE2 envelope with a
+# kore-store version-3 payload. The payload is self-describing (schema, nulls,
+# bools, strings all live in it); the header is informational and is verified
+# against the payload on read. This is write_file's default layout. The encoder
+# and decoder below are pure Python (zlib for CRC-32; optional `zstandard` /
+# `lz4` modules for compression stages), so the layout is written and read the
+# same with or without the native library, and Rust (kore-canonical) reads it.
+# -----------------------------------------------------------------------------
+import struct as _struct
+import sys as _sys
+import zlib as _zlib
+
+_KORE3_LAYOUT = 'kore-3'
+_K3_DTYPE_CODE = {'I64': 1, 'F64': 2, 'BOOL': 3, 'STR': 4, 'STR_DICT': 4}
+_K3_DTYPE_NAME = {1: 'I64', 2: 'F64', 3: 'BOOL', 4: 'STR', 5: 'STR'}
+_K3_STAGE_IDS = {'none': 0, 'lz4': 1, 'hz': 2, 'zstd': 3}
+_K3_MAX_ROWS = 1 << 28
+_K3_MAX_RAW = 1 << 31
+_K3_MIN_ENTRY = 2 + 1 + 1 + 1 + 8 + 4
+_K3_LITTLE = _sys.byteorder == 'little'
+# Unicode White_Space, the explicit list of the spec (section 3.4)
+_K3_WS = frozenset([0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680, *range(0x2000, 0x200B),
+                    0x2028, 0x2029, 0x202F, 0x205F, 0x3000])
+
+
+def _k3_esc(s: str, keep_space: bool = False) -> str:
+    """Header escape of the kore-3 layout: names (keep_space=False) and preview values."""
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch == '\\':
+            out.append('\\\\')
+        elif (o < 0x20 or o == 0x7F or 0x80 <= o <= 0x9F or ch in '#=|[]'
+              or (o in _K3_WS and not (keep_space and o == 0x20))):
+            out.append('\\x%02x' % o if o < 0x100 else '\\u%04x' % o if o < 0x10000 else '\\U%08x' % o)
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def _k3_unesc(t: str) -> str:
+    out = []
+    i, n = 0, len(t)
+    while i < n:
+        ch = t[i]
+        if ch != '\\':
+            out.append(ch)
+            i += 1
+            continue
+        kind = t[i + 1:i + 2]
+        if kind == '\\':
+            out.append('\\')
+            i += 2
+            continue
+        width = {'x': 2, 'u': 4, 'U': 8}.get(kind)
+        hx = t[i + 2:i + 2 + width] if width else ''
+        if not width or len(hx) != width or any(c not in '0123456789abcdefABCDEF' for c in hx):
+            raise ValueError('bad escape in kore-3 header')
+        v = int(hx, 16)
+        if v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+            raise ValueError('escape is not a Unicode scalar value')
+        out.append(chr(v))
+        i += 2 + width
+    return ''.join(out)
+
+
+def _k3_float(x) -> str:
+    x = float(x)
+    return 'NaN' if x != x else repr(x)
+
+
+def _k3_preview_value(v, dn: str) -> str:
+    if v is None:
+        return '\\N'
+    if dn == 'I64':
+        return str(int(v))
+    if dn == 'F64':
+        return _k3_float(v)
+    if dn == 'BOOL':
+        return 'true' if v else 'false'
+    return _k3_esc(v if type(v) is str else str(v), True)
+
+
+_K3_CREATED_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
+
+
+def _k3_header(cols, nrows: int, preview_rows, created=None) -> str:
+    """cols: list of (name, dtype name, data). Byte-identical to kore-canonical's header::build."""
+    lines = ['# KORE Format v3.0', '# Layout: kore-3']
+    if created is not None:
+        if not _K3_CREATED_RE.fullmatch(created):
+            raise ValueError('created must be YYYY-MM-DDTHH:MM:SSZ')
+        lines.append('# Created: ' + created)
+    lines.append(f'# Rows: {nrows}  Columns: {len(cols)}')
+    lines.append('# Schema:')
+    for name, dn, _ in cols:
+        lines.append(f'#   {_k3_esc(name)} {dn}')
+    lines.append('# HeaderEscape: 1')
+    k = _preview_count(preview_rows, nrows)
+    if k:
+        lines.append(f'# Preview (first {k} rows):')
+        for i in range(k):
+            parts = [f'{_k3_esc(name)}={_k3_preview_value(data[i], dn)}' for name, dn, data in cols]
+            lines.append('#   [' + ' | '.join(parts) + ']')
+    return ''.join(line + '\n' for line in lines)
+
+
+def _k3_parse_header(text: str):
+    """(rows, ncols, [(name, dtype)]) declared by a kore-3 header; ValueError if malformed."""
+    if not text.endswith('\n'):
+        raise ValueError('kore-3 header must end with a newline')
+    if '\r' in text or '\0' in text:
+        raise ValueError('kore-3 header contains CR or NUL')
+    lines = text[:-1].split('\n')
+    rows_cols, schema, escaped = None, None, False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith('#'):
+            raise ValueError(f"kore-3 header line {i + 1} does not start with '#'")
+        if line.startswith('# Rows: '):
+            if rows_cols is not None:
+                raise ValueError("duplicate '# Rows:' line")
+            r, sep, c = line[8:].partition('  Columns: ')
+            ok = lambda s: s.isascii() and s.isdigit() and (len(s) == 1 or s[0] != '0')
+            if not sep or not ok(r) or not ok(c):
+                raise ValueError("bad '# Rows:' line")
+            rows_cols = (int(r), int(c))
+        elif line == '# Schema:':
+            if schema is not None:
+                raise ValueError("duplicate '# Schema:' line")
+            schema = []
+            while i + 1 < len(lines) and lines[i + 1].startswith('#   ') and not lines[i + 1].startswith('#   ['):
+                i += 1
+                name, sep, ty = lines[i][4:].partition(' ')
+                if not sep:
+                    raise ValueError('bad schema line')
+                if ty not in ('I64', 'F64', 'BOOL', 'STR'):
+                    raise ValueError(f"unknown dtype '{ty}' in header")
+                schema.append((name, ty))
+        elif line == _ESCAPE_MARK:
+            escaped = True
+        i += 1
+    if rows_cols is None:
+        raise ValueError("kore-3 header has no '# Rows:' line")
+    if schema is None:
+        raise ValueError("kore-3 header has no '# Schema:' line")
+    if not escaped:
+        raise ValueError("kore-3 header has no '# HeaderEscape: 1' line")
+    return rows_cols[0], rows_cols[1], [(_k3_unesc(n), t) for n, t in schema]
+
+
+# ── varints ──────────────────────────────────────────────────────────────────
+
+def _k3_varints(values) -> bytes:
+    values = list(values)
+    if not values or max(values) < 0x80:
+        return bytes(values)
+    out = bytearray()
+    for v in values:
+        while v >= 0x80:
+            out.append((v & 0x7F) | 0x80)
+            v >>= 7
+        out.append(v)
+    return bytes(out)
+
+
+def _k3_get_varint(d, pos: int):
+    v = shift = 0
+    while True:
+        if pos >= len(d):
+            raise ValueError('truncated varint')
+        b = d[pos]
+        pos += 1
+        if shift == 63 and b > 1:
+            raise ValueError('varint overflow')
+        v |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return v, pos
+        shift += 7
+        if shift > 63:
+            raise ValueError('varint overflow')
+
+
+def _k3_arr(typecode: str, values) -> bytes:
+    a = _array_mod.array(typecode, values)
+    if not _K3_LITTLE:
+        a.byteswap()
+    return a.tobytes()
+
+
+def _k3_from(typecode: str, raw) -> '_array_mod.array':
+    a = _array_mod.array(typecode)
+    a.frombytes(raw)
+    if not _K3_LITTLE:
+        a.byteswap()
+    return a
+
+
+# ── encode ───────────────────────────────────────────────────────────────────
+
+def _k3_nulls(data, n: int):
+    """(null section bytes, non-null values)."""
+    if isinstance(data, _array_mod.array) or None not in data:
+        return b'\x00', data
+    bm = bytearray((n + 7) >> 3)
+    for i, v in enumerate(data):
+        if v is None:
+            bm[i >> 3] |= 1 << (i & 7)
+    return b'\x01' + bytes(bm), [v for v in data if v is not None]
+
+
+def _k3_encode_transforms(name: str, dn: str, data, n: int):
+    """Candidate (transform id, raw bytes) encodings of one column."""
+    if dn in ('I64', 'F64'):
+        nulls, vals = _k3_nulls(data, n)
+        try:
+            body = _k3_arr('q' if dn == 'I64' else 'd', vals)
+        except (OverflowError, TypeError) as e:
+            raise ValueError(f"column '{name}': {dn} values out of range or of the wrong type ({e})") from None
+        return [(0, nulls + body)]
+    if dn == 'BOOL':
+        nulls, _ = _k3_nulls(data, n)
+        bits = bytearray((n + 7) >> 3)
+        for i, v in enumerate(data):
+            if v is not None and v:
+                bits[i >> 3] |= 1 << (i & 7)
+        return [(0, nulls + bytes(bits))]
+    # STR / STR_DICT
+    nulls, vals = _k3_nulls(data, n)
+    enc = [(v if type(v) is str else str(v)).encode('utf-8') for v in vals]
+    out = [(0, nulls + _k3_varints(map(len, enc)) + b''.join(enc))]
+    if n >= 2:
+        ids = {}
+        for e in enc:
+            if e not in ids:
+                ids[e] = len(ids) + 1
+                if len(ids) > n // 2:
+                    break
+        if len(ids) <= n // 2:
+            words = list(ids)
+            width, tc = (1, 'B') if len(words) < 256 else (2, 'H') if len(words) < 65536 else (4, 'I')
+            it = iter(enc)
+            codes = [0 if v is None else ids[next(it)] for v in data]
+            out.append((3, _k3_varints([len(words)]) + _k3_varints(map(len, words)) + b''.join(words)
+                        + bytes([width]) + _k3_arr(tc, codes)))
+    return out
+
+
+def _k3_lz4():
+    """The `lz4.block` module when a working one is installed, else None."""
+    try:
+        import lz4.block as m
+    except ImportError:
+        return None
+    return m if hasattr(m, 'compress') and hasattr(m, 'decompress') else None
+
+
+def _k3_zstd():
+    """The `zstandard` module when a working one is installed, else None."""
+    try:
+        import zstandard as m
+    except ImportError:
+        return None
+    return m if hasattr(m, 'ZstdCompressor') and hasattr(m, 'ZstdDecompressor') else None
+
+
+def _k3_stage(raw: bytes, stage: int) -> bytes:
+    if stage == 0:
+        return raw
+    if stage == 1:
+        m = _k3_lz4()
+        if m is None:
+            raise KoreNativeUnavailable("stage 'lz4' needs the 'lz4' package")
+        body = m.compress(raw, store_size=False)
+    elif stage == 3:
+        m = _k3_zstd()
+        if m is None:
+            raise KoreNativeUnavailable("stage 'zstd' needs the 'zstandard' package")
+        body = m.ZstdCompressor(level=3).compress(raw)
+    else:
+        raise ValueError('the pure-Python writer has no hz encoder; use stage none, lz4 or zstd')
+    return _k3_varints([len(raw)]) + body
+
+
+def _k3_available_stages():
+    return ([1] if _k3_lz4() is not None else []) + ([3] if _k3_zstd() is not None else [])
+
+
+def kore3_payload(block: 'DataBlock', stage: str = 'auto') -> bytes:
+    """Raw kore-3 payload (kore-store version-3 container) of a DataBlock, pure Python.
+
+    stage: 'auto' (smallest of none and every available compressor: lz4 with the `lz4` module,
+    zstd with `zstandard`), or 'none' / 'lz4' / 'zstd' for every column."""
+    cols = _k3_columns(block)
+    n = block.num_rows
+    if n > _K3_MAX_ROWS:
+        raise ValueError(f'a kore-3 file holds at most {_K3_MAX_ROWS} rows; split the table '
+                         f'or write row groups (layout="native-1", row_group_rows=...)')
+    if stage == 'auto':
+        stages = [0] + _k3_available_stages()
+    elif stage in ('none', 'lz4', 'zstd'):
+        stages = [_K3_STAGE_IDS[stage]]
+    else:
+        raise ValueError(f"unknown stage {stage!r} (auto, none, lz4, zstd)")
+    entries = []
+    for name, dn, data in cols:
+        best = None
+        for t, raw in _k3_encode_transforms(name, dn, data, n):
+            for s in stages:
+                p = _k3_stage(raw, s)
+                if best is None or len(p) < len(best[2]):
+                    best = (t, s, p)
+        nb = name.encode('utf-8')
+        if len(nb) > 0xFFFF:
+            raise ValueError(f"column name too long: {name[:40]!r}...")
+        entries.append((nb, _K3_DTYPE_CODE[dn]) + best)
+    out = bytearray(b'KORE' + _struct.pack('<HIQ', 3, len(entries), n))
+    for nb, code, t, s, p in entries:
+        out += _struct.pack('<H', len(nb)) + nb + bytes([code, t, s]) + _struct.pack('<QI', len(p), _zlib.crc32(p))
+    out += _struct.pack('<I', _zlib.crc32(out))
+    for e in entries:
+        out += e[4]
+    return bytes(out)
+
+
+def _k3_columns(block: 'DataBlock'):
+    cols = []
+    for col in block.columns:
+        dn = _dtype_name(col)
+        if dn not in _K3_DTYPE_CODE:
+            raise ValueError(f"column '{col.name}' has type {dn}, which the kore-3 layout does not store")
+        data = col.data
+        if not isinstance(data, (list, _array_mod.array)):
+            data = list(data)
+        if len(data) != block.num_rows:
+            raise ValueError(f"column '{col.name}' has {len(data)} values, block has {block.num_rows} rows")
+        cols.append((col.name if type(col.name) is str else str(col.name), 'STR' if dn == 'STR_DICT' else dn, data))
+    return cols
+
+
+def kore3_envelope(header_text: str, payload: bytes) -> bytes:
+    body = header_text.encode('utf-8')
+    offset = _HKORE_OFFSET_LINE + len(body) + len(_KORE_V3_MARKER)
+    return f'KORE2 offset={offset:010d}\n'.encode('ascii') + body + _KORE_V3_MARKER + payload
+
+
+def kore3_bytes(block: 'DataBlock', preview_rows: Optional[int] = 0, stage: str = 'auto',
+                created: Optional[str] = None) -> bytes:
+    """Canonical file bytes (envelope + kore-3) of a DataBlock."""
+    cols = _k3_columns(block)
+    return kore3_envelope(_k3_header(cols, block.num_rows, preview_rows, created), kore3_payload(block, stage))
+
+
+# ── decode ───────────────────────────────────────────────────────────────────
+
+_HZ_LBASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163,
+             195, 227, 258]
+_HZ_LEXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+_HZ_SEGMENT = 8 << 20
+
+
+def _hz_table(lens):
+    count = [0] * 16
+    for v in lens:
+        count[v] += 1
+    count[0] = 0
+    nxt = [0] * 16
+    c = 0
+    for b in range(1, 16):
+        c = (c + count[b - 1]) << 1
+        nxt[b] = c
+    if sum(1 << (15 - v) for v in lens if v) > 1 << 15:
+        raise ValueError('hz: oversubscribed code')
+    t = [0] * (1 << 15)
+    for s, v in enumerate(lens):
+        if not v:
+            continue
+        code = nxt[v]
+        nxt[v] += 1
+        rev = int(format(code, f'0{v}b')[::-1], 2)
+        e = (s << 4) | v
+        for idx in range(rev, 1 << 15, 1 << v):
+            t[idx] = e
+    return t
+
+
+def _hz_decompress(inp: bytes, max_len: int) -> bytes:
+    olen = shift = p = 0
+    while True:
+        if p >= len(inp):
+            raise ValueError('hz: truncated header')
+        b = inp[p]
+        p += 1
+        olen |= (b & 0x7F) << shift
+        if not b & 0x80:
+            break
+        shift += 7
+        if shift > 56:
+            raise ValueError('hz: bad length')
+    if olen > max_len or olen > len(inp) * 1100 + 64:
+        raise ValueError('hz: implausible length')
+    out = bytearray()
+    if olen == 0:
+        return bytes(out)
+    b = inp[p:]
+    blen = len(b)
+    limit = blen * 8
+    acc = nb = pos = 0
+
+    def get(bits):
+        nonlocal acc, nb, pos
+        while nb < bits:
+            acc |= (b[pos] if pos < blen else 0) << nb
+            pos += 1
+            nb += 8
+        v = acc & ((1 << bits) - 1)
+        acc >>= bits
+        nb -= bits
+        return v
+
+    def lengths(count):
+        out_l = []
+        while len(out_l) < count:
+            v = get(4)
+            if v == 0:
+                run = get(4) + 1
+                if len(out_l) + run > count:
+                    raise ValueError('hz: bad zero run')
+                out_l.extend([0] * run)
+            else:
+                out_l.append(v)
+            if pos * 8 - nb > limit:
+                raise ValueError('hz: truncated')
+        return out_l
+
+    while True:
+        last = get(1)
+        lt = _hz_table(lengths(286))
+        dt = _hz_table(lengths(40))
+        while True:
+            while nb < 15:
+                acc |= (b[pos] if pos < blen else 0) << nb
+                pos += 1
+                nb += 8
+            e = lt[acc & 0x7FFF]
+            ln = e & 15
+            if ln == 0:
+                raise ValueError('hz: invalid literal code')
+            acc >>= ln
+            nb -= ln
+            s = e >> 4
+            if s < 256:
+                out.append(s)
+            elif s == 256:
+                break
+            else:
+                k = s - 257
+                if k >= 29:
+                    raise ValueError('hz: bad length symbol')
+                length = _HZ_LBASE[k] + (get(_HZ_LEXTRA[k]) if _HZ_LEXTRA[k] else 0)
+                while nb < 15:
+                    acc |= (b[pos] if pos < blen else 0) << nb
+                    pos += 1
+                    nb += 8
+                de = dt[acc & 0x7FFF]
+                dl = de & 15
+                if dl == 0:
+                    raise ValueError('hz: invalid distance code')
+                acc >>= dl
+                nb -= dl
+                code = de >> 4
+                if code < 4:
+                    dd = code
+                else:
+                    nbits = code // 2
+                    dd = (1 << nbits) + ((code & 1) << (nbits - 1)) + get(nbits - 1)
+                dist = dd + 1
+                if dist > len(out):
+                    raise ValueError('hz: distance beyond output')
+                start = len(out) - dist
+                if dist >= length:
+                    out += out[start:start + length]
+                else:
+                    chunk = out[start:]
+                    out += (chunk * (length // dist + 1))[:length]
+            if len(out) > olen:
+                raise ValueError('hz: output longer than declared')
+            if pos * 8 - nb > limit:
+                raise ValueError('hz: truncated stream')
+        if last == 1:
+            break
+    if len(out) != olen:
+        raise ValueError('hz: output length mismatch')
+    return bytes(out)
+
+
+def _hz_decompress_segmented(inp: bytes, total: int) -> bytes:
+    segs, p = [], 0
+    while p < len(inp):
+        ln = shift = 0
+        while True:
+            if p >= len(inp):
+                raise ValueError('hz: truncated frame')
+            c = inp[p]
+            p += 1
+            ln |= (c & 0x7F) << shift
+            if not c & 0x80:
+                break
+            shift += 7
+            if shift > 56:
+                raise ValueError('hz: bad frame length')
+        if p + ln > len(inp):
+            raise ValueError('hz: truncated segment')
+        segs.append(inp[p:p + ln])
+        p += ln
+        if len(segs) > total + 1:
+            raise ValueError('hz: too many segments')
+    if len(segs) != -(-total // _HZ_SEGMENT):
+        raise ValueError('hz: segment count mismatch')
+    out = b''.join(_hz_decompress(s, _HZ_SEGMENT) for s in segs)
+    if len(out) != total:
+        raise ValueError('hz: total length mismatch')
+    return out
+
+
+def _lz4_block_decompress(src: bytes, n: int) -> bytes:
+    dst = bytearray()
+    i, L = 0, len(src)
+    try:
+        while i < L:
+            tok = src[i]
+            i += 1
+            lit = tok >> 4
+            if lit == 15:
+                while True:
+                    c = src[i]
+                    i += 1
+                    lit += c
+                    if c != 255:
+                        break
+            if i + lit > L:
+                raise ValueError('LZ4: literal run beyond input')
+            dst += src[i:i + lit]
+            i += lit
+            if i >= L:
+                break
+            off = src[i] | (src[i + 1] << 8)
+            i += 2
+            if off == 0 or off > len(dst):
+                raise ValueError('LZ4: bad match offset')
+            ml = tok & 15
+            if ml == 15:
+                while True:
+                    c = src[i]
+                    i += 1
+                    ml += c
+                    if c != 255:
+                        break
+            ml += 4
+            start = len(dst) - off
+            if off >= ml:
+                dst += dst[start:start + ml]
+            else:
+                chunk = dst[start:]
+                dst += (chunk * (ml // off + 1))[:ml]
+            if len(dst) > n:
+                raise ValueError('LZ4: output longer than declared')
+    except IndexError:
+        raise ValueError('LZ4: truncated block') from None
+    if len(dst) != n:
+        raise ValueError('LZ4: decoded length mismatch')
+    return bytes(dst)
+
+
+def _k3_unstage(p: bytes, stage: int, name: str) -> bytes:
+    if stage == 0:
+        return p
+    if stage not in (1, 2, 3):
+        raise ValueError(f'unknown stage {stage}')
+    raw_len, pos = _k3_get_varint(p, 0)
+    if raw_len > _K3_MAX_RAW:
+        raise ValueError('implausible decoded size')
+    body = p[pos:]
+    if stage == 1:
+        if raw_len > len(body) * 256 + 1024:
+            raise ValueError('LZ4 claims implausible decoded size')
+        m = _k3_lz4()
+        if m is None:
+            out = _lz4_block_decompress(body, raw_len)
+        else:
+            try:
+                out = m.decompress(body, uncompressed_size=raw_len)
+            except Exception as e:  # lz4.block.LZ4BlockError
+                raise ValueError(f'LZ4: {e}') from None
+    elif stage == 2:
+        out = _hz_decompress_segmented(body, raw_len)
+    else:
+        zstandard = _k3_zstd()
+        if zstandard is None:
+            raise KoreNativeUnavailable(
+                f"column '{name}' uses the Zstandard stage: install the 'zstandard' package "
+                f"or the native kore-ffi library to read it")
+        try:
+            out = zstandard.ZstdDecompressor().decompress(body, max_output_size=raw_len)
+        except zstandard.ZstdError as e:
+            raise ValueError(f'ZSTD: {e}') from None
+    if len(out) != raw_len:
+        raise ValueError('decoded stage length mismatch')
+    return out
+
+
+def _k3_get_nulls(d: bytes, pos: int, n: int):
+    """(bitmap or None, non-null count, new pos)."""
+    if pos >= len(d):
+        raise ValueError('truncated null flag')
+    flag = d[pos]
+    pos += 1
+    if flag == 0:
+        return None, n, pos
+    if flag != 1:
+        raise ValueError('bad null flag')
+    ln = (n + 7) >> 3
+    if pos + ln > len(d):
+        raise ValueError('truncated null bitmap')
+    bm = d[pos:pos + ln]
+    if n % 8 and bm and bm[-1] >> (n % 8):
+        raise ValueError('stray bits in null bitmap')
+    nulls = sum(bin(x).count('1') for x in bm)
+    return bm, n - nulls, pos + ln
+
+
+def _k3_spread(bm, n: int, vals):
+    """Put non-null values back at their rows."""
+    if bm is None:
+        return vals
+    it = iter(vals)
+    return [None if bm[i >> 3] >> (i & 7) & 1 else next(it) for i in range(n)]
+
+
+def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int):
+    """(DataType, values) of one column."""
+    pos = 0
+    if dtype == 1 and t in (0, 1, 2):
+        bm, nn, pos = _k3_get_nulls(d, pos, n)
+        if t == 0:
+            if len(d) - pos != nn * 8:
+                raise ValueError('i64 payload length mismatch')
+            vals = _k3_from('q', d[pos:])
+        else:
+            vals = []
+            prev = 0
+            for _ in range(nn):
+                v, pos = _k3_get_varint(d, pos)
+                x = (v >> 1) ^ -(v & 1)
+                if t == 1:
+                    x = ((prev + x + (1 << 63)) & 0xFFFFFFFFFFFFFFFF) - (1 << 63)
+                    prev = x
+                vals.append(x)
+            if pos != len(d):
+                raise ValueError('trailing bytes in column payload')
+        return DataType.I64, _k3_spread(bm, n, vals)
+    if dtype == 2 and t == 0:
+        bm, nn, pos = _k3_get_nulls(d, pos, n)
+        if len(d) - pos != nn * 8:
+            raise ValueError('f64 payload length mismatch')
+        return DataType.F64, _k3_spread(bm, n, _k3_from('d', d[pos:]))
+    if dtype == 3 and t == 0:
+        bm, _, pos = _k3_get_nulls(d, pos, n)
+        if len(d) - pos != (n + 7) >> 3:
+            raise ValueError('bool payload length mismatch')
+        bits = d[pos:]
+        return DataType.BOOL, [None if bm is not None and bm[i >> 3] >> (i & 7) & 1
+                               else bool(bits[i >> 3] >> (i & 7) & 1) for i in range(n)]
+    if dtype == 5 and t == 0:  # legacy str_dict layout (kore-store compress::encode_strdict)
+        if len(d) < 2:
+            raise ValueError('str_dict payload malformed')
+        cnt = d[0] | d[1] << 8
+        pos, words = 2, []
+        for _ in range(cnt):
+            if pos + 2 > len(d):
+                break
+            ln = d[pos] | d[pos + 1] << 8
+            pos += 2
+            if pos + ln > len(d):
+                break
+            words.append(d[pos:pos + ln].decode('utf-8', 'replace'))
+            pos += ln
+        codes = d[pos:pos + n]
+        if len(codes) != n or any(c != 255 and c >= len(words) for c in codes):
+            raise ValueError('str_dict payload malformed')
+        return DataType.STR, [None if c == 255 else words[c] for c in codes]
+    if dtype == 4 and t == 0:
+        bm, nn, pos = _k3_get_nulls(d, pos, n)
+        lens = []
+        for _ in range(nn):
+            v, pos = _k3_get_varint(d, pos)
+            lens.append(v)
+        if len(d) - pos != sum(lens):
+            raise ValueError('string bytes length mismatch')
+        vals = []
+        try:
+            for ln in lens:
+                vals.append(d[pos:pos + ln].decode('utf-8'))
+                pos += ln
+        except UnicodeDecodeError:
+            raise ValueError('invalid UTF-8 in string column') from None
+        return DataType.STR, _k3_spread(bm, n, vals)
+    if dtype == 4 and t == 3:
+        cnt, pos = _k3_get_varint(d, pos)
+        if cnt > len(d):
+            raise ValueError('implausible dictionary size')
+        lens = []
+        for _ in range(cnt):
+            v, pos = _k3_get_varint(d, pos)
+            lens.append(v)
+        if pos + sum(lens) > len(d):
+            raise ValueError('truncated dictionary')
+        words = [None]
+        try:
+            for ln in lens:
+                words.append(d[pos:pos + ln].decode('utf-8'))
+                pos += ln
+        except UnicodeDecodeError:
+            raise ValueError('invalid UTF-8 in dictionary') from None
+        if pos >= len(d):
+            raise ValueError('truncated dictionary')
+        width = d[pos]
+        pos += 1
+        if width not in (1, 2, 4):
+            raise ValueError('bad code width')
+        if len(d) - pos != n * width:
+            raise ValueError('dictionary codes length mismatch')
+        codes = _k3_from({1: 'B', 2: 'H', 4: 'I'}[width], d[pos:])
+        if codes and max(codes) > cnt:
+            raise ValueError('dictionary code out of range')
+        return DataType.STR, list(map(words.__getitem__, codes))
+    if dtype == 4 and t == 4:
+        bm, nn, pos = _k3_get_nulls(d, pos, n)
+        if pos + 2 > len(d):
+            raise ValueError('truncated')
+        w = d[pos] | d[pos + 1] << 8
+        pos += 2
+        if w % 2 or (w == 0 and nn > 0):
+            raise ValueError('bad hex width')
+        h = w // 2
+        if len(d) - pos != nn * h:
+            raise ValueError('hex payload length mismatch')
+        vals = [d[pos + i * h:pos + (i + 1) * h].hex() for i in range(nn)]
+        return DataType.STR, _k3_spread(bm, n, vals)
+    if t not in (0, 1, 2, 3, 4):
+        raise ValueError(f'unknown transform {t}')
+    raise ValueError(f'transform {t} is not valid for dtype {dtype}')
+
+
+def _k3_directory(payload: bytes):
+    """(rows, [(name, dtype, transform, stage, crc, start, end)]) of a kore-3 payload, with the
+    directory CRC, length and exact-size checks of kore-store v3."""
+    p = payload
+    if len(p) < 4 or p[:4] != b'KORE':
+        raise ValueError('invalid KORE magic bytes')
+    if len(p) < 6:
+        raise ValueError('truncated .kore data')
+    ver = p[4] | p[5] << 8
+    if ver != 3:
+        raise ValueError(f'unsupported version {ver}')
+    if len(p) < 18:
+        raise ValueError('truncated .kore data')
+    ncols, nrows = _struct.unpack_from('<IQ', p, 6)
+    pos = 18
+    if ncols > (len(p) - pos) // _K3_MIN_ENTRY:
+        raise ValueError('implausible column count')
+    raw = []
+    for _ in range(ncols):
+        if pos + 2 > len(p):
+            raise ValueError('truncated .kore data')
+        nl = p[pos] | p[pos + 1] << 8
+        pos += 2
+        if pos + nl + 15 > len(p):
+            raise ValueError('truncated .kore data')
+        try:
+            name = p[pos:pos + nl].decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('invalid UTF-8 column name') from None
+        pos += nl
+        dtype, t, s = p[pos], p[pos + 1], p[pos + 2]
+        if dtype not in (1, 2, 3, 4, 5, 6, 7):
+            raise ValueError(f'unknown dtype {dtype}')
+        ln, crc = _struct.unpack_from('<QI', p, pos + 3)
+        pos += 15
+        raw.append((name, dtype, t, s, ln, crc))
+    if pos + 4 > len(p):
+        raise ValueError('truncated .kore data')
+    if _zlib.crc32(p[:pos]) != _struct.unpack_from('<I', p, pos)[0]:
+        raise ValueError('checksum mismatch in file header/directory')
+    pos += 4
+    if nrows > _K3_MAX_ROWS:
+        raise ValueError('implausible row count')
+    out = []
+    for name, dtype, t, s, ln, crc in raw:
+        if pos + ln > len(p):
+            raise ValueError('truncated .kore data')
+        out.append((name, dtype, t, s, crc, pos, pos + ln))
+        pos += ln
+    if pos != len(p):
+        raise ValueError('trailing bytes after last column')
+    return nrows, out
+
+
+def kore3_decode(payload: bytes, columns: Optional[List[str]] = None) -> 'DataBlock':
+    """Decode a raw kore-3 payload in pure Python (`columns`: projection, in that order)."""
+    nrows, entries = _k3_directory(payload)
+    names = [e[0] for e in entries]
+    if columns is not None:
+        for c in columns:
+            if c not in names:
+                raise KeyError(f'column not found: {c}')
+        keep = list(dict.fromkeys(columns))
+        entries = [next(e for e in entries if e[0] == c) for c in keep]
+    block = DataBlock(num_rows=nrows)
+    for name, dtype, t, s, crc, a, b in entries:
+        p = payload[a:b]
+        if _zlib.crc32(p) != crc:
+            raise ValueError(f"checksum mismatch in column '{name}'")
+        try:
+            dt, vals = _k3_decode_transform(_k3_unstage(p, s, name), dtype, t, nrows)
+        except ValueError as e:
+            raise ValueError(f"column '{name}': {e}") from None
+        block.columns.append(Column(name=name, dtype=dt, data=vals))
+    return block
+
+
+def _k3_verify_header(text: str, payload: bytes) -> None:
+    rows, ncols, schema = _k3_parse_header(text)
+    prow, entries = _k3_directory(payload)
+
+    def mismatch(what):
+        return ValueError(f'kore-3 header disagrees with the payload ({what}): corrupt or edited file')
+    if rows != prow:
+        raise mismatch('row count')
+    if ncols != len(entries) or len(schema) != len(entries):
+        raise mismatch('column count')
+    for (hn, ht), e in zip(schema, entries):
+        if hn != e[0] or ht != _K3_DTYPE_NAME.get(e[1], '?'):
+            raise mismatch(f"column '{e[0]}'")
+
+
+def _k3_split(data: bytes):
+    """(header text, payload) of a kore-3 envelope; None when `data` is not a KORE2 envelope whose
+    Layout is kore-3 (older layouts are handled by _load_v3). ValueError for a damaged envelope."""
+    if data[:5] != b'KORE2':
+        return None
+    if (len(data) < _HKORE_OFFSET_LINE or data[:13] != b'KORE2 offset=' or data[23:24] != b'\n'
+            or not data[13:23].isdigit()):
+        return None
+    off = int(data[13:23])
+    if off < _HKORE_OFFSET_LINE + len(_KORE_V3_MARKER) or off > len(data):
+        if b'\n# Layout: kore-3\n' in data[:65536]:
+            raise ValueError(f'KORE2 envelope offset {off} is outside the file ({len(data)} bytes): truncated or corrupt')
+        return None
+    head = data[_HKORE_OFFSET_LINE:off]
+    layouts = [ln[10:] for ln in head.split(b'\n') if ln.startswith(b'# Layout: ')]
+    if b'kore-3' not in layouts:
+        return None
+    if len(layouts) > 1:
+        raise ValueError("KORE2 envelope has more than one '# Layout:' line")
+    if head[-len(_KORE_V3_MARKER):] != _KORE_V3_MARKER:
+        raise ValueError('KORE2 envelope marker missing at the payload offset: truncated or corrupt')
+    try:
+        text = head[:-len(_KORE_V3_MARKER)].decode('utf-8')
+    except UnicodeDecodeError:
+        raise ValueError('KORE2 envelope header is not valid UTF-8') from None
+    payload = data[off:]
+    if payload[:4] != b'KORE' or payload[4:6] != b'\x03\x00':
+        raise ValueError('layout kore-3 but the payload is not a version-3 container')
+    return text, payload
+
+
+def kore3_read_bytes(data: bytes, columns: Optional[List[str]] = None) -> 'DataBlock':
+    """Read canonical bytes (envelope + kore-3, or a raw kore-3 payload). The native library decodes
+    when it is available, else pure Python."""
+    split = _k3_split(data)
+    if split is None:
+        if data[:4] == b'KORE' and data[4:6] == b'\x03\x00':
+            payload = data
+        else:
+            raise ValueError('not a kore-3 file (read other layouts with read_file)')
+    else:
+        _k3_verify_header(split[0], split[1])
+        payload = split[1]
+    if KoreFFI.is_available():
+        _k3_directory(payload)
+        return _block_from_native(payload, columns)
+    return kore3_decode(payload, columns)
+
+
+def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 'auto') -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = kore3_bytes(data_block, preview_rows, stage)
+    with open(str(path), 'wb') as f:
+        f.write(data)
+
+
+def _write_layout(layout_arg) -> str:
+    """The layout write_file writes: the `layout=` argument, else $KORE_LAYOUT, else
+    KORE_LEGACY_LAYOUT=1 -> 'legacy', KORE_SHUFFLE=1 / KORE_STR_LENGTHS=1 -> 'native-1', else 'kore-3'."""
+    layout = layout_arg or os.environ.get('KORE_LAYOUT') or (
+        'legacy' if os.environ.get('KORE_LEGACY_LAYOUT') == '1' else
+        # the opt-in version-2 codec flags only exist in the native-1 payload
+        _NATIVE_LAYOUT if os.environ.get('KORE_SHUFFLE') == '1' or os.environ.get('KORE_STR_LENGTHS') == '1'
+        else _KORE3_LAYOUT)
+    if layout not in (_KORE3_LAYOUT, _NATIVE_LAYOUT, _PYTHON_LAYOUT, 'legacy'):
+        raise ValueError(f"unknown layout {layout!r} (kore-3, native-1, python-1, legacy)")
+    return layout
+
+
 def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0,
-               row_group_rows: Optional[int] = None) -> None:
-    """Write .kore v3: a short text header (schema; plaintext row preview only with
+               row_group_rows: Optional[int] = None, layout: Optional[str] = None,
+               stage: str = 'auto') -> None:
+    """Write a .kore file. The default layout is the canonical "kore-3" (docs/spec/KORE-FORMAT.md):
+    KORE2 text header (schema; plaintext preview only with preview_rows=N) + a kore-store version-3
+    payload that Rust and every conformant reader opens. It is written the same with or without the
+    native library; `stage` picks the compression stage ('auto' = smallest of none and the
+    available compressors: lz4 with the `lz4` module, zstd with `zstandard`).
+
+    `layout=` (or $KORE_LAYOUT) writes an older layout on purpose: "native-1", "python-1" or
+    "legacy" (KORE_LEGACY_LAYOUT=1 also selects "legacy"). `row_group_rows` needs row groups, which
+    only "native-1" has, so it selects "native-1" unless kore-3 was requested explicitly (error).
+    Columns of types kore-3 does not store (ARRAY/STRUCT) are written as before.
+
+    Older layouts, as documented before kore-3:
+    Write .kore v3: a short text header (schema; plaintext row preview only with
     preview_rows=N, default 0 = none, capped at MAX_PREVIEW_ROWS) followed by the Rust KORE binary,
     in which strings, bools and nulls are stored natively. Set KORE_LEGACY_LAYOUT=1 to write the
     older layout that kept string dictionaries and null positions in the text header.
@@ -1018,7 +1949,17 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Opti
     if row_group_rows is None:
         env = os.environ.get('KORE_ROW_GROUP_ROWS')
         row_group_rows = int(env) if env and env.isdigit() else None
-    if not KoreFFI.is_available():
+    chosen = _write_layout(layout)
+    if chosen == _KORE3_LAYOUT:
+        if row_group_rows:
+            if layout == _KORE3_LAYOUT:
+                raise ValueError("kore-3 files have no row groups; use layout='native-1' with row_group_rows")
+            chosen = _NATIVE_LAYOUT
+        elif layout == _KORE3_LAYOUT or all(_dtype_name(c) in _K3_DTYPE_CODE for c in data_block.columns):
+            return _write_file_kore3(path, data_block, preview_rows, stage)
+        else:
+            chosen = _NATIVE_LAYOUT
+    if chosen == _PYTHON_LAYOUT or not KoreFFI.is_available():
         if row_group_rows:
             import warnings
             warnings.warn(
@@ -1026,7 +1967,7 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Opti
                 "library and is ignored in the pure-Python fallback",
                 RuntimeWarning, stacklevel=2)
         return _write_file_python(path, data_block, preview_rows)
-    if os.environ.get('KORE_LEGACY_LAYOUT') == '1' or \
+    if chosen == 'legacy' or \
             any(_dtype_name(c) not in _NATIVE_DTYPES for c in data_block.columns):
         return _write_file_legacy(path, data_block, preview_rows)
 
@@ -1107,6 +2048,22 @@ def _select_columns(block: 'DataBlock', columns) -> 'DataBlock':
     return out
 
 
+def _k3_open(path):
+    """Whole-file bytes when `path` is a kore-3 file (envelope with '# Layout: kore-3', or a raw
+    kore-3 payload), else None without reading the payload (other layouts go to _load_v3)."""
+    with open(str(path), 'rb') as f:
+        head = f.read(_HKORE_OFFSET_LINE)
+        if head[:4] == b'KORE' and head[4:6] == b'\x03\x00':
+            return head + f.read()
+        if (len(head) < _HKORE_OFFSET_LINE or head[:13] != b'KORE2 offset='
+                or not head[13:23].isdigit()):
+            return None
+        text = f.read(max(0, int(head[13:23]) - _HKORE_OFFSET_LINE))
+        if b'\n# Layout: kore-3\n' not in b'\n' + text:
+            return None
+        return head + text + f.read()
+
+
 def _load_v3(path):
     """Parse a .kore file into (legacy, kore_bytes, str_dicts, null_positions, bool_cols, schema_order, layout).
     For legacy (non-v3) files only kore_bytes is meaningful."""
@@ -1153,10 +2110,10 @@ def _load_v3(path):
             parts = line[4:].split()
             if len(parts) >= 2:
                 schema_order.append((parts[0], parts[1]))
-    if layout is not None and layout not in (_NATIVE_LAYOUT, _PYTHON_LAYOUT):
+    if layout is not None and layout not in (_NATIVE_LAYOUT, _PYTHON_LAYOUT, _KORE3_LAYOUT):
         raise ValueError(
             f"unsupported .kore layout {layout!r}: this reader knows "
-            f"{_NATIVE_LAYOUT!r} and {_PYTHON_LAYOUT!r} (file written by a newer "
+            f"{_KORE3_LAYOUT!r}, {_NATIVE_LAYOUT!r} and {_PYTHON_LAYOUT!r} (file written by a newer "
             f"or foreign writer; upgrade kore-fileformat)")
     if escaped:
         str_dicts = {_unesc_name(k): v for k, v in str_dicts.items()}
@@ -1179,6 +2136,15 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
     Files in the pure-Python "python-1" layout (written when the native
     library was unavailable) are decoded without the native library; native
     files raise KoreNativeUnavailable with instructions when it is missing."""
+    k3 = _k3_open(path)
+    if k3 is not None:
+        block = kore3_read_bytes(k3, columns)
+        if where is not None:
+            # a kore-3 file is one group without min/max: nothing to skip, rows come back unfiltered
+            # (as for a native-1 file written without row groups)
+            if where[0] not in [e[0] for e in _k3_directory(_k3_split(k3)[1] if k3[:5] == b'KORE2' else k3)[1]]:
+                raise KeyError(f'column not found: {where[0]}')
+        return block
     _legacy, _payload, _str_dicts, _nulls, _bools, _schema, _layout = _load_v3(path)
     if _layout == _PYTHON_LAYOUT:
         if where is not None:
@@ -1315,7 +2281,9 @@ def append_version(path: Union[str, Path], block: DataBlock, timestamp: Optional
     fd, tmp = tempfile.mkstemp(suffix='.kore')
     os.close(fd)
     try:
-        write_file(tmp, block)
+        # entries stay native-1 for now: version logs written today must stay readable by released
+        # readers (compat_check "new files, old code"); kore-3 entries are a follow-up decision
+        write_file(tmp, block, layout=_NATIVE_LAYOUT)
         entry = Path(tmp).read_bytes()
     finally:
         os.unlink(tmp)
@@ -2126,6 +3094,8 @@ def _read_arrow_all(path):
 
 
 def _read_arrow(path, columns=None, where=None):
+    if _k3_open(path) is not None:
+        return to_arrow(read_file(path, columns, where))
     if columns is None and where is None:
         return _read_arrow_all(path)
     legacy, kore_bytes, *_rest, layout = _load_v3(path)
@@ -2735,7 +3705,7 @@ def read_file_mmap(path: Union[str, Path]) -> DataBlock:
 
     Pure-Python layout files (and any file when the native library is
     unavailable) are read via read_file instead."""
-    if _load_v3(path)[6] == _PYTHON_LAYOUT or not KoreFFI.is_available():
+    if _load_v3(path)[6] in (_PYTHON_LAYOUT, _KORE3_LAYOUT) or not KoreFFI.is_available():
         return read_file(path)
     import mmap as _mmap
     with open(str(path), 'rb') as f:

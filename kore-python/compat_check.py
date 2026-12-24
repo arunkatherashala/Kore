@@ -232,7 +232,9 @@ def write_cases(kore, out_dir, log=print):
     def read_case(name, expected):
         cases.append({'file': name, 'expect': 'read', 'digest': expected})
 
-    kore.write_file(out / 'native.kore', block)
+    # native-1 on purpose: the default layout is kore-3 now, which an older reader must refuse
+    write = getattr(kore, 'kore3_bytes', None) and (lambda p, b: kore.write_file(p, b, layout='native-1'))
+    (write or kore.write_file)(out / 'native.kore', block)
     read_case('native.kore', want)
 
     old = os.environ.get('KORE_LEGACY_LAYOUT')
@@ -294,6 +296,11 @@ def write_cases(kore, out_dir, log=print):
         raise SystemExit("native.kore has no '# Layout: native-1' line")
     (out / 'future_layout.kore').write_bytes(native.replace(marker, b'# Layout: native-9\n', 1))
     cases.append({'file': 'future_layout.kore', 'expect': 'refuse', 'must_mention': 'layout'})
+    if getattr(kore, 'kore3_bytes', None):
+        # canonical kore-3 (envelope + version-3 payload): a reader older than kore-3 refuses it,
+        # a reader that knows kore-3 decodes exactly this data
+        kore.write_file(out / 'kore3.kore', block)
+        cases.append({'file': 'kore3.kore', 'expect': 'refuse-or-exact', 'digest': want})
     (out / 'truncated_rules_v6.kore').write_bytes(rules[:len(rules) // 2])
     cases.append({'file': 'truncated_rules_v6.kore', 'expect': 'refuse'})
 

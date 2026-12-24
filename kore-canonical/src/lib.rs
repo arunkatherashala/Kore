@@ -84,6 +84,16 @@ pub fn canonical_block(block: &DataBlock) -> Cow<'_, DataBlock> {
     Cow::Owned(DataBlock { columns, num_rows: block.num_rows })
 }
 
+/// Most rows one kore-3 file holds (the kore-store v3 reader limit); larger tables are split.
+pub const MAX_ROWS: usize = 1 << 28;
+
+fn check_rows(block: &DataBlock) -> Result<(), KoreError> {
+    if block.num_rows > MAX_ROWS {
+        return Err(bad(format!("a kore-3 file holds at most {MAX_ROWS} rows ({} given): split the table", block.num_rows)));
+    }
+    Ok(())
+}
+
 /// Wrap a header text (every line ending in `\n`) and a payload into an envelope.
 pub fn envelope(header_text: &str, payload: &[u8]) -> Result<Vec<u8>, KoreError> {
     let offset = (OFFSET_LINE_LEN + header_text.len() + MARKER.len()) as u64;
@@ -98,6 +108,7 @@ pub fn envelope(header_text: &str, payload: &[u8]) -> Result<Vec<u8>, KoreError>
 
 /// The canonical file: envelope + kore-3 payload. This is the default writer.
 pub fn write(block: &DataBlock, opts: &CanonicalOptions) -> Result<Vec<u8>, KoreError> {
+    check_rows(block)?;
     let block = canonical_block(block);
     let payload = v3::write(&block, &opts.codecs)?;
     let text = header::build(&block, opts.preview_rows, opts.created.as_deref())?;
@@ -106,6 +117,7 @@ pub fn write(block: &DataBlock, opts: &CanonicalOptions) -> Result<Vec<u8>, Kore
 
 /// A raw canonical payload (kore-3 container without the envelope), for machine pipelines.
 pub fn write_raw(block: &DataBlock, codecs: &WriteOptions) -> Result<Vec<u8>, KoreError> {
+    check_rows(block)?;
     v3::write(&canonical_block(block), codecs)
 }
 

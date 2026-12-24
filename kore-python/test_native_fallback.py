@@ -18,6 +18,8 @@ import kore_fileformat as kore
 def no_native(monkeypatch):
     monkeypatch.setattr(kore.KoreFFI, "is_available", classmethod(lambda cls: False))
     monkeypatch.setattr(kore, "_native_fallback_warned", False)
+    # python-1 is no longer the default (kore-3 is); these tests pin the python-1 layout
+    monkeypatch.setenv("KORE_LAYOUT", "python-1")
 
 
 def _block():

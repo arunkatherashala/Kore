@@ -17,7 +17,8 @@ def test_length_layout_is_smaller_and_lossless(monkeypatch):
     with tempfile.TemporaryDirectory() as tmpdir:
         plain, lens = Path(tmpdir) / 'plain.kore', Path(tmpdir) / 'lens.kore'
         monkeypatch.delenv('KORE_STR_LENGTHS', raising=False)
-        kore.write_file(plain, block)
+        # compare against the version-2 default (kore-3 is the default layout now)
+        kore.write_file(plain, block, layout='native-1')
         monkeypatch.setenv('KORE_STR_LENGTHS', '1')
         kore.write_file(lens, block)
         monkeypatch.delenv('KORE_STR_LENGTHS', raising=False)

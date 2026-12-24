@@ -17,6 +17,9 @@ def _block(names=("id", "name")):
 
 @pytest.fixture(params=["python-1", "native-1", "legacy"])
 def mode(request, monkeypatch):
+    # kore-3 is the default layout now (tested in test_canonical_kore3.py); pin the older layouts
+    if request.param in ("python-1", "native-1"):
+        monkeypatch.setenv("KORE_LAYOUT", request.param)
     if request.param == "python-1":
         monkeypatch.setattr(kore.KoreFFI, "is_available", classmethod(lambda cls: False))
         monkeypatch.setattr(kore, "_native_fallback_warned", True)
@@ -81,7 +84,7 @@ def test_hybrid_default_and_none(tmp_path):
 
 def _patch_layout(path, new):
     raw = path.read_bytes()
-    old = b"# Layout: " + (b"native-1" if b"# Layout: native-1" in raw else b"python-1")
+    old = b"# Layout: " + next(n for n in (b"native-1", b"python-1", b"kore-3") if b"# Layout: " + n in raw)
     assert old in raw
     path.write_bytes(raw.replace(old, b"# Layout: " + new.ljust(len(old) - 10).encode()))
 

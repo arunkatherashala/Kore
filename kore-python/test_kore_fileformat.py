@@ -366,7 +366,8 @@ class TestNativeLayout:
         block.add_column('s', kore.DataType.STR, ['', None, 'x' * 1000, 'caf\u00e9\U0001f600'])
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / 'n.kore'
-            kore.write_file(path, block)
+            # kore-3 is the default layout now; this test pins the native-1 layout
+            kore.write_file(path, block, layout='native-1')
             assert b'Layout: native-1' in path.read_bytes()[:400]
             got = self._cols(kore.read_file(path))
         assert got['i'] == [big, None, 7, 2 ** 63 - 1]
