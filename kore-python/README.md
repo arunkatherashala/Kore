@@ -10,6 +10,13 @@ World's fastest human-readable columnar format. `.kore` v3 opens in Notepad AND 
 pip install kore-fileformat
 ```
 
+That works out of the box: if the native Rust library (`kore-ffi`) is not
+present, `write_file`/`read_file` use a pure-Python fallback (one-time
+warning, files marked `# Layout: python-1`, readable either way). For the
+native path, build the library with `cargo build --release -p kore-ffi` —
+it is picked up from `target/release`, from next to the installed module, or
+from the path in the `KORE_FFI_LIB` environment variable.
+
 ## .kore v3 — One Format, Everything
 
 ```
