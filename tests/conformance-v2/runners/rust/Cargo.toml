@@ -7,6 +7,6 @@ publish = false
 
 [dependencies]
 kore-core = { path = "../../../../kore-core" }
-kore-store = { path = "../../../../kore-store" }
+kore-store = { path = "../../../../kore-store", features = ["zstd"] }
 
 [workspace]
