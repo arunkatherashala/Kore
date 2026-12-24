@@ -68,6 +68,11 @@ jobs:
     - name: Install build tools
       run: pip install --upgrade build twine
 
+    # NOTE: this job builds a pure-Python wheel (py3-none-any) and an sdist, WITHOUT the native
+    # kore-ffi library. Platform wheels that bundle it come from build-wheels.yml, which does not
+    # publish. Until the owner decides how to wire those artifacts in here (and bumps the version),
+    # publishing stays as it was; a refusal step is deliberately not added because it would block
+    # every release today. See docs/reviews/PR_NATIVE_WHEELS.md.
     - name: Build wheel + sdist
       run: python -m build --wheel --sdist
 
