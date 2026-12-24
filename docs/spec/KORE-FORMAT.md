@@ -233,9 +233,29 @@ records them as code 0.
 | 3 | Dict | STR | **no null section**: `count` varint, `count` varint lengths, the `count` strings concatenated (first-appearance order), `width u8` ∈ {1,2,4}, then `n` codes of `width` bytes LE: 0 = NULL, `c` = string `c-1`; count MUST be <= payload length, codes MUST be <= count |
 | 4 | HexFixed | STR | `w u16` (hex characters per value, even; 0 only when `nn = 0`), then `nn × w/2` bytes; value = lowercase hex of its bytes |
 | 5, 6 | TsText, Tokens | — | version-4 only; invalid in kore-3 (refuse) |
+| 7 | Packed | I64 | packed blocks (6.3) of the `nn` values |
+| 8 | PackedDelta | I64 | nothing when `nn = 0`; else the first value as i64 LE, then packed blocks of the `nn - 1` wrapping differences to the previous non-null value |
+| 9 | PackedDict | STR | **no null section**: `count`, lengths and strings exactly as in Dict, no width byte, then packed blocks of the `n` codes: 0 = NULL, `c` = string `c - 1`; a code outside `0..=count` MUST be refused |
+
+Ids 7-9 are valid in kore-3 only; container versions 4-6 refuse them.
 
 Any other (dtype, transform) pair: refuse. Payload length MUST be exactly what the layout implies
 (the decoders above refuse leftovers).
+
+### 6.3 Packed blocks (transforms 7-9)
+
+A sequence of `m` i64 values is cut into blocks of 4096 values; the last block holds the rest
+(`m = 0`: no bytes). Each block is
+
+```text
+min:i64 LE | width:u8 (0..=64) | ceil(len * width / 8) bytes
+```
+
+Value `i` of the block is `min + u` (wrapping 64-bit addition), where `u` is the unsigned
+`width`-bit number at bits `i*width .. (i+1)*width` of the bytes, bit 0 being the least significant bit
+of the first byte. Writers use the smallest value as `min` and the smallest sufficient `width`
+(0 when all values are equal). Readers MUST refuse a width above 64, a non-zero unused bit in the
+last byte of a block, a truncated block and any byte after the last block.
 
 ---
 
@@ -333,6 +353,9 @@ compressors) and MUST refuse a stage-3 column with a message that names the miss
   container version N". New payload features (new transforms, stages, dtypes, row groups, encryption
   inside the envelope) get a **new container version and layout name**; they are never added under
   an existing name. kore-3 readers refuse unknown transform/stage/dtype ids, so this is enforced.
+  **One exception, made before the first release of kore-3:** transforms 7-9 (6.3) were added to
+  kore-3 itself. Pre-release readers refuse such files loudly. After the first release the rule holds
+  without exception.
 - Reserved profile names: `kore-4` (adds TsText/Tokens transforms and shared dictionaries, needs
   dictionary sidecars), `kore-5` (kore-4 with a varint directory), `kore-6` (rule mode). They are
   opt-in, never written by default.
@@ -371,9 +394,16 @@ requested; per-column codec chosen automatically (smallest; deterministic).
 
 **Rust** (`kore_store::canonical`): `write(&DataBlock, &CanonicalOptions) -> Vec<u8>` (default writer),
 `write_file`, `write_raw` (raw kore-3), `read(&[u8])` (every readable layout, section 8),
+`write_table(&DataBlock)` (fast choice, may use transforms 7-9), `write_table_compat(&DataBlock)` (fast
+choice, transforms 0-4 only), `read_table(&[u8], Option<&[&str]>)` (all or the named columns),
 `read_columns`, `read_encrypted`, `detect` (layout name), `parse_envelope`, `legacy::write_v2`
 (previous default, explicit). `CanonicalOptions { preview_rows, created, codecs }`. F64 preview
 formatting: `header::format_f64`.
+
+`write` keeps the exhaustive choice (`WriteOptions::auto()`, transforms 0-4), so its bytes did not change
+when 7-9 were added. The fast writers (`WriteOptions::packed()` / `fast()`) sample long integer columns and
+never try hz; their files are deterministic too, but not always the smallest candidate, and the
+byte-identity rule of 3.2 covers their header, not their payload.
 
 **Python** (`kore_fileformat`): `write_file(path, block, preview_rows=0, row_group_rows=None,
 layout=None, stage='auto')` writes kore-3 by default, with or without the native library (pure-Python
@@ -416,6 +446,8 @@ int32_t    kore_detect_layout(const uint8_t* data, size_t len, char* buf, size_t
   edge values; empty table; escapes + preview; raw payload) with sha256 and digest in `expected.txt`.
   A conformant kore-3 reader decodes all of them to the pinned digests (Zstd fixtures need a Zstandard
   decoder) and a conformant writer reproduces the header bytes (3.2) for the same table.
+- `tests/fixtures/canonical/packed/`: 4 files of the same conformance table using transforms 7, 8, 9 and
+  the fast writer. A reader that does not know these ids MUST refuse them.
 - `conformance/*.kore` and `kore-store/tests/fixtures/old_files.digest`: pre-canonical files; their
   pinned digests never change.
 

@@ -126,6 +126,21 @@ pub fn write_file(path: &std::path::Path, block: &DataBlock, opts: &CanonicalOpt
     std::fs::write(path, bytes).map_err(|e| bad(format!("{}: {e}", path.display())))
 }
 
+/// Fast canonical writer: envelope + kore-3 with `WriteOptions::packed()`. Files may use the bit-packed
+/// transforms 7-9 (spec 6.3), which readers without them refuse; `write_table_compat` avoids them.
+/// For a preview or a creation line use `write` with `CanonicalOptions::with_codecs(WriteOptions::packed())`.
+pub fn write_table(block: &DataBlock) -> Result<Vec<u8>, KoreError> {
+    write(block, &CanonicalOptions::default().with_codecs(WriteOptions::packed()))
+}
+
+/// Fast canonical writer with transforms 0-4 only (`WriteOptions::fast()`): every kore-3 reader reads it.
+pub fn write_table_compat(block: &DataBlock) -> Result<Vec<u8>, KoreError> {
+    write(block, &CanonicalOptions::default().with_codecs(WriteOptions::fast()))
+}
+
+/// Read any supported file: all columns (`None`) or the named ones, in that order.
+pub fn read_table(data: &[u8], columns: Option<&[&str]>) -> Result<DataBlock, KoreError> { read_opt(data, columns) }
+
 /// The pre-canonical writers, kept for callers that need the older layouts on purpose.
 pub mod legacy {
     pub use crate::KoreWriter;

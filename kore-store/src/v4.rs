@@ -223,6 +223,7 @@ fn int_finalist(data: &ColumnData, codec: ColumnCodec, scored: &[(Transform, Vec
 
 /// Encode one column: `(transform id, stage id, uses_dict, payload)`.
 pub(crate) fn encode_column(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };
     // Two phases (cost): with several transforms, each is scored by min(raw, zstd level 1) and only the
@@ -357,6 +358,7 @@ fn approx_bytes(data: &ColumnData) -> usize {
 
 /// Same result as `encode_column`; `par` = use rayon for the candidates.
 fn encode_column_pruned(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32, par: bool) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };
     let score = |t: Transform| -> Result<(Transform, Vec<u8>, usize), KoreError> {
@@ -439,6 +441,7 @@ enum Search { Reference, Parallel, Here, Auto }
 /// zstd is not tried at all when the zstd-1 score already found the bytes incompressible and the column
 /// has no dictionary. Every result is an ordinary version-4 file.
 fn encode_column_quick(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32, par: bool) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     if codec.stage != Stage::Auto { return encode_column_pruned(data, codec, dict, level, small, par); }
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };

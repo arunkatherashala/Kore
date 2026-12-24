@@ -63,6 +63,9 @@ required-features = ["zstd"]
 name = "old_files"
 required-features = ["zstd"]
 [[test]]
+name = "packed"
+required-features = ["zstd"]
+[[test]]
 name = "rules"
 required-features = ["zstd"]
 [[test]]

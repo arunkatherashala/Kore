@@ -66,6 +66,14 @@ fn main() {
     let (r1, _) = ms(reps, || canonical::read_columns(&file, &["views"]).unwrap());
     assert_eq!(format!("{:?}", back.columns), format!("{:?}", t.columns));
     println!("TOTAL size={:.0}KB write={w:.0} read={r:.1} read_1col={r1:.1}", kb(file.len()));
+    for (name, wr) in [("write_table_compat", canonical::write_table_compat as fn(&DataBlock) -> _), ("write_table", canonical::write_table)] {
+        let (w, f) = ms(reps, || wr(&t).unwrap());
+        let (r, back) = ms(reps, || canonical::read_table(&f, None).unwrap());
+        let (r1, _) = ms(reps, || canonical::read_table(&f, Some(&["views"])).unwrap());
+        assert_eq!(format!("{:?}", back.columns), format!("{:?}", t.columns));
+        println!("FAST {name} size={:.0}KB write={w:.1} read={r:.1} read_1col={r1:.1}", kb(f.len()));
+    }
+    if std::env::var_os("KORE3_SPEED_FAST_ONLY").is_some() { return; }
     for c in &t.columns {
         let (e, (ti, si, p)) = ms(reps, || codec::encode_column(&c.data, ColumnCodec::AUTO).unwrap());
         let (d, _) = ms(reps, || codec::decode_column(&p, codec::dtype_of(&c.data), ti, si, n).unwrap());

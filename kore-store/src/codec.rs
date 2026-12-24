@@ -26,6 +26,11 @@ const MAX_RAW: usize = 1 << 31;
 pub enum Transform {
     /// writer-side: choose among the transforms valid for the column type
     Auto,
+    /// writer-side, version-3 files: cheap choice among the transforms `Auto` knows (ids 0-4); with
+    /// `Stage::Auto` the slow hz stage is never tried
+    AutoFast,
+    /// writer-side, version-3 files: like `AutoFast`, plus the bit-packed transforms (ids 7-9)
+    AutoPacked,
     /// i64: 8 bytes LE per value | f64: 8 bytes of IEEE bits | bool: bit-packed | str: varint lengths then bytes
     /// | str_dict: legacy dictionary layout
     Plain,
@@ -43,6 +48,12 @@ pub enum Transform {
     /// str (version-4 files only): values are lists split on ','; token dictionary (first appearance) and
     /// per value `varint(count)` then `varint(code)` per token; "" is a list of zero tokens
     Tokens,
+    /// i64 (version-3 files only): bit-packed blocks of the values (see `packed`)
+    Packed,
+    /// i64 (version-3 files only): first value as i64 LE, then bit-packed blocks of the wrapping differences
+    PackedDelta,
+    /// str (version-3 files only): dictionary as in `Dict`, codes as bit-packed blocks
+    PackedDict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,18 +69,25 @@ pub enum Stage {
 impl Transform {
     pub fn id(self) -> Option<u8> {
         match self {
-            Transform::Auto => None, Transform::Plain => Some(0), Transform::Delta => Some(1),
+            Transform::Auto | Transform::AutoFast | Transform::AutoPacked => None, Transform::Plain => Some(0), Transform::Delta => Some(1),
             Transform::Varint => Some(2), Transform::Dict => Some(3), Transform::HexFixed => Some(4),
             Transform::TsText => Some(5), Transform::Tokens => Some(6),
+            Transform::Packed => Some(7), Transform::PackedDelta => Some(8), Transform::PackedDict => Some(9),
         }
     }
     /// True for transforms that only version-4 files may use (version-3 readers do not know them).
     pub fn v4_only(self) -> bool { matches!(self, Transform::TsText | Transform::Tokens) }
-    /// Transform ids accepted in version-4 files (a superset of `from_id`).
+    /// True for choices and transforms that only version-3 files may use.
+    pub fn v3_only(self) -> bool {
+        use Transform::*;
+        matches!(self, AutoFast | AutoPacked | Packed | PackedDelta | PackedDict)
+    }
+    /// Transform ids accepted in version-4 files (ids 0-6; the packed ids 7-9 are version-3 only).
     pub fn from_id_v4(v: u8) -> Result<Self, KoreError> {
         match v {
             5 => Ok(Transform::TsText),
             6 => Ok(Transform::Tokens),
+            7..=9 => Err(bad(format!("unknown transform {v}"))),
             _ => Self::from_id(v),
         }
     }
@@ -77,6 +95,7 @@ impl Transform {
         Ok(match v {
             0 => Transform::Plain, 1 => Transform::Delta, 2 => Transform::Varint,
             3 => Transform::Dict, 4 => Transform::HexFixed,
+            7 => Transform::Packed, 8 => Transform::PackedDelta, 9 => Transform::PackedDict,
             _ => return Err(bad(format!("unknown transform {v}"))),
         })
     }
@@ -104,6 +123,10 @@ pub struct ColumnCodec {
 
 impl ColumnCodec {
     pub const AUTO: ColumnCodec = ColumnCodec { transform: Transform::Auto, stage: Stage::Auto };
+    /// Fast choice, ids 0-4 only: every kore-3 reader reads the result.
+    pub const FAST: ColumnCodec = ColumnCodec { transform: Transform::AutoFast, stage: Stage::Auto };
+    /// Fast choice including the bit-packed transforms (needs a reader that knows ids 7-9).
+    pub const PACKED: ColumnCodec = ColumnCodec { transform: Transform::AutoPacked, stage: Stage::Auto };
     pub const PLAIN: ColumnCodec = ColumnCodec { transform: Transform::Plain, stage: Stage::None };
     pub fn new(transform: Transform, stage: Stage) -> Self { ColumnCodec { transform, stage } }
 }
@@ -122,6 +145,10 @@ impl Default for WriteOptions {
 impl WriteOptions {
     /// Every column chooses its own transform and stage.
     pub fn auto() -> Self { WriteOptions { default: ColumnCodec::AUTO, columns: vec![] } }
+    /// Every column: `ColumnCodec::FAST`.
+    pub fn fast() -> Self { WriteOptions { default: ColumnCodec::FAST, columns: vec![] } }
+    /// Every column: `ColumnCodec::PACKED`.
+    pub fn packed() -> Self { WriteOptions { default: ColumnCodec::PACKED, columns: vec![] } }
     /// Every column: `Plain` transform, no stage (pure layout, no compression).
     pub fn plain() -> Self { WriteOptions { default: ColumnCodec::PLAIN, columns: vec![] } }
     /// Override the codec of one column (later calls for the same name win).
@@ -202,9 +229,9 @@ pub fn dtype_of(data: &ColumnData) -> crate::DType {
 fn valid_for(data: &ColumnData, t: Transform) -> bool {
     use Transform::*;
     match data {
-        ColumnData::Int64(_) => matches!(t, Plain | Delta | Varint),
+        ColumnData::Int64(_) => matches!(t, Plain | Delta | Varint | Packed | PackedDelta),
         ColumnData::Float64(_) | ColumnData::Bool(_) | ColumnData::StrDict { .. } => matches!(t, Plain),
-        ColumnData::Str(_) => matches!(t, Plain | Dict | HexFixed | TsText | Tokens),
+        ColumnData::Str(_) => matches!(t, Plain | Dict | HexFixed | TsText | Tokens | PackedDict),
     }
 }
 
@@ -248,11 +275,65 @@ fn dict_build(v: &[Option<String>], max_distinct: usize) -> Option<(Vec<&str>, V
     Some((dict, codes))
 }
 
+/// `dict_build` on chunks in parallel. Same result: chunk dictionaries are merged in row order, so the
+/// order of first appearance and the codes do not depend on the number of threads.
+fn dict_build_par(v: &[Option<String>], max_distinct: usize) -> Option<(Vec<&str>, Vec<u32>)> {
+    use rayon::prelude::*;
+    const CHUNK: usize = 1 << 16;
+    if v.len() <= CHUNK { return dict_build(v, max_distinct); }
+    let parts: Option<Vec<(Vec<&str>, Vec<u32>)>> = v.par_chunks(CHUNK).map(|c| dict_build(c, max_distinct)).collect();
+    let parts = parts?;
+    let mut map: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+    let mut dict: Vec<&str> = Vec::new();
+    let mut maps: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
+    for (d, _) in &parts {
+        let mut m = Vec::with_capacity(d.len() + 1);
+        m.push(0);
+        for &s in d {
+            let c = *map.entry(s).or_insert_with(|| { dict.push(s); dict.len() as u32 });
+            if dict.len() > max_distinct { return None; }
+            m.push(c);
+        }
+        maps.push(m);
+    }
+    let mut codes = vec![0u32; v.len()];
+    codes.par_chunks_mut(CHUNK).zip(parts.par_iter().zip(&maps))
+        .for_each(|(o, ((_, c), m))| for (o, &c) in o.iter_mut().zip(c) { *o = m[c as usize]; });
+    Some((dict, codes))
+}
+
+/// Bytes of a dictionary column: `Dict` (fixed-width codes) or `PackedDict` (bit-packed codes).
+fn dict_bytes(dict: &[&str], codes: &[u32], packed: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_varint(&mut out, dict.len() as u64);
+    for s in dict { put_varint(&mut out, s.len() as u64); }
+    for s in dict { out.extend_from_slice(s.as_bytes()); }
+    if packed {
+        crate::packed::pack(&mut out, &codes.iter().map(|&c| c as i64).collect::<Vec<_>>());
+        return out;
+    }
+    let width = if dict.len() < 256 { 1u8 } else if dict.len() < 65_536 { 2 } else { 4 };
+    out.push(width);
+    out.reserve(codes.len() * width as usize);
+    for c in codes { out.extend_from_slice(&c.to_le_bytes()[..width as usize]); }
+    out
+}
+
 /// Encode `data` with a concrete (non-Auto) transform.
 pub fn encode_transform(data: &ColumnData, t: Transform) -> Result<Vec<u8>, KoreError> {
     if !valid_for(data, t) { return Err(bad(format!("transform {t:?} is not valid for {:?} columns", dtype_of(data)))); }
     let mut out = Vec::new();
     match (data, t) {
+        (ColumnData::Int64(v), Transform::Packed | Transform::PackedDelta) => {
+            put_nulls(&mut out, v.len(), |i| v[i].is_none());
+            let vals: Vec<i64> = v.iter().flatten().copied().collect();
+            if t == Transform::Packed {
+                crate::packed::pack(&mut out, &vals);
+            } else if let Some(first) = vals.first() {
+                out.extend_from_slice(&first.to_le_bytes());
+                crate::packed::pack(&mut out, &vals.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect::<Vec<_>>());
+            }
+        }
         (ColumnData::Int64(v), _) => {
             put_nulls(&mut out, v.len(), |i| v[i].is_none());
             let mut prev = 0i64;
@@ -286,14 +367,9 @@ pub fn encode_transform(data: &ColumnData, t: Transform) -> Result<Vec<u8>, Kore
             for s in v.iter().flatten() { put_varint(&mut out, s.len() as u64); }
             for s in v.iter().flatten() { out.extend_from_slice(s.as_bytes()); }
         }
-        (ColumnData::Str(v), Transform::Dict) => {
-            let (dict, codes) = dict_build(v, u32::MAX as usize - 1).ok_or_else(|| bad("dictionary too large"))?;
-            put_varint(&mut out, dict.len() as u64);
-            for s in &dict { put_varint(&mut out, s.len() as u64); }
-            for s in &dict { out.extend_from_slice(s.as_bytes()); }
-            let width = if dict.len() < 256 { 1u8 } else if dict.len() < 65_536 { 2 } else { 4 };
-            out.push(width);
-            for c in codes { out.extend_from_slice(&c.to_le_bytes()[..width as usize]); }
+        (ColumnData::Str(v), Transform::Dict | Transform::PackedDict) => {
+            let (dict, codes) = dict_build_par(v, u32::MAX as usize - 1).ok_or_else(|| bad("dictionary too large"))?;
+            out = dict_bytes(&dict, &codes, t == Transform::PackedDict);
         }
         (ColumnData::Str(v), Transform::HexFixed) => {
             let w = hex_width(v).ok_or_else(|| bad("HexFixed needs equal-length even lowercase hex strings"))?;
@@ -394,6 +470,17 @@ fn expect_end(d: &[u8], pos: usize) -> Result<(), KoreError> {
     if pos == d.len() { Ok(()) } else { Err(bad("trailing bytes in column payload")) }
 }
 
+/// Rows per parallel task when strings are built.
+const PAR_ROWS: usize = 1 << 13;
+
+/// Strings of a dictionary column (code 0 = NULL, `c` = entry `c - 1`), built in parallel.
+fn dict_rows(dict: &[String], codes: &[u32]) -> Result<ColumnData, KoreError> {
+    use rayon::prelude::*;
+    if codes.iter().any(|&c| c as usize > dict.len()) { return Err(bad("dictionary code out of range")); }
+    Ok(ColumnData::Str(codes.par_iter().with_min_len(PAR_ROWS)
+        .map(|&c| if c == 0 { None } else { Some(dict[c as usize - 1].clone()) }).collect()))
+}
+
 /// Decode a payload produced by `encode_transform`. Strict: malformed input is an error, never a panic.
 pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -> Result<ColumnData, KoreError> {
     use crate::DType;
@@ -418,6 +505,25 @@ pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -
             }
             expect_end(d, pos)?;
             Ok(ColumnData::Int64(out))
+        }
+        (DType::I64, Transform::Packed | Transform::PackedDelta) => {
+            let (bm, nn) = get_nulls(d, &mut pos, n)?;
+            if t == Transform::Packed && bm.is_none() {
+                return Ok(ColumnData::Int64(crate::packed::unpack(&d[pos..], n, Some)?));
+            }
+            let vals: Vec<i64> = if t == Transform::Packed || nn == 0 {
+                crate::packed::unpack(&d[pos..], nn, |x| x)?
+            } else {
+                let first = d.get(pos..pos + 8).ok_or_else(|| bad("truncated packed column"))?;
+                let mut acc = i64::from_le_bytes(first.try_into().unwrap());
+                let mut out = Vec::with_capacity(nn);
+                out.push(acc);
+                for x in crate::packed::unpack(&d[pos + 8..], nn - 1, |x| x)? { acc = acc.wrapping_add(x); out.push(acc); }
+                out
+            };
+            if bm.is_none() { return Ok(ColumnData::Int64(vals.into_iter().map(Some).collect())); }
+            let mut it = vals.into_iter();
+            Ok(ColumnData::Int64((0..n).map(|i| if is_null(bm, i) { None } else { it.next() }).collect()))
         }
         (DType::F64, Transform::Plain) => {
             let (bm, nn) = get_nulls(d, &mut pos, n)?;
@@ -452,18 +558,21 @@ pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -
                 lens.push(l);
             }
             if d.len() - pos != total { return Err(bad("string bytes length mismatch")); }
-            let mut out = Vec::with_capacity(n);
-            let mut li = 0;
+            // valid text cut at character boundaries = every value is valid; then build the strings in parallel
+            let text = std::str::from_utf8(&d[pos..]).map_err(|_| bad("invalid UTF-8 in string column"))?;
+            let mut spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(n);
+            let (mut a, mut li) = (0usize, lens.into_iter());
             for i in 0..n {
-                if is_null(bm, i) { out.push(None); continue; }
-                let s = std::str::from_utf8(&d[pos..pos + lens[li]]).map_err(|_| bad("invalid UTF-8 in string column"))?;
-                out.push(Some(s.to_string()));
-                pos += lens[li];
-                li += 1;
+                if is_null(bm, i) { spans.push(None); continue; }
+                let b = a + li.next().ok_or_else(|| bad("string lengths mismatch"))?;
+                if !text.is_char_boundary(b) { return Err(bad("invalid UTF-8 in string column")); }
+                spans.push(Some((a, b)));
+                a = b;
             }
-            Ok(ColumnData::Str(out))
+            use rayon::prelude::*;
+            Ok(ColumnData::Str(spans.par_iter().with_min_len(PAR_ROWS).map(|s| s.map(|(a, b)| text[a..b].to_string())).collect()))
         }
-        (DType::Str, Transform::Dict) => {
+        (DType::Str, Transform::Dict | Transform::PackedDict) => {
             let count = usize::try_from(get_varint(d, &mut pos)?).map_err(|_| bad("overflow"))?;
             if count > d.len() { return Err(bad("implausible dictionary size")); }
             let mut lens = Vec::with_capacity(count);
@@ -480,18 +589,21 @@ pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -
                 pos += l;
             }
             debug_assert_eq!(pos, end);
+            if t == Transform::PackedDict {
+                // out-of-range values (negative or beyond u32) become u32::MAX, which no dictionary reaches
+                let codes = crate::packed::unpack(&d[pos..], n, |x| u32::try_from(x).unwrap_or(u32::MAX))?;
+                return dict_rows(&dict, &codes);
+            }
             let width = *d.get(pos).ok_or_else(|| bad("truncated dictionary"))? as usize;
             pos += 1;
             if !matches!(width, 1 | 2 | 4) { return Err(bad("bad code width")); }
             if d.len() - pos != n.checked_mul(width).ok_or_else(|| bad("overflow"))? { return Err(bad("dictionary codes length mismatch")); }
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
+            let codes: Vec<u32> = d[pos..].chunks_exact(width).map(|c| {
                 let mut b = [0u8; 4];
-                b[..width].copy_from_slice(&d[pos + i * width..pos + (i + 1) * width]);
-                let c = u32::from_le_bytes(b) as usize;
-                if c == 0 { out.push(None); } else { out.push(Some(dict.get(c - 1).ok_or_else(|| bad("dictionary code out of range"))?.clone())); }
-            }
-            Ok(ColumnData::Str(out))
+                b[..width].copy_from_slice(c);
+                u32::from_le_bytes(b)
+            }).collect();
+            dict_rows(&dict, &codes)
         }
         (DType::Str, Transform::HexFixed) => {
             let (bm, nn) = get_nulls(d, &mut pos, n)?;
@@ -823,11 +935,73 @@ fn candidate_transforms(data: &ColumnData) -> Vec<Transform> {
     }
 }
 
+/// Stage of the fast choice: the general compressor of this build, unless it saves less than 1%
+/// (then the bytes stay as they are and the reader skips a decompression).
+fn fast_stage(raw: Vec<u8>, stage: Stage) -> (Stage, Vec<u8>) {
+    if stage != Stage::Auto { let p = encode_stage(&raw, stage); return (stage, p); }
+    let s = if crate::zs::AVAILABLE { Stage::Zstd } else { Stage::Lz4 };
+    let p = encode_stage(&raw, s);
+    if p.len() + raw.len() / 100 < raw.len() { (s, p) } else { (Stage::None, raw) }
+}
+
+/// Integer transform of the fast choice: smallest after `fast_stage`, on the whole column when it is
+/// short, else on a few windows. A later candidate must win by more than 1%.
+fn fast_int_transform(v: &[Option<i64>], packed: bool, stage: Stage) -> Result<Transform, KoreError> {
+    use rayon::prelude::*;
+    const WINDOW: usize = 1 << 14;
+    const WINDOWS: usize = 3;
+    let windows: Vec<ColumnData> = if v.len() <= WINDOW * WINDOWS { vec![ColumnData::Int64(v.to_vec())] } else {
+        (0..WINDOWS).map(|k| { let a = k * (v.len() - WINDOW) / (WINDOWS - 1); ColumnData::Int64(v[a..a + WINDOW].to_vec()) }).collect()
+    };
+    let mut cands = vec![Transform::Delta, Transform::Varint, Transform::Plain];
+    if packed { cands.splice(0..0, [Transform::PackedDelta, Transform::Packed]); }
+    let sizes: Vec<usize> = cands.par_iter().map(|&t| windows.iter()
+        .map(|w| Ok(fast_stage(encode_transform(w, t)?, stage).1.len())).sum::<Result<usize, KoreError>>())
+        .collect::<Result<_, _>>()?;
+    let mut win = 0;
+    for i in 1..sizes.len() { if sizes[i] + sizes[win] / 100 < sizes[win] { win = i; } }
+    Ok(cands[win])
+}
+
+/// `encode_column` for `AutoFast` / `AutoPacked`: samples instead of an exhaustive search, never tries hz.
+fn encode_column_fast(data: &ColumnData, packed: bool, stage: Stage) -> Result<(u8, u8, Vec<u8>), KoreError> {
+    use rayon::prelude::*;
+    let raws: Vec<(Transform, Vec<u8>)> = match data {
+        ColumnData::Int64(v) => {
+            let t = fast_int_transform(v, packed, stage)?;
+            vec![(t, encode_transform(data, t)?)]
+        }
+        ColumnData::Str(v) => {
+            let mut raws = vec![];
+            let mut plain = true;
+            if let Some((dict, codes)) = dict_build_par(v, v.len() / 2).filter(|_| v.len() >= 2) {
+                // values that repeat a lot: the plain text cannot win, do not spend time compressing it
+                let (once, all) = (dict.iter().map(|s| s.len()).sum::<usize>(), v.iter().flatten().map(|s| s.len()).sum::<usize>());
+                plain = once > all / 8;
+                if packed { raws.push((Transform::PackedDict, dict_bytes(&dict, &codes, true))); }
+                raws.push((Transform::Dict, dict_bytes(&dict, &codes, false)));
+            }
+            if hex_width(v).map_or(false, |w| w > 0 && w <= u16::MAX as usize) { raws.push((Transform::HexFixed, encode_transform(data, Transform::HexFixed)?)); }
+            if plain { raws.push((Transform::Plain, encode_transform(data, Transform::Plain)?)); }
+            raws
+        }
+        _ => vec![(Transform::Plain, encode_transform(data, Transform::Plain)?)],
+    };
+    let done: Vec<(u8, u8, Vec<u8>)> = raws.into_par_iter()
+        .map(|(t, raw)| { let (s, p) = fast_stage(raw, stage); (t.id().unwrap(), s.id().unwrap(), p) }).collect();
+    // min_by_key keeps the first of equal sizes
+    done.into_iter().min_by_key(|c| c.2.len()).ok_or_else(|| bad("no codec candidate"))
+}
+
 /// Encode one column: returns `(transform id, stage id, payload)`.
 pub fn encode_column(data: &ColumnData, codec: ColumnCodec) -> Result<(u8, u8, Vec<u8>), KoreError> {
     use rayon::prelude::*;
     if codec.transform.v4_only() {
         return Err(bad(format!("transform {:?} is only available in version-4 files (KoreWriter::to_bytes_compact)", codec.transform)));
+    }
+    if matches!(codec.transform, Transform::AutoFast | Transform::AutoPacked) {
+        if codec.stage == Stage::Zstd { crate::zs::require()?; }
+        return encode_column_fast(data, codec.transform == Transform::AutoPacked, codec.stage);
     }
     let transforms = match codec.transform {
         Transform::Auto => candidate_transforms(data),

@@ -20,6 +20,7 @@ pub mod writer;
 pub mod versioned;
 pub mod rowgroups;
 pub mod codec;
+mod packed;
 pub mod hz;
 pub mod v3;
 pub mod v4;
