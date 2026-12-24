@@ -296,3 +296,42 @@ jobs:
         continue-on-error: true
         run: cargo fmt --all -- --check
 
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # JOB 7 — CONFORMANCE V2 (hard gate): every reader against tests/conformance-v2/manifest.tsv.
+  #  Accept fixtures must decode to their digests; refusal fixtures (standalone crate, write_kore
+  #  variant, future layout, truncated, bad CRC, bad magic, wrong K2RW magic, empty) must be
+  #  refused loudly. Cells listed as known_fail in the manifest are reported, never hidden; a
+  #  known_fail that starts passing fails the job until the manifest is updated.
+  # ════════════════════════════════════════════════════════════════════════════
+  conformance-v2:
+    name: "Conformance v2 (Rust, Python, Java)"
+    needs: format-validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build the native library used by the Python reader
+        run: cargo build --release -p kore-ffi
+
+      - name: Resolve Java reader dependencies
+        run: |
+          mvn -q -B -f maven/pom.xml dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/java-cp.txt"
+          echo "KORE_JAVA_DEPS=$(cat "$RUNNER_TEMP/java-cp.txt")" >> "$GITHUB_ENV"
+
+      - name: Run all readers and print the matrix
+        run: |
+          pip install pytest
+          export KORE_FFI_LIB="$PWD/target/release/libkore_ffi.so"
+          python -I tests/conformance-v2/run_all.py

@@ -1,0 +1,12 @@
+# Conformance v2, Rust reader runner (kore-store; kore-core types). Not a workspace member.
+[package]
+name = "conformance-v2-rust"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+kore-core = { path = "../../../../kore-core" }
+kore-store = { path = "../../../../kore-store" }
+
+[workspace]
