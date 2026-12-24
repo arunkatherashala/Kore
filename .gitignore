@@ -41,3 +41,4 @@ secrets.toml
 _tpch_tables/
 tpch_lineitem.csv
 tpch_*.csv
+tests/conformance-v2/last_*.log
