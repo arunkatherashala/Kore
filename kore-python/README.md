@@ -27,10 +27,25 @@ KORE2 offset=0000000455      ← jump straight to data
 # Schema:
 #   price                F64
 #   qty                  I64
-# Preview (first 5 rows):
+# Preview (first 5 rows):      <- only with write_file(..., preview_rows=5)
 #   [price=10.5 | qty=100]
 [binary compressed data — 10x smaller than JSON]
 ```
+
+## Privacy: no row data in the header by default
+
+The text header shows the schema only. Plaintext row previews are OFF by
+default (`preview_rows=0`) for `write_file` and `write_hybrid`; opt in with
+`preview_rows=5`. `None` means no preview (never "all rows"), and an explicit
+number is capped at `kore.MAX_PREVIEW_ROWS` (100). Exception: the legacy
+dialect (`KORE_LEGACY_LAYOUT=1`, or column types the native layout cannot
+hold) keeps its string dictionary in the header because decoding needs it.
+
+Readers refuse files whose `# Layout:` marker they do not know (the error
+names the layout); `read_hybrid` only opens `.hkore` files and `read_kore` only
+raw `write_kore` files - both point to `read_file` for `.kore` v3 files.
+Column names are escaped in header lines (marked `# HeaderEscape: 1`), so
+newlines or `#` in a name cannot inject header lines.
 
 ## Quick Start
 
