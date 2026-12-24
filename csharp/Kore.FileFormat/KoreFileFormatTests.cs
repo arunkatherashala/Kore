@@ -304,4 +304,81 @@ namespace Kore.Tests
             // TODO: Implement after bloom filter APIs exposed
         }
     }
+
+    // Exit tests X1-X4 (docs/reviews/PR_SDK_LOUD_FAILURE.md).
+    // UNVERIFIED: written without a .NET toolchain; not run.
+    public class LoudFailureTests
+    {
+        private static string TmpPath() =>
+            System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kore_cs_" + Guid.NewGuid().ToString("N") + ".kore");
+
+        [Fact]
+        public void StringColumnThrowsNamingColumnAndType()
+        {
+            var block = new KoreFileFormat.DataBlock();
+            block.AddColumn("my_col", KoreFileFormat.DataType.STR, new List<string> { "a", "b" });
+            var path = TmpPath();
+            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(path, block));
+            Assert.Contains("my_col", ex.Message);
+            Assert.Contains("STR", ex.Message);
+            Assert.False(System.IO.File.Exists(path));
+        }
+
+        [Fact]
+        public void BoolColumnThrowsNamingColumnAndType()
+        {
+            var block = new KoreFileFormat.DataBlock();
+            block.AddColumn("flag", KoreFileFormat.DataType.BOOL, new List<bool> { true, false });
+            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(TmpPath(), block));
+            Assert.Contains("flag", ex.Message);
+            Assert.Contains("BOOL", ex.Message);
+        }
+
+        [Fact]
+        public void EmptyNumericColumnThrows()
+        {
+            var block = new KoreFileFormat.DataBlock();
+            block.AddColumn("empty_col", KoreFileFormat.DataType.F64, new List<double>());
+            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(TmpPath(), block));
+            Assert.Contains("empty_col", ex.Message);
+        }
+
+        // The List<T> versus array bug: columns added through the public API must be written.
+        [Fact]
+        public void ListColumnsAddedViaPublicApiAreWrittenAndReadBack()
+        {
+            var block = new KoreFileFormat.DataBlock();
+            block.AddColumn("i", KoreFileFormat.DataType.I64, new List<long> { 1L, (1L << 53) + 1, long.MaxValue });
+            block.AddColumn("f", KoreFileFormat.DataType.F64, new List<double> { 1.5, 2.5, 3.5 });
+            var path = TmpPath();
+            try
+            {
+                KoreFileFormat.WriteFile(path, block);
+                var r = KoreFileFormat.ReadFile(path);
+                Assert.Equal(2, r.NumColumns);
+                Assert.Equal(new long[] { 1L, (1L << 53) + 1, long.MaxValue }, (long[])r.GetColumn("i").Data);
+                Assert.Equal(new double[] { 1.5, 2.5, 3.5 }, (double[])r.GetColumn("f").Data);
+            }
+            finally { if (System.IO.File.Exists(path)) System.IO.File.Delete(path); }
+        }
+
+        [Fact]
+        public void Phase3ApisSayNotSupportedNotPending()
+        {
+            var calls = new Action[]
+            {
+                () => KoreFileFormat.ReadAtVersion(new byte[1], 1),
+                () => KoreFileFormat.EncryptAES256("pw", new byte[1]),
+                () => KoreFileFormat.DecryptAES256("pw", new byte[1]),
+                () => KoreFileFormat.GetColumnStats(new byte[1], "c"),
+                () => KoreFileFormat.GetBloomFilter(new byte[1], "c"),
+            };
+            foreach (var call in calls)
+            {
+                var ex = Assert.Throws<NotImplementedException>(call);
+                Assert.Contains("not supported", ex.Message);
+                Assert.DoesNotContain("pending", ex.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
 }
