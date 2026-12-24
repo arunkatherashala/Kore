@@ -1,3 +1,12 @@
+//! **DEPRECATED** — use `kore-store` and the canonical KORE format instead.
+//!
+//! Files written by this crate are **not interchangeable** with canonical KORE
+//! files, although both use the `KORE` magic and the label "version 2":
+//! dtype codes 1/2 are swapped here (`F64=1, I64=2`; canonical `I64=1, F64=2`),
+//! code 3 is `Str` here but `Bool` in canonical, and the layouts differ.
+//! Existing files remain readable by this crate. No new features; security and
+//! bug fixes only. Migration: `docs/reviews/DEPRECATION_STANDALONE_CRATE.md`.
+//!
 //! KORE Binary Format — pure Rust, zero dependencies.
 //!
 //! Reads and writes `.kore` columnar files with CRC32 integrity.
