@@ -58,6 +58,7 @@ public class DataBlock {
         if (data instanceof double[]) return ((double[]) data).length;
         if (data instanceof boolean[]) return ((boolean[]) data).length;
         if (data instanceof List) return ((List<?>) data).size();
+        if (data instanceof Object[]) return ((Object[]) data).length;  // nullable columns (KoreCanonicalReader)
         return 0;
     }
 
