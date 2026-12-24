@@ -34,7 +34,7 @@ def main():
         b = kore.DataBlock()
         b.add_column('price', kore.DataType.F64, [9.99, 24.5, 0.01, 999.0, 50.0])
         b.add_column('qty',   kore.DataType.I64, [1, 2, 3, 4, 5])
-        kore.write_file(path, b)
+        kore.write_file(path, b, preview_rows=5)  # preview is opt-in (default off)
 
         raw = open(path, 'rb').read()
         check("File is non-empty",
@@ -51,8 +51,12 @@ def main():
               'Rows:' in header, header[:200])
         check("Header contains column names",
               'price' in header and 'qty' in header, "")
-        check("Preview rows in header",
+        check("Preview rows in header (opt-in preview_rows=5)",
               '# Preview' in header, "")
+        _p2 = os.path.join(tmp, "nopreview.kore")
+        kore.write_file(_p2, b)
+        check("No row preview in header by default (privacy)",
+              '# Preview' not in kore.kore_header(_p2), "")
 
         # ── Phase 3: Round-trip correctness ─────────────────────────────────
         print("\n--- Phase 3: Round-trip correctness ---")
