@@ -4,6 +4,10 @@ All notable changes to KORE FileFormat will be documented in this file.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## Note on missing entries
+
+Entries for releases 1.7.17 through 1.8.21 were never written and are not backfilled here; the history of those releases is in the git log and tags only. The `[Unreleased]` section below collects changes since 1.7.16 and is not an exact per-release record.
+
 ## [Unreleased]
 ### Added
 - Time travel: append-only version log (`kore-store::versioned`), FFI `kore_version_append/select`, Python `append_version/list_versions/read_at_version`

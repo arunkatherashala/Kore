@@ -1,7 +1,7 @@
 ﻿# KORE FileFormat
 
-**The fastest columnar binary format — 59x faster than DuckDB, 84x faster than Apache Spark.**  
-**Zero dependencies. 8 language SDKs. CRC32 integrity. Auto-deploy CI/CD.**
+**A columnar binary format with CRC32 integrity. In our own single-machine runs on TPC-H lineitem (6M rows), selected queries ran faster than DuckDB and Spark; see the benchmark tables below for the measured numbers and their caveats. These are not independently reproduced results.**  
+**Rust core has no external dependencies (other crates in this repo do). Python is the only SDK that speaks the full format; the other SDKs are early-preview FFI bindings. CRC32 integrity. Auto-deploy CI/CD.**
 
 [![PyPI](https://img.shields.io/pypi/v/kore-fileformat)](https://pypi.org/project/kore-fileformat/)
 [![npm](https://img.shields.io/npm/v/kore-fileformat)](https://www.npmjs.com/package/kore-fileformat)
@@ -18,7 +18,7 @@
 | Write 100K rows | **9.5ms** | ~80ms | ~500ms | **8x vs DuckDB** |
 | Read 100K rows | **5.5ms** | ~60ms | ~400ms | **11x vs DuckDB** |
 
-> Benchmarked on same machine. TPC-H lineitem, 6M rows. Results in `bench_3way_results.json`.
+> Our own run on one machine, TPC-H lineitem, 6M rows. Results in `bench_3way_results.json`. The Spark column is not from the same hardware as KORE (see the footnote on the Spark baseline below), so Spark ratios are indicative only. Not independently reproduced.
 
 ---
 
@@ -38,7 +38,7 @@ cargo add kore_fileformat
 gem install kore-fileformat
 
 # Java (Maven)
-# com.github.arunkatherashala:kore-fileformat:1.6.7
+# com.github.arunkatherashala:kore-fileformat:1.8.21
 ```
 
 **No PyPI / Maven access?** Every [GitHub Release](https://github.com/arunkatherashala/Kore/releases/latest) has the `.whl` and a single `-all.jar` (all dependencies included) under **Assets**.
@@ -79,7 +79,7 @@ kore.from_pandas("output.kore", df)     # ← DataFrame
 
 ---
 
-## 🌍 8 Language SDKs
+## 🌍 8 Language SDK directories (Python is the only full-format SDK; the others are early previews)
 
 | Language | Install | Package |
 |----------|---------|---------|
@@ -101,7 +101,7 @@ kore.from_pandas("output.kore", df)     # ← DataFrame
 | Binary columnar | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Zero dependencies | ✅ | ❌ | ❌ | ✅ | ✅ |
 | CRC32 integrity | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 8 language SDKs | ✅ | partial | partial | ✅ | ✅ |
+| SDK directories for 8 languages (previews except Python) | partial | partial | partial | ✅ | ✅ |
 | CLI inspect tool | ✅ | ❌ | ❌ | ✅ | ✅ |
 | Human readable | ❌ | ❌ | ❌ | ✅ | ✅ |
 | Query speed | 🥇 | 🥈 | 🥈 | 🥉 | 🥉 |
@@ -208,7 +208,7 @@ Built to compete with Apache Spark — measured results prove it does.
 - kore-connect: Connectors: JSON, Arrow/IPC, HTTP, InMemory
 - kore-rm: Cluster resource manager
 - kore-shuffle-store: Persistent disk shuffle (TB-scale)
-- kore-object-store: S3/GCS/Azure Blob abstraction
+- kore-object-store: S3/GCS/Azure Blob abstraction (S3 request signing is an unsent stub; not usable against real S3 yet)
 - kore-metrics: Prometheus metrics + job history
 - kore-security: Token auth, RBAC, TLS
 - kore-sql-v2: DISTINCT, EXCEPT, INTERSECT, ROLLUP, CUBE, GROUPING SETS
@@ -218,7 +218,7 @@ Built to compete with Apache Spark — measured results prove it does.
 - kore-mcp (61): MCP server — AI assistant integration (Claude Desktop, VS Code Copilot)
 - kore-arrow (62): Apache Arrow compact format — 50% less RAM
 - kore-vectorized (63): Vectorized batch SQL — u64 bitmask filter, u128 FNV GROUP BY
-- kore-gpu (64): GPU compute (wgpu/CUDA-ready) — GROUP BY, sort, filter
+- kore-gpu (64): GPU compute interface — GROUP BY, sort, filter (currently runs a CPU fallback; no GPU execution yet)
 
 ---
 

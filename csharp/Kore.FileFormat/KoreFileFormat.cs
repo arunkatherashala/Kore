@@ -10,7 +10,7 @@ namespace Kore
     ///
     /// Features:
     ///   - Read/write KORE v2 binary files
-    ///   - All 11 ACID features: CRC32, stats, ZSTD, nested types, Bloom filters,
+    ///   - Target set of 11 ACID features (not all implemented; see README): CRC32, stats, ZSTD, nested types, Bloom filters,
     ///     AES-256-GCM encryption, schema evolution, append writes, MVCC/time travel,
     ///     partition evolution, row-level deletes
     ///   - Async I/O support (.NET 5+)

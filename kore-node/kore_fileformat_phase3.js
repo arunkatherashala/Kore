@@ -1,7 +1,7 @@
 /**
  * Phase 3: Node.js FFI Bindings for KORE Format v2
  *
- * Comprehensive Node.js wrapper providing access to all 11 ACID features via NAPI
+ * Comprehensive Node.js wrapper providing access to the target set of 11 ACID features (several methods still throw "Phase 3 pending") via NAPI
  * - CRC32 Checksums
  * - Column Statistics  
  * - ZSTD Compression

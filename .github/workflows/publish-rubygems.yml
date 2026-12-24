@@ -39,7 +39,7 @@ jobs:
             NPAR="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length')"
             case "$MSG" in "chore: auto-bump "*) ;; *) fail "tag commit has no successful CI run and is not a version-bump commit";; esac
             [ "$WHO" = "github-actions[bot]" ] && [ "$NPAR" = "1" ] || fail "version-bump commit not made by the release workflow"
-            ALLOWED=" pyproject.toml kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md "
+            ALLOWED=" pyproject.toml kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md VERSION README.md docs/USER_GUIDE.md "
             for f in $(gh api "repos/$REPO/commits/$SHA" --jq '.files[].filename'); do
               case "$ALLOWED" in *" $f "*) ;; *) fail "version-bump commit also changes $f";; esac
             done
@@ -53,46 +53,56 @@ jobs:
     needs: guard
     environment: release
     runs-on: ubuntu-latest
-    
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Ruby
       uses: ruby/setup-ruby@v1
       with:
         ruby-version: '3.2'
-        bundler-cache: true
-    
+
     - name: Extract version
       id: version
       run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-    
+
     - name: Build gem
+      working-directory: kore-ruby
       run: |
-        if [ -f kore-fileformat.gemspec ]; then
-          gem build kore-fileformat.gemspec
-        elif [ -f ruby/kore.gemspec ]; then
-          cd ruby && gem build kore.gemspec
-        else
-          echo "No gemspec found (optional for this release)"
+        set -e
+        gem build kore_fileformat.gemspec
+        GEMS=$(ls kore-fileformat-*.gem 2>/dev/null | wc -l)
+        if [ "$GEMS" -ne 1 ]; then
+          echo "::error::Expected exactly one gem from kore-ruby/kore_fileformat.gemspec, found $GEMS"
+          exit 1
         fi
-      continue-on-error: true
-    
+        # a gem that ships only the README is worthless: require the library file inside it
+        if ! tar -xOf kore-fileformat-*.gem data.tar.gz | tar -tz | grep -qx 'kore_fileformat.rb'; then
+          echo "::error::Built gem does not contain kore_fileformat.rb; refusing to publish an empty package"
+          exit 1
+        fi
+        TAGV="${{ steps.version.outputs.version }}"
+        TAGV="${TAGV#v}"
+        if [ "kore-fileformat-$TAGV.gem" != "$(ls kore-fileformat-*.gem)" ]; then
+          echo "::error::Gem version does not match tag v$TAGV: $(ls kore-fileformat-*.gem)"
+          exit 1
+        fi
+
     - name: Publish to RubyGems
+      working-directory: kore-ruby
+      env:
+        GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
       run: |
-        if ls *.gem 2>/dev/null; then
-          gem push *.gem \
-            --key ${{ secrets.RUBYGEMS_API_KEY }} \
-            --host https://rubygems.org
-        else
-          echo "No gems found (optional for this release)"
+        set -e
+        if [ -z "$GEM_HOST_API_KEY" ]; then
+          echo "::error::RUBYGEMS_API_KEY secret is not set in the release environment"
+          exit 1
         fi
-      continue-on-error: true
+        gem push kore-fileformat-*.gem --host https://rubygems.org
 
     - name: Publish summary
       run: |
         echo "## RubyGems Publishing Status" >> $GITHUB_STEP_SUMMARY
         echo "Version: ${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-        echo "Status: Completed (optional - requires Ruby gem structure)" >> $GITHUB_STEP_SUMMARY
-
-
+        echo "Status: gem pushed (reaching this step means every previous step succeeded)" >> $GITHUB_STEP_SUMMARY
+        echo "Note: the gem ships the Ruby wrapper only; the native library is not bundled (see docs/reviews/PR_HONESTY_VERSIONS_CI.md)." >> $GITHUB_STEP_SUMMARY

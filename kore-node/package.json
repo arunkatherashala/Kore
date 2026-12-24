@@ -1,7 +1,7 @@
 {
   "name": "kore-fileformat",
   "version": "1.8.21",
-  "description": "KORE Binary Format — high-performance columnar file format with 11 ACID features, 8-language FFI",
+  "description": "KORE Binary Format — columnar file format. Node.js early-preview FFI binding: numeric columns only; encryption, version history, stats and bloom APIs are not yet implemented",
   "main": "kore_ffi.js",
   "types": "kore_fileformat.ts",
   "author": "Sai Arun Kumar Katherashala <arunkatherashala@gmail.com>",

@@ -1,7 +1,7 @@
 /*
 Phase 3: Go FFI Bindings for KORE Format v2
 
-Comprehensive Go wrapper providing access to all 11 ACID features:
+Comprehensive Go wrapper providing access to the target set of 11 ACID features (several methods still throw "Phase 3 pending"):
 - CRC32 Checksums
 - Column Statistics
 - ZSTD Compression

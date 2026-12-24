@@ -40,8 +40,8 @@ run checks out `stable` and releases what is on `stable`.
 3. **Release notes**: `publish-release.yml` creates the GitHub Release for the tag, with the assets
    (Python wheel/sdist, Java jars). The notes list the commits since the previous `v*` tag, without
    the bot's commits (version bumps, merge-backs). Nothing else creates a GitHub Release for these
-   tags. (`publish-go.yml` and `publish-ruby.yml` also contain a release step, but the release
-   workflow does not start them.)
+   tags. (`publish-go.yml` also contains a release step, but the release
+   workflow does not start it.)
 
 If `stable` does not exist, nothing is released. That includes the scheduled run on
 Sunday 2026-11-15 unless you create `stable` before then.

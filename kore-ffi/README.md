@@ -2,7 +2,7 @@
 
 **Version 1.6.0** | [crates.io](https://crates.io/crates/kore-store) | [GitHub](https://github.com/arunkatherashala/Kore)
 
-Native Rust implementation — the core engine powering all 8 language bindings.
+Native Rust implementation — the FFI layer used by the language bindings (only Python uses the full typed API; the other bindings are numeric-only previews).
 
 ## Install
 

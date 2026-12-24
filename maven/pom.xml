@@ -11,13 +11,13 @@
     <packaging>jar</packaging>
 
     <name>KORE FileFormat</name>
-    <description>KORE: Single-file columnar format with ACID transactions, 16 features, 8-language FFI</description>
+    <description>KORE: single-file columnar format. Java reader/writer (preview; encryption and version-history APIs are not yet complete).</description>
     <url>https://github.com/arunkatherashala/Kore</url>
 
     <licenses>
         <license>
-            <name>Apache License, Version 2.0</name>
-            <url>http://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <name>MIT License</name>
+            <url>https://opensource.org/licenses/MIT</url>
             <distribution>repo</distribution>
         </license>
     </licenses>

@@ -10,7 +10,7 @@
     <PackageVersion>1.8.21</PackageVersion>
     <Authors>Sai Arun Kumar Katherashala</Authors>
     <Company>KORE</Company>
-    <Description>KORE Binary Format — columnar file format with 11 ACID features. Supports CRC32, ZSTD compression, Bloom filters, AES-256-GCM encryption, schema evolution, MVCC time travel, partition evolution, row-level deletes. 8-language FFI via Rust kore-ffi.</Description>
+    <Description>KORE Binary Format — columnar file format. C# early-preview FFI binding: numeric columns only; encryption, version history, stats and bloom APIs are not yet implemented.</Description>
     <PackageTags>kore;columnar;binary;format;ACID;analytics;compression;FFI</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/arunkatherashala/Kore</PackageProjectUrl>

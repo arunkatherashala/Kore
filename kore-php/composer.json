@@ -1,7 +1,7 @@
 {
   "name": "arunkatherashala/kore-fileformat",
   "version": "1.8.21",
-  "description": "KORE Binary Format — columnar file format with 11 ACID features, 8-language FFI",
+  "description": "KORE Binary Format — columnar file format. PHP early-preview FFI binding: numeric columns only; encryption, version history, stats and bloom APIs are not yet implemented",
   "type": "library",
   "license": "MIT",
   "authors": [

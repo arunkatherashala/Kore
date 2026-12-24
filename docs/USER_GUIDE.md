@@ -1,4 +1,4 @@
-# KORE FileFormat — User Guide v1.8.0
+# KORE FileFormat — User Guide v1.8.21
 
 ## Quick Start
 
@@ -56,7 +56,7 @@ go get github.com/arunkatherashala/Kore/kore-go
 <dependency>
     <groupId>com.github.arunkatherashala</groupId>
     <artifactId>kore-fileformat</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.21</version>
 </dependency>
 ```
 

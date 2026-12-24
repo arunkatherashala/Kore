@@ -107,12 +107,18 @@ jobs:
       - name: Install Python deps
         run: pip install pyarrow pandas
 
+      - name: Provide the library under the name the benchmark script loads
+        # bench_formats_local.py loads target/release/kore_ffi.dll; on Linux the built file is
+        # libkore_ffi.so. ctypes loads an ELF file regardless of its extension, so copy it.
+        run: cp target/release/libkore_ffi.so target/release/kore_ffi.dll
+
       - name: Run benchmark (100k rows)
         env:
           KORE_BENCH_ROWS: "100000"
           KORE_BENCH_ITERS: "3"
           KORE_READABLE_MODE: "none"
         run: |
+          set -o pipefail
           python bench_formats_local.py | tee bench_results.txt
           echo "=== BENCHMARK RESULTS ==="
           cat bench_results.txt
@@ -259,7 +265,7 @@ jobs:
           cargo run --release -q --manifest-path scripts/compat-crates/reader/Cargo.toml -- "$D"
 
   # ════════════════════════════════════════════════════════════════════════════
-  # JOB 6 — CLIPPY LINT (non-blocking warnings, blocking errors)
+  # JOB 6 — CLIPPY + FMT (currently NON-BLOCKING: the tree has ~3500 rustfmt diffs; clippy not yet clean-checked)
   # ════════════════════════════════════════════════════════════════════════════
   lint:
     name: "🔍 Clippy + Format"
@@ -279,9 +285,14 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Clippy — deny errors, allow warnings
-        run: cargo clippy --release --workspace -- -D errors 2>&1 | tail -20 || true
+      # TODO(owner): make both steps blocking. `cargo fmt --all -- --check` reports ~3500 diffs today,
+      # so a one-time `cargo fmt --all` commit is needed first, then clippy must be run clean.
+      # continue-on-error shows a failure as a warning (visible in the run) instead of hiding it.
+      - name: Clippy (informational, non-blocking until the tree is clean)
+        continue-on-error: true
+        run: cargo clippy --release --workspace
 
-      - name: Format check (informational)
-        run: cargo fmt --all -- --check 2>&1 | head -20 || echo "⚠️ Format issues exist (non-blocking)"
+      - name: Format check (informational, non-blocking until the tree is formatted)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
 

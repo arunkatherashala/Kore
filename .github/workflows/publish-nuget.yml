@@ -43,7 +43,7 @@ jobs:
             NPAR="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length')"
             case "$MSG" in "chore: auto-bump "*) ;; *) fail "tag commit has no successful CI run and is not a version-bump commit";; esac
             [ "$WHO" = "github-actions[bot]" ] && [ "$NPAR" = "1" ] || fail "version-bump commit not made by the release workflow"
-            ALLOWED=" pyproject.toml kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md "
+            ALLOWED=" pyproject.toml kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md VERSION README.md docs/USER_GUIDE.md "
             for f in $(gh api "repos/$REPO/commits/$SHA" --jq '.files[].filename'); do
               case "$ALLOWED" in *" $f "*) ;; *) fail "version-bump commit also changes $f";; esac
             done
@@ -90,20 +90,26 @@ jobs:
           --configuration Release \
           --output nupkg
 
-    - name: Publish to NuGet (Trusted Publishing)
+    - name: Publish to NuGet
+      # No login step, API key or trusted-publishing token exchange is configured in this
+      # workflow, so this push fails (loudly) until the owner adds one. It must not be masked.
       run: |
-        for file in nupkg/*.nupkg; do
+        set -e
+        shopt -s nullglob
+        FILES=(nupkg/*.nupkg)
+        if [ "${#FILES[@]}" -eq 0 ]; then
+          echo "::error::No .nupkg was produced; nothing to publish"
+          exit 1
+        fi
+        for file in "${FILES[@]}"; do
           echo "Publishing: $file"
           dotnet nuget push "$file" \
             --source https://api.nuget.org/v3/index.json \
-            --skip-duplicate || true
+            --skip-duplicate
         done
 
     - name: Publish summary
       run: |
         echo "## NuGet Publishing Status" >> $GITHUB_STEP_SUMMARY
         echo "Version: ${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-        echo "Packages published via Trusted Publishing (OIDC)" >> $GITHUB_STEP_SUMMARY
-        echo "Status: Completed (optional - requires .NET project structure)" >> $GITHUB_STEP_SUMMARY
-
-
+        echo "Status: push step succeeded (this step only runs when it did)" >> $GITHUB_STEP_SUMMARY

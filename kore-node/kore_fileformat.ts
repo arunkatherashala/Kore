@@ -7,7 +7,7 @@
  *
  * Features:
  *   - Read/write KORE v2 binary files
- *   - All 11 ACID features
+ *   - Target set of 11 ACID features (not all implemented; see README)
  *   - Async I/O operations
  *   - TypeScript support
  *

@@ -5,6 +5,8 @@ was never updated by a plain search-and-replace of the old number (for example
 kore_fileformat.__version__ stayed at 1.7.30 while PyPI shipped 1.8.21). This check fails CI
 when any file disagrees, so a drift is caught before a release.
 
+Also checks the VERSION file and the version pins in READMEs and guides.
+
 Usage (from the repo root): python -I scripts/check_versions.py [--expect X.Y.Z]
 Exit status 0 when all agree, 1 otherwise. Stdlib only.
 """
@@ -34,6 +36,55 @@ CHECKS = {
 }
 
 
+# Docs: every version pin in these files must equal the package version (all matches are checked).
+VERSION_FILE = 'VERSION'
+DOC_PATTERNS = [
+    r'\*\*Version (\d+\.\d+\.\d+)',
+    r'User Guide v(\d+\.\d+\.\d+)',
+    r'--version (\d+\.\d+\.\d+)',
+    r'kore-fileformat@(\d+\.\d+\.\d+)',
+    r'kore-fileformat==(\d+\.\d+\.\d+)',
+    r'kore-fileformat -v (\d+\.\d+\.\d+)',
+    r'kore-fileformat-(\d+\.\d+\.\d+)\.gem',
+    r'kore-fileformat:(\d+\.\d+\.\d+)',
+    r'kore-go@v(\d+\.\d+\.\d+)',
+    r'kore_fileformat = "(\d+\.\d+\.\d+)"',
+    r'<version>(\d+\.\d+\.\d+)</version>',
+]
+DOC_FILES = [
+    'README.md',
+    'docs/USER_GUIDE.md',
+    'csharp/Kore.FileFormat/README.md',
+    'kore-node/README.md',
+    'kore-php/README.md',
+    'kore-go/README.md',
+    'kore-python/README.md',
+    'kore-ruby/README.md',
+    'kore-standalone/README.md',
+    'maven/README.md',
+]
+
+
+def check_docs(want, problems):
+    vp = REPO / VERSION_FILE
+    got = vp.read_text(encoding='utf-8').strip() if vp.exists() else None
+    if got != want:
+        problems.append(f'{VERSION_FILE}: {got!r}, expected {want!r}')
+    else:
+        print(f'ok   {VERSION_FILE} = {got}')
+    for rel in DOC_FILES:
+        path = REPO / rel
+        if not path.exists():
+            problems.append(f'{rel}: missing')
+            continue
+        body = path.read_text(encoding='utf-8', errors='replace')
+        bad = [(rx, v) for rx in DOC_PATTERNS for v in re.findall(rx, body) if v != want]
+        for rx, v in bad:
+            problems.append(f'{rel}: pins {v!r}, expected {want!r} (pattern {rx})')
+        if not bad:
+            print(f'ok   {rel} (no stale pins)')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--expect', help='required version (default: the one in pyproject.toml)')
@@ -54,6 +105,7 @@ def main(argv=None):
                 problems.append(f'{rel} {what}: {got!r}, expected {want + suffix!r}')
             else:
                 print(f'ok   {rel} {what} = {got}')
+    check_docs(want, problems)
     for p in problems:
         print(f'FAIL {p}')
     print(f'version {want}: ' + ('all files agree' if not problems else f'{len(problems)} mismatch(es)'))

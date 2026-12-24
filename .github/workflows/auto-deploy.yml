@@ -165,6 +165,9 @@ jobs:
           NEW="${{ steps.bump.outputs.new }}"
           FILES=(
             "pyproject.toml"
+            "VERSION"
+            "README.md"
+            "docs/USER_GUIDE.md"
             "kore-python/kore_fileformat.py"
             "kore-python/README.md"
             "kore-node/package.json"
@@ -223,15 +226,28 @@ jobs:
           # Trigger publish workflows via GitHub API (works with PAT, not GITHUB_TOKEN).
           # publish-release.yml creates the GitHub Release; its notes are the commits since the
           # previous v* tag without bot commits.
+          FAILED=""
           for WF in publish-release.yml publish-pypi.yml publish-nodejs.yml publish-crates.yml publish-rubygems.yml publish-maven.yml publish-nuget.yml; do
             echo "Triggering $WF for $VERSION..."
-            gh workflow run "$WF" --ref "$VERSION" 2>/dev/null || \
-            curl -s -X POST \
+            if gh workflow run "$WF" --ref "$VERSION" 2>/dev/null; then
+              continue
+            fi
+            CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
               -H "Authorization: token $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/${{ github.repository }}/actions/workflows/$WF/dispatches" \
-              -d "{\"ref\":\"$VERSION\"}" | head -1 || true
+              -d "{\"ref\":\"$VERSION\"}")"
+            if [ "$CODE" != "204" ]; then
+              echo "::error::Dispatch of $WF for $VERSION failed (HTTP $CODE)."
+              FAILED="$FAILED $WF"
+            fi
           done
+          if [ -n "$FAILED" ]; then
+            echo "### Dispatch FAILED for:$FAILED" >> "$GITHUB_STEP_SUMMARY"
+            echo "$VERSION is already tagged. Run the listed workflows by hand (Actions tab, ref $VERSION)." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Not all publish workflows were triggered for $VERSION:$FAILED"
+            exit 1
+          fi
           echo "✅ All publish workflows triggered for $VERSION"
           echo "### Released $VERSION from \`$RELEASE_BRANCH\`" >> "$GITHUB_STEP_SUMMARY"
 
