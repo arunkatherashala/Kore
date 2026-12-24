@@ -107,11 +107,12 @@ public class KoreReader {
      * Read DataBlock at specific version (time travel support).
      * @param data KORE-formatted bytes
      * @param targetTimestamp Target timestamp for version
-     * @return DataBlock at that version (currently returns latest)
+     * @return never returns normally
+     * @throws UnsupportedOperationException always: time travel is not implemented in the Java SDK
      */
     public static DataBlock readAtVersion(byte[] data, long targetTimestamp) {
-        // TODO: Extract version snapshots from footer, find matching timestamp
-        return fromBytes(data);
+        throw new UnsupportedOperationException(
+            "readAtVersion is not supported by the Java SDK; it would silently return the latest version");
     }
 
     /**
