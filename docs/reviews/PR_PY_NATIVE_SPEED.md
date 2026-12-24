@@ -43,3 +43,11 @@ Where the time goes:
   non-ASCII strings, high-cardinality strings, empty table, 1-row table (test compares against a frozen copy of the old encoder).
 - E7 reads identical to the old decoder on the same fixtures (lists equal, types equal).
 - E8 full kore-python pytest suite, kore-ffi cargo tests, conformance runner, validate_kore.py: no new failures vs baseline.
+
+## Results (appended after measuring; the tests above are unchanged)
+1M rows, native lib loaded, medians of 9, machine noisy (ranges over 3 runs):
+- E1 write 356-420 ms (baseline 869): met. E2 read lists 160-197 (384): met on 2 of 3 runs. E3 to_arrow 122-197 (463): met on 1 of 3 runs. E4 1 column 33-60 (54): met on 2 of 3 runs.
+- E5 read_arrays is a thin wrapper over read_file; not timed separately.
+- E6 SHA-256 unchanged (3d9ac313...) and frozen-encoder equality tests pass: met. E7 met (hybrid vs pure-Python vs native decoders agree). E8 174 passed / 2 skipped (baseline 162/2), kore-ffi 9 passed, validate_kore 15/15.
+- Added export kore_write_kore3_payload(block, stage, out_len) (56 exports; header regenerated; guard/panic tests extended). Rust writer through Python:
+  7.7 MB (17% smaller) but 430-535 ms (marshalling about 140 ms + Rust encode about 290 ms), slower than the Python encoder, so it is opt-in (KORE_K3_WRITER=rust) pending the kore-store speed work. Rust auto stage (with hz) took 4.5 s.

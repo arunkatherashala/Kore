@@ -756,6 +756,31 @@ pub unsafe extern "C" fn kore_write_bytes_groups(
     })
 }
 
+/// Serialise a block as a raw canonical kore-3 payload (kore-store version-3 container, every column
+/// choosing its own transform and stage). The caller wraps it in the KORE2 envelope. Dictionary-held
+/// string columns are written as plain strings (the payload's dictionary transform keeps them compact).
+/// `stage` is the compression stage of every column: 0 none, 1 lz4, 2 hz, 3 zstd, 255 = each column
+/// chooses (slowest, smallest). The transform is always chosen per column.
+/// Free the result with kore_free_bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kore_write_kore3_payload(
+    block: *const KoreBlock, stage: u32, out_len: *mut usize,
+) -> *mut u8 {
+    ffi_guard("kore_write_kore3_payload", std::ptr::null_mut(), || {
+    let Some(b) = block.as_ref() else { set_error("kore_write_kore3_payload: null block"); return std::ptr::null_mut() };
+    if out_len.is_null() { set_error("kore_write_kore3_payload: null out_len"); return std::ptr::null_mut(); }
+    use kore_store::codec::{ColumnCodec, Stage, Transform, WriteOptions};
+    let st = match stage {
+        0 => Stage::None, 1 => Stage::Lz4, 2 => Stage::Hz, 3 => Stage::Zstd, 255 => Stage::Auto,
+        _ => { set_error(format!("kore_write_kore3_payload: unknown stage {stage}")); return std::ptr::null_mut(); }
+    };
+    let opts = WriteOptions { default: ColumnCodec::new(Transform::Auto, st), columns: vec![] };
+    leak_result(
+        kore_store::canonical::write_raw(&b.inner, &opts).map_err(|e| e.to_string()),
+        out_len)
+    })
+}
+
 /// Number of row groups in a container, or -1 if `data` is not one.
 #[no_mangle]
 pub unsafe extern "C" fn kore_rowgroup_count(data: *const u8, len: usize) -> i64 {
@@ -1586,16 +1611,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 55, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 55, "no_mangle count");
+        assert_eq!(names.len(), 56, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 56, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 55);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 56);
     }
 
-    /// Call all 55 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 56 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -1644,6 +1669,7 @@ mod hardening_tests {
             chk("kore_version_select", kore_version_select(std::ptr::null_mut(), 0, 0, std::ptr::null_mut()).is_null());
             chk("kore_read_bytes_columns", kore_read_bytes_columns(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0).is_null());
             chk("kore_write_bytes_groups", kore_write_bytes_groups(std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_write_kore3_payload", kore_write_kore3_payload(std::ptr::null_mut(), 3, std::ptr::null_mut()).is_null());
             chk("kore_rowgroup_count", kore_rowgroup_count(std::ptr::null_mut(), 0) == -1);
             chk("kore_rowgroup_matching", kore_rowgroup_matching(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0.0, 0.0, 0) == -1);
             chk("kore_read_bytes_where", kore_read_bytes_where(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0.0, 0.0, 0).is_null());
@@ -1666,7 +1692,7 @@ mod hardening_tests {
             chk("kore_block_get_i64", kore_block_get_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 55);
+        assert_eq!(checked, 56);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -1766,8 +1792,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 55);
-        assert_eq!(h.len(), 55, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 56);
+        assert_eq!(h.len(), 56, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };

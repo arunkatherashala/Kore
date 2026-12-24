@@ -138,6 +138,14 @@ KoreBlock* kore_read_bytes_columns(const uint8_t* data, size_t len, const char* 
 /* Free the result with kore_free_bytes. */
 uint8_t* kore_write_bytes_groups(const KoreBlock* block, uint64_t group_rows, size_t* out_len);
 
+/* Serialise a block as a raw canonical kore-3 payload (kore-store version-3 container, every column */
+/* choosing its own transform and stage). The caller wraps it in the KORE2 envelope. Dictionary-held */
+/* string columns are written as plain strings (the payload's dictionary transform keeps them compact). */
+/* `stage` is the compression stage of every column: 0 none, 1 lz4, 2 hz, 3 zstd, 255 = each column */
+/* chooses (slowest, smallest). The transform is always chosen per column. */
+/* Free the result with kore_free_bytes. */
+uint8_t* kore_write_kore3_payload(const KoreBlock* block, uint32_t stage, size_t* out_len);
+
 /* Number of row groups in a container, or -1 if `data` is not one. */
 int64_t kore_rowgroup_count(const uint8_t* data, size_t len);
 
