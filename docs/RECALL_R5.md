@@ -65,3 +65,49 @@ content-word BM25 0.5, coverage 2.0, row key 0.5, E1 2.0, E2 0.5 (E2 not fitted:
 settings are within 2 answers of the best, so the exact values carry little information. An adjacent-pair feature was tried
 and dropped (no gain). Abstention: logistic over coverage, rarest missing term and row key; threshold 0.6 was chosen by
 looking at dev, so the dev refusal numbers are in-sample (5-fold at 0.5: 183 of 188 correct, 46 of 51 refused).
+
+## Dev and held-out results
+new = recall r5 with its own refusal; old = v3 default with the frozen proof threshold. Held-out: 204 answerable questions (87 changed
+later), 48 distractors (2 of the 10 topics failed the mechanical absence check). Run once, on the frozen build.
+
+| stage, measure | new | old | old_bm25 | grep | BM25 (proof threshold) |
+|---|---|---|---|---|---|
+| DEV T0 correct (188) | 183 | 3 | 159 | 180 | 133 |
+| DEV T0 wrong | 0 | 1 | 29 | 3 | 39 |
+| DEV T0 correct refusals (51) | 51 | 49 | 0 | 51 | 33 |
+| DEV T1 changed: new value first (68) | 63 | 0 | 12 | 63 | 52 |
+| DEV T1 changed: stale value first (68) | 0 | 0 | 50 | 0 | 0 |
+| HELD T0 correct (204) | 204 | 12 | 200 | 200 | 75 |
+| HELD T0 wrong | 0 | 58 | 4 | 4 | 5 |
+| HELD T0 correct refusals (48) | 48 | 47 | 0 | 48 | 40 |
+| HELD T1 changed: new value first (87) | 87 | 1 | 84 | 87 | 0 |
+| HELD T1 changed: stale value first (87) | 0 | 0 | 0 | 0 | 0 |
+
+old_bm25 on DEV is 159 here and was 145 in the proof: events now carry one more tag, and v2 BM25 indexes tags.
+Dev with E2 on (`r5_dev_e2.json`): 183 of 188, 51 of 51 refusals, 63 of 68 changed. Held-out was run with E2 off only.
+
+### Exit tests (held-out)
+1 PASS (204 vs 75 correct; 48 vs 40 refusals). 2 PASS (0 vs 5 wrong). 3 PASS (0 of 87 stale). 4 PASS (87 vs 0).
+5 PASS (87 of 87 old values returned as superseded, dated). 6 PASS (0.600 vs 0.600, n 80). 7 PASS (504 of 504).
+8 PASS (478 of 478 result lists identical to the old binary). 9: see "Test suite".
+
+### How much these passes prove
+- Tests 1 and 4 beat a weak baseline: the proof threshold makes BM25 refuse all 87 changed facts. Post hoc, BM25 without
+  refusal gets 136 of 204 and 55 of 87, which r5 still beats, but then it refuses nothing.
+- Against grep the gain is small and not significant: 4 questions on held-out (exact McNemar p = 0.125), 3 on dev
+  (p = 0.25), 0 on changed facts in both pairs. r5 matches grep; it is not shown to beat it.
+- Test 3 is weak on this pair: old bm25 mode is not stale here either (0 of 87). The stale failure (50 of 68) and its
+  repair (0 of 68) are shown on DEV only. The held-out pair does confirm supersession marking (test 5).
+- Test 6 cannot fail for any positive embedding weight: its queries share no content word with their target. Queries
+  that mix exact and misspelled words are not measured.
+- Every question quotes document, section, column and row key literally. Paraphrased questions are not measured, and
+  because abstention rests on exact terms it will often say "abstain" on them (the results are still returned).
+- One project, one held-out file for nearly all changed facts: see the note on intervals above.
+
+### Known limits
+- On DEV 5 of 6 prose questions are refused: they are worded unlike the line that answers them.
+- A renamed section, row key or column starts a new fact, so the old value is not marked. A deleted line stays current.
+- A key stated twice in one ingest is never superseded. Stored times have one-second resolution, so two separate CSV
+  ingests within one second are treated as one.
+- `self_ingest_folder` with `split: "doc_lines"` is covered by unit tests only; the evaluation used `self_ingest_csv`.
+- Median recall time in the lightly optimised build with about 2400 events: 107 ms, v3 68 ms.
