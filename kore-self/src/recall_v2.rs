@@ -158,7 +158,7 @@ pub fn rank(docs: &[Doc], query: &str, p: &Params) -> Vec<Hit> {
     hits
 }
 
-fn parse_tags(s: &str) -> Vec<String> {
+pub(crate) fn parse_tags(s: &str) -> Vec<String> {
     match serde_json::from_str::<Vec<String>>(s) {
         Ok(v) => v,
         Err(_) => s.split(|c| c == ',' || c == ';').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),

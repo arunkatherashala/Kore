@@ -300,9 +300,65 @@ fn walk(start: &Path) -> Walk {
     w
 }
 
+/// What the log already says, for `split: "doc_lines"`: an unchanged line is not stored again, a changed one is dated by
+/// the snapshot unless it carries its own date.
+struct KnownFacts {
+    sources: HashSet<String>,
+    keys: HashSet<String>,
+    current: HashSet<(String, String)>,
+    ids: HashSet<String>,
+}
+
+impl KnownFacts {
+    fn load(owner: &str) -> Result<Self, Value> {
+        use crate::recall_r5 as r5;
+        let recs = r5::load(owner)?;
+        let ch = r5::chains(&recs);
+        Ok(KnownFacts {
+            sources: recs.iter().map(|r| r.source.clone()).collect(),
+            keys: recs.iter().filter_map(r5::fact_key).collect(),
+            current: recs.iter().enumerate().filter(|(i, _)| ch.current[*i] == *i).map(|(_, r)| (r.source.clone(), r.doc.text.clone())).collect(),
+            ids: recs.iter().map(|r| r.doc.event_id.clone()).collect(),
+        })
+    }
+
+    /// The event with its final date and date tags, None when the log already holds it as current.
+    fn place(&self, mut e: NewEvent, basis: &str, snap: &str) -> Option<NewEvent> {
+        use crate::recall_r5 as r5;
+        if self.current.contains(&(e.source.clone(), e.text.clone())) {
+            return None;
+        }
+        let probe = r5::Rec {
+            doc: crate::recall_v2::Doc { event_id: String::new(), kind: String::new(), tags: vec![], recorded_at: String::new(), text: e.text.clone() },
+            occurred_at: String::new(),
+            source: e.source.clone(),
+        };
+        let edited = match basis {
+            "document" => self.sources.contains(&e.source),
+            "section" => r5::fact_key(&probe).map_or(false, |k| self.keys.contains(&k)),
+            _ => false,
+        } || self.ids.contains(&vl::event_id(&e.source, &e.occurred_at, &e.text));
+        let basis = if edited { "snapshot" } else { basis };
+        if edited {
+            e.occurred_at = snap.to_string();
+        }
+        e.tags.push(format!("{}{basis}", r5::BASIS_TAG));
+        e.tags.push(format!("{}{snap}", r5::SNAPSHOT_TAG));
+        Some(e)
+    }
+}
+
 pub fn ingest_folder(args: &Value, owner: &str) -> Result<Value, Value> {
     let path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| err("'path' is required (a folder)"))?;
     let dry_run = dry_run_flag(args)?;
+    let snapshot = match args.get("split").map(|v| v.as_str()) {
+        None => None,
+        Some(Some("doc_lines")) => {
+            let d = args.get("snapshot_date").and_then(|v| v.as_str()).ok_or_else(|| err("'snapshot_date' is required with split doc_lines: the date of this state of the files, e.g. the git commit date"))?;
+            Some(vl::normalize_ts(d).map_err(err)?)
+        }
+        _ => return Err(err("'split' must be \"doc_lines\"")),
+    };
     let (start, oc, warnings) = resolve_input(owner, path)?;
     if !start.is_dir() {
         return Err(err("'path' must be a folder (use self_ingest_csv or self_ingest_kore for files)"));
@@ -314,6 +370,7 @@ pub fn ingest_folder(args: &Value, owner: &str) -> Result<Value, Value> {
     let mut events: Vec<NewEvent> = Vec::new();
     let mut undated: Vec<String> = Vec::new();
     let mut scanned = 0usize;
+    let known = if snapshot.is_some() { Some(KnownFacts::load(owner)?) } else { None };
     for f in &w.files {
         let rel = rel_of(&start, f);
         if let Ok(c) = f.canonicalize() {
@@ -348,6 +405,18 @@ pub fn ingest_folder(args: &Value, owner: &str) -> Result<Value, Value> {
             }
         };
         let file_name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let (Some(snap), Some(known)) = (&snapshot, &known) {
+            for u in crate::doc_facts::units(&rel, &file_name, &content, snap) {
+                match prepare(&red, &mut tally, &format!("doc:{rel}"), &u.date, "note", &u.text, vec!["doc".to_string()], false) {
+                    Ok(e) => match known.place(e, u.basis, snap) {
+                        Some(e) => events.push(e),
+                        None => tally.duplicate += 1,
+                    },
+                    Err(m) => tally.error(format!("{rel}: {m}")),
+                }
+            }
+            continue;
+        }
         let date = match journal_date(&content, &file_name) {
             Some(d) => d,
             None => {
@@ -744,6 +813,8 @@ pub fn tool_defs() -> Vec<Value> {
           "description": "Read .md and .txt files under an allow-listed folder and store one dated note event per file (idempotent, redacted before storing). Undated files are skipped and listed, never dated now",
           "inputSchema": { "type": "object", "properties": {
             "path": { "type": "string", "description": "Folder inside your owner directory or inside a folder listed in the hand-edited ingest_roots file. Each file is dated by front-matter date:, the first heading containing an ISO date, or a YYYY-MM-DD file name prefix. Limits: 2000 files, 512 KiB per file." },
+            "split": { "type": "string", "enum": ["doc_lines"], "description": "Store one event per table row or text line instead of one per file, so a value changed in a later state of the files supersedes the earlier one in recall. Ingest older states first" },
+            "snapshot_date": { "type": "string", "description": "Required with split: ISO date of this state of the files (e.g. the git commit date). Used for lines with no date of their own, their section or document" },
             "dry_run": { "type": "boolean", "description": "Report counts without writing anything" }
           }, "required": ["path"] } }),
         json!({ "name": "self_ingest_csv",

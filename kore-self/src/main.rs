@@ -60,6 +60,11 @@ mod kg;
 mod bayes;
 mod recall_v2;
 mod recall_v3;
+mod recall_r5;
+mod doc_facts;
+#[cfg(test)]
+#[path = "recall_r5_tests.rs"]
+mod recall_r5_tests;
 #[cfg(test)]
 #[path = "recall_v3_exit_tests.rs"]
 mod recall_v3_exit_tests;
