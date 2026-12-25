@@ -9,7 +9,21 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 Entries for releases 1.7.17 through 1.8.21 were never written and are not backfilled here; the history of those releases is in the git log and tags only. The `[Unreleased]` section below collects changes since 1.7.16 and is not an exact per-release record.
 
 ## [Unreleased]
+
+Next release: 1.9.0. What changed since 1.8.21, with upgrade notes and known limitations, is in [docs/releases/RELEASE-NOTES-1.9.0.md](docs/releases/RELEASE-NOTES-1.9.0.md).
+
+### Changed
+- Python `write_file` writes the canonical `kore-3` layout by default. Python 1.8.21 and older refuse such files with an error; `layout='native-1'` writes a file they can read
+- Row previews in the text header are off by default; opt in with `preview_rows=N`
+- PyPI gets platform wheels with the native library for Linux x86_64 and Windows x64, plus the sdist and a pure-Python fallback wheel (used on macOS unless a macOS wheel passed its smoke test in the release run)
+- Zstandard is an optional extra (`kore-fileformat[zstd]`)
+
+### Deprecated
+- Rust crate `kore_fileformat` (`kore-standalone`): use `kore-store`
+
 ### Added
+- Compressed `.hkore` payloads (`write_hybrid(..., compress='zlib'|'zstd')`, magic `K2RZ`)
+- Java `KoreCanonicalReader`; typed string and boolean columns with nulls in the Node, Go, PHP, C# and Ruby bindings
 - Time travel: append-only version log (`kore-store::versioned`), FFI `kore_version_append/select`, Python `append_version/list_versions/read_at_version`
 - FFI `kore_encrypt_bytes/kore_decrypt_bytes` (AES-256-GCM); Python `encrypt_aes256/decrypt_aes256/get_column_stats/get_bloom_filter`
 - Reader verifies per-column CRC32 when the stats section is present
@@ -25,6 +39,7 @@ Entries for releases 1.7.17 through 1.8.21 were never written and are not backfi
 - Stress tests: large roundtrip, truncation, bit flips, garbage decoders, concurrency
 
 ### Fixed
+- Python `from_arrow` keeps null strings as nulls (they were written as the text `None`)
 - Python `from_arrow` no longer turns date, timestamp, time, duration, decimal, binary, nested or null columns into strings: it raises `TypeError` naming the column and Arrow type (uint64 above the int64 maximum too); dictionary-of-string is decoded
 - Corrupt or truncated files no longer abort the process (bounds-checked parsing, size limits, column length check)
 - ZSTD decode failure returned zeros; now an error

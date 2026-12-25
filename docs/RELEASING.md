@@ -43,6 +43,20 @@ run checks out `stable` and releases what is on `stable`.
    tags. (`publish-go.yml` also contains a release step, but the release
    workflow does not start it.)
 
+   If `docs/releases/RELEASE-NOTES-<version>.md` exists at the tag, that file is the release body
+   instead of the commit list.
+4. **PyPI**: `publish-pypi.yml` calls `build-wheels.yml` on the tag and uploads the Linux x86_64 and
+   Windows x64 wheels (with the native library), the sdist and the `py3-none-any` fallback wheel. If one
+   of these fails, nothing is uploaded. macOS wheels are optional: after the other files are ready the
+   run waits up to 30 minutes for them and adds only those that passed their smoke test. The summary of the job
+   "Collect and verify the files for PyPI" lists the platforms. A macOS job that never gets a runner can
+   leave the run "in progress" after the upload is done; cancel it. If only the upload failed, use
+   "Re-run failed jobs", so that the same files are uploaded.
+
+**Dry run** (publishes nothing, works on any branch): Actions → "Publish to PyPI" → Run workflow → tick
+`dry_run`, or `gh workflow run publish-pypi.yml --ref <branch> -f dry_run=true`. The files are in the
+artifact `pypi-dist`.
+
 If `stable` does not exist, nothing is released. That includes the scheduled run on
 Sunday 2026-11-15 unless you create `stable` before then.
 
