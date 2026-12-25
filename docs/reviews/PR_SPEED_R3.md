@@ -40,3 +40,37 @@ Where the time goes (loaded run, so absolute values are about 1.5x the quiet one
   no library) and Java (conformance v2).
 - T7 no regression: kore-python suite, kore-ffi, kore-store, conformance-v2, validate_kore all pass; export count
   62 + new, header regenerated and header test updated.
+
+## Results (interleaved medians of 9, three runs; machine noisy: run 1 was loaded, run 2 quiet)
+
+Quiet run (run 2), ms: KORE round 2 path -> round 3 path, Parquet zstd in the same run:
+| | Round 2 | Round 3 | Parquet zstd |
+|---|---|---|---|
+| size KB | 6,650 | 6,650 | 8,963 |
+| write | 289 | 249 | 245 |
+| to_arrow | 96 | 70 | 59 |
+| read 1 column | 21.5 | 10.9 | 21.8 |
+| read_arrays 3 numeric | 44 | 29 | 31 |
+| read lists | 171 | 150 | 2,088 (to_pydict) |
+Runs 1 and 3 (round 3): write 392 / 278, to_arrow 93 / 76, 1 column 18.8 / 13.3, read_arrays 49 / 33 (Parquet 434 / 346, 96 / 62, 40 / 24, 47 / 32).
+
+- T1 write <= 220: MISSED (249-392; 0.85-0.9x of round 2). Floor: a million small Strings are built and freed in Rust
+  (kore-store's DataBlock holds Vec<Option<String>>; about 60 ms to build in parallel + 30 to free, heap-bound on
+  Windows) and three list-to-array.array conversions (about 30 ms each, GIL-bound). Zero-copy inputs (numpy /
+  pyarrow) skip the conversions.
+- T2 to_arrow <= 80: met on quiet runs (70, 76), missed when loaded (93). Parquet 59-62: still about 15% slower,
+  because kore-store decodes the title column into 1M Strings (about 60 ms) before the export.
+- T3 1 column <= 12: met on the quiet run (10.9), missed on two others (13.3, 18.8).
+- T4 read_arrays <= 25: MISSED (29-49). Floor: one 8 MB array.array allocation and copy per column (about 4 ms each)
+  because the default return type stays array.array; read_arrays(buffers=True) returns pyarrow arrays instead.
+- T5 met: written bytes identical to the round 2 path for 15 tables (all dtypes with nulls, unicode, int64 beyond
+  2^53, extremes, NaN payload / -0.0, empty, 1 row, NUL inside a string, non-str values, 70k-row mixed table) and the
+  benchmark file; size 6,650 KB. T6 met: values identical through block / Arrow / dictionary Arrow / arrays paths,
+  pure-Python decode of round 3 files, Java and Rust via conformance-v2.
+- T7: kore-python 271 passed / 2 skipped, kore-ffi 11 passed (68 exports), conformance-v2 all runners exit 0,
+  validate_kore 15/15. kore-store tests NOT re-run: free disk fell below the 15 GB rule during the round (kore-store
+  is untouched).
+
+## Notes
+- from_arrow keeps the old text "None" for null strings (str(None)); only null-free string columns go zero-copy.
+- New: to_arrow(..., dictionary=True), read_arrays(..., buffers=True), KORE_PY_R3=0 switch.
