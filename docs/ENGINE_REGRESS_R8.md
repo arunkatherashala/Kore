@@ -27,3 +27,30 @@ Written and committed before any fix. Synthetic data only. Reports came from a t
 - X9 the 36d06039 fast paths still run for the shapes where they are right.
 
 For R2 and R3 the culprit commit is named from a bisect with the same tests.
+
+## Findings
+
+**None of R1-R4 reproduces on 36d06039**, neither through kore-sql nor through a release `kore_ffi.dll` built from that
+commit, and neither 36d06039 nor 54a08c74 introduced any of them. The bisect ran the same four queries on synthetic
+Parquet files through `kore_ffi.dll` builds:
+
+| build | date | R1 `IS NOT NULL` (3) | R2 self join (3 rows) | R3 subquery join (1 row) |
+|---|---|---|---|---|
+| 2f68cd41 | 2026-08-07 | `0.0` | 5 rows | `unknown table: pp` |
+| 68998015 (v1.8.0) | 2026-09-10 | `0.0` | 0 rows | `column not found: pp.k` |
+| ddf2583a | 2026-10-03 | `0.0` | 0 rows | right |
+| da7fe294 | 2026-12-09 | `0` | 0 rows | right |
+| 54a08c74, 36d06039 | 2026-12-25 | `3` | 3 rows | right |
+
+Only a build older than v1.8.0 gives the reported answers, and it gives all of them, with the same error text. The
+likely cause is that the tester's process loaded an old library; which file it loaded was not checked here. R2 follows
+from R1 there: every DATE reads as NULL and that engine matches NULL = NULL, so `a = 1, 1, 2` gives 4 + 1 = 5 rows.
+
+What ended each one: R4 28ff8082 (from its message; its parent still answers `5.0`), R1 the Parquet date decoding of abb66ff1, R3 by ddf2583a, R2's
+5 rows by 68998015.
+
+**One real defect found by X5 and fixed**: a grouped COUNT with no groups, on the general path, came back as an empty
+text column instead of Int64 (`general.rs` took the type from the values, and there were none). The default path was
+right for the tested shapes; the values were never wrong.
+
+The tests of X1 and X3-X5 are `kore-sql/tests/regress_r8.rs` (fixtures from `regress_r8/gen.py`).

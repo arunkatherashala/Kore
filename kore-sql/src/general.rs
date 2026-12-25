@@ -1011,7 +1011,13 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             cols.push(vals_to_column(format!("__k{k}"), std::mem::take(&mut out_keys[k]), hint));
             cols.push(vals_to_column(format!("__gf{k}"), std::mem::take(&mut out_flags[k]), None));
         }
-        for (j, v) in out_aggs.into_iter().enumerate() { cols.push(vals_to_column(format!("__a{j}"), v, agg_hints.get(j).and_then(|h| h.as_ref()))); }
+        // COUNT is an integer also when there is no group to take the type from
+        let int_hint = ColumnData::Int64(Vec::new());
+        for (j, v) in out_aggs.into_iter().enumerate() {
+            let is_count = aggs::agg_parts(&aggs_list[j]).is_some_and(|(name, ..)| name.eq_ignore_ascii_case("COUNT"));
+            let hint = if is_count { Some(&int_hint) } else { agg_hints.get(j).and_then(|h| h.as_ref()) };
+            cols.push(vals_to_column(format!("__a{j}"), v, hint));
+        }
         let num_rows = cols.first().map(|c| c.data.len()).unwrap_or_else(|| if spec.sets.is_empty() { 0 } else { 1 });
         g_block = DataBlock { columns: cols, num_rows };
         if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  general grouped block rows={}", __tg.elapsed().as_secs_f64()*1000.0, num_rows); }
