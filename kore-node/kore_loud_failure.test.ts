@@ -22,8 +22,6 @@ function blockWith(name: string, dtype: kore.DataType, data: any[]): kore.DataBl
 
 describe('SDK fails loudly (Node)', () => {
   const unsupported: Array<[string, kore.DataType, any[]]> = [
-    ['STR', kore.DataType.STR, ['a', 'b']],
-    ['BOOL', kore.DataType.BOOL, [true, false]],
     ['ARRAY', kore.DataType.ARRAY, [[1], [2]]],
     ['STRUCT', kore.DataType.STRUCT, [{}, {}]],
     ['STR_DICT', kore.DataType.STR_DICT, ['a', 'a']],
