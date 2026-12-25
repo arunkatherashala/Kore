@@ -338,7 +338,7 @@ fn propose_next(owner: &str, goal: &str) -> Result<Value, String> {
             suppressed.push(json!({"source_event": src_id, "pattern": pattern, "prior": prior}));
             continue;
         }
-        let confidence = posterior(owner, &format!("action_success:{kind}"));
+        let confidence = crate::planrank::calibrated_confidence(owner, &kind);
         let pj = serde_json::to_string(&params).unwrap_or_default();
         let id = vl::sha256_hex(&[src_id.as_bytes(), b"|", kind.as_bytes(), b"|", pj.as_bytes()])[..12].to_string();
         let expected = format!("{kind} completes with exit 0 ({})", step["exit_test"].as_str().unwrap_or("no exit test"));
@@ -371,7 +371,7 @@ pub(crate) fn propose_raw(owner: &str, kind: &str, raw: &BTreeMap<String, String
     let events = open_events(owner)?;
     let pj = serde_json::to_string(&params).unwrap_or_default();
     let id = vl::sha256_hex(&[seed.as_bytes(), b"|", kind.as_bytes(), b"|", pj.as_bytes()])[..12].to_string();
-    let confidence = posterior(owner, &format!("action_success:{kind}"));
+    let confidence = crate::planrank::calibrated_confidence(owner, &kind);
     let pred = crate::round_ledger::handle("self_round_predict", &json!({"round": format!("action-{id}"), "target": kind, "prediction": expected, "confidence": confidence}), owner);
     let pred = pred.map(|v| v["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null)).unwrap_or_else(|e| e);
     let mut a = Action {

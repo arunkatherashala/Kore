@@ -18,6 +18,8 @@ use crate::safety;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+/// Class of auto-generated re-check items: below failures (0) and open work (2), by a fixed rule.
+pub const CLAIM_CLASS: u8 = 3;
 const MAX_STEPS: usize = 10;
 const MAX_INTERNAL: usize = 10;
 const STOP: [&str; 10] = ["and", "the", "for", "with", "from", "into", "this", "that", "are", "was"];
@@ -171,7 +173,7 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
                 continue;
             }
             items.push(Item {
-                class: 1,
+                class: CLAIM_CLASS,
                 key: c.text.clone(),
                 occurred: c.recorded_at.clone(),
                 id: c.claim_id.clone(),
@@ -233,6 +235,35 @@ pub fn plan_next(owner: &str, goal: &str, now: &str) -> Value {
         return json!({ "goal": goal, "status": "insufficient evidence", "reason": "no log item (goal, open work, failure or claim) mentions the goal words", "steps": [], "internal": internal });
     }
     crate::planrank::sort(owner, &mut scored, |x| crate::planrank::Key { class: x.2.class, base: x.0, occurred: x.2.occurred.clone(), id: x.2.id.clone(), ty: x.2.doc.as_ref().map_or("claim".to_string(), |d| crate::planrank::item_type(&d.kind, &d.tags)) });
+    // auto-generated re-check items rank below owner-provided work (class CLAIM_CLASS) and collapse into one step
+    let (claims, mut scored): (Vec<_>, Vec<_>) = scored.into_iter().partition(|x| x.2.class == CLAIM_CLASS);
+    if !claims.is_empty() {
+        let n = claims.len();
+        let mut why: Vec<Value> = Vec::new();
+        for (_, _, i) in &claims {
+            for w in i.step["why"].as_array().cloned().unwrap_or_default() {
+                if !why.contains(&w) && why.len() < 20 {
+                    why.push(w);
+                }
+            }
+        }
+        let ids: Vec<String> = claims.iter().take(5).map(|x| x.2.id.clone()).collect();
+        let first = claims[0].2.occurred.clone();
+        scored.push((
+            0.0,
+            false,
+            Item {
+                class: CLAIM_CLASS,
+                key: String::new(),
+                occurred: first,
+                id: "claims-summary".into(),
+                doc: None,
+                step: json!({ "title": format!("{n} stale claims awaiting re-check"), "why": why, "claims": ids,
+                    "exit_test": "self_fact_check on each listed claim returns verified (the loop tick re-verifies them when their source file is available)",
+                    "risk": "low: auto-generated re-check items" }),
+            },
+        ));
+    }
     let steps: Vec<Value> = scored
         .into_iter()
         .take(MAX_STEPS)

@@ -206,12 +206,18 @@ impl SqlProposer for TemplateProposer {
 
 // ─── loading ─────────────────────────────────────────────────────────────────
 
+/// Read a .kore file of any supported kind: a canonical kore-3 file (KORE2 envelope, ids 7-9 included) goes
+/// through the shared canonical reader of kore-store, everything else through `KoreReader` exactly as before.
+pub fn read_kore_any(bytes: &[u8]) -> Result<DataBlock, kore_core::KoreError> {
+    if bytes.starts_with(b"KORE2 offset=") { kore_store::canonical::read(bytes) } else { kore_store::KoreReader::from_bytes(bytes) }
+}
+
 fn load_file(path: &Path) -> Result<(DataBlock, &'static str), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "kore" => {
             let bytes = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
-            Ok((kore_store::KoreReader::from_bytes(&bytes).map_err(|e| format!("not a readable .kore file: {e}"))?, "kore"))
+            Ok((read_kore_any(&bytes).map_err(|e| format!("not a readable .kore file: {e}"))?, "kore"))
         }
         "parquet" => {
             let mut blocks = Vec::new();

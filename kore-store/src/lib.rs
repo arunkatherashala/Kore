@@ -20,12 +20,15 @@ pub mod writer;
 pub mod versioned;
 pub mod rowgroups;
 pub mod codec;
+mod packed;
 pub mod hz;
 pub mod v3;
 pub mod v4;
 pub mod dict;
 pub mod keyindex;
 pub mod rules;
+pub mod zs;
+pub mod canonical;
 
 pub use reader::KoreReader;
 pub use writer::KoreWriter;

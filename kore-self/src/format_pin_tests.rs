@@ -9,8 +9,8 @@ use std::path::Path;
 
 /// The format-home commit the brain's kore-store comes from (owner 2026-12-10: `format-u32-codes` abb2697d =
 /// fileformat 5c17c157 + u32 dictionary codes; docs/engine_sync_2026-12-10.md), and the hash of its `src/` and `Cargo.toml`.
-pub const PIN_COMMIT: &str = "abb2697d";
-pub const PIN_TREE_SHA256: &str = "0e0be43cd51383fe48a7b96f40acbafb2146aee98249c9a6d71ac2e5d86084f1";
+pub const PIN_COMMIT: &str = "f439b67a";
+pub const PIN_TREE_SHA256: &str = "6425a23742eeb7de7892b9232709f3d6b92be2de25fb3d4334360e3094edc969";
 
 fn tree_hash(root: &Path) -> (usize, String) {
     fn walk(base: &Path, d: &Path, out: &mut Vec<String>) {

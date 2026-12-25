@@ -157,7 +157,7 @@ fn stage_bytes(raw: &[u8], stage: u8, level: i32, small: i32, dict: Option<&Shar
         3 => {
             let lvl = if raw.len() < SMALL { small } else { level };
             codec::put_varint(&mut out, raw.len() as u64);
-            out.extend_from_slice(&zstd::bulk::compress(raw, lvl).expect("zstd in-memory compress"));
+            out.extend_from_slice(&crate::zs::compress(raw, lvl));
         }
         STAGE_ZSTD_DICT => {
             let lvl = if raw.len() < SMALL { small } else { level };
@@ -213,7 +213,7 @@ fn int_finalist(data: &ColumnData, codec: ColumnCodec, scored: &[(Transform, Vec
     let score = |c: &(Transform, Vec<u8>, usize)| -> Result<usize, KoreError> {
         let raw = codec::encode_transform(&sample, c.0)?;
         let lvl = if c.1.len() < SMALL { small } else { level };
-        Ok(raw.len().min(zstd::bulk::compress(&raw, lvl).expect("zstd").len()))
+        Ok(raw.len().min(crate::zs::score_len(&raw, lvl)))
     };
     let s: Vec<usize> = if par { scored.par_iter().map(score).collect::<Result<_, _>>()? } else { scored.iter().map(score).collect::<Result<_, _>>()? };
     let mut best = 0;
@@ -223,6 +223,7 @@ fn int_finalist(data: &ColumnData, codec: ColumnCodec, scored: &[(Transform, Vec
 
 /// Encode one column: `(transform id, stage id, uses_dict, payload)`.
 pub(crate) fn encode_column(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };
     // Two phases (cost): with several transforms, each is scored by min(raw, zstd level 1) and only the
@@ -230,7 +231,7 @@ pub(crate) fn encode_column(data: &ColumnData, codec: ColumnCodec, dict: Option<
     let transforms: Vec<(Transform, Vec<u8>)> = if transforms.len() > 1 {
         let scored: Result<Vec<(Transform, Vec<u8>, usize)>, KoreError> = transforms.into_par_iter().map(|t| {
             let raw = codec::encode_transform(data, t)?;
-            let score = if raw.len() < 64 { raw.len() } else { raw.len().min(zstd::bulk::compress(&raw, 1).expect("zstd").len() + 4) };
+            let score = if raw.len() < 64 { raw.len() } else { raw.len().min(crate::zs::score_len(&raw, 1) + 4) };
             Ok((t, raw, score))
         }).collect();
         let scored = scored?;
@@ -255,13 +256,13 @@ pub(crate) fn encode_column(data: &ColumnData, codec: ColumnCodec, dict: Option<
                 // with a dictionary, plain zstd is only tried on small payloads (on large ones it costs as
                 // much as the dictionary variant and practically never wins)
                 let mut s = vec![0u8, 1];
-                if dict.is_none() || raw.len() < SMALL { s.push(3); }
+                if crate::zs::AVAILABLE && (dict.is_none() || raw.len() < SMALL) { s.push(3); }
                 if raw.len() < HZ_MAX { s.push(2); }
-                if dict.is_some() { s.push(STAGE_ZSTD_DICT); }
+                if crate::zs::AVAILABLE && dict.is_some() { s.push(STAGE_ZSTD_DICT); }
                 s
             }
-            Stage::Zstd if dict.is_some() => vec![STAGE_ZSTD_DICT],
-            s => vec![s.id().expect("concrete stage")],
+            Stage::Zstd if dict.is_some() => { crate::zs::require()?; vec![STAGE_ZSTD_DICT] }
+            s => { if s == Stage::Zstd { crate::zs::require()?; } vec![s.id().expect("concrete stage")] }
         };
         let staged: Vec<(u8, Option<Vec<u8>>)> = stages.par_iter()
             .map(|&s| (s, if s == 0 { None } else { Some(stage_bytes(&raw, s, level, small, dict)) })).collect();
@@ -357,11 +358,12 @@ fn approx_bytes(data: &ColumnData) -> usize {
 
 /// Same result as `encode_column`; `par` = use rayon for the candidates.
 fn encode_column_pruned(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32, par: bool) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };
     let score = |t: Transform| -> Result<(Transform, Vec<u8>, usize), KoreError> {
         let raw = codec::encode_transform(data, t)?;
-        let score = if raw.len() < 64 { raw.len() } else { raw.len().min(zstd::bulk::compress(&raw, 1).expect("zstd").len() + 4) };
+        let score = if raw.len() < 64 { raw.len() } else { raw.len().min(crate::zs::score_len(&raw, 1) + 4) };
         Ok((t, raw, score))
     };
     let (t, raw, alt) = if transforms.len() > 1 {
@@ -399,15 +401,15 @@ fn stage_search_pruned(t: Transform, raw: Vec<u8>, codec: ColumnCodec, dict: Opt
     let stages: Vec<u8> = match codec.stage {
         Stage::Auto => {
             let mut s = vec![0u8, 1];
-            if dict.is_none() || raw.len() < SMALL { s.push(3); }
+            if crate::zs::AVAILABLE && (dict.is_none() || raw.len() < SMALL) { s.push(3); }
             if raw.len() < HZ_MAX { s.push(2); }
-            if dict.is_some() { s.push(STAGE_ZSTD_DICT); }
+            if crate::zs::AVAILABLE && dict.is_some() { s.push(STAGE_ZSTD_DICT); }
             // pruning only under Auto: an explicit stage is always applied
             s.retain(|&st| may_win(st, raw.len()));
             s
         }
-        Stage::Zstd if dict.is_some() => vec![STAGE_ZSTD_DICT],
-        s => vec![s.id().expect("concrete stage")],
+        Stage::Zstd if dict.is_some() => { crate::zs::require()?; vec![STAGE_ZSTD_DICT] }
+        s => { if s == Stage::Zstd { crate::zs::require()?; } vec![s.id().expect("concrete stage")] }
     };
     let run = |s: u8| (s, if s == 0 { None } else { Some(stage_bytes_here(&raw, s, level, small, dict, !par)) });
     let staged: Vec<(u8, Option<Vec<u8>>)> = if par && stages.len() > 1 { stages.par_iter().map(|&s| run(s)).collect() } else { stages.iter().map(|&s| run(s)).collect() };
@@ -439,12 +441,13 @@ enum Search { Reference, Parallel, Here, Auto }
 /// zstd is not tried at all when the zstd-1 score already found the bytes incompressible and the column
 /// has no dictionary. Every result is an ordinary version-4 file.
 fn encode_column_quick(data: &ColumnData, codec: ColumnCodec, dict: Option<&SharedDict>, level: i32, small: i32, par: bool) -> Result<(u8, u8, bool, Vec<u8>), KoreError> {
+    if codec.transform.v3_only() { return Err(bad(format!("transform {:?} is only available in kore-3 (version-3) files", codec.transform))); }
     use rayon::prelude::*;
     if codec.stage != Stage::Auto { return encode_column_pruned(data, codec, dict, level, small, par); }
     let transforms = match codec.transform { Transform::Auto => candidate_transforms(data), t => vec![t] };
     let score = |t: Transform| -> Result<(Transform, Vec<u8>, Option<usize>), KoreError> {
         let raw = codec::encode_transform(data, t)?;
-        let z = if raw.len() < 64 { None } else { Some(zstd::bulk::compress(&raw, 1).expect("zstd").len() + 4) };
+        let z = if raw.len() < 64 { None } else { Some(crate::zs::score_len(&raw, 1) + 4) };
         Ok((t, raw, z))
     };
     let mut scored: Vec<(Transform, Vec<u8>, Option<usize>)> = if transforms.len() > 1 {
@@ -459,8 +462,8 @@ fn encode_column_quick(data: &ColumnData, codec: ColumnCodec, dict: Option<&Shar
     let (t, raw, z1) = scored.swap_remove(win);
     let incompressible = z1.map_or(false, |z| z >= raw.len());
     let mut stages = vec![0u8];
-    if !incompressible && (dict.is_none() || raw.len() < SMALL) && may_win(3, raw.len()) { stages.push(3); }
-    if dict.is_some() && may_win(STAGE_ZSTD_DICT, raw.len()) { stages.push(STAGE_ZSTD_DICT); }
+    if crate::zs::AVAILABLE && !incompressible && (dict.is_none() || raw.len() < SMALL) && may_win(3, raw.len()) { stages.push(3); }
+    if crate::zs::AVAILABLE && dict.is_some() && may_win(STAGE_ZSTD_DICT, raw.len()) { stages.push(STAGE_ZSTD_DICT); }
     let run = |s: u8| (s, if s == 0 { None } else { Some(stage_bytes(&raw, s, level, small, dict)) });
     let staged: Vec<(u8, Option<Vec<u8>>)> = if par && stages.len() > 1 { stages.par_iter().map(|&s| run(s)).collect() } else { stages.iter().map(|&s| run(s)).collect() };
     let size_of = |c: &(u8, Option<Vec<u8>>)| c.1.as_ref().map_or(raw.len(), |p| p.len());

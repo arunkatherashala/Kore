@@ -236,6 +236,67 @@ fn check_fact(view: &vpr::LogView, c: &Claim, now: &str) -> &'static str {
     "verified"
 }
 
+/// Re-verify stale facts from their source files. Returns how many were closed.
+fn reverify_stale(owner: &str, facts: &mut [FactRow], now: &str, now_s: i64) -> Result<u64, String> {
+    let idx: Vec<usize> = (0..facts.len()).filter(|&i| facts[i].status == "stale").collect();
+    if idx.is_empty() {
+        return Ok(0);
+    }
+    let mut claims: HashMap<String, Claim> = vpr::load_claims(owner)?.into_iter().map(|c| (c.claim_id.clone(), c)).collect();
+    let mut found: Vec<(usize, String, String)> = Vec::new(); // fact index, file name, sha
+    let mut cache: HashMap<String, Option<(String, Vec<parse::Fact>)>> = HashMap::new();
+    for i in idx {
+        let file_path = facts[i].file.clone();
+        let entry = cache.entry(file_path.clone()).or_insert_with(|| {
+            let bytes = std::fs::read(&file_path).ok().filter(|b| b.len() as u64 <= MAX_FILE_BYTES)?;
+            let content = String::from_utf8_lossy(&bytes).to_string();
+            let name = Path::new(&file_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let fdate = crate::ingest_tools::journal_date(&content, &name).map(|t| t[..10].to_string()).unwrap_or_default();
+            Some((vl::sha256_hex(&[&bytes]), parse::extract(&content, &fdate)))
+        });
+        let Some((h, fs)) = entry else { continue };
+        let stem = parse::norm(Path::new(&file_path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().as_str());
+        let still = fs.iter().any(|f| format!("{stem}:{}", f.key) == facts[i].key && f.value == facts[i].value);
+        if still {
+            found.push((i, Path::new(&file_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), h.clone()));
+        }
+    }
+    if found.is_empty() {
+        return Ok(0);
+    }
+    let names: Vec<String> = { let mut v: Vec<String> = found.iter().map(|f| f.1.clone()).collect(); v.sort(); v.dedup(); v };
+    let mut log = crate::log_tools::open(owner).map_err(|v| v["content"][0]["text"].as_str().unwrap_or("log error").to_string())?;
+    let info = log
+        .append_events(&[NewEvent {
+            source: SOURCE.into(), occurred_at: now.to_string(), kind: "note".into(),
+            text: format!("loop re-verify {} fact(s) from source file(s) {}", found.len(), safety::trunc(&names.join(","), 160)),
+            tags: vec![SOURCE.into(), "loop_reverify".into()], redacted: false,
+        }])
+        .map_err(|e| e.to_string())?;
+    drop(log);
+    let eid = info.event_ids.first().cloned().unwrap_or_default();
+    let expires = iso(now_s + FACT_TTL_S);
+    let view = vpr::open_verified(owner)?;
+    let mut changed = Vec::new();
+    let mut n = 0u64;
+    for (i, _, h) in found {
+        let Some(cl) = claims.get_mut(&facts[i].claim_id) else { continue };
+        let mut renewed = cl.clone();
+        renewed.expires_at = expires.clone();
+        renewed.evidence = format!("reverified at {now} from source sha256={} event={eid}", &h[..12.min(h.len())]);
+        if check_fact(&view, &renewed, now) != "verified" {
+            continue;
+        }
+        facts[i].status = "current".into();
+        facts[i].expires_at = expires.clone();
+        changed.push(renewed);
+        n += 1;
+    }
+    drop(view);
+    vpr::save_claims(owner, &changed)?;
+    Ok(n)
+}
+
 /// One tick. Caller holds `LOG_LOCK`.
 pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
     let started = Instant::now();
@@ -312,6 +373,8 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
         changed.push((p.clone(), String::from_utf8_lossy(&bytes).to_string(), h, stt));
     }
     let due = facts.iter().filter(|f| f.status == "current" && !f.expires_at.is_empty() && f.expires_at.as_str() <= now.as_str()).count();
+    let stale_due = facts.iter().any(|f| f.status == "stale")
+        && st.get("last_reverify").and_then(|t| epoch(t)).map_or(true, |t| epoch(&now).unwrap_or(0) - t >= HEAVY_MIN_S);
     let heavy_pending = st.get("heavy_pending").map(|v| v == "1").unwrap_or(false);
     let heavy_allowed = st.get("last_heavy").and_then(|t| epoch(t)).map_or(true, |t| now_s - t >= HEAVY_MIN_S);
     let map_sig = stat(&file(owner, MAP_FILE)).map(|(m, z)| format!("{m}:{z}")).unwrap_or_default();
@@ -322,7 +385,7 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
             x.size = stt.1.clone();
         }
     }
-    if changed.is_empty() && due == 0 && !(heavy_pending && heavy_allowed) && !map_changed && !auto.work {
+    if changed.is_empty() && due == 0 && !(heavy_pending && heavy_allowed) && !map_changed && !auto.work && !stale_due {
         bump(&mut st, "heartbeat");
         st.insert("last_tick".into(), now.clone());
         save_state(owner, &st)?;
@@ -428,6 +491,15 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
         }
         Err(e) => log_verify = e,
     }
+    // 4b. re-verify stale facts whose source file is readable and still gives the same key and value:
+    // renew the claim, mark the fact current, and name one evidence event (docs/CALIB_FIX.md)
+    if log_verify == "OK" && !over() {
+        let reverified = reverify_stale(owner, &mut facts, &now, now_s)?;
+        if reverified > 0 {
+            c.insert("facts_reverified", reverified);
+        }
+        st.insert("last_reverify".into(), now.clone());
+    }
     let research_due: Vec<String> = facts.iter().filter(|f| f.status == "stale").map(|f| f.key.clone()).collect();
 
     // 5. score: explicit mapping only
@@ -477,7 +549,7 @@ pub fn run_tick(owner: &str, a: &Value) -> Result<Value, String> {
     }
 
     // 7. summary event (counts only)
-    let keys = ["facts_added", "facts_unchanged", "facts_verified", "facts_stale", "facts_contradicted", "facts_unsupported", "predictions_resolved", "rules_promoted", "rules_rejected", "rules_insufficient", "plan_steps"];
+    let keys = ["facts_added", "facts_unchanged", "facts_verified", "facts_stale", "facts_reverified", "facts_contradicted", "facts_unsupported", "predictions_resolved", "rules_promoted", "rules_rejected", "rules_insufficient", "plan_steps"];
     let mut counts = Map::new();
     for k in keys {
         counts.insert(k.into(), json!(c.get(k).copied().unwrap_or(0)));

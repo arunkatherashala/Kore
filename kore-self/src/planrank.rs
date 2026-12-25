@@ -79,6 +79,35 @@ impl Posteriors {
     }
 }
 
+/// Confidence bounds of an auto prediction (docs/CALIB_FIX.md).
+pub const CONF_MIN: f64 = 0.05;
+pub const CONF_MAX: f64 = 0.95;
+
+/// Posterior-mean confidence from `wins` of `n` resolved predictions: Beta(1,1) prior, clamped.
+/// No history gives 0.5.
+pub fn confidence_from(wins: u64, n: u64) -> f64 {
+    ((wins as f64 + 1.0) / (n as f64 + 2.0)).clamp(CONF_MIN, CONF_MAX)
+}
+
+/// Confidence for the next auto prediction of action `kind`: from the resolved
+/// `round:action-*` predictions of that kind already in the ledger (history before the outcome is known).
+pub fn calibrated_confidence(owner: &str, kind: &str) -> f64 {
+    let Ok(log) = crate::log_tools::open(owner) else { return 0.5 };
+    let snap = log.open_latest();
+    let outs: HashMap<String, OutcomeRow> = snap.rows::<OutcomeRow>().into_iter().map(|o| (o.pred_id.clone(), o)).collect();
+    let (mut wins, mut n) = (0u64, 0u64);
+    for q in snap.rows::<PredictionRow>() {
+        if q.model_id != crate::round_ledger::MODEL_ID || !q.question_id.starts_with("round:action-") || q.target != kind {
+            continue;
+        }
+        if let Some(o) = outs.get(&q.pred_id) {
+            n += 1;
+            wins += (o.actual == "won") as u64;
+        }
+    }
+    confidence_from(wins, n)
+}
+
 /// What the planner knows about one candidate step.
 pub struct Key {
     pub class: u8,

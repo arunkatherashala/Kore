@@ -84,7 +84,7 @@ kore-ml2    = { path = "kore-ml2" }
 kore-pipeline = { path = "kore-pipeline" }
 kore-cluster  = { path = "kore-cluster" }
 kore-sql    = { path = "kore-sql" }
-kore-store  = { path = "kore-store" }
+kore-store  = { path = "kore-store", features = ["zstd"] }
 kore-ml3    = { path = "kore-ml3" }
 kore-window = { path = "kore-window" }
 kore-io     = { path = "kore-io" }

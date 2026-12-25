@@ -5,6 +5,6 @@ edition = "2021"
 
 [dependencies]
 kore-core  = { workspace = true }
-kore-store = { path = "../kore-store" }
+kore-store = { path = "../kore-store", features = ["zstd"] }
 serde_json = { workspace = true }
 
