@@ -1,6 +1,6 @@
 # KORE FileFormat — Java
 
-**Version 1.8.21** | [Maven Central](https://central.sonatype.com/artifact/com.github.arunkatherashala/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [Maven Central](https://central.sonatype.com/artifact/com.github.arunkatherashala/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 High-performance columnar format with a target set of 11 ACID features (several are not yet implemented in this binding). Pure Java implementation — reads and writes `.kore` binary files directly.
 
@@ -11,13 +11,13 @@ High-performance columnar format with a target set of 11 ACID features (several 
 <dependency>
   <groupId>com.github.arunkatherashala</groupId>
   <artifactId>kore-fileformat</artifactId>
-  <version>1.8.21</version>
+  <version>1.9.0</version>
 </dependency>
 ```
 
 ### Gradle
 ```groovy
-implementation 'com.github.arunkatherashala:kore-fileformat:1.8.21'
+implementation 'com.github.arunkatherashala:kore-fileformat:1.9.0'
 ```
 
 ## Quick Start

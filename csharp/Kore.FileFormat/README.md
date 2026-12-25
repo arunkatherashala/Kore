@@ -1,13 +1,13 @@
 # KORE FileFormat — C# / .NET
 
-**Version 1.8.21** | [NuGet](https://www.nuget.org/packages/KoreFileFormat/) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [NuGet](https://www.nuget.org/packages/KoreFileFormat/) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 A columnar file format with a human-readable text header (schema and row count open in any text editor). In our benchmarks it produces smaller files than Parquet (zstd) on most datasets; read speed depends on the output type, see docs/benchmarks/BENCH-2026-12-24.md and BENCH-MULTI-2026-12-24.md for the numbers, including where KORE loses.
 
 ## Install
 
 ```bash
-dotnet add package KoreFileFormat --version 1.8.21
+dotnet add package KoreFileFormat --version 1.9.0
 ```
 
 ## .kore v3 Format

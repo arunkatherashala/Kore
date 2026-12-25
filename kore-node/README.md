@@ -1,6 +1,6 @@
 # KORE FileFormat — Node.js / TypeScript
 
-**Version 1.8.21** | [npm](https://www.npmjs.com/package/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [npm](https://www.npmjs.com/package/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 A columnar file format with a human-readable text header (schema and row count open in any text editor). In our benchmarks it produces smaller files than Parquet (zstd) on most datasets; read speed depends on the output type, see docs/benchmarks/BENCH-2026-12-24.md and BENCH-MULTI-2026-12-24.md for the numbers, including where KORE loses.
 
@@ -69,7 +69,7 @@ console.log(header);
 ## Install
 
 ```bash
-npm install kore-fileformat@1.8.21
+npm install kore-fileformat@1.9.0
 ```
 
 Requires `kore_ffi.dll` / `libkore_ffi.so` (included in npm package or build from source):

@@ -1,6 +1,6 @@
 # KORE FileFormat — Python
 
-**Version 1.8.21** | [PyPI](https://pypi.org/project/kore-fileformat/) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [PyPI](https://pypi.org/project/kore-fileformat/) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 A columnar file format with a human-readable text header (schema and row count open in any text editor). In our benchmarks it produces smaller files than Parquet (zstd) on most datasets; read speed depends on the output type, see docs/benchmarks/BENCH-2026-12-24.md and BENCH-MULTI-2026-12-24.md for the numbers, including where KORE loses.
 
@@ -119,7 +119,7 @@ kore.DataType.BOOL  # Boolean
 ## Install
 
 ```bash
-pip install kore-fileformat==1.8.21
+pip install kore-fileformat==1.9.0
 ```
 
 Or from source (requires Rust):

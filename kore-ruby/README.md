@@ -1,20 +1,20 @@
 # KORE FileFormat — Ruby
 
-**Version 1.8.21** | [RubyGems](https://rubygems.org/gems/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [RubyGems](https://rubygems.org/gems/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 High-performance columnar format with a target set of 11 ACID features (several are not yet implemented in this binding). Uses Ruby's built-in `Fiddle` to call Rust `kore_ffi.dll` — no native gem compilation required.
 
 ## Install
 
 ```bash
-gem install kore-fileformat -v 1.8.21
+gem install kore-fileformat -v 1.9.0
 ```
 
 Or from source:
 ```bash
 cargo build --release -p kore-ffi
 gem build kore-ruby/kore_fileformat.gemspec
-gem install kore-fileformat-1.8.21.gem
+gem install kore-fileformat-1.9.0.gem
 ```
 
 ## Quick Start

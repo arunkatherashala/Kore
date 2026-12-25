@@ -1,6 +1,6 @@
 # KORE FileFormat — PHP
 
-**Version 1.8.21** | [Packagist](https://packagist.org/packages/arunkatherashala/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.0** | [Packagist](https://packagist.org/packages/arunkatherashala/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 High-performance columnar format with a target set of 11 ACID features (several are not yet implemented in this binding). Uses PHP's built-in `FFI` extension to call Rust `kore_ffi.dll`.
 
@@ -12,7 +12,7 @@ High-performance columnar format with a target set of 11 ACID features (several 
 ## Install
 
 ```bash
-composer require arunkatherashala/kore-fileformat:1.8.21
+composer require arunkatherashala/kore-fileformat:1.9.0
 ```
 
 Or from source:

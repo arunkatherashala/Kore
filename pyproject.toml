@@ -12,7 +12,7 @@ _kore_native = ["*.dll", "*.so", "*.dylib"]
 
 [project]
 name = "kore-fileformat"
-version = "1.8.21"
+version = "1.9.0"
 description = "KORE Binary Format - Columnar file format with a human-readable header and compact, exactly round-tripping storage"
 readme = "kore-python/README.md"
 requires-python = ">=3.9"

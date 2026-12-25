@@ -3,11 +3,11 @@
     <TargetFrameworks>net6.0;net7.0;net8.0;netstandard2.1</TargetFrameworks>
     <AssemblyName>KoreFileFormat</AssemblyName>
     <RootNamespace>Kore</RootNamespace>
-    <Version>1.8.21</Version>
-    <AssemblyVersion>1.8.21.0</AssemblyVersion>
-    <FileVersion>1.8.21.0</FileVersion>
+    <Version>1.9.0</Version>
+    <AssemblyVersion>1.9.0.0</AssemblyVersion>
+    <FileVersion>1.9.0.0</FileVersion>
     <PackageId>KoreFileFormat</PackageId>
-    <PackageVersion>1.8.21</PackageVersion>
+    <PackageVersion>1.9.0</PackageVersion>
     <Authors>Sai Arun Kumar Katherashala</Authors>
     <Company>KORE</Company>
     <Description>KORE Binary Format — columnar file format. C# early-preview FFI binding: numeric columns only; encryption, version history, stats and bloom APIs are not yet implemented.</Description>

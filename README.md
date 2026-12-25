@@ -38,7 +38,7 @@ cargo add kore_fileformat
 gem install kore-fileformat
 
 # Java (Maven)
-# com.github.arunkatherashala:kore-fileformat:1.8.21
+# com.github.arunkatherashala:kore-fileformat:1.9.0
 ```
 
 **No PyPI / Maven access?** Every [GitHub Release](https://github.com/arunkatherashala/Kore/releases/latest) has the `.whl` and a single `-all.jar` (all dependencies included) under **Assets**.
