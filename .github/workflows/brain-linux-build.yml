@@ -1,0 +1,63 @@
+name: brain-linux-build
+
+# Builds the kore-self brain for Linux x86_64 so a tester without cargo can run it.
+# The binary is never committed: it is only produced as a workflow artifact, and only
+# after the smoke test (kore-self/ci/linux_smoke.py) passed against the built binary.
+# See docs/LINUX_RUN.md for how to use the artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [brain-linux-build]
+    tags: ["brain-v*"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-brain-linux-${{ hashFiles('Cargo.lock') }}
+
+      # Only -p kore-self: the kore-api crate has a known, unrelated build failure and is not needed.
+      # The zstd feature of kore-store is enabled by kore-self/Cargo.toml; no extra flags are needed.
+      - name: Build kore-self (release)
+        run: cargo build --release -p kore-self
+
+      # The artifact is uploaded only if this passes (no step in this job is allowed to fail silently).
+      - name: Smoke test the built binary
+        run: python3 kore-self/ci/linux_smoke.py target/release/kore-self kore-self/samples 7999
+
+      - name: Package artifact files
+        run: |
+          mkdir -p dist
+          cp target/release/kore-self dist/kore-self
+          tar czf dist/kore-self-samples.tar.gz -C kore-self samples
+          cp docs/LINUX_RUN.md dist/LINUX_RUN.md
+          cd dist
+          sha256sum kore-self kore-self-samples.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kore-self-linux-x86_64
+          path: |
+            dist/kore-self
+            dist/SHA256SUMS
+            dist/kore-self-samples.tar.gz
+            dist/LINUX_RUN.md
+          retention-days: 30
+          if-no-files-found: error

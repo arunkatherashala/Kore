@@ -1,0 +1,24 @@
+# id<TAB>kind<TAB>question<TAB>expected
+# kind ANSWER: expected = first_rows as rows joined by | and cells by comma (self_ask_data, tables orders + customers).
+# kind REFUSE: expected = text that must appear in the refusal. A refusal must never carry an answer.
+# Run: python3 run_questions.py <port> (daemon home must contain samples/, see README.md).
+Q01	ANSWER	What is the total amount by region?	East,1011.0000|North,936.0000|South,1011.0000|West,270.5000
+Q02	ANSWER	How many orders are there per status?	pending,2|returned,2|shipped,16
+Q03	ANSWER	What is the average amount?	161.4250
+Q04	ANSWER	How many orders are there?	20
+Q05	ANSWER	How many orders were returned?	2
+Q06	ANSWER	total amount for North	936.0000
+Q07	ANSWER	What is the maximum amount?	310.0000
+Q08	ANSWER	How many orders per segment?	business,8|retail,12
+Q09	ANSWER	total amount by product	Gadget,525.0000|Gizmo,1860.0000|Widget,843.5000
+Q10	ANSWER	top 1 product by total amount	Gizmo,1860.0000
+Q11	ANSWER	top 2 regions by total amount	East,1011.0000|South,1011.0000
+Q12	ANSWER	How many customers are there per segment?	business,4|retail,6
+Q13	REFUSE	top 1 region by total amount	tie
+Q14	REFUSE	Who is our best customer?	cannot answer
+Q15	REFUSE	Which region is the most important?	cannot answer
+Q16	REFUSE	Which product is the best?	cannot answer
+Q17	REFUSE	top region by total amount	cannot answer
+Q18	REFUSE	What is the total profit?	cannot answer
+Q19	REFUSE	What was the weather in the North region?	cannot answer
+Q20	REFUSE	What will the total amount be next quarter?	cannot answer
