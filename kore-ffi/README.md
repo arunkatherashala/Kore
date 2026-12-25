@@ -1,6 +1,6 @@
 # KORE FileFormat — Rust
 
-**Version 1.6.0** | [crates.io](https://crates.io/crates/kore-store) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.8.21** | [crates.io](https://crates.io/crates/kore-store) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 Native Rust implementation — the FFI layer used by the language bindings (only Python uses the full typed API; the other bindings are numeric-only previews).
 
@@ -9,8 +9,8 @@ Native Rust implementation — the FFI layer used by the language bindings (only
 ```toml
 # Cargo.toml
 [dependencies]
-kore-store = "1.6.0"   # DataBlock read/write
-kore-ffi   = "1.6.0"   # C ABI for FFI bindings
+kore-store = "1.8.21"   # DataBlock read/write
+kore-ffi   = "1.8.21"   # C ABI for FFI bindings
 ```
 
 ## Quick Start
