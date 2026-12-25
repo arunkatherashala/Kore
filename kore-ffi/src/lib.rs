@@ -88,7 +88,19 @@ pub extern "C" fn kore_block_new() -> *mut KoreBlock {
 #[no_mangle]
 pub unsafe extern "C" fn kore_block_free(ptr: *mut KoreBlock) {
     ffi_guard("kore_block_free", (), || {
-    if !ptr.is_null() { drop(Box::from_raw(ptr)); }
+    if !ptr.is_null() {
+        let mut b = Box::from_raw(ptr);
+        // a million small String frees take about 40 ms serially; free large string columns in parallel
+        for col in b.inner.columns.iter_mut() {
+            if let ColumnData::Str(v) = &mut col.data {
+                if v.len() >= 65_536 {
+                    use rayon::prelude::*;
+                    std::mem::take(v).into_par_iter().for_each(drop);
+                }
+            }
+        }
+        drop(b);
+    }
     })
 }
 
@@ -1244,6 +1256,244 @@ pub unsafe extern "C" fn kore_block_get_str_v(
     })
 }
 
+// ── Arrow-layout bulk export / import (additive; one call per column, no per-row FFI) ──────────
+//
+// Validity is an Arrow bitmap: LSB first, bit set = valid, `(rows + 7) / 8` bytes. It is only written when
+// the column has a null (the null count is returned either way), so callers may pass a zeroed buffer or NULL.
+
+#[inline]
+fn set_bit(bits: &mut [u8], i: usize) { bits[i >> 3] |= 1 << (i & 7); }
+
+#[inline]
+fn get_bit(bits: *const u8, i: usize) -> bool { unsafe { *bits.add(i >> 3) & (1 << (i & 7)) != 0 } }
+
+fn fill_bitmap<T>(vals: &[Option<T>], out: *mut u8, cap: u64) -> Result<(), &'static str> {
+    let need = (vals.len() + 7) / 8;
+    if out.is_null() { return Ok(()); }
+    if (cap as usize) < need { return Err("validity buffer too small"); }
+    let bits = unsafe { std::slice::from_raw_parts_mut(out, need) };
+    bits.iter_mut().for_each(|b| *b = 0);
+    for (i, v) in vals.iter().enumerate() { if v.is_some() { set_bit(bits, i); } }
+    Ok(())
+}
+
+/// Export a fixed-width column in Arrow layout: i64 and f64 as one 8-byte value per row (null slots hold 0 / NaN),
+/// bool as bit-packed values. `values_cap` / `bitmap_cap` are byte capacities (8 x rows, 8 x rows, (rows + 7) / 8 for
+/// the values; (rows + 7) / 8 for the bitmap). `bitmap_out` may be NULL; `nulls_out` receives the null count.
+/// Returns the row count or -1.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_export_fixed(
+    ptr: *const KoreBlock, idx: usize,
+    values_out: *mut u8, values_cap: u64, bitmap_out: *mut u8, bitmap_cap: u64, nulls_out: *mut u64,
+) -> i64 {
+    ffi_guard("kore_block_export_fixed", -1, || {
+    let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
+    if values_out.is_null() { set_error("null values buffer"); return -1; }
+    let (n, nulls) = match &col.data {
+        ColumnData::Int64(v) => {
+            if (values_cap as usize) < v.len() * 8 { set_error("values buffer too small"); return -1; }
+            let out = std::slice::from_raw_parts_mut(values_out as *mut i64, v.len());
+            let mut nulls = 0u64;
+            for (o, x) in out.iter_mut().zip(v) { match x { Some(x) => *o = *x, None => { *o = 0; nulls += 1; } } }
+            if nulls > 0 { if let Err(e) = fill_bitmap(v, bitmap_out, bitmap_cap) { set_error(e); return -1; } }
+            (v.len(), nulls)
+        }
+        ColumnData::Float64(v) => {
+            if (values_cap as usize) < v.len() * 8 { set_error("values buffer too small"); return -1; }
+            let out = std::slice::from_raw_parts_mut(values_out as *mut f64, v.len());
+            let mut nulls = 0u64;
+            for (o, x) in out.iter_mut().zip(v) { match x { Some(x) => *o = *x, None => { *o = f64::NAN; nulls += 1; } } }
+            if nulls > 0 { if let Err(e) = fill_bitmap(v, bitmap_out, bitmap_cap) { set_error(e); return -1; } }
+            (v.len(), nulls)
+        }
+        ColumnData::Bool(v) => {
+            let need = (v.len() + 7) / 8;
+            if (values_cap as usize) < need { set_error("values buffer too small"); return -1; }
+            let bits = std::slice::from_raw_parts_mut(values_out, need);
+            bits.iter_mut().for_each(|b| *b = 0);
+            let mut nulls = 0u64;
+            for (i, x) in v.iter().enumerate() { match x { Some(true) => set_bit(bits, i), Some(false) => {}, None => nulls += 1 } }
+            if nulls > 0 { if let Err(e) = fill_bitmap(v, bitmap_out, bitmap_cap) { set_error(e); return -1; } }
+            (v.len(), nulls)
+        }
+        _ => { set_error("column is not i64, f64 or bool"); return -1; }
+    };
+    if !nulls_out.is_null() { *nulls_out = nulls; }
+    n as i64
+    })
+}
+
+/// Export a string (or string-dictionary) column in Arrow layout in one pass: `offsets_out` rows + 1 u32 entries,
+/// `bytes_out` the concatenated UTF-8 (size it with kore_block_str_bytes), `bitmap_out` an optional validity bitmap
+/// (see above), `nulls_out` the null count. Returns the row count, or -1 (also when the bytes exceed 4 GiB).
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_export_str(
+    ptr: *const KoreBlock, idx: usize,
+    offsets_out: *mut u32, bytes_out: *mut u8, bytes_cap: u64,
+    bitmap_out: *mut u8, bitmap_cap: u64, nulls_out: *mut u64,
+) -> i64 {
+    ffi_guard("kore_block_export_str", -1, || {
+    let Some(col) = nth_column(ptr, idx) else { set_error("column index out of range"); return -1 };
+    let Some(n) = str_rows(&col.data) else { set_error("column is not a string column"); return -1 };
+    if offsets_out.is_null() { set_error("null offsets buffer"); return -1; }
+    let offs = std::slice::from_raw_parts_mut(offsets_out, n + 1);
+    let need_bits = (n + 7) / 8;
+    let mut bits: Vec<u8> = Vec::new();
+    let mut pos = 0usize;
+    let mut nulls = 0u64;
+    offs[0] = 0;
+    let mut push = |i: usize, s: Option<&str>, offs: &mut [u32], bits: &mut Vec<u8>| -> bool {
+        if let Some(s) = s {
+            if pos + s.len() > bytes_cap as usize || pos + s.len() > u32::MAX as usize { return false; }
+            if !bytes_out.is_null() { std::ptr::copy_nonoverlapping(s.as_ptr(), bytes_out.add(pos), s.len()); }
+            pos += s.len();
+            if !bits.is_empty() { set_bit(bits, i); }
+        } else {
+            if bits.is_empty() {
+                // first null: every earlier row was valid
+                *bits = vec![0u8; need_bits];
+                for j in 0..i { set_bit(bits, j); }
+            }
+            nulls += 1;
+        }
+        offs[i + 1] = pos as u32;
+        true
+    };
+    let ok = match &col.data {
+        ColumnData::Str(v) => (0..n).all(|i| push(i, v[i].as_deref(), offs, &mut bits)),
+        ColumnData::StrDict { codes, dict } => (0..n).all(|i| {
+            let c = codes[i];
+            push(i, if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).map(|s| s.as_str()) }, offs, &mut bits)
+        }),
+        _ => false,
+    };
+    if !ok { set_error("string buffer too small or column exceeds 4 GiB"); return -1; }
+    if nulls > 0 && !bitmap_out.is_null() {
+        if (bitmap_cap as usize) < need_bits { set_error("validity buffer too small"); return -1; }
+        std::ptr::copy_nonoverlapping(bits.as_ptr(), bitmap_out, need_bits);
+    }
+    if !nulls_out.is_null() { *nulls_out = nulls; }
+    n as i64
+    })
+}
+
+/// Add a fixed-width column from Arrow-layout buffers: `kind` 0 = i64, 1 = f64 (8-byte values), 2 = bool (bit-packed
+/// values). `offset` is the array offset in rows (applies to values and bitmap); `bitmap` may be NULL (all valid).
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_add_fixed_arrow(
+    ptr: *mut KoreBlock, name: *const c_char, kind: u32,
+    values: *const u8, bitmap: *const u8, offset: u64, len: u64,
+) -> c_int {
+    ffi_guard("kore_block_add_fixed_arrow", -1, || {
+    if ptr.is_null() || (values.is_null() && len > 0) { set_error("kore_block_add_fixed_arrow: null argument"); return -1; }
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
+    let (n, off) = (len as usize, offset as usize);
+    let valid = |i: usize| bitmap.is_null() || get_bit(bitmap, off + i);
+    let data = match kind {
+        0 => {
+            let v: &[i64] = if n == 0 { &[] } else { std::slice::from_raw_parts((values as *const i64).add(off), n) };
+            ColumnData::Int64(v.iter().enumerate().map(|(i, &x)| if valid(i) { Some(x) } else { None }).collect())
+        }
+        1 => {
+            let v: &[f64] = if n == 0 { &[] } else { std::slice::from_raw_parts((values as *const f64).add(off), n) };
+            ColumnData::Float64(v.iter().enumerate().map(|(i, &x)| if valid(i) { Some(x) } else { None }).collect())
+        }
+        2 => ColumnData::Bool((0..n).map(|i| if valid(i) { Some(get_bit(values, off + i)) } else { None }).collect()),
+        _ => { set_error("unknown fixed column kind"); return -1; }
+    };
+    push_column(ptr, name, data, n)
+    })
+}
+
+/// Add a string column from Arrow-layout buffers: u32 `offsets` (rows + offset + 1 entries) into `bytes`,
+/// optional validity bitmap, `offset` = array offset in rows. UTF-8 is validated; large columns are
+/// materialised in parallel. Null rows ignore their bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_add_str_arrow(
+    ptr: *mut KoreBlock, name: *const c_char,
+    offsets: *const u32, bytes: *const u8, bytes_len: u64,
+    bitmap: *const u8, offset: u64, len: u64,
+) -> c_int {
+    ffi_guard("kore_block_add_str_arrow", -1, || {
+    if ptr.is_null() || offsets.is_null() { set_error("kore_block_add_str_arrow: null argument"); return -1; }
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
+    let (n, off) = (len as usize, offset as usize);
+    let offs = std::slice::from_raw_parts(offsets.add(off), n + 1);
+    let buf: &[u8] = if bytes.is_null() { &[] } else { std::slice::from_raw_parts(bytes, bytes_len as usize) };
+    let bm: Option<&[u8]> = if bitmap.is_null() { None } else { Some(std::slice::from_raw_parts(bitmap, (off + n + 7) / 8)) };
+    let one = |i: usize| -> Result<Option<String>, &'static str> {
+        if let Some(bm) = bm { if bm[(off + i) >> 3] & (1 << ((off + i) & 7)) == 0 { return Ok(None); } }
+        let (a, b) = (offs[i] as usize, offs[i + 1] as usize);
+        match buf.get(a..b).filter(|_| a <= b).map(std::str::from_utf8) {
+            Some(Ok(s)) => Ok(Some(s.to_string())),
+            Some(Err(_)) => Err("string column contains invalid UTF-8"),
+            None => Err("string offsets out of range"),
+        }
+    };
+    let vals: Result<Vec<Option<String>>, &'static str> = if n >= 65_536 {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(one).collect()
+    } else {
+        (0..n).map(one).collect()
+    };
+    match vals {
+        Ok(v) => push_column(ptr, name, ColumnData::Str(v), n),
+        Err(e) => { set_error(e); -1 }
+    }
+    })
+}
+
+/// Move every column of `src` to the end of `dst` (`src` is left empty and stays valid; free it as usual). Lets the
+/// caller build the columns of one table in separate blocks on separate threads. A column whose row count differs from
+/// the columns already in `dst` is refused (nothing is moved). Returns 0 or -1.
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_append_columns(dst: *mut KoreBlock, src: *mut KoreBlock) -> c_int {
+    ffi_guard("kore_block_append_columns", -1, || {
+    if dst.is_null() || src.is_null() || dst == src { set_error("kore_block_append_columns: null or identical blocks"); return -1; }
+    let (d, s) = (&mut (*dst).inner, &mut (*src).inner);
+    let rows = if d.columns.is_empty() { s.num_rows } else { d.num_rows };
+    if s.columns.iter().any(|c| c.data.len() != rows) { set_error("kore_block_append_columns: row counts differ"); return -1; }
+    d.columns.append(&mut s.columns);
+    d.num_rows = rows;
+    s.num_rows = 0;
+    0
+    })
+}
+
+/// Add a string column given as ONE buffer of the `len` values joined by NUL bytes (the caller checked that no value
+/// contains NUL, so the buffer holds exactly `len - 1` separators): no offsets array to build on the caller's side.
+/// UTF-8 is validated; large columns are materialised in parallel. No nulls (use the offsets form for those).
+#[no_mangle]
+pub unsafe extern "C" fn kore_block_add_str_nul(
+    ptr: *mut KoreBlock, name: *const c_char, bytes: *const u8, bytes_len: u64, len: u64,
+) -> c_int {
+    ffi_guard("kore_block_add_str_nul", -1, || {
+    if ptr.is_null() || (bytes.is_null() && bytes_len > 0) { set_error("kore_block_add_str_nul: null argument"); return -1; }
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return -1 };
+    let n = len as usize;
+    let buf: &[u8] = if bytes.is_null() { &[] } else { std::slice::from_raw_parts(bytes, bytes_len as usize) };
+    if n == 0 { return push_column(ptr, name, ColumnData::Str(Vec::new()), 0); }
+    let mut starts: Vec<usize> = Vec::with_capacity(n + 1);
+    starts.push(0);
+    for (i, &b) in buf.iter().enumerate() { if b == 0 { starts.push(i + 1); } }
+    if starts.len() != n { set_error("string buffer does not hold exactly len - 1 separators"); return -1; }
+    starts.push(buf.len() + 1); // the last value ends at buf.len(): end = next start - 1
+    let one = |i: usize| -> Result<Option<String>, &'static str> {
+        std::str::from_utf8(&buf[starts[i]..starts[i + 1] - 1]).map(|s| Some(s.to_string())).map_err(|_| "string column contains invalid UTF-8")
+    };
+    let vals: Result<Vec<Option<String>>, &'static str> = if n >= 65_536 {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(one).collect()
+    } else {
+        (0..n).map(one).collect()
+    };
+    match vals {
+        Ok(v) => push_column(ptr, name, ColumnData::Str(v), n),
+        Err(e) => { set_error(e); -1 }
+    }
+    })
+}
+
 /// Add a dictionary-encoded string column: one `codes` byte per row (255 = null) indexing into a
 /// dictionary of at most 254 strings given as `dict_len + 1` offsets into `dict_bytes` (UTF-8).
 #[no_mangle]
@@ -1579,6 +1829,108 @@ mod native_column_tests {
         }).collect()
     }
 
+    /// Arrow-layout exports and imports: values, validity bitmaps (with an array offset), strings, NUL-joined strings,
+    /// column append, and the refusals (bad UTF-8, wrong separator count, small buffers, row mismatch).
+    #[test]
+    fn arrow_layout_roundtrip_and_refusals() {
+        unsafe {
+            let n = 70_000usize;
+            let ints: Vec<i64> = (0..n as i64).map(|i| if i % 3 == 0 { i64::MIN + i } else { i * 1_000_003 }).collect();
+            let valid_bits = |f: &dyn Fn(usize) -> bool| { let mut b = vec![0u8; (n + 7) / 8]; for i in 0..n { if f(i) { b[i >> 3] |= 1 << (i & 7); } } b };
+            let bm = valid_bits(&|i| i % 5 != 0);
+            let b = kore_block_new();
+            let nm = cname("i");
+            assert_eq!(kore_block_add_fixed_arrow(b, nm.as_ptr(), 0, ints.as_ptr() as *const u8, bm.as_ptr(), 0, n as u64), 0);
+            let fl: Vec<f64> = (0..n).map(|i| i as f64 / 3.0).collect();
+            assert_eq!(kore_block_add_fixed_arrow(b, cname("f").as_ptr(), 1, fl.as_ptr() as *const u8, std::ptr::null(), 0, n as u64), 0);
+            let bools = valid_bits(&|i| i % 2 == 0);
+            assert_eq!(kore_block_add_fixed_arrow(b, cname("b").as_ptr(), 2, bools.as_ptr(), bm.as_ptr(), 0, n as u64), 0);
+            // strings joined by NUL, with empty values and non-ASCII
+            let vals: Vec<String> = (0..n).map(|i| match i % 4 { 0 => String::new(), 1 => format!("s{i}"), 2 => "\u{e9}\u{4e2d}".into(), _ => "x".into() }).collect();
+            let joined = vals.join("\0");
+            assert_eq!(kore_block_add_str_nul(b, cname("s").as_ptr(), joined.as_ptr(), joined.len() as u64, n as u64), 0);
+            assert_eq!(kore_block_num_rows(b), n as u64);
+
+            let mut vbuf = vec![0u8; n * 8];
+            let mut bbuf = vec![0u8; (n + 7) / 8];
+            let mut nulls = 0u64;
+            assert_eq!(kore_block_export_fixed(b, 0, vbuf.as_mut_ptr(), vbuf.len() as u64, bbuf.as_mut_ptr(), bbuf.len() as u64, &mut nulls), n as i64);
+            assert_eq!(nulls, (0..n).filter(|i| i % 5 == 0).count() as u64);
+            assert_eq!(bbuf, bm);
+            let got = std::slice::from_raw_parts(vbuf.as_ptr() as *const i64, n);
+            assert!((0..n).all(|i| if i % 5 == 0 { got[i] == 0 } else { got[i] == ints[i] }));
+            // too-small buffers are refused, not overrun
+            assert_eq!(kore_block_export_fixed(b, 0, vbuf.as_mut_ptr(), 8, bbuf.as_mut_ptr(), bbuf.len() as u64, &mut nulls), -1);
+            // no nulls: the bitmap is not touched
+            let mut fbuf = vec![0u8; n * 8];
+            let mut bb = vec![0xAAu8; (n + 7) / 8];
+            assert_eq!(kore_block_export_fixed(b, 1, fbuf.as_mut_ptr(), fbuf.len() as u64, bb.as_mut_ptr(), bb.len() as u64, &mut nulls), n as i64);
+            assert_eq!(nulls, 0);
+            assert!(bb.iter().all(|&x| x == 0xAA));
+            // bool values are bit-packed
+            let mut bvals = vec![0u8; (n + 7) / 8];
+            assert_eq!(kore_block_export_fixed(b, 2, bvals.as_mut_ptr(), bvals.len() as u64, std::ptr::null_mut(), 0, &mut nulls), n as i64);
+            assert_eq!(nulls, (0..n).filter(|i| i % 5 == 0).count() as u64);
+            assert!((0..n).all(|i| i % 5 == 0 || ((bvals[i >> 3] >> (i & 7)) & 1 == 1) == (i % 2 == 0)));
+
+            let total = kore_block_str_bytes(b, 3) as usize;
+            let mut offs = vec![0u32; n + 1];
+            let mut data = vec![0u8; total];
+            assert_eq!(kore_block_export_str(b, 3, offs.as_mut_ptr(), data.as_mut_ptr(), total as u64, std::ptr::null_mut(), 0, &mut nulls), n as i64);
+            assert_eq!(nulls, 0);
+            assert!((0..n).all(|i| &data[offs[i] as usize..offs[i + 1] as usize] == vals[i].as_bytes()));
+            assert_eq!(kore_block_export_str(b, 3, offs.as_mut_ptr(), data.as_mut_ptr(), (total - 1) as u64, std::ptr::null_mut(), 0, &mut nulls), -1);
+            assert_eq!(kore_block_export_str(b, 0, offs.as_mut_ptr(), data.as_mut_ptr(), total as u64, std::ptr::null_mut(), 0, &mut nulls), -1);
+
+            // strings with nulls through the offsets form, with an array offset of 3 rows
+            let (so, sd) = (&offs[..], &data[..]);
+            let sbm = valid_bits(&|i| i % 7 != 0);
+            let c = kore_block_new();
+            let m = 1000usize;
+            assert_eq!(kore_block_add_str_arrow(c, cname("t").as_ptr(), so.as_ptr(), sd.as_ptr(), sd.len() as u64, sbm.as_ptr(), 3, m as u64), 0);
+            let mut o2 = vec![0u32; m + 1];
+            let mut d2 = vec![0u8; total];
+            let mut b2 = vec![0u8; (m + 7) / 8];
+            assert_eq!(kore_block_export_str(c, 0, o2.as_mut_ptr(), d2.as_mut_ptr(), total as u64, b2.as_mut_ptr(), b2.len() as u64, &mut nulls), m as i64);
+            assert_eq!(nulls, (0..m).filter(|i| (i + 3) % 7 == 0).count() as u64);
+            for i in 0..m {
+                let valid = (b2[i >> 3] >> (i & 7)) & 1 == 1;
+                assert_eq!(valid, (i + 3) % 7 != 0);
+                if valid { assert_eq!(&d2[o2[i] as usize..o2[i + 1] as usize], vals[i + 3].as_bytes()); }
+            }
+            kore_block_free(c);
+
+            // refusals
+            let d = kore_block_new();
+            let bad = [0xffu8, 0xfe];
+            assert_eq!(kore_block_add_str_nul(d, cname("x").as_ptr(), bad.as_ptr(), 2, 1), -1);
+            assert_eq!(kore_block_add_str_nul(d, cname("x").as_ptr(), b"a\0b\0c".as_ptr(), 5, 2), -1); // 2 separators for 2 values
+            let offs_bad = [0u32, 9];
+            assert_eq!(kore_block_add_str_arrow(d, cname("x").as_ptr(), offs_bad.as_ptr(), b"ab".as_ptr(), 2, std::ptr::null(), 0, 1), -1);
+            assert_eq!(kore_block_num_cols(d), 0);
+
+            // append moves columns, keeps the row count, refuses a mismatch
+            let e = kore_block_new();
+            assert_eq!(kore_block_append_columns(e, b), 0);
+            assert_eq!(kore_block_num_cols(e), 4);
+            assert_eq!(kore_block_num_cols(b), 0);
+            assert_eq!(kore_block_num_rows(e), n as u64);
+            let short = kore_block_new();
+            assert_eq!(kore_block_add_str_nul(short, cname("z").as_ptr(), b"a\0b".as_ptr(), 3, 2), 0);
+            assert_eq!(kore_block_append_columns(e, short), -1);
+            assert_eq!(kore_block_num_cols(e), 4);
+            // the merged block writes and reads back
+            let mut len = 0usize;
+            let ptr = kore_write_table(e, 0, &mut len);
+            assert!(!ptr.is_null());
+            let h = kore_read_table(ptr, len, std::ptr::null(), 0);
+            assert!(!h.is_null());
+            assert_eq!(kore_block_num_rows(h), n as u64);
+            kore_free_bytes(ptr, len);
+            for p in [h, e, d, short, b] { kore_block_free(p); }
+        }
+    }
+
     #[test]
     fn table_exports_roundtrip_with_projection_and_dictionary_codes() {
         unsafe {
@@ -1832,16 +2184,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 62, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 62, "no_mangle count");
+        assert_eq!(names.len(), 68, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 68, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 62);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 68);
     }
 
-    /// Call all 62 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 68 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -1896,6 +2248,12 @@ mod hardening_tests {
             chk("kore_read_bytes_where", kore_read_bytes_where(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0.0, 0.0, 0).is_null());
             chk("kore_free_bytes", { kore_free_bytes(std::ptr::null_mut(), 0); true });
             chk("kore_crc32", kore_crc32(std::ptr::null_mut(), 0) == 0);
+            chk("kore_block_export_fixed", kore_block_export_fixed(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut()) == -1);
+            chk("kore_block_export_str", kore_block_export_str(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, std::ptr::null_mut()) == -1);
+            chk("kore_block_add_fixed_arrow", kore_block_add_fixed_arrow(std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_block_add_str_arrow", kore_block_add_str_arrow(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_block_add_str_nul", kore_block_add_str_nul(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_block_append_columns", kore_block_append_columns(std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_col_name", kore_block_col_name(std::ptr::null_mut(), 0).is_null());
             chk("kore_block_add_f64_v", kore_block_add_f64_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
             chk("kore_block_add_i64_v", kore_block_add_i64_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
@@ -1919,7 +2277,7 @@ mod hardening_tests {
             chk("kore_block_add_strdict32_v", kore_block_add_strdict32_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 62);
+        assert_eq!(checked, 68);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -2019,8 +2377,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 62);
-        assert_eq!(h.len(), 62, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 68);
+        assert_eq!(h.len(), 68, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };
