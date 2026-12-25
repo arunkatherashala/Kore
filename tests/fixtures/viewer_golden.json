@@ -1,0 +1,1508 @@
+{
+ "conformance/default.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw KORE container without an envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 31752,
+  "kind": "raw-container",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/encrypted.kore": {
+  "columns": null,
+  "created": null,
+  "error": "not a KORE envelope file (does not start with \"KORE2 offset=\")",
+  "escapeVersion": null,
+  "fileSize": 31804,
+  "kind": "unknown",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/row_groups.kore": {
+  "columns": null,
+  "created": null,
+  "error": "not a KORE envelope file (does not start with \"KORE2 offset=\")",
+  "escapeVersion": null,
+  "fileSize": 29851,
+  "kind": "unknown",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/shuffle.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw KORE container without an envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 19196,
+  "kind": "raw-container",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/shuffle_strlen.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw KORE container without an envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 12871,
+  "kind": "raw-container",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/strlen.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw KORE container without an envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 25427,
+  "kind": "raw-container",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "conformance/versions.kore": {
+  "columns": null,
+  "created": null,
+  "error": "not a KORE envelope file (does not start with \"KORE2 offset=\")",
+  "escapeVersion": null,
+  "fileSize": 31870,
+  "kind": "unknown",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "kore-python/fixtures/legacy_v3.kore": {
+  "columns": 4,
+  "created": "2026-10-01 23:51:29",
+  "error": null,
+  "escapeVersion": null,
+  "fileSize": 1245,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 622,
+  "preview": [
+   [
+    [
+     "i",
+     "1"
+    ],
+    [
+     "f",
+     "1.5"
+    ],
+    [
+     "s",
+     "plain"
+    ],
+    [
+     "b",
+     "True"
+    ]
+   ],
+   [
+    [
+     "i",
+     "None"
+    ],
+    [
+     "f",
+     "2.5"
+    ],
+    [
+     "s",
+     "a\"b"
+    ],
+    [
+     "b",
+     "False"
+    ]
+   ]
+  ],
+  "previewDeclared": 5,
+  "previewExact": false,
+  "rows": 5,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ]
+  ],
+  "warnings": [
+   "no \"# HeaderEscape:\" line: names shown as written",
+   "unparsable preview line"
+  ]
+ },
+ "tests/fixtures/canonical/empty.kore": {
+  "columns": 4,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 258,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 160,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 0,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/packed_delta_i64.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 74960,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/packed_dict_str.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 102772,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/packed_i64.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 98806,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/packed_table.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 12352,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/raw_packed_delta_i64.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw kore-3 payload without envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 74787,
+  "kind": "raw-kore3",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/raw_packed_dict_str.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw kore-3 payload without envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 102599,
+  "kind": "raw-kore3",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/packed/raw_packed_i64.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw kore-3 payload without envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 98633,
+  "kind": "raw-kore3",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/preview_escape.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 853,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 627,
+  "preview": [
+   [
+    [
+     "plain",
+     "1"
+    ],
+    [
+     "with space",
+     "0.1"
+    ],
+    [
+     "new\nline",
+     "true"
+    ],
+    [
+     "#hash=eq|bar]",
+     "a b"
+    ],
+    [
+     "[lead\\back\u2028\u00e9\ud83d\ude00",
+     ""
+    ]
+   ],
+   [
+    [
+     "plain",
+     "-2"
+    ],
+    [
+     "with space",
+     "NaN"
+    ],
+    [
+     "new\nline",
+     null
+    ],
+    [
+     "#hash=eq|bar]",
+     "tab\there"
+    ],
+    [
+     "[lead\\back\u2028\u00e9\ud83d\ude00",
+     "x"
+    ]
+   ],
+   [
+    [
+     "plain",
+     null
+    ],
+    [
+     "with space",
+     "-0.0"
+    ],
+    [
+     "new\nline",
+     "false"
+    ],
+    [
+     "#hash=eq|bar]",
+     null
+    ],
+    [
+     "[lead\\back\u2028\u00e9\ud83d\ude00",
+     "y"
+    ]
+   ]
+  ],
+  "previewDeclared": 3,
+  "previewExact": true,
+  "rows": 4,
+  "schema": [
+   [
+    "plain",
+    "I64"
+   ],
+   [
+    "with space",
+    "F64"
+   ],
+   [
+    "new\nline",
+    "BOOL"
+   ],
+   [
+    "#hash=eq|bar]",
+    "STR"
+   ],
+   [
+    "[lead\\back\u2028\u00e9\ud83d\ude00",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/raw_kore3.kore": {
+  "columns": null,
+  "created": null,
+  "error": "raw kore-3 payload without envelope: it has no text header, nothing to show without the WASM reader",
+  "escapeVersion": null,
+  "fileSize": 12176,
+  "kind": "raw-kore3",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/refusals/bad_offset_line.kore": {
+  "columns": null,
+  "created": null,
+  "error": "malformed envelope: offset is not 10 decimal digits",
+  "escapeVersion": null,
+  "fileSize": 223,
+  "kind": "envelope",
+  "layout": null,
+  "ok": false,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": null,
+  "payloadOffset": null,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": null,
+  "schema": [],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/refusals/dtype_mismatch.kore": {
+  "columns": 2,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 223,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 140,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3,
+  "schema": [
+   [
+    "id",
+    "STR"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/refusals/rows_mismatch.kore": {
+  "columns": 2,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 223,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 140,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 4,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/refusals/truncated.kore": {
+  "columns": 2,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 216,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 140,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/refusals/unknown_escape.kore": {
+  "columns": 2,
+  "created": null,
+  "error": null,
+  "escapeVersion": "2",
+  "fileSize": 223,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 140,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": [
+   "unknown HeaderEscape version 2: names shown as written"
+  ]
+ },
+ "tests/fixtures/canonical/refusals/unknown_layout.kore": {
+  "columns": 2,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 223,
+  "kind": "envelope",
+  "layout": "kore-9",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 140,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/table_auto.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 12349,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/table_hz.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 15038,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/table_lz4.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 30303,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/table_plain.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 98797,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/table_zstd.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 12352,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 173,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 3000,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "q",
+    "I64"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/transforms.kore": {
+  "columns": 5,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 45864,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 190,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 2000,
+  "schema": [
+   [
+    "delta",
+    "I64"
+   ],
+   [
+    "varint",
+    "I64"
+   ],
+   [
+    "dict",
+    "STR"
+   ],
+   [
+    "hex",
+    "STR"
+   ],
+   [
+    "plain",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/canonical/types_edge.kore": {
+  "columns": 8,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 576,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 221,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 8,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "s",
+    "STR"
+   ],
+   [
+    "null_i",
+    "I64"
+   ],
+   [
+    "null_f",
+    "F64"
+   ],
+   [
+    "null_b",
+    "BOOL"
+   ],
+   [
+    "null_s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/refusals/bad_crc.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 1136,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": "zlib",
+  "payloadLine": "K2RZ zlib",
+  "payloadMagic": "K2RZ",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/refusals/truncated_zlib.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 411,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": "zlib",
+  "payloadLine": "K2RZ zlib",
+  "payloadMagic": "K2RZ",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/refusals/unknown_codec.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 1136,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": "unknown(99)",
+  "payloadLine": "K2RZ zlib",
+  "payloadMagic": "K2RZ",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/refusals/unknown_magic.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 1136,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": "K2RZ zlib",
+  "payloadMagic": "K2RX",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/small.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 5414,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "K2RW",
+  "payloadOffset": 333,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/small_zlib.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 1136,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": "zlib",
+  "payloadLine": "K2RZ zlib",
+  "payloadMagic": "K2RZ",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
+ "tests/fixtures/hkore/small_zstd.hkore": {
+  "columns": 3,
+  "created": "2026-12-24 00:00:00",
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 1210,
+  "kind": "envelope",
+  "layout": null,
+  "ok": true,
+  "payloadCodec": "zstd",
+  "payloadLine": "K2RZ zstd",
+  "payloadMagic": "K2RZ",
+  "payloadOffset": 354,
+  "preview": [
+   [
+    [
+     "id",
+     "0"
+    ],
+    [
+     "score",
+     "-7.25"
+    ],
+    [
+     "label",
+     ""
+    ]
+   ],
+   [
+    [
+     "id",
+     "1"
+    ],
+    [
+     "score",
+     "-6.75"
+    ],
+    [
+     "label",
+     "caf\u00e9"
+    ]
+   ]
+  ],
+  "previewDeclared": 2,
+  "previewExact": false,
+  "rows": 200,
+  "schema": [
+   [
+    "id",
+    "I64"
+   ],
+   [
+    "score",
+    "F64"
+   ],
+   [
+    "label",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ }
+}

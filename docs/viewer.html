@@ -2,151 +2,263 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>KORE Viewer — Drop .hkore to view</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>KORE Viewer - open any .kore / .hkore header</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box}body{font-family:system-ui;background:#0d1117;color:#c9d1d9;min-height:100vh}
-.header{background:#161b22;padding:16px 24px;border-bottom:1px solid #30363d;display:flex;align-items:center;gap:16px}
-.header h1{color:#58a6ff;font-size:1.4em}
-.drop-zone{border:2px dashed #30363d;border-radius:12px;padding:60px;text-align:center;margin:40px auto;max-width:800px;cursor:pointer;transition:all .2s}
-.drop-zone:hover,.drop-zone.active{border-color:#58a6ff;background:#161b22}
-.drop-zone h2{color:#58a6ff;margin-bottom:10px}
-.drop-zone p{color:#8b949e}
-#output{max-width:1200px;margin:20px auto;padding:0 20px;display:none}
-.meta{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:16px;margin-bottom:20px;font-family:monospace;white-space:pre-wrap;color:#8b949e;font-size:0.9em}
-table{width:100%;border-collapse:collapse}
-th{background:#161b22;color:#58a6ff;padding:10px;text-align:left;border:1px solid #30363d;position:sticky;top:0}
-td{padding:8px 10px;border:1px solid #21262d;font-size:0.9em}
-tr:hover{background:#161b22}
-.stats{display:flex;gap:20px;margin-bottom:20px;flex-wrap:wrap}
-.stat-card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:16px;min-width:150px}
-.stat-card .val{font-size:1.8em;color:#58a6ff;font-weight:700}
-.stat-card .lbl{color:#8b949e;font-size:0.85em}
-#file-input{display:none}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:#0d1117;color:#c9d1d9;min-height:100vh;line-height:1.4}
+header{background:#161b22;padding:14px 20px;border-bottom:1px solid #30363d}
+header h1{color:#58a6ff;font-size:1.3em}
+header p{color:#8b949e;font-size:.85em}
+main{max-width:1100px;margin:0 auto;padding:16px}
+#drop{border:2px dashed #30363d;border-radius:12px;padding:40px 16px;text-align:center;margin:20px 0}
+#drop.active{border-color:#58a6ff;background:#161b22}
+#drop button,label.btn{background:#238636;color:#fff;border:0;border-radius:6px;padding:12px 22px;font-size:1em;cursor:pointer}
+#drop p{color:#8b949e;margin-top:10px}
+input[type=file]{display:none}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin:14px 0}
+.stats{display:flex;gap:12px;flex-wrap:wrap}
+.stat{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:110px}
+.stat b{display:block;font-size:1.4em;color:#58a6ff;word-break:break-all}
+.stat span{color:#8b949e;font-size:.8em}
+.note{border-left:4px solid #d29922;padding:8px 12px;color:#e3b341;background:#161b22;margin:14px 0}
+.err{border-left:4px solid #f85149;padding:8px 12px;color:#ff7b72;background:#161b22;margin:14px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #30363d;padding:6px 9px;text-align:left;font-size:.9em;white-space:pre-wrap;word-break:break-word}
+th{background:#161b22;color:#58a6ff}
+td.null{color:#8b949e;font-style:italic}
+pre{white-space:pre-wrap;word-break:break-word;font-size:.8em;color:#8b949e}
+h2{font-size:1em;color:#58a6ff;margin-bottom:8px}
 </style>
 </head>
 <body>
-<div class="header"><h1>KORE Viewer</h1><span style="color:#8b949e">Drop a .hkore file to inspect</span></div>
-
-<div class="drop-zone" id="dropZone" onclick="document.getElementById('file-input').click()">
-<h2>Drop .hkore file here</h2>
-<p>or click to browse</p>
-</div>
-<input type="file" id="file-input" accept=".hkore,.kore">
-
-<div id="output">
-<div class="stats" id="stats"></div>
-<div class="meta" id="header-text"></div>
-<div style="overflow-x:auto"><table id="data-table"></table></div>
-</div>
-
+<header><h1>KORE Viewer</h1>
+<p>Reads only the human-readable text header of a .kore / .hkore file, entirely on this device. No server, no network, no upload.</p></header>
+<main>
+<div id="drop"><label class="btn" for="f">Open a .kore / .hkore file</label><input id="f" type="file">
+<p>or drop a file here. The file never leaves your browser.</p></div>
+<div id="out"></div>
+<div class="note" id="scope">Scope: this page shows the schema, row count and preview rows written in the file header. The header is
+informational and is not checked against the data. Decoding the binary payload (all rows, compressed profiles) needs the WASM
+reader (Phase 3), which is not built yet; this viewer does not decode it and does not guess.</div>
+</main>
 <script>
-const dropZone = document.getElementById('dropZone');
-const fileInput = document.getElementById('file-input');
-const output = document.getElementById('output');
+/* KORE envelope header parser: pure JS, no DOM, no network, no dependencies.
+ * Parses ONLY the text header of a KORE canonical envelope file (docs/spec/KORE-FORMAT.md sections 2, 3, 8.4).
+ * It never decodes the binary payload and never verifies the header against it (spec 3.6 is for full readers).
+ * Used by docs/viewer.html (inlined between the BEGIN/END markers; a test keeps both identical) and by
+ * docs/kore-header.test.js (node).
+ *
+ * parseKoreHeader(Uint8Array head, fileSize?) -> {
+ *   ok, kind: 'envelope'|'raw-kore3'|'unknown', error, warnings[], payloadOffset, fileSize,
+ *   layout, created, rows, columns, escapeVersion, payloadMagic, payloadCodec, payloadLine,
+ *   schema: [{name, type}], previewDeclared, preview: [[{name, value|null}]], previewExact
+ * }
+ * Strings are returned raw; the caller MUST escape them for HTML (textContent) before display. */
+/* BEGIN kore-header */
+(function (root) {
+  'use strict';
+  var ENC = [0x4b, 0x4f, 0x52, 0x45, 0x32, 0x20, 0x6f, 0x66, 0x66, 0x73, 0x65, 0x74, 0x3d]; // "KORE2 offset="
+  var MARKERS = [ // marker bytes that end the header text, longest first
+    { name: 'raw-v2', bytes: [0, 0x4b, 0x4f, 0x52, 0x45, 0x5f, 0x52, 0x41, 0x57, 0x5f, 0x56, 0x32, 0] },
+    { name: 'v3', bytes: [0, 0x4b, 0x4f, 0x52, 0x45, 0x5f, 0x56, 0x33, 0] }
+  ];
+  var CODECS = { 1: 'zlib', 2: 'zstd' };
 
-['dragenter','dragover'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.add('active'); }));
-['dragleave','drop'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.remove('active'); }));
-dropZone.addEventListener('drop', e => handleFile(e.dataTransfer.files[0]));
-fileInput.addEventListener('change', e => handleFile(e.target.files[0]));
+  function startsWith(b, pre, at) {
+    at = at || 0;
+    if (b.length < at + pre.length) return false;
+    for (var i = 0; i < pre.length; i++) if (b[at + i] !== pre[i]) return false;
+    return true;
+  }
 
-function handleFile(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = e => parseHkore(new Uint8Array(e.target.result), file.name, file.size);
-    reader.readAsArrayBuffer(file);
-}
-
-function parseHkore(bytes, name, size) {
-    const decoder = new TextDecoder();
-    const prefix = decoder.decode(bytes.slice(0, 24));
-
-    if (!prefix.startsWith('KORE2')) {
-        alert('Not a valid .hkore file (missing KORE2 header)');
-        return;
+  function unescapeText(t) {
+    // spec 3.4: \\ , \xHH , \uHHHH , \UHHHHHHHH ; anything else after a backslash is an error
+    var out = '', i = 0;
+    while (i < t.length) {
+      var c = t.charAt(i);
+      if (c !== '\\') { out += c; i++; continue; }
+      var k = t.charAt(i + 1), n = 0, cp;
+      if (k === '\\') { out += '\\'; i += 2; continue; }
+      if (k === 'x') n = 2; else if (k === 'u') n = 4; else if (k === 'U') n = 8;
+      else throw new Error('bad escape sequence in header text');
+      var hex = t.substr(i + 2, n);
+      if (hex.length !== n || !/^[0-9a-fA-F]+$/.test(hex)) throw new Error('bad escape sequence in header text');
+      cp = parseInt(hex, 16);
+      if ((cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) throw new Error('escape is not a Unicode scalar value');
+      out += String.fromCodePoint(cp);
+      i += 2 + n;
     }
+    return out;
+  }
 
-    const binaryStart = parseInt(prefix.slice(13, 23));
-    const headerText = decoder.decode(bytes.slice(0, binaryStart));
-
-    // Parse header for metadata
-    const lines = headerText.split('\n');
-    let rows = 0, cols = 0, schema = [], created = '';
-    for (const line of lines) {
-        const rm = line.match(/Rows:\s*([\d,]+)/);
-        if (rm) rows = parseInt(rm[1].replace(/,/g, ''));
-        const cm = line.match(/Columns:\s*(\d+)/);
-        if (cm) cols = parseInt(cm[1]);
-        const tm = line.match(/Created:\s*(.+)/);
-        if (tm) created = tm[1];
-        const sm = line.match(/#\s{3}(\S+)\s+(I64|F64|STR|LIST_\w+)/);
-        if (sm) schema.push({ name: sm[1], type: sm[2] });
+  function parseKoreHeader(bytes, fileSize) {
+    if (fileSize === undefined) fileSize = bytes.length; // bytes may be only the head of the file
+    var r = {
+      ok: false, kind: 'unknown', error: null, warnings: [], payloadOffset: null, fileSize: fileSize,
+      layout: null, created: null, rows: null, columns: null, escapeVersion: null, payloadMagic: null,
+      payloadCodec: null, payloadLine: null, schema: [], previewDeclared: null, preview: [], previewExact: true
+    };
+    if (startsWith(bytes, [0x4b, 0x4f, 0x52, 0x45, 3, 0])) { // "KORE" + u16 3 (LE)
+      r.kind = 'raw-kore3';
+      r.error = 'raw kore-3 payload without envelope: it has no text header, nothing to show without the WASM reader';
+      return r;
     }
-
-    // Parse binary data
-    const view = new DataView(bytes.buffer, binaryStart);
-    let pos = 0;
-    const magic = decoder.decode(bytes.slice(binaryStart, binaryStart + 4));
-    pos += 4;
-    const nrows = view.getUint32(pos, true); pos += 4;
-    const ncols = view.getUint16(pos, true); pos += 2;
-
-    const colMeta = [];
-    for (let i = 0; i < ncols; i++) {
-        const dtype = view.getUint8(pos); pos += 1;
-        const nameLen = view.getUint16(pos, true); pos += 2;
-        const colName = decoder.decode(bytes.slice(binaryStart + pos, binaryStart + pos + nameLen));
-        pos += nameLen;
-        colMeta.push({ name: colName, dtype });
+    if (!startsWith(bytes, ENC) && startsWith(bytes, [0x4b, 0x4f, 0x52, 0x45])) {
+      r.kind = 'raw-container';
+      r.error = 'raw KORE container without an envelope: it has no text header, nothing to show without the WASM reader';
+      return r;
     }
-
-    // Read column data (first 200 rows max for display)
-    const maxDisplay = Math.min(nrows, 200);
-    const colData = [];
-    for (const meta of colMeta) {
-        const values = [];
-        if (meta.dtype === 2) { // STR
-            for (let i = 0; i < nrows; i++) {
-                const slen = view.getUint32(pos, true); pos += 4;
-                if (i < maxDisplay) {
-                    values.push(decoder.decode(bytes.slice(binaryStart + pos, binaryStart + pos + slen)));
-                }
-                pos += slen;
-            }
-        } else { // I64 or F64
-            for (let i = 0; i < nrows; i++) {
-                if (i < maxDisplay) {
-                    if (meta.dtype === 0) values.push(view.getFloat64(pos, true));
-                    else values.push(Number(view.getBigInt64(pos, true)));
-                }
-                pos += 8;
-            }
+    if (!startsWith(bytes, ENC)) { r.error = 'not a KORE envelope file (does not start with "KORE2 offset=")'; return r; }
+    r.kind = 'envelope';
+    if (bytes.length < 33 || bytes[23] !== 0x0a) { r.error = 'malformed envelope: bad offset line'; return r; }
+    var digits = '';
+    for (var d = 13; d < 23; d++) {
+      if (bytes[d] < 0x30 || bytes[d] > 0x39) { r.error = 'malformed envelope: offset is not 10 decimal digits'; return r; }
+      digits += String.fromCharCode(bytes[d]);
+    }
+    var P = parseInt(digits, 10);
+    if (P < 33 || P > fileSize) { r.error = 'malformed envelope: payload offset outside the file (truncated or corrupt)'; return r; }
+    r.payloadOffset = P;
+    if (P > bytes.length) { r.error = 'header is larger than the part of the file that was read (' + bytes.length + ' bytes)'; return r; }
+    var markerLen = 0;
+    for (var m = 0; m < MARKERS.length; m++) {
+      var mb = MARKERS[m].bytes;
+      if (P - mb.length >= 24 && startsWith(bytes, mb, P - mb.length)) { markerLen = mb.length; break; }
+    }
+    if (!markerLen) { r.error = 'malformed envelope: payload marker missing (truncated or corrupt)'; return r; }
+    var text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(24, P - markerLen));
+    } catch (e) { r.error = 'header text is not valid UTF-8'; return r; }
+    if (P + 4 <= bytes.length) {
+      r.payloadMagic = String.fromCharCode(bytes[P], bytes[P + 1], bytes[P + 2], bytes[P + 3]);
+      if (r.payloadMagic === 'K2RZ' && P + 5 <= bytes.length) r.payloadCodec = CODECS[bytes[P + 4]] || ('unknown(' + bytes[P + 4] + ')');
+    }
+    var lines = text.split('\n');
+    var escapeOn = false, i, line, mm, layouts = 0, rowsSeen = 0;
+    // first pass: scalar lines and escape version
+    for (i = 0; i < lines.length; i++) {
+      line = lines[i];
+      if (line.indexOf('# Layout: ') === 0) { layouts++; r.layout = line.substring(10); }
+      else if (line.indexOf('# Created: ') === 0) r.created = line.substring(11);
+      else if (line.indexOf('# HeaderEscape: ') === 0) {
+        r.escapeVersion = line.substring(16).trim();
+        escapeOn = r.escapeVersion === '1';
+      } else if (line.indexOf('# Payload: ') === 0) r.payloadLine = line.substring(11);
+      else if ((mm = /^# Rows:\s*([\d,]+)\s+Columns:\s*([\d,]+)\s*$/.exec(line))) {
+        rowsSeen++;
+        r.rows = parseInt(mm[1].replace(/,/g, ''), 10);
+        r.columns = parseInt(mm[2].replace(/,/g, ''), 10);
+      }
+    }
+    if (layouts > 1) { r.error = 'refused: more than one "# Layout:" line'; return r; }
+    if (rowsSeen > 1) r.warnings.push('more than one "# Rows:" line');
+    if (r.escapeVersion !== null && !escapeOn) r.warnings.push('unknown HeaderEscape version ' + r.escapeVersion + ': names shown as written');
+    if (r.escapeVersion === null) r.warnings.push('no "# HeaderEscape:" line: names shown as written');
+    function un(s) {
+      if (!escapeOn) return s;
+      try { return unescapeText(s); } catch (e) { r.warnings.push(e.message + ': shown as written'); return s; }
+    }
+    // second pass: schema and preview blocks
+    var mode = null;
+    for (i = 0; i < lines.length; i++) {
+      line = lines[i];
+      if (line === '# Schema:') { mode = 'schema'; continue; }
+      if ((mm = /^# Preview \(first (\d+) rows?\):$/.exec(line))) { mode = 'preview'; r.previewDeclared = parseInt(mm[1], 10); continue; }
+      if (line.charAt(0) === '#' && line.indexOf('#   ') !== 0) { mode = null; continue; }
+      if (line.indexOf('#   ') !== 0) { if (line !== '') mode = null; continue; }
+      var body = line.substring(4);
+      if (mode === 'schema') {
+        mm = /^(\S+)\s+(\S+)\s*$/.exec(body);
+        if (mm) r.schema.push({ name: un(mm[1]), type: mm[2] });
+        else r.warnings.push('unparsable schema line');
+      } else if (mode === 'preview') {
+        if (body.charAt(0) !== '[' || body.charAt(body.length - 1) !== ']') { r.warnings.push('unparsable preview line'); continue; }
+        var parts = body.substring(1, body.length - 1).split(' | '), row = [];
+        for (var p = 0; p < parts.length; p++) {
+          var eq = parts[p].indexOf('=');
+          if (eq < 0) { row.push({ name: un(parts[p]), value: null }); continue; }
+          var v = parts[p].substring(eq + 1);
+          row.push({ name: un(parts[p].substring(0, eq)), value: v === '\\N' ? null : un(v) });
         }
-        colData.push(values);
+        r.preview.push(row);
+      }
     }
+    if (r.layout === null) r.previewExact = false; // pre-canonical / .hkore: values are not escaped, split is best effort
+    r.ok = true;
+    return r;
+  }
 
-    // Render
-    document.getElementById('stats').innerHTML =
-        `<div class="stat-card"><div class="val">${nrows.toLocaleString()}</div><div class="lbl">Rows</div></div>` +
-        `<div class="stat-card"><div class="val">${ncols}</div><div class="lbl">Columns</div></div>` +
-        `<div class="stat-card"><div class="val">${(size/1024).toFixed(0)} KB</div><div class="lbl">File Size</div></div>` +
-        `<div class="stat-card"><div class="val">${name}</div><div class="lbl">File Name</div></div>`;
-
-    document.getElementById('header-text').textContent = headerText;
-
-    let html = '<tr>' + colMeta.map(c => `<th>${c.name} <small style="color:#8b949e">(${c.dtype===0?'F64':c.dtype===1?'I64':'STR'})</small></th>`).join('') + '</tr>';
-    for (let i = 0; i < maxDisplay; i++) {
-        html += '<tr>' + colData.map(col => {
-            let v = col[i];
-            if (typeof v === 'number' && !Number.isInteger(v)) v = v.toFixed(4);
-            return `<td>${v}</td>`;
-        }).join('') + '</tr>';
+  var api = { parseKoreHeader: parseKoreHeader, unescapeText: unescapeText };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.KoreHeader = api;
+})(typeof self !== 'undefined' ? self : this);
+/* END kore-header */
+</script>
+<script>
+(function () {
+  'use strict';
+  var out = document.getElementById('out'), drop = document.getElementById('drop'), input = document.getElementById('f');
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text); // textContent only: file data is never parsed as HTML
+    return e;
+  }
+  function stat(box, val, lbl) { var s = el('div', 'stat'); s.appendChild(el('b', null, val)); s.appendChild(el('span', null, lbl)); box.appendChild(s); }
+  function fmtSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB'; }
+  function show(name, bytes, size) {
+    out.textContent = '';
+    var r = KoreHeader.parseKoreHeader(bytes, size);
+    var c = el('div', 'card'); c.appendChild(el('h2', null, name));
+    var box = el('div', 'stats'); stat(box, fmtSize(size), 'file size'); c.appendChild(box);
+    out.appendChild(c);
+    if (!r.ok) { out.appendChild(el('div', 'err', 'Cannot show this file: ' + r.error)); return; }
+    stat(box, r.layout === null ? '(none)' : r.layout, 'layout');
+    stat(box, r.rows === null ? 'unknown' : r.rows.toLocaleString('en-US'), 'rows (per header)');
+    stat(box, r.columns === null ? r.schema.length : r.columns, 'columns');
+    stat(box, r.payloadMagic === null ? 'unknown' : r.payloadMagic + (r.payloadCodec ? ' ' + r.payloadCodec : ''), 'payload');
+    if (r.created) stat(box, r.created, 'created');
+    r.warnings.forEach(function (w) { out.appendChild(el('div', 'note', 'Warning: ' + w)); });
+    var sc = el('div', 'card'); sc.appendChild(el('h2', null, 'Schema'));
+    var tw = el('div', 'tw'), t = el('table'), h = el('tr');
+    h.appendChild(el('th', null, '#')); h.appendChild(el('th', null, 'name')); h.appendChild(el('th', null, 'type')); t.appendChild(h);
+    r.schema.forEach(function (col, i) {
+      var tr = el('tr'); tr.appendChild(el('td', null, i + 1)); tr.appendChild(el('td', null, col.name)); tr.appendChild(el('td', null, col.type)); t.appendChild(tr);
+    });
+    tw.appendChild(t); sc.appendChild(tw); out.appendChild(sc);
+    var pc = el('div', 'card'); pc.appendChild(el('h2', null, 'Preview rows'));
+    if (!r.preview.length) {
+      pc.appendChild(el('p', null, 'No preview rows in this file (previews are opt-in when writing; the default is none).'));
+    } else {
+      if (!r.previewExact) pc.appendChild(el('p', null, 'Values in this layout are not escaped by the writer: a value containing " | " may be split wrongly.'));
+      var tw2 = el('div', 'tw'), t2 = el('table'), h2 = el('tr');
+      r.preview[0].forEach(function (cell) { h2.appendChild(el('th', null, cell.name)); }); t2.appendChild(h2);
+      r.preview.forEach(function (row) {
+        var tr = el('tr');
+        row.forEach(function (cell) { tr.appendChild(cell.value === null ? el('td', 'null', 'NULL') : el('td', null, cell.value)); });
+        t2.appendChild(tr);
+      });
+      tw2.appendChild(t2); pc.appendChild(tw2);
     }
-    if (nrows > maxDisplay) html += `<tr><td colspan="${ncols}" style="text-align:center;color:#8b949e">... ${(nrows-maxDisplay).toLocaleString()} more rows ...</td></tr>`;
-
-    document.getElementById('data-table').innerHTML = html;
-    output.style.display = 'block';
-    dropZone.style.display = 'none';
-}
+    out.appendChild(pc);
+    if (r.payloadMagic === 'K2RZ' || r.payloadMagic === 'K2RW' || r.payloadMagic === 'KORE')
+      out.appendChild(el('div', 'note', 'The data itself (' + (r.rows === null ? 'all' : r.rows.toLocaleString('en-US')) + ' rows) is in the binary payload. Decoding it needs the WASM reader (Phase 3); not available in this page.'));
+  }
+  function open(file) {
+    if (!file) return;
+    var rd = new FileReader();
+    rd.onload = function () { show(file.name, new Uint8Array(rd.result), file.size); };
+    rd.onerror = function () { out.textContent = ''; out.appendChild(el('div', 'err', 'Could not read the file.')); };
+    rd.readAsArrayBuffer(file.slice(0, 8 * 1048576)); // header only: never load a multi-GB payload into memory
+  }
+  input.addEventListener('change', function (e) { open(e.target.files[0]); });
+  ['dragenter', 'dragover'].forEach(function (n) { drop.addEventListener(n, function (e) { e.preventDefault(); drop.classList.add('active'); }); });
+  ['dragleave', 'drop'].forEach(function (n) { drop.addEventListener(n, function (e) { e.preventDefault(); drop.classList.remove('active'); }); });
+  drop.addEventListener('drop', function (e) { open(e.dataTransfer.files[0]); });
+})();
 </script>
 </body>
 </html>
