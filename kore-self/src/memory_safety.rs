@@ -126,6 +126,11 @@ pub fn guarded_load<T>(path: &Path, parse: impl FnOnce(&Path) -> Result<Option<T
     if !path.exists() { return Ok(None); }
     match parse(path) {
         Ok(v) => Ok(v),
+        // an encrypted file that cannot be opened (no key, wrong key, altered) is NOT corrupt: leave it exactly as it is
+        Err(reason) if crate::crypt::is_enc_error(&reason) => {
+            eprintln!("[kore-self] ENCRYPTION: {} could not be opened ({reason}); the file was not touched and writes to it are refused", path.display());
+            Err(format!("{} not loaded: {reason}", path.display()))
+        }
         Err(reason) => {
             let moved = quarantine(path, &reason);
             Err(format!("{} could not be loaded ({reason}); {}", path.display(),

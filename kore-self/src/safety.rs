@@ -136,14 +136,14 @@ pub fn safe_path(owner: &str, user_path: &str) -> Result<PathBuf, String> {
 
 /// Files in the owner directory that only the human edits or creates by hand:
 /// the chat policy, the thinker command, the advisor command, the kill switch and the controller (caps of the being).
-pub const HAND_EDITED_FILES: [&str; 5] = ["autonomy_policy.txt", "thinker.txt", "advisor.txt", "KILL", "controller.txt"];
+pub const HAND_EDITED_FILES: [&str; 6] = ["autonomy_policy.txt", "thinker.txt", "advisor.txt", "KILL", "controller.txt", "enc.key"];
 
 /// True if a lower-cased file name (as found in the owner directory) is one of
 /// `HAND_EDITED_FILES` or a variant that Windows would resolve to it (trailing
 /// dots or spaces, an NTFS stream suffix) or an editor backup of the policy files.
 pub fn is_hand_edited_name(lower: &str) -> bool {
     let base = lower.split(':').next().unwrap_or("").trim_end_matches(|c| c == '.' || c == ' ');
-    base == "kill" || base.starts_with("autonomy_policy") || base.starts_with("thinker") || base.starts_with("advisor") || base.starts_with("controller") || base.starts_with("signed_files") || base.starts_with("action_roots") || base.starts_with("source_checkouts")
+    base == "kill" || base.starts_with("autonomy_policy") || base.starts_with("thinker") || base.starts_with("advisor") || base.starts_with("controller") || base.starts_with("enc.key") || base.starts_with("signed_files") || base.starts_with("action_roots") || base.starts_with("source_checkouts")
 }
 
 /// Like `safe_path` but returns a user-presentable error value for tool results.

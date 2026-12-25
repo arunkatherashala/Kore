@@ -18,11 +18,25 @@ pub const KEY_AUTONOMY: &str = "autonomy";
 pub const KEY_AUTO_CAP: &str = "auto_approve_per_hour";
 pub const MAX_AUTO_CAP: u32 = 1000;
 
+/// docs/HARDENING.md: `encrypt_at_rest = on|off` (default off) and `mcp_action_per_hour = N` (default 20) for the MCP approval gate.
+pub const KEY_ENC: &str = "encrypt_at_rest";
+pub const KEY_MCP_CAP: &str = "mcp_action_per_hour";
+pub const DEFAULT_MCP_CAP: u32 = 20;
+
 pub fn is_key(k: &str) -> bool {
-    k == KEY_ON || k == KEY_INTERVAL || k == KEY_AUTONOMY || k == KEY_AUTO_CAP
+    k == KEY_ON || k == KEY_INTERVAL || k == KEY_AUTONOMY || k == KEY_AUTO_CAP || k == KEY_ENC || k == KEY_MCP_CAP
 }
 
 pub fn validate_key(k: &str, v: &str) -> Result<(), String> {
+    if k == KEY_ENC {
+        return if v == "on" || v == "off" { Ok(()) } else { Err(format!("'{k}' needs on or off")) };
+    }
+    if k == KEY_MCP_CAP {
+        return match v.parse::<u32>() {
+            Ok(n) if (1..=MAX_AUTO_CAP).contains(&n) => Ok(()),
+            _ => Err(format!("'{k}' needs an integer 1..={MAX_AUTO_CAP}")),
+        };
+    }
     if k == KEY_AUTONOMY {
         return if v == "on" || v == "off" { Ok(()) } else { Err(format!("'{k}' needs on or off")) };
     }
