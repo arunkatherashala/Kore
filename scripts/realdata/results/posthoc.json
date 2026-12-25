@@ -1,0 +1,76 @@
+{
+ "T0/brain_hybrid/no_refusal_correct": [
+  50,
+  188,
+  [
+   0.2079440462288936,
+   0.33334418322707426
+  ]
+ ],
+ "T0/brain_hybrid/test_fitted_tau(optimistic)": [
+  0.49285565289945765,
+  1.6592,
+  1,
+  188,
+  50,
+  51
+ ],
+ "T0/brain_bm25/no_refusal_correct": [
+  145,
+  188,
+  [
+   0.7061612065689968,
+   0.825527436561586
+  ]
+ ],
+ "T0/brain_bm25/test_fitted_tau(optimistic)": [
+  0.38563829787234044,
+  0.0,
+  145,
+  188,
+  0,
+  51
+ ],
+ "T1/brain_hybrid/no_refusal_correct": [
+  50,
+  188,
+  [
+   0.2079440462288936,
+   0.33334418322707426
+  ]
+ ],
+ "T1/brain_hybrid/test_fitted_tau(optimistic)": [
+  0.26595744680851063,
+  0.0,
+  50,
+  188,
+  0,
+  0
+ ],
+ "T1/brain_bm25/no_refusal_correct": [
+  89,
+  188,
+  [
+   0.4032803888810504,
+   0.5445932735571277
+  ]
+ ],
+ "T1/brain_bm25/test_fitted_tau(optimistic)": [
+  0.4734042553191489,
+  0.0,
+  89,
+  188,
+  0,
+  0
+ ],
+ "T1/brain_hybrid/newest_of_same_row_in_top5": {
+  "n": 68,
+  "correct": 14,
+  "stale": 0
+ },
+ "T1/brain_bm25/newest_of_same_row_in_top5": {
+  "n": 68,
+  "correct": 62,
+  "stale": 0
+ }
+}

@@ -103,3 +103,94 @@ A baseline sees only the current snapshot, so a low stale rate for it is expecte
 ## Contract tests (cargo test --test realdata_proof)
 Pin what the proof relies on: dated recall keeps old and new value with dates and carries no supersession marker (the gap),
 the ledger refuses a backdated outcome and a backdated forecast, `predict_score` answers.
+
+---
+
+# Results (appended 2026-12-25; the sections above are unchanged since the pre-registration commit `266231d5`)
+
+Runs: dev `scripts/realdata/results/dev_run.json`, test A/C `partA_C_summary.json` (+ per question), B `partB_summary.json`,
+post-hoc `posthoc.json`. Binary built from `origin/main-Digital-Life-AI` @ `96af4b29`, temp homes only.
+Deviations from the text above, all in runner code, none in questions, systems or exit tests: Part B first runs crashed
+(T0 is a merge commit so the start index is now "last non-merge docs commit not later than T0"; ingest kind must be
+`action`, it was `obs`). Thresholds (`data/tau_dev.json`) were committed one minute after the test process had started;
+they were produced by the dev run alone. The dev set is small (10 answerable), which matters below.
+
+## Part A: factual recall at T0 (n = 188 answerable, 51 distractors; Wilson 95%)
+
+| system | correct | wrong | refused (answerable) | correct refusals (of 51) |
+|---|---|---|---|---|
+| brain_hybrid (tau 1.65) | 3 = 1.6% [0.5, 4.6] | 1 | 184 | 49 = 96% [87, 99] |
+| brain_bm25 (tau 0) | 145 = 77.1% [70.6, 82.6] | 43 | 0 | 0 (cannot refuse) |
+| grep first match | 180 = 95.7% [91.8, 97.8] | 3 | 5 | 51 = 100% [93, 100] |
+| BM25 top line (own) | 133 = 70.7% [63.9, 76.8] | 39 | 16 | 33 = 65% [51, 76] |
+
+By kind (correct): table-cell facts n = 182: hybrid 3, brain_bm25 143, grep 179, bm25 131; prose facts n = 6: 0, 2, 1, 2.
+Provenance (event id and a recorded date) present: hybrid 4 of 4 answers, brain_bm25 188 of 188. BUT the date the brain
+returns is the INGEST time, not the date of the doc line (recall ranks and reports `recorded_at`; the line dates I
+supplied are not returned; pinned in the contract test). So real-time provenance is not available from recall.
+Post-hoc (`posthoc.json`, not registered): hybrid with no refusal rule answers 50 of 188 correctly (26.6% [20.8, 33.3]),
+so the hybrid's own ranking is the problem, not only the threshold. The default hybrid weights are bm25 0, E1 2.0, E2
+0.5, and E2 was inactive here; exact numeric lookups rely on lexical match, which bm25 mode has. A threshold fitted on the
+test set itself (optimistic) cannot rescue hybrid (balanced score 0.49).
+
+Exit tests, Part A: A1 FAIL (hybrid 1.6% vs 70%). A2 PASS (wrong 0.5%, correct refusals 96%) but only because it refuses
+184 of 188 answerable questions. A3 PASS as defined (4/4, and 188/188 for bm25 mode) with the caveat above. A4 FAIL (see C).
+A5 FAIL: best brain mode (bm25) minus best baseline (grep) = -0.186 correct rate, paired bootstrap 95% CI [-0.250, -0.128];
+brain_bm25 minus own BM25 = +0.064 [+0.011, +0.117] (better than BM25, worse than grep). The thresholded brain is better
+at refusing than BM25 (96% vs 65%) only because of the dev threshold.
+
+## Part C and A4: changed facts at T1 (n = 68: 62 SCOREBOARD cells, 6 prose facts; same home, T1 docs ingested on top)
+
+Ingest of docs@T1: 2522 events added, 2334 duplicates (unchanged lines kept their date and deduped), 0 errors.
+
+| system | new value top-1 | stale as current (old value top-1) | refused | supersession marker |
+|---|---|---|---|---|
+| brain_hybrid | 0 of 68 | 0 | 68 | 0 of 0 |
+| brain_bm25 | 12 = 17.6% [10.4, 28.4] | 50 = 73.5% | 0 | 0 of 68 |
+| grep (current snapshot only) | 63 = 92.6% [83.9, 96.8] | 0 | 5 | n/a |
+| BM25 (current snapshot only) | 52 = 76.5% [65.1, 85.0] | 0 | 2 | n/a |
+
+History exposure (old and new value both within top-5): brain_bm25 65 of 68 (95.6%), brain_hybrid 12 of 68 (17.6%). On the
+120 unchanged facts at T1: hybrid 2, brain_bm25 77, grep 117, bm25 93 correct. Post-hoc harness rule (not a brain feature)
+"among the top-5 rows equal to the top-1 row take the newest recorded_at": brain_bm25 62 of 68 correct, 0 stale; hybrid 14
+of 68. The brain holds the versioned memory (both values, in ingest order) but nothing picks or flags the newest value, and
+the ranking prefers the older line (more textual weight, earlier ingest).
+Exit tests: A4 FAIL, C1 PASS vacuously (hybrid refuses everything; brain_bm25 would fail it at 73.5%), C2 FAIL (0 of 68;
+brain_bm25 17.6%), C3 FAIL (marker 0), C4 FAIL for hybrid (17.6%), PASS for bm25 mode (95.6%).
+
+## Part B: forward prediction (22 files x 40 consecutive docs commits after T0 = 880 forecasts; positives 8 = 0.9%)
+
+| predictor | Brier | difference vs always-base-rate [95% CI] |
+|---|---|---|
+| always 0.5 | 0.2500 | |
+| always base rate (running) | 0.01140 | |
+| brain uniform | 0.2500 | +0.2386 |
+| brain frequency | 0.01147 | +0.00007 [0.00006, 0.00008] |
+| brain last-choice | 0.1477 | +0.1363 |
+| brain recency | 0.00909 | -0.00231 [-0.00287, -0.00162] |
+| brain context-count (registered) | 0.01351 (n 879, 1 refused) | +0.00210 [+0.00110, +0.00304] |
+
+B1 FAIL (context-count is worse than always-base-rate, CI above 0). B2 PASS (0.0135 < 0.25). B3 PASS (all 880 forecasts
+made before their outcome event was ingested, made_at <= resolved_at, `predict_score` excluded 0). B4: the missing capability
+is exactly: no tool turns a free-form claim about doc content (for example "metric X is better next round", "a result file
+for topic Y appears", "the number of rounds increases") into a brain-made probability, and nothing extracts metric series from
+prose docs; `self_round_predict` takes the probability from the caller. Those predictions were not made and are not faked.
+Caveats: only 8 positives, so every Brier is dominated by the base rate; brain recency beat base rate by a tiny margin
+(a non-registered predictor, a post-hoc observation, not a pass); the task (a file is touched by the next docs commit) is
+easy to predict at about 99% by saying "no".
+
+## What failed, in one list
+1. Default hybrid recall is unusable for exact facts (1.6% correct with registered threshold, 26.6% without).
+2. No abstention of its own: the refusal rule is a harness wrapper, and a dev-fitted threshold transfers badly (hybrid
+   refuses 98%); bm25 mode cannot separate answerable from absent (0 of 51 refused).
+3. Versioned memory is stored but not used: stale value on top for 73.5% of changed facts, no supersession marker.
+4. Recall reports ingest time, not the event's own date, so the real time of a doc fact is not shown in the answer.
+5. Forward prediction: nothing beats always-base-rate meaningfully; claim-level predictions are impossible with current tools.
+6. Plain grep beats every brain configuration on this data (95.7% vs 77.1% best brain at T0).
+
+## Owner decisions needed
+- Change the default recall weights (give bm25 weight in hybrid) or choose bm25 mode for fact questions?
+- Make recall use and return `occurred_at` (event time) for recency and provenance, and add a supersession rule/marker
+  (same source and key, newer date wins, old value shown as superseded)?
+- Add an abstention score to recall (calibrated on a held-out set), and a claim-forecast tool, or accept these as out of scope?
+- Rerun with the E2 tiny-LLM weights present, to see whether hybrid recovers?

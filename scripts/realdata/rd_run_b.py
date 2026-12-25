@@ -30,7 +30,9 @@ def main():
     exe, outf = sys.argv[1:3]
     steps = int(sys.argv[3]) if len(sys.argv) > 3 else 40
     cs = commits()
-    idx0 = next(i for i, x in enumerate(cs) if x["h"] == c.T0[:len(x["h"])] or c.T0.startswith(x["h"]))
+    # T0 is a merge commit: idx0 = last non-merge docs commit with time <= the time of T0
+    t0 = int(c.git("log", "-1", "--format=%ct", c.T0).strip())
+    idx0 = max(i for i, x in enumerate(cs) if x["t"] <= t0)
     files0 = sorted(os.path.basename(p) for p in c.md_files(c.T0))
     first = {}
     for i, x in enumerate(cs):
@@ -49,12 +51,12 @@ def main():
             w.writerow(["occurred_at", "text", "source", "kind", "tags"])
             w.writerows(rows)
         r = b.call("self_ingest_csv", {"path": p, "mapping": M})
-        assert "_error" not in r, r
+        assert "_error" not in r and r.get("errors") == 0, r
         return r
 
     def obs_rows(i, files):
         x = cs[i]
-        return [[x["iso"], "docs commit %s: %s %s" % (x["h"], f, "touched" if f in x["files"] else "untouched"), "git:%s:%s" % (x["h"], f), "obs",
+        return [[x["iso"], "docs commit %s: %s %s" % (x["h"], f, "touched" if f in x["files"] else "untouched"), "git:%s:%s" % (x["h"], f), "action",
                  "ctx:touch:%s,act:%s" % (f, "touched" if f in x["files"] else "untouched")] for f in files if first.get(f, 10**9) <= i]
 
     recs, refusals, pre = [], 0, []
@@ -79,7 +81,8 @@ def main():
             for f, qid, r in made:
                 y = "touched" if f in cs[i]["files"] else "untouched"
                 rr = b.call("predict_resolve", {"question_id": qid, "actual": y, "resolved_at": cs[i]["iso"]})
-                assert "_error" not in rr, rr
+                if "_error" in rr:
+                    print("RESOLVE FAIL", f, qid, json.dumps(r)[:600]); raise SystemExit(1)
                 recs.append({"step": s, "file": f, "y": 1 if y == "touched" else 0, "made_at": made_at, "resolved_at": cs[i]["iso"],
                              "written": r.get("written", []), "refused": r.get("refused_insufficient_data"), "cutoff_version": r.get("cutoff_version")})
         score = b.call("predict_score", {})
