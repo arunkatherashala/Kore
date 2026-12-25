@@ -23,7 +23,9 @@ Creator: Sai Arun Kumar Katherashala — KORE, Killer Optimized Record Exchange.
 import csv
 import hashlib
 import json
+import math
 import os
+import re
 import statistics
 import sys
 import tempfile
@@ -74,6 +76,23 @@ def column_hash(values):
     return canonical_hash([repr(v) for v in values])
 
 
+def sanitize(obj):
+    """Strict-JSON-safe copy: NaN/Infinity become strings, never bare tokens."""
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return "NaN" if math.isnan(obj) else ("Infinity" if obj > 0 else "-Infinity")
+    if isinstance(obj, dict):
+        return {k: sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [sanitize(v) for v in obj]
+    return obj
+
+
+def _require_int(value, name):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer, got {type(value).__name__}")
+    return value
+
+
 def audit(tool, path, rows_returned):
     log = os.environ.get("KORE_MCP_AUDIT")
     if not log:
@@ -109,11 +128,16 @@ def parse_header(path):
             offset = int(first.split("=", 1)[1])
         except ValueError:
             raise ValueError("corrupt KORE2 header offset")
-        if offset > MAX_HEADER_BYTES:
-            raise ValueError(f"header too large: {offset} bytes")
+        if offset <= 0 or offset > MAX_HEADER_BYTES or offset > os.path.getsize(path):
+            raise ValueError(f"corrupt KORE2 header offset: {offset}")
         f.seek(0)
         raw = f.read(offset)
     text = raw.decode("utf-8", "replace")
+    escaped = "# HeaderEscape: 1" in text
+    def _name(token):
+        if escaped:
+            return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), token)
+        return token
     info = {"layout": None, "rows": None, "columns": [], "preview_rows": 0}
     in_schema = False
     for line in text.splitlines():
@@ -123,7 +147,7 @@ def parse_header(path):
         elif s.startswith("# Rows:"):
             parts = s.replace("# Rows:", "").split()
             if parts:
-                info["rows"] = int(parts[0])
+                info["rows"] = int(parts[0].replace(",", ""))
         elif s == "# Schema:":
             in_schema = True
         elif s.startswith("# Preview"):
@@ -136,10 +160,12 @@ def parse_header(path):
         elif in_schema and line.startswith("#   ") and len(s.split()) >= 2:
             bits = s.lstrip("#").split()
             if bits[-1] in ("I64", "F64", "BOOL", "STR", "STR_DICT", "ARRAY", "STRUCT"):
-                info["columns"].append({"name": bits[0], "type": bits[-1]})
+                info["columns"].append({"name": _name(bits[0]), "type": bits[-1]})
         elif s.startswith("#") and "Hybrid Format" in s and not info["layout"]:
             info["layout"] = "hkore-hybrid"
     info["header_bytes"] = offset
+    if info["rows"] is None or not info["columns"]:
+        raise ValueError("corrupt KORE2 header: missing rows/schema")
     return info
 
 
@@ -159,6 +185,7 @@ def kore_inspect(path):
         "rows_returned": 0,
         "token_estimate_header_only": max(1, header["header_bytes"] // 4),
         "proof": {"file_sha256": sha256_file(p), "method": "header-only, payload not read for values"},
+        "note": "rows/schema are as declared in the header; kore_verify proves them against the payload",
     }
     if leak:
         result["warning"] = ("plaintext preview rows are in the header; "
@@ -188,18 +215,23 @@ def _aggregate(values):
     if nums and len(nums) == len(non_null):
         agg.update({"sum": sum(nums), "avg": sum(nums) / len(nums),
                     "min": min(nums), "max": max(nums)})
-    elif non_null and all(isinstance(v, str) for v in non_null):
-        agg.update({"min": min(non_null), "max": max(non_null)})
+    # No string min/max: those are row values and would leak without allow_rows.
     return agg
 
 
 def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
-    if not columns:
-        raise ValueError("columns is required: name only what you need (token saver)")
+    if (not isinstance(columns, (list, tuple)) or not columns
+            or not all(isinstance(c, str) and c for c in columns)):
+        raise ValueError("columns must be a non-empty list of column names (token saver)")
+    if not isinstance(allow_rows, bool):
+        raise ValueError("allow_rows must be a boolean")
+    _require_int(limit, "limit")
     p = safe_path(path)
-    want = list(columns)
+    want = list(dict.fromkeys(columns))
     read_cols = list(want)
     if filter:
+        if not isinstance(filter, dict) or not isinstance(filter.get("column"), str):
+            raise ValueError("filter must be {column, op, value}")
         if filter.get("op") not in _OPS:
             raise ValueError(f"unknown filter op {filter.get('op')!r}; allowed: {sorted(_OPS)}")
         if filter["column"] not in read_cols:
@@ -256,7 +288,7 @@ def kore_verify(path):
     result = {
         "file": os.path.basename(p), "ok": not errors, "errors": errors,
         "rows": block.num_rows,
-        "columns": {name: {"type": str(next(c.dtype for c in block.columns if c.name == name)),
+        "columns": {name: {"type": getattr(next(c.dtype for c in block.columns if c.name == name), "name", "unknown"),
                            "sha256": column_hash(values),
                            "nulls": sum(1 for v in values if v is None)}
                     for name, values in data.items()},
@@ -284,15 +316,23 @@ def _infer(values):
             else:
                 out.append(str(v))
         return out
-    for kind, test in (("I64", int), ("F64", float)):
-        try:
-            for v in non_null:
-                test(v)
-            if kind == "I64" and any("." in str(v) or "e" in str(v).lower() for v in non_null):
+    # Codes like 00123, 1_000, nan/inf literals stay strings: inferring a
+    # number would silently change the value.
+    def _code_like(v):
+        s = str(v).strip()
+        return ("_" in s or s.lower() in ("nan", "inf", "+inf", "-inf", "infinity")
+                or (len(s.lstrip("+-")) > 1 and s.lstrip("+-").startswith("0")
+                    and s.lstrip("+-").isdigit()))
+    if non_null and not any(_code_like(v) for v in non_null):
+        for kind, test in (("I64", int), ("F64", float)):
+            try:
+                for v in non_null:
+                    test(v)
+                if kind == "I64" and any("." in str(v) or "e" in str(v).lower() for v in non_null):
+                    continue
+                return kind, conv(kind)
+            except (ValueError, TypeError):
                 continue
-            return kind, conv(kind)
-        except (ValueError, TypeError):
-            continue
     if non_null and all(str(v).lower() in ("true", "false") for v in non_null):
         return "BOOL", conv("BOOL")
     return "STR", conv("STR")
@@ -305,26 +345,52 @@ def _block_from_columns(cols):
     return block
 
 
+def _typed_column(name, vals):
+    """Exact kind for JSON/Parquet values; bool first (bool is an int subclass).
+    Anything KORE cannot store exactly is a loud error, never stringified."""
+    for v in vals:
+        if isinstance(v, (dict, list)):
+            raise ValueError(f"column {name!r}: nested values cannot be stored exactly; refusing")
+    non_null = [v for v in vals if v is not None]
+    if non_null and all(isinstance(v, bool) for v in non_null):
+        return "BOOL", vals
+    if all(isinstance(v, int) and not isinstance(v, bool) or v is None for v in vals):
+        if any(v is not None and not (-(2**63) <= v < 2**63) for v in vals):
+            raise ValueError(f"column {name!r}: integer outside I64 range; refusing")
+        return "I64", vals
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) or v is None for v in vals):
+        return "F64", [None if v is None else float(v) for v in vals]
+    if all(isinstance(v, str) or v is None for v in vals):
+        return "STR", vals
+    bad = next(type(v).__name__ for v in non_null)
+    raise ValueError(f"column {name!r}: {bad} values cannot be stored exactly; refusing to stringify")
+
+
 def kore_convert(src, dst):
     s = safe_path(src)
     d = safe_path(dst, must_exist=False)
+    if os.path.realpath(s) == os.path.realpath(d):
+        raise ValueError("dst must differ from src (never overwrite in place)")
     src_size = os.path.getsize(s)
     if s.endswith((".csv", ".tsv")):
         with open(s, newline="", encoding="utf-8") as f:
-            rows = list(csv.DictReader(f, delimiter="\t" if s.endswith(".tsv") else ","))
-        names = list(rows[0].keys()) if rows else []
+            reader = csv.DictReader(f, delimiter="\t" if s.endswith(".tsv") else ",")
+            names = reader.fieldnames
+            rows = list(reader)
+        if not names or not any(names):
+            raise ValueError("CSV has no header row; refusing to guess a schema")
+        if len(set(names)) != len(names) or not all(names):
+            raise ValueError(f"CSV header has duplicate/empty column names: {names}")
+        if any(None in r or any(v is None for v in r.values()) for r in rows):
+            raise ValueError("CSV has ragged rows (field count != header); refusing")
         cols = {n: _infer([r[n] for r in rows]) for n in names}
         block = _block_from_columns(cols)
     elif s.endswith(".jsonl"):
         rows = [json.loads(l) for l in open(s, encoding="utf-8") if l.strip()]
-        names = list(rows[0].keys()) if rows else []
-        cols = {}
-        for n in names:
-            vals = [r.get(n) for r in rows]
-            kind = "I64" if all(isinstance(v, int) or v is None for v in vals) else \
-                   "F64" if all(isinstance(v, (int, float)) or v is None for v in vals) else \
-                   "BOOL" if all(isinstance(v, bool) or v is None for v in vals) else "STR"
-            cols[n] = (kind, [v if kind != "STR" or v is None else str(v) for v in vals])
+        if not rows or not all(isinstance(r, dict) for r in rows):
+            raise ValueError("JSONL must contain one JSON object per line; refusing")
+        names = list(dict.fromkeys(k for r in rows for k in r))  # union, no silent drop
+        cols = {n: _typed_column(n, [r.get(n) for r in rows]) for n in names}
         block = _block_from_columns(cols)
     elif s.endswith(".parquet"):
         try:
@@ -333,12 +399,15 @@ def kore_convert(src, dst):
             raise ValueError("parquet input needs pyarrow: pip install pyarrow")
         table = pq.read_table(s)
         cols = {}
-        for name in table.column_names:
-            vals = table.column(name).to_pylist()
-            kind = "I64" if all(isinstance(v, int) and not isinstance(v, bool) or v is None for v in vals) else \
-                   "F64" if all(isinstance(v, (int, float)) or v is None for v in vals) else \
-                   "BOOL" if all(isinstance(v, bool) or v is None for v in vals) else "STR"
-            cols[name] = (kind, [v if kind != "STR" or v is None else str(v) for v in vals])
+        for field in table.schema:
+            t = str(field.type)
+            base = t.split("[")[0].removeprefix("dictionary<values=").split(",")[0]
+            if base not in ("bool", "int8", "int16", "int32", "int64", "uint8", "uint16",
+                            "uint32", "uint64", "float", "double", "string", "large_string"):
+                raise ValueError(
+                    f"column {field.name!r}: Parquet type {t} cannot be stored exactly; "
+                    "refusing to stringify")
+            cols[field.name] = _typed_column(field.name, table.column(field.name).to_pylist())
         block = _block_from_columns(cols)
     elif s.endswith((".kore", ".hkore")):
         block = read_block(s)
@@ -396,7 +465,12 @@ def kore_migrate(path, dst):
     if not before["ok"]:
         raise ValueError(f"source does not verify, refusing to migrate: {before['errors']}")
     block = read_block(s)
-    kore.write_file(d, block, preview_rows=0)
+    if d.endswith(".kore"):
+        kore.write_file(d, block, preview_rows=0)
+    elif d.endswith(".hkore"):
+        kore.write_hybrid(d, block, preview_rows=0)
+    else:
+        raise ValueError(f"migrate dst must be .kore or .hkore, got: {dst}")
     after = kore_verify(d)
     same = all(before["columns"][c]["sha256"] == after["columns"][c]["sha256"]
                for c in before["columns"])
@@ -413,7 +487,7 @@ def kore_migrate(path, dst):
 # ---------------------------------------------------------------- benchmark
 def kore_benchmark(path, reps=5):
     p = safe_path(path)
-    reps = max(1, min(int(reps), 20))
+    reps = max(1, min(_require_int(reps, "reps"), 20))
     try:
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -421,6 +495,8 @@ def kore_benchmark(path, reps=5):
         raise ValueError("benchmark needs pyarrow for the Parquet side: pip install pyarrow")
     block = read_block(p)
     data = block_columns(block)
+    if not data:
+        raise ValueError("file has no columns; nothing to benchmark")
     first_col = next(iter(data))
     with tempfile.TemporaryDirectory() as td:
         pq_path = os.path.join(td, "bench.parquet")
@@ -510,6 +586,9 @@ _DISPATCH = {
 
 
 def handle(msg):
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "invalid request: expected a JSON object"}}
     method, mid = msg.get("method"), msg.get("id")
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": mid, "result": {
@@ -529,9 +608,9 @@ def handle(msg):
             return {"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32602, "message": f"unknown tool: {name}"}}
         try:
-            out = _DISPATCH[name](args)
+            out = sanitize(_DISPATCH[name](args))
             return {"jsonrpc": "2.0", "id": mid, "result": {
-                "content": [{"type": "text", "text": json.dumps(out, indent=2, default=str)}],
+                "content": [{"type": "text", "text": json.dumps(out, indent=2, default=str, allow_nan=False)}],
                 "structuredContent": out, "isError": False}}
         except Exception as e:
             return {"jsonrpc": "2.0", "id": mid, "result": {
@@ -565,7 +644,11 @@ def main():
             msg = json.loads(payload)
         except ValueError:
             continue
-        resp = handle(msg)
+        try:
+            resp = handle(msg)
+        except Exception as e:  # one bad message must never kill the server
+            resp = {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
+                    "error": {"code": -32603, "message": f"internal error: {type(e).__name__}: {e}"}}
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()

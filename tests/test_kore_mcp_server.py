@@ -117,3 +117,102 @@ def test_mcp_stdio_protocol(sample):
     assert names == ["kore_inspect", "kore_query", "kore_verify",
                      "kore_convert", "kore_migrate", "kore_benchmark"]
     assert SECRET not in proc.stdout
+
+
+# --- regressions from the 2026-12-25 full test (97-check stdio probe) ---
+def test_query_string_aggregates_do_not_leak_values(sample):
+    out = mcp.kore_query(sample, ["name"])
+    assert SECRET not in json.dumps(out)  # no string min/max without allow_rows
+
+
+def test_inspect_hkore_thousands_of_rows(tmp_path):
+    block = kore.create_data_block()
+    block.add_column("id", kore.DataType.I64, list(range(5000)))
+    path = str(tmp_path / "big.hkore")
+    kore.write_hybrid(path, block, preview_rows=0)
+    out = mcp.kore_inspect(path)  # header writes "# Rows: 5,000"
+    assert out["rows"] == 5000 and out["preview_leak"] is False
+
+
+def test_inspect_escaped_column_names(tmp_path):
+    block = kore.create_data_block()
+    block.add_column("my col", kore.DataType.I64, [1, 2])
+    path = str(tmp_path / "esc.kore")
+    kore.write_file(path, block, preview_rows=0)
+    assert mcp.kore_inspect(path)["columns"][0]["name"] == "my col"
+
+
+def test_convert_jsonl_bool_and_extra_keys(tmp_path):
+    src = tmp_path / "in.jsonl"
+    src.write_text('{"id": 1, "flag": true}\n{"id": 2, "flag": false, "extra": "x"}\n')
+    out = mcp.kore_convert(str(src), str(tmp_path / "out.kore"))
+    assert out["roundtrip_verified"] is True and "extra" in out["columns"]
+    types = {c["name"]: c["type"] for c in mcp.kore_inspect(str(tmp_path / "out.kore"))["columns"]}
+    assert types["flag"] == "BOOL"
+
+
+def test_convert_refuses_silent_loss(tmp_path):
+    nested = tmp_path / "n.jsonl"
+    nested.write_text('{"obj": {"a": 1}}\n')
+    with pytest.raises(ValueError):
+        mcp.kore_convert(str(nested), str(tmp_path / "n.kore"))
+    dup = tmp_path / "d.csv"
+    dup.write_text("id,id\n1,2\n")
+    with pytest.raises(ValueError):
+        mcp.kore_convert(str(dup), str(tmp_path / "d.kore"))
+    with pytest.raises(ValueError):  # never overwrite in place
+        mcp.kore_convert(str(dup), str(dup))
+
+
+def test_convert_csv_leading_zeros_stay_strings(tmp_path):
+    src = tmp_path / "codes.csv"
+    src.write_text("code\n00123\n00456\n")
+    mcp.kore_convert(str(src), str(tmp_path / "codes.kore"))
+    out = mcp.kore_query(str(tmp_path / "codes.kore"), ["code"], allow_rows=True)
+    assert out["rows"][0]["code"] == "00123"
+
+
+def test_convert_parquet_bool_and_date(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    import datetime
+    src = str(tmp_path / "in.parquet")
+    pq.write_table(pa.table({"flag": [True, False], "id": [1, 2]}), src)
+    out = mcp.kore_convert(src, str(tmp_path / "out.kore"))
+    assert out["roundtrip_verified"] is True
+    types = {c["name"]: c["type"] for c in mcp.kore_inspect(str(tmp_path / "out.kore"))["columns"]}
+    assert types["flag"] == "BOOL"
+    date_src = str(tmp_path / "date.parquet")
+    pq.write_table(pa.table({"d": [datetime.date(2026, 1, 1)]}), date_src)
+    with pytest.raises(ValueError):  # DATE must not silently stringify
+        mcp.kore_convert(date_src, str(tmp_path / "date.kore"))
+
+
+def test_migrate_dst_extension_checked(sample, tmp_path):
+    with pytest.raises(ValueError):
+        mcp.kore_migrate(sample, str(tmp_path / "out.csv"))
+    out = mcp.kore_migrate(sample, str(tmp_path / "out.hkore"))
+    assert out["data_identical"] is True
+
+
+def test_protocol_batch_does_not_crash_server(sample):
+    msgs = [json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"})]
+    proc = subprocess.run(
+        [sys.executable, os.path.join(os.path.dirname(__file__), "..", "kore_mcp_server.py")],
+        input="\n".join(msgs), capture_output=True, text=True, timeout=60)
+    replies = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
+    assert replies[0]["error"]["code"] == -32600
+    assert replies[1]["result"] == {}
+
+
+def test_nan_output_is_strict_json(tmp_path):
+    block = kore.create_data_block()
+    block.add_column("x", kore.DataType.F64, [1.0, float("nan"), float("inf")])
+    path = str(tmp_path / "nan.kore")
+    kore.write_file(path, block, preview_rows=0)
+    resp = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "kore_query",
+                                  "arguments": {"path": path, "columns": ["x"],
+                                                "allow_rows": True}}})
+    json.dumps(resp, allow_nan=False)  # must not raise
