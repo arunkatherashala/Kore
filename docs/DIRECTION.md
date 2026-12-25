@@ -56,8 +56,8 @@ LIMIT without ORDER BY compares the shape only), numbers within relative 1e-9, N
 compared: unaliased expressions are named differently by the two paths (`expr` vs `nvl(orders.qty, 0)`, and
 `ps_partkey` vs `partsupp.ps_partkey` in TPC-H Q11) - same values, cosmetic. Mismatch: reference answer returned and an
 entry logged (query, both plan / switch summaries, both row counts, first differing row); a reference failure or panic
-is logged as `reference_error` and the fast answer returned. Verified queries are serialised (the switches are
-process-wide).
+is logged as `reference_error` and the fast answer returned. The switches are off for the
+reference run only; queries running at the same time are not affected (docs/VERIFY_RACE.md).
 
 | exit test | result |
 |---|---|
