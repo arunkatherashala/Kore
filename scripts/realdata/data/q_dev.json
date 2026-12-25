@@ -1,0 +1,476 @@
+[
+ {
+  "id": "t000",
+  "kind": "table",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "DataFusion 54.0.0",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for DataFusion 54.0.0?",
+  "gold": "138 ms",
+  "gold_later": "138 ms",
+  "status": "same"
+ },
+ {
+  "id": "t001",
+  "kind": "table",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "DuckDB 1.5.6",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for DuckDB 1.5.6?",
+  "gold": "47 ms",
+  "gold_later": "47 ms",
+  "status": "same"
+ },
+ {
+  "id": "t002",
+  "kind": "table",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "Polars 1.44.2",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for Polars 1.44.2?",
+  "gold": "117 ms",
+  "gold_later": "117 ms",
+  "status": "same"
+ },
+ {
+  "id": "t003",
+  "kind": "table",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "Spark 4.2.0 local",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for Spark 4.2.0 local?",
+  "gold": "1425 ms",
+  "gold_later": "1425 ms",
+  "status": "same"
+ },
+ {
+  "id": "t004",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for current iterative (unchanged on this branch)?",
+  "gold": "38.1",
+  "gold_later": "38.1",
+  "status": "same"
+ },
+ {
+  "id": "t005",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for current iterative (unchanged on this branch)?",
+  "gold": "29.4",
+  "gold_later": "29.4",
+  "status": "same"
+ },
+ {
+  "id": "t006",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for current iterative (unchanged on this branch)?",
+  "gold": "23.0",
+  "gold_later": "23.0",
+  "status": "same"
+ },
+ {
+  "id": "t007",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "original recursive (b7aec916)",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for original recursive (b7aec916)?",
+  "gold": "53.1",
+  "gold_later": "53.1",
+  "status": "same"
+ },
+ {
+  "id": "t008",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "original recursive (b7aec916)",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for original recursive (b7aec916)?",
+  "gold": "45.9",
+  "gold_later": "45.9",
+  "status": "same"
+ },
+ {
+  "id": "t009",
+  "kind": "table",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "original recursive (b7aec916)",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for original recursive (b7aec916)?",
+  "gold": "32.8",
+  "gold_later": "32.8",
+  "status": "same"
+ },
+ {
+  "id": "t010",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t011",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Polars 1.44.2",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for Polars 1.44.2?",
+  "gold": null
+ },
+ {
+  "id": "t012",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t013",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t014",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Polars 1.44.2",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for Polars 1.44.2?",
+  "gold": null
+ },
+ {
+  "id": "t015",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DataFusion 54.0.0",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for DataFusion 54.0.0?",
+  "gold": null
+ },
+ {
+  "id": "t016",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DuckDB 1.5.6",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for DuckDB 1.5.6?",
+  "gold": null
+ },
+ {
+  "id": "t017",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DataFusion 54.0.0",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for DataFusion 54.0.0?",
+  "gold": null
+ },
+ {
+  "id": "t018",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t019",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for current iterative (unchanged on this branch)?",
+  "gold": null
+ },
+ {
+  "id": "t020",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DataFusion 54.0.0",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for DataFusion 54.0.0?",
+  "gold": null
+ },
+ {
+  "id": "t021",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t022",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DuckDB 1.5.6",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for DuckDB 1.5.6?",
+  "gold": null
+ },
+ {
+  "id": "t023",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t024",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DataFusion 54.0.0",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for DataFusion 54.0.0?",
+  "gold": null
+ },
+ {
+  "id": "t025",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t026",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for current iterative (unchanged on this branch)?",
+  "gold": null
+ },
+ {
+  "id": "t027",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for current iterative (unchanged on this branch)?",
+  "gold": null
+ },
+ {
+  "id": "t028",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DuckDB 1.5.6",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for DuckDB 1.5.6?",
+  "gold": null
+ },
+ {
+  "id": "t029",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t030",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DuckDB 1.5.6",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for DuckDB 1.5.6?",
+  "gold": null
+ },
+ {
+  "id": "t031",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Spark 4.2.0 local",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for Spark 4.2.0 local?",
+  "gold": null
+ },
+ {
+  "id": "t032",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for current iterative (unchanged on this branch)?",
+  "gold": null
+ },
+ {
+  "id": "t033",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DataFusion 54.0.0",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for DataFusion 54.0.0?",
+  "gold": null
+ },
+ {
+  "id": "t034",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "DuckDB 1.5.6",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for DuckDB 1.5.6?",
+  "gold": null
+ },
+ {
+  "id": "t035",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "original recursive (b7aec916)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for original recursive (b7aec916)?",
+  "gold": null
+ },
+ {
+  "id": "t036",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Polars 1.44.2",
+  "header": "max",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the max for Polars 1.44.2?",
+  "gold": null
+ },
+ {
+  "id": "t037",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Spark 4.2.0 local",
+  "header": "median",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the median for Spark 4.2.0 local?",
+  "gold": null
+ },
+ {
+  "id": "t038",
+  "kind": "absent_key",
+  "doc": "ENGINE_STATUS_2026-10-04.md",
+  "heading": "Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)",
+  "key": "current iterative (unchanged on this branch)",
+  "header": "Geometric mean over the 18 queries all engines answered correctly",
+  "q": "In ENGINE_STATUS_2026-10-04, under \"Comparison with other single-node engines (added 2026-10-04, after network access to conda-forge)\", what is the Geometric mean over the 18 queries all engines answered correctly for current iterative (unchanged on this branch)?",
+  "gold": null
+ },
+ {
+  "id": "t039",
+  "kind": "absent_key",
+  "doc": "engine_like_fix.md",
+  "heading": "Benchmark (release, typical short strings)",
+  "key": "Spark 4.2.0 local",
+  "header": "min",
+  "q": "In engine_like_fix, under \"Benchmark (release, typical short strings)\", what is the min for Spark 4.2.0 local?",
+  "gold": null
+ },
+ {
+  "id": "t040",
+  "kind": "absent_topic",
+  "q": "What is the Teradata ratio for Q4?",
+  "gold": null
+ },
+ {
+  "id": "t041",
+  "kind": "absent_topic",
+  "q": "How many GitHub issues are open for KORE?",
+  "gold": null
+ },
+ {
+  "id": "t042",
+  "kind": "absent_topic",
+  "q": "What is the MongoDB median for Q2?",
+  "gold": null
+ },
+ {
+  "id": "t043",
+  "kind": "absent_topic",
+  "q": "What was the fan speed during the run?",
+  "gold": null
+ },
+ {
+  "id": "t044",
+  "kind": "absent_topic",
+  "q": "What is the Vertica geometric mean ratio?",
+  "gold": null
+ },
+ {
+  "id": "t045",
+  "kind": "absent_topic",
+  "q": "What is the Flink checkpoint interval used by KORE?",
+  "gold": null
+ },
+ {
+  "id": "t046",
+  "kind": "absent_topic",
+  "q": "Who is the on-call engineer for the live brain?",
+  "gold": null
+ },
+ {
+  "id": "t047",
+  "kind": "absent_topic",
+  "q": "What is the ARM Graviton ratio for Q6?",
+  "gold": null
+ },
+ {
+  "id": "t048",
+  "kind": "absent_topic",
+  "q": "What is the GPU memory used by KORE for Q9?",
+  "gold": null
+ }
+]

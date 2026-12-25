@@ -1,0 +1,28 @@
+{
+ "split": "dev",
+ "n_questions": 49,
+ "ingest0": {
+  "added": 784,
+  "dry_run": false,
+  "duplicate": 0,
+  "error_details": [],
+  "errors": 0,
+  "redacted": 0,
+  "rejected_no_date": 0,
+  "rows": 784,
+  "suppressed_forgotten": 0,
+  "truncated_at_row_cap": false,
+  "version": 1
+ },
+ "taus": {
+  "brain_hybrid": 1.65005,
+  "brain_bm25": 0.0,
+  "bm25": 0.6516940417719874,
+  "grep": 0.0
+ },
+ "dev_score_at_tau": {
+  "brain_hybrid": 0.735897435897436,
+  "brain_bm25": 0.5,
+  "bm25": 0.95
+ }
+}

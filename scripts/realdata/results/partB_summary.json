@@ -1,0 +1,713 @@
+{
+ "summary": {
+  "n": 880,
+  "positives": 8,
+  "positive_rate": 0.00909090909090909,
+  "initial_history_n": 546,
+  "refused_by_predictor": {
+   "uniform": 0,
+   "frequency": 0,
+   "last-choice": 0,
+   "recency": 0,
+   "context-count": 1
+  },
+  "always_0.5": 0.25,
+  "always_base_rate": 0.011401931328432308,
+  "uniform": {
+   "n": 880,
+   "brier": 0.25,
+   "diff_vs_base_rate_mean_lo_hi": [
+    0.2385980686715677,
+    0.23270241186044147,
+    0.24353249557993095
+   ],
+   "calibration": [
+    {
+     "mean_pred": 0.5,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.5,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.5,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.5,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.5,
+     "obs_rate": 0.045454545454545456,
+     "n": 176
+    }
+   ]
+  },
+  "frequency": {
+   "n": 880,
+   "brier": 0.011471606551919523,
+   "diff_vs_base_rate_mean_lo_hi": [
+    6.967522348721352e-05,
+    5.5723757712261534e-05,
+    8.154737311404003e-05
+   ],
+   "calibration": [
+    {
+     "mean_pred": 0.04233057054362369,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.04882550007757999,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.057680957637356985,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.06581367113312134,
+     "obs_rate": 0.028409090909090908,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.07956379567644305,
+     "obs_rate": 0.017045454545454544,
+     "n": 176
+    }
+   ]
+  },
+  "last-choice": {
+   "n": 880,
+   "brier": 0.14772734879784252,
+   "diff_vs_base_rate_mean_lo_hi": [
+    0.13632541746941024,
+    0.13057400434355476,
+    0.1418036626691484
+   ],
+   "calibration": [
+    {
+     "mean_pred": 0.36363648760319306,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.36363648760319306,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.36363648760319306,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.36363648760319306,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.43181824380159656,
+     "obs_rate": 0.045454545454545456,
+     "n": 176
+    }
+   ]
+  },
+  "recency": {
+   "n": 880,
+   "brier": 0.009092241006543399,
+   "diff_vs_base_rate_mean_lo_hi": [
+    -0.0023096903218889097,
+    -0.0028703563609794795,
+    -0.0016220522950269158
+   ],
+   "calibration": [
+    {
+     "mean_pred": 0.003383408854657906,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.003405608712578816,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.005267637473560847,
+     "obs_rate": 0.017045454545454544,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.016274124765245555,
+     "obs_rate": 0.011363636363636364,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.0410514211736015,
+     "obs_rate": 0.017045454545454544,
+     "n": 176
+    }
+   ]
+  },
+  "context-count": {
+   "n": 879,
+   "brier": 0.013510239620152766,
+   "diff_vs_base_rate_mean_lo_hi": [
+    0.002103725034570359,
+    0.0011015315212045992,
+    0.0030420398400282296
+   ],
+   "calibration": [
+    {
+     "mean_pred": 0.018636339234422455,
+     "obs_rate": 0.0,
+     "n": 175
+    },
+    {
+     "mean_pred": 0.037176335925573865,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.05133759974487966,
+     "obs_rate": 0.011363636363636364,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.07062340724005942,
+     "obs_rate": 0.0,
+     "n": 176
+    },
+    {
+     "mean_pred": 0.14404541538254476,
+     "obs_rate": 0.03409090909090909,
+     "n": 176
+    }
+   ]
+  }
+ },
+ "predict_score": {
+  "any_significant_win": true,
+  "flagged_excluded": [],
+  "min_questions_for_verdict": 30,
+  "models": [
+   {
+    "accuracy": {
+     "hi": 0.9966,
+     "lo": 0.9841,
+     "mean": 0.9909
+    },
+    "brier": {
+     "hi": 0.0385,
+     "lo": 0.0175,
+     "mean": 0.027
+    },
+    "calibration": [
+     {
+      "hit_rate": 1.0,
+      "mean_confidence": 0.7688,
+      "n": 23,
+      "range": "0.7-0.8"
+     },
+     {
+      "hit_rate": 0.9516,
+      "mean_confidence": 0.8602,
+      "n": 124,
+      "range": "0.8-0.9"
+     },
+     {
+      "hit_rate": 0.9973,
+      "mean_confidence": 0.9536,
+      "n": 732,
+      "range": "0.9-1.0"
+     }
+    ],
+    "ece": 0.0553,
+    "log_loss": {
+     "hi": 0.1034,
+     "lo": 0.0729,
+     "mean": 0.0875
+    },
+    "model": "predict:context-count",
+    "pending": 0,
+    "refusals_logged": 1,
+    "scored": 879
+   },
+   {
+    "accuracy": {
+     "hi": 0.9966,
+     "lo": 0.9841,
+     "mean": 0.9909
+    },
+    "brier": {
+     "hi": 0.0348,
+     "lo": 0.0129,
+     "mean": 0.023
+    },
+    "calibration": [
+     {
+      "hit_rate": 0.9909,
+      "mean_confidence": 0.9411,
+      "n": 880,
+      "range": "0.9-1.0"
+     }
+    ],
+    "ece": 0.0499,
+    "log_loss": {
+     "hi": 0.1041,
+     "lo": 0.0687,
+     "mean": 0.0845
+    },
+    "model": "predict:frequency",
+    "pending": 0,
+    "refusals_logged": 0,
+    "scored": 880
+   },
+   {
+    "accuracy": {
+     "hi": 0.9784,
+     "lo": 0.9,
+     "mean": 0.9432
+    },
+    "brier": {
+     "hi": 0.4676,
+     "lo": 0.4339,
+     "mean": 0.4494
+    },
+    "calibration": [
+     {
+      "hit_rate": 0.9432,
+      "mean_confidence": 0.4667,
+      "n": 880,
+      "range": "0.4-0.5"
+     }
+    ],
+    "ece": 0.4765,
+    "log_loss": {
+     "hi": 0.8206,
+     "lo": 0.7736,
+     "mean": 0.7939
+    },
+    "model": "predict:last-choice",
+    "pending": 0,
+    "refusals_logged": 0,
+    "scored": 880
+   },
+   {
+    "accuracy": {
+     "hi": 0.9966,
+     "lo": 0.9841,
+     "mean": 0.9909
+    },
+    "brier": {
+     "hi": 0.0311,
+     "lo": 0.0073,
+     "mean": 0.0182
+    },
+    "calibration": [
+     {
+      "hit_rate": 0.9909,
+      "mean_confidence": 0.9828,
+      "n": 880,
+      "range": "0.9-1.0"
+     }
+    ],
+    "ece": 0.0081,
+    "log_loss": {
+     "hi": 0.0851,
+     "lo": 0.0305,
+     "mean": 0.0549
+    },
+    "model": "predict:recency",
+    "pending": 0,
+    "refusals_logged": 0,
+    "scored": 880
+   },
+   {
+    "accuracy": {
+     "hi": 0.0159,
+     "lo": 0.0034,
+     "mean": 0.0091
+    },
+    "brier": {
+     "hi": 0.5002,
+     "lo": 0.5002,
+     "mean": 0.5002
+    },
+    "calibration": [
+     {
+      "hit_rate": 0.0091,
+      "mean_confidence": 0.495,
+      "n": 880,
+      "range": "0.4-0.5"
+     }
+    ],
+    "ece": 0.4859,
+    "log_loss": {
+     "hi": 0.7032,
+     "lo": 0.7032,
+     "mean": 0.7032
+    },
+    "model": "predict:uniform",
+    "pending": 0,
+    "refusals_logged": 0,
+    "scored": 880
+   }
+  ],
+  "note": "gain = baseline minus predictor, so positive means the predictor is better; 95% moving-block bootstrap intervals; verdicts need at least 30 common questions and use the Brier interval; this is accuracy on your own log so far, not a general claim",
+  "paired_comparisons": [
+   {
+    "brier_gain": {
+     "hi": 0.4826,
+     "lo": 0.4616,
+     "mean": 0.4731
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": 0.6303,
+     "lo": 0.5998,
+     "mean": 0.6157
+    },
+    "model": "predict:context-count",
+    "verdict": "better",
+    "versus": "predict:uniform",
+    "wins": 871
+   },
+   {
+    "brier_gain": {
+     "hi": -0.0023,
+     "lo": -0.0057,
+     "mean": -0.0041
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": 0.0012,
+     "lo": -0.0069,
+     "mean": -0.003
+    },
+    "model": "predict:context-count",
+    "verdict": "worse",
+    "versus": "predict:frequency",
+    "wins": 517
+   },
+   {
+    "brier_gain": {
+     "hi": 0.4402,
+     "lo": 0.4077,
+     "mean": 0.4224
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": 0.7309,
+     "lo": 0.6856,
+     "mean": 0.7065
+    },
+    "model": "predict:context-count",
+    "verdict": "better",
+    "versus": "predict:last-choice",
+    "wins": 871
+   },
+   {
+    "brier_gain": {
+     "hi": -0.006,
+     "lo": -0.0112,
+     "mean": -0.0088
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": -0.0189,
+     "lo": -0.0451,
+     "mean": -0.0326
+    },
+    "model": "predict:context-count",
+    "verdict": "worse",
+    "versus": "predict:recency",
+    "wins": 59
+   },
+   {
+    "brier_gain": {
+     "hi": 0.4873,
+     "lo": 0.4654,
+     "mean": 0.4772
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.6345,
+     "lo": 0.5991,
+     "mean": 0.6187
+    },
+    "model": "predict:frequency",
+    "verdict": "better",
+    "versus": "predict:uniform",
+    "wins": 872
+   },
+   {
+    "brier_gain": {
+     "hi": 0.4437,
+     "lo": 0.411,
+     "mean": 0.4264
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.7356,
+     "lo": 0.6874,
+     "mean": 0.7094
+    },
+    "model": "predict:frequency",
+    "verdict": "better",
+    "versus": "predict:last-choice",
+    "wins": 872
+   },
+   {
+    "brier_gain": {
+     "hi": -0.0035,
+     "lo": -0.0058,
+     "mean": -0.0047
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.0174,
+     "lo": -0.039,
+     "mean": -0.0296
+    },
+    "model": "predict:frequency",
+    "verdict": "worse",
+    "versus": "predict:recency",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": 0.0057,
+     "lo": 0.0023,
+     "mean": 0.0041
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": 0.0069,
+     "lo": -0.0012,
+     "mean": 0.003
+    },
+    "model": "predict:frequency",
+    "verdict": "better",
+    "versus": "predict:context-count",
+    "wins": 362
+   },
+   {
+    "brier_gain": {
+     "hi": 0.0662,
+     "lo": 0.0326,
+     "mean": 0.0508
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.0704,
+     "lo": -0.1174,
+     "mean": -0.0907
+    },
+    "model": "predict:last-choice",
+    "verdict": "better",
+    "versus": "predict:uniform",
+    "wins": 830
+   },
+   {
+    "brier_gain": {
+     "hi": -0.411,
+     "lo": -0.4437,
+     "mean": -0.4264
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.6874,
+     "lo": -0.7356,
+     "mean": -0.7094
+    },
+    "model": "predict:last-choice",
+    "verdict": "worse",
+    "versus": "predict:frequency",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": -0.4152,
+     "lo": -0.4491,
+     "mean": -0.4312
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.7083,
+     "lo": -0.7687,
+     "mean": -0.7391
+    },
+    "model": "predict:last-choice",
+    "verdict": "worse",
+    "versus": "predict:recency",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": -0.4077,
+     "lo": -0.4402,
+     "mean": -0.4224
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": -0.6856,
+     "lo": -0.7309,
+     "mean": -0.7065
+    },
+    "model": "predict:last-choice",
+    "verdict": "worse",
+    "versus": "predict:context-count",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": 0.4929,
+     "lo": 0.4691,
+     "mean": 0.4819
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.6727,
+     "lo": 0.6181,
+     "mean": 0.6483
+    },
+    "model": "predict:recency",
+    "verdict": "better",
+    "versus": "predict:uniform",
+    "wins": 872
+   },
+   {
+    "brier_gain": {
+     "hi": 0.0058,
+     "lo": 0.0035,
+     "mean": 0.0047
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.039,
+     "lo": 0.0174,
+     "mean": 0.0296
+    },
+    "model": "predict:recency",
+    "verdict": "better",
+    "versus": "predict:frequency",
+    "wins": 872
+   },
+   {
+    "brier_gain": {
+     "hi": 0.4491,
+     "lo": 0.4152,
+     "mean": 0.4312
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.7687,
+     "lo": 0.7083,
+     "mean": 0.7391
+    },
+    "model": "predict:recency",
+    "verdict": "better",
+    "versus": "predict:last-choice",
+    "wins": 872
+   },
+   {
+    "brier_gain": {
+     "hi": 0.0112,
+     "lo": 0.006,
+     "mean": 0.0088
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": 0.0451,
+     "lo": 0.0189,
+     "mean": 0.0326
+    },
+    "model": "predict:recency",
+    "verdict": "better",
+    "versus": "predict:context-count",
+    "wins": 820
+   },
+   {
+    "brier_gain": {
+     "hi": -0.4654,
+     "lo": -0.4873,
+     "mean": -0.4772
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.5991,
+     "lo": -0.6345,
+     "mean": -0.6187
+    },
+    "model": "predict:uniform",
+    "verdict": "worse",
+    "versus": "predict:frequency",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": -0.0326,
+     "lo": -0.0662,
+     "mean": -0.0508
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": 0.1174,
+     "lo": 0.0704,
+     "mean": 0.0907
+    },
+    "model": "predict:uniform",
+    "verdict": "worse",
+    "versus": "predict:last-choice",
+    "wins": 50
+   },
+   {
+    "brier_gain": {
+     "hi": -0.4691,
+     "lo": -0.4929,
+     "mean": -0.4819
+    },
+    "common_questions": 880,
+    "log_loss_gain": {
+     "hi": -0.6181,
+     "lo": -0.6727,
+     "mean": -0.6483
+    },
+    "model": "predict:uniform",
+    "verdict": "worse",
+    "versus": "predict:recency",
+    "wins": 8
+   },
+   {
+    "brier_gain": {
+     "hi": -0.4616,
+     "lo": -0.4826,
+     "mean": -0.4731
+    },
+    "common_questions": 879,
+    "log_loss_gain": {
+     "hi": -0.5998,
+     "lo": -0.6303,
+     "mean": -0.6157
+    },
+    "model": "predict:uniform",
+    "verdict": "worse",
+    "versus": "predict:context-count",
+    "wins": 8
+   }
+  ],
+  "pending_by_model": {},
+  "refusals_logged_by_predictor": {
+   "context-count": 1
+  }
+ }
+}
