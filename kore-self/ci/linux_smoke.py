@@ -27,6 +27,12 @@ def rpc(method, params=None):
 def tool(name, args=None):
     r = rpc("tools/call", {"name": name, "arguments": args or {}})
     return r["result"]["content"][0]["text"] if "result" in r else json.dumps(r)
+def jtool(name, args=None):
+    t = tool(name, args)
+    try: return json.loads(t)
+    except Exception:
+        print("RAW non-JSON response from", name, ":", t[:600]); fails.append(name + " (non-JSON)"); return {}
+
 def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name, detail[:120])
     if not cond: fails.append(name)
@@ -38,19 +44,19 @@ try:
         check("daemon starts", False); raise SystemExit(1)
     n = len(rpc("tools/list")["result"]["tools"])
     check("tools/list has >= 100 tools", n >= 100, f"count={n}")
-    j = json.loads(tool("self_ingest_folder", {"path": "samples/journal"}))
+    j = jtool("self_ingest_folder", {"path": "samples/journal"})
     check("ingest journal adds 15", j.get("added") == 15 and j.get("errors") == 0, json.dumps(j)[:100])
-    j = json.loads(tool("self_ingest_folder", {"path": "samples/journal"}))
+    j = jtool("self_ingest_folder", {"path": "samples/journal"})
     check("re-ingest is idempotent (15 duplicates)", j.get("added") == 0 and j.get("duplicate") == 15)
-    j = json.loads(tool("self_recall_v2", {"query": "morning walk habit", "top_k": 2}))
+    j = jtool("self_recall_v2", {"query": "morning walk habit", "top_k": 2})
     check("recall finds the walk entries", j.get("found") == 2 and "walk" in j["results"][0]["text"])
-    j = json.loads(tool("self_ingest_csv", {"path": "samples/choices.csv", "mapping": {"occurred_at": "occurred_at", "text": "text", "kind": "kind", "tags": "tags"}}))
+    j = jtool("self_ingest_csv", {"path": "samples/choices.csv", "mapping": {"occurred_at": "occurred_at", "text": "text", "kind": "kind", "tags": "tags"}})
     check("ingest choices.csv adds 10", j.get("added") == 10)
-    j = json.loads(tool("predict_make", {"context": "morning", "made_at": "2026-04-20T00:00:00Z"}))
+    j = jtool("predict_make", {"context": "morning", "made_at": "2026-04-20T00:00:00Z"})
     check("predict_make writes 5 forecasts", len(j.get("written", [])) == 5)
-    j = json.loads(tool("predict_resolve", {"question_id": "next-choice:morning@2026-04-20T00:00:00Z", "actual": "walk", "resolved_at": "2026-04-21T00:00:00Z"}))
+    j = jtool("predict_resolve", {"question_id": "next-choice:morning@2026-04-20T00:00:00Z", "actual": "walk", "resolved_at": "2026-04-21T00:00:00Z"})
     check("predict_resolve resolves 5", len(j.get("resolved", [])) == 5)
-    j = json.loads(tool("predict_score"))
+    j = jtool("predict_score")
     check("predict_score scores the question", all(m["scored"] == 1 for m in j["models"]))
     t = tool("self_verify")
     check("self_verify OK", t.startswith("OK"), t)
@@ -62,7 +68,7 @@ try:
     with open(os.path.join(home, OWNER, "autonomy_policy.txt"), "w") as f: f.write("[L2]\nself_aru_write\n")
     t = tool("self_aru_write")
     check("gated tool passes the gate once listed under L2", "denied by authorize" not in t, t)
-    j = json.loads(tool("self_recall_v2", {"query": "authorize deny self_aru_write", "top_k": 2}))
+    j = jtool("self_recall_v2", {"query": "authorize deny self_aru_write", "top_k": 2})
     tags = [x for r in j["results"] for x in r["tags"]]
     check("audit rows for deny and allow exist", "decision:deny" in tags and "decision:allow" in tags, str(tags))
 finally:
