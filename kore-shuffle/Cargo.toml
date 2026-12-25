@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 kore-core  = { workspace = true }
-kore-store = { path = "../kore-store" }
+kore-store = { path = "../kore-store", features = ["zstd"] }
 thiserror  = { workspace = true }
 rayon      = { workspace = true }
 serde      = { workspace = true }

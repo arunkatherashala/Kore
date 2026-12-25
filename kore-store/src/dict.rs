@@ -18,7 +18,9 @@
 
 use kore_core::KoreError;
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "zstd")]
+use std::sync::{Mutex, OnceLock};
 
 pub const DICT_MAGIC: &[u8; 4] = b"KDIC";
 pub const DICT_VERSION: u16 = 1;
@@ -43,7 +45,9 @@ struct Inner {
     content: Vec<u8>,
     id: [u8; 32],
     bytes: Vec<u8>,
+    #[cfg(feature = "zstd")]
     ddict: OnceLock<zstd::dict::DecoderDictionary<'static>>,
+    #[cfg(feature = "zstd")]
     cdicts: Mutex<Vec<(i32, Arc<zstd::dict::EncoderDictionary<'static>>)>>,
 }
 
@@ -65,7 +69,11 @@ impl SharedDict {
         bytes.extend_from_slice(&content);
         let id: [u8; 32] = Sha256::digest(&bytes).into();
         bytes.extend_from_slice(&id);
-        Ok(SharedDict { inner: Arc::new(Inner { kind, content, id, bytes, ddict: OnceLock::new(), cdicts: Mutex::new(Vec::new()) }) })
+        Ok(SharedDict { inner: Arc::new(Inner {
+            kind, content, id, bytes,
+            #[cfg(feature = "zstd")] ddict: OnceLock::new(),
+            #[cfg(feature = "zstd")] cdicts: Mutex::new(Vec::new()),
+        }) })
     }
 
     /// Raw-content dictionary (e.g. the text of a first segment). If the bytes happen to start with the
@@ -79,8 +87,12 @@ impl SharedDict {
 
     /// zstd-trained dictionary of at most `max_size` bytes from `samples`.
     pub fn train<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> Result<SharedDict, KoreError> {
+        #[cfg(not(feature = "zstd"))]
+        { let _ = (samples, max_size); return Err(bad(crate::zs::MISSING)); }
+        #[cfg(feature = "zstd")]
         let d = zstd::dict::from_samples(samples, max_size).map_err(|e| bad(format!("dictionary training failed: {e}")))?;
-        Self::build(KIND_TRAINED, d)
+        #[cfg(feature = "zstd")]
+        { Self::build(KIND_TRAINED, d) }
     }
 
     /// Parse and verify a serialized dictionary object (strict: exact length, known version and kind,
@@ -112,6 +124,13 @@ impl SharedDict {
     /// File name convention for stores that keep dictionaries next to their segments.
     pub fn file_name(&self) -> String { format!("{}.kdic", self.id_hex()) }
 
+    #[cfg(not(feature = "zstd"))]
+    pub(crate) fn compress(&self, _raw: &[u8], _level: i32) -> Vec<u8> { panic!("{}", crate::zs::MISSING) }
+
+    #[cfg(not(feature = "zstd"))]
+    pub(crate) fn decompress(&self, _body: &[u8], _raw_len: usize) -> Result<Vec<u8>, KoreError> { Err(bad(crate::zs::MISSING)) }
+
+    #[cfg(feature = "zstd")]
     pub(crate) fn compress(&self, raw: &[u8], level: i32) -> Vec<u8> {
         let cd = {
             let mut g = self.inner.cdicts.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,6 +148,7 @@ impl SharedDict {
         c.compress(raw).expect("zstd in-memory compress")
     }
 
+    #[cfg(feature = "zstd")]
     pub(crate) fn decompress(&self, body: &[u8], raw_len: usize) -> Result<Vec<u8>, KoreError> {
         let dd = self.inner.ddict.get_or_init(|| zstd::dict::DecoderDictionary::copy(&self.inner.content));
         let mut d = zstd::bulk::Decompressor::with_prepared_dictionary(dd).map_err(|e| bad(format!("ZSTD: {e}")))?;

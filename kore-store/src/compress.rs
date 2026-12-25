@@ -360,6 +360,7 @@ pub fn decode_strdict(data: &[u8], n: usize) -> (Vec<u32>, Vec<String>) {
 }
 
 // ── ZSTD compression (better ratio than LZ4) ──────────────────────────────────
+#[cfg(feature = "zstd")]
 pub fn zstd_encode(data: &[u8]) -> Vec<u8> {
     zstd_encode_reused(data).unwrap_or_else(|| zstd::encode_all(data, 3).unwrap_or_else(|_| data.to_vec()))
 }
@@ -367,6 +368,7 @@ pub fn zstd_encode(data: &[u8]) -> Vec<u8> {
 /// Byte-for-byte the same as `zstd::encode_all(data, 3)` (same streaming encoder, same calls), but on
 /// a per-thread compression context created once instead of once per column. None when the context is
 /// busy or any step fails; the caller then uses `encode_all` itself.
+#[cfg(feature = "zstd")]
 fn zstd_encode_reused(data: &[u8]) -> Option<Vec<u8>> {
     use std::cell::RefCell;
     use zstd::zstd_safe::{CCtx, CParameter, ResetDirective};
@@ -420,6 +422,7 @@ pub fn byte_unshuffle(data: &[u8], width: usize) -> Vec<u8> {
 /// buffer pre-sized from `size_hint` (or the frame header when it records the content size), with no
 /// intermediate read buffer. Anything the fast path does not finish cleanly (error, truncated frame,
 /// trailing bytes, empty input) is handed to `zstd::decode_all`, so results and errors are unchanged.
+#[cfg(feature = "zstd")]
 pub fn zstd_decode_all(src: &[u8], size_hint: usize) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     if zstd_decode_into(src, size_hint, &mut out) { Ok(out) } else { zstd::decode_all(src) }
@@ -428,6 +431,7 @@ pub fn zstd_decode_all(src: &[u8], size_hint: usize) -> std::io::Result<Vec<u8>>
 /// The fast path of `zstd_decode_all`, decoding into `out` (cleared first; its capacity is reused).
 /// Returns false, with `out` in an unspecified state, when the input needs `zstd::decode_all` to get
 /// the result or the error that function gives.
+#[cfg(feature = "zstd")]
 pub fn zstd_decode_into(src: &[u8], size_hint: usize, out: &mut Vec<u8>) -> bool {
     use std::cell::RefCell;
     use zstd::zstd_safe::{DCtx, InBuffer, OutBuffer, ResetDirective};
@@ -463,6 +467,7 @@ pub fn zstd_decode_into(src: &[u8], size_hint: usize, out: &mut Vec<u8>) -> bool
     })
 }
 
+#[cfg(feature = "zstd")]
 pub fn zstd_decode(data: &[u8], n: usize) -> Vec<u8> {
     zstd::decode_all(data).unwrap_or_else(|_| vec![0; n])
 }
@@ -873,6 +878,7 @@ mod speed_equivalence_tests {
     }
 
     #[test]
+    #[cfg(feature = "zstd")]
     fn zstd_encode_is_byte_identical_to_encode_all() {
         let mut r = Rng(0x0bad_cafe_f00d_1234);
         let mut inputs: Vec<Vec<u8>> = vec![vec![], vec![7], vec![0; 300_000]];
@@ -890,6 +896,7 @@ mod speed_equivalence_tests {
     }
 
     #[test]
+    #[cfg(feature = "zstd")]
     fn zstd_decode_all_matches_decode_all_on_good_and_bad_input() {
         let mut r = Rng(0x5eed_5eed_5eed_5eed);
         let mut cases: Vec<Vec<u8>> = vec![vec![], vec![0x28, 0xb5, 0x2f, 0xfd], r.bytes(100, 256)];
@@ -958,3 +965,15 @@ mod speed_equivalence_tests {
         assert_eq!(decode_strs(&split), decode_strs_reference(&split));
     }
 }
+
+// Without the `zstd` feature: nothing is written with zstd, and reading it is a clear error.
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_encode(_data: &[u8]) -> Vec<u8> { panic!("{}", crate::zs::MISSING) }
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_decode_all(_src: &[u8], _size_hint: usize) -> std::io::Result<Vec<u8>> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, crate::zs::MISSING))
+}
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_decode_into(_src: &[u8], _size_hint: usize, _out: &mut Vec<u8>) -> bool { false }
+#[cfg(not(feature = "zstd"))]
+pub fn zstd_decode(_data: &[u8], _n: usize) -> Vec<u8> { panic!("{}", crate::zs::MISSING) }

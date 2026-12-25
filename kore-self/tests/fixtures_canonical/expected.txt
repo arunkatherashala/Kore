@@ -1,0 +1,74 @@
+# Canonical kore-3 fixtures: '== <file> sha256 <hex>' then the conformance digest of the decoded table
+# ('rows N', then '<name> <type> <nulls> <fnv64>' per column; names use the header escape).
+== table_auto.kore sha256 81b7fcdfb214e95bcdcf060a202ac90a3ee12a68813ab8bf6a29e66f8ccdbc2f
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147
+== table_plain.kore sha256 19eb269f9326196ef9a6a5d5feec68c6d08d252998373e1187f29542afcec148
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147
+== table_lz4.kore sha256 87c5a4180b4b15b0e76f24819dd7efb20a2907ebd4fda053c1df2e6ac5ae2a84
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147
+== table_hz.kore sha256 55311ddf9c3c5c0e1b9efea12ade33e82c74f4b794467fd25a023e19f21a2a06
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147
+== table_zstd.kore sha256 264be0cdefb32fe7cf51ec64b201c22672df610acdaccacab0fdaeb0375cd4b9
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147
+== transforms.kore sha256 206549600d3821a5ff9a2ee38b2284be6c357f435b827cbb64e2e756ec1ae075
+rows 2000
+delta i64 21 22423d3ceee121bc
+varint i64 23 61ddfde65587622e
+dict str 40 4229c183e0547405
+hex str 33 96152fa4de835d6d
+plain str 47 de4e3fe1de4b3dd4
+== types_edge.kore sha256 91a444a998bfb7deb80e59e3e3ebddcca1ee9ca2eefa75d42d76fea197d4e3aa
+rows 8
+i i64 1 e76b1b93ea718108
+f f64 1 ec46ff483bcfb098
+b bool 2 2452949356a8e192
+s str 1 d968cb051d0ec5b9
+null_i i64 8 a8c7f832281a39c5
+null_f f64 8 a8c7f832281a39c5
+null_b bool 8 a8c7f832281a39c5
+null_s str 8 a8c7f832281a39c5
+== empty.kore sha256 baf95de9eef43e5eed55fa459c2da56c5e2a54acb767f06ff1c33e12fa17e62c
+rows 0
+i i64 0 cbf29ce484222325
+f f64 0 cbf29ce484222325
+b bool 0 cbf29ce484222325
+s str 0 cbf29ce484222325
+== preview_escape.kore sha256 5e8eef631735b3daf6c0d2c58dd7f49a6f6a628d2ea3565b720ec25d3507c4e2
+rows 4
+plain i64 1 1fcedb9376431456
+with\x20space f64 0 073d48d2591fd2fe
+new\x0aline bool 1 eed7bbb4fc7282ea
+\x23hash\x3deq\x7cbar\x5d str 1 763fcfd88ba47eec
+\x5blead\\back\u2028é😀 str 0 e36ba1b41c666c0f
+== raw_kore3.kore sha256 ce4bb3b81afa1af24ef8afb03459b3fcbb9d209fdd3dcc3229c75a9a70df61e3
+rows 3000
+i i64 300 c7f0c45dafb75387
+f f64 231 ab4ee14822f066c5
+s str 273 deafcce0e8baff38
+b bool 429 e92683312bed5351
+q i64 0 8af047db7be13147

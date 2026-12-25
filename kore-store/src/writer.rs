@@ -73,16 +73,19 @@ fn try_best_compression(comp: Compression, data: Vec<u8>) -> (Compression, Vec<u
     let try_shuffle = stride > 0 && data.len() % stride == 0
         && std::env::var("KORE_SHUFFLE").map(|v| v == "1").unwrap_or(false);
 
+    // without the `zstd` feature only lz4 is tried
+    let have_zstd = crate::zs::AVAILABLE;
+    let try_shuffle = try_shuffle && have_zstd;
     let (lz4, (zstd, shuffled)) = rayon::join(
         || lz4_flex::compress_prepend_size(&data),
         || rayon::join(
-            || compress::zstd_encode(&data),
+            || if have_zstd { compress::zstd_encode(&data) } else { Vec::new() },
             || if try_shuffle { Some(compress::zstd_encode(&compress::byte_shuffle(&data, stride))) } else { None },
         ),
     );
 
     // Pick best compression ratio
-    let (mut final_codec, mut final_data) = if lz4.len() < zstd.len() {
+    let (mut final_codec, mut final_data) = if !have_zstd || lz4.len() < zstd.len() {
         (Compression::Lz4, lz4)
     } else {
         (Compression::Zstd, zstd)
