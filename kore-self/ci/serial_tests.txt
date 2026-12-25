@@ -1,0 +1,7 @@
+# Tests whose assertion depends on wall-clock time. They run one at a time with one printed retry
+# (ci/run_tests.sh serial); all other tests run in the parallel step. Exact test names, one per line.
+# vii_hundred_idle_ticks failed in the 2026-12-24 baseline run on a loaded machine (10 s budget).
+daily::tests::vii_hundred_idle_ticks_no_events_under_budget
+autonomy::l2a_tests::l21_idle_ticks_write_nothing
+selftrain::tests::budget_and_thread_caps_are_enforced
+actions::exit_tests::actions_exit_tests

@@ -37,3 +37,26 @@ The fix: one `authorize::gate_mcp()` at both MCP entry points, actor `mcp`.
 - G8 self-approval: `by` of being/thinker/policy/Policy:L2 refused; train_model never auto-approves; auto-approval stops at the hourly cap.
 - G9 the policy file, action_roots and the new controller key cannot be written by any tool path (`safe_path`).
 - G10 every allow and every deny writes exactly one audit row.
+
+## Results (measured 2026-12-24, Windows, debug build, temp homes)
+
+Baseline before any change (`cargo test -p kore-self --bin kore-self`): 782 passed, 1 failed, 12 ignored; the failure was
+`daily::tests::vii_hundred_idle_ticks_no_events_under_budget` (10 s wall-clock budget, machine under load).
+After the change, full run: 798 passed, 2 failed (both wall-clock tests: that one and `autonomy::l2a_tests::l21_idle_ticks_write_nothing`,
+which has a 30 s budget), 12 ignored; both pass alone in under 1 s (`ci/run_tests.sh serial`: 4 of 4 ok, no retry needed).
+New tests: 8 in `crypt` (E1-E6 plus key parsing), 9 in `gate_tests` (G1-G10); all pass.
+
+(a) A1 yes (ubuntu-latest and windows-latest), A2 yes: tests are never `continue-on-error`. Clippy: the repo does NOT pass clippy today
+(`cargo clippy -p kore-self --all-targets`: 1 deny-level error in `being_tools.rs:152` plus about 440 warnings in the bin, 435+ more in tests),
+so clippy is the only non-blocking step; fix the error and the step can be made blocking.
+A3 yes: `ci/serial_tests.txt` (4 timing tests) run by `ci/run_tests.sh serial`; a retry prints `RETRY:` and a workflow warning; a second failure fails the job.
+Checked with a stubbed cargo: first fail then pass prints RETRY and exits 0; two fails exit 1. A4: the YAML is simple and was read by eye; no YAML parser was available offline, so GitHub itself is the first real parse.
+
+(b) E1-E6 pass. Covered files: everything written by `aru_store::write_payload` (memories.kore, becoming.kore, aru artifacts).
+Not covered: the versioned event log segments. Migration: `kore-self --enc-migrate encrypt|decrypt <owner>`; the plaintext backup
+(`*.pre-enc-<stamp>.bak`) stays until the owner deletes it. Not enabled on any real home.
+
+(c) Audit finding (a real gap): the chat thinker already went through `authorize()`, but the MCP entry points did not. `self_action_run` (starts a process),
+`self_action_approve`/`reject`/`propose_next`, `self_aru_write`, `self_train_propose` and `self_model_rollback` were callable by any MCP client with no
+policy check, no audit row, no cap and no kill switch. Fixed with `authorize::gate_mcp` at both MCP dispatch points. Limit that remains: MCP has no caller
+authentication, so "who approves" cannot be proven there; `by` stays a label, L3 means never over MCP, and the human approval path is chat_approve or editing the policy by hand.

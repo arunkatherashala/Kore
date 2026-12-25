@@ -1,0 +1,57 @@
+name: kore-self CI
+
+on:
+  push:
+    branches: [main, main-Digital-Life-AI]
+    paths: ["kore-self/**", "Cargo.toml", "Cargo.lock", ".github/workflows/kore-self-ci.yml"]
+  pull_request:
+    paths: ["kore-self/**", "Cargo.toml", "Cargo.lock", ".github/workflows/kore-self-ci.yml"]
+
+jobs:
+  kore-self:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-kore-self-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build kore-self
+        run: cargo build -p kore-self
+
+      # All tests except the timing-dependent ones (kore-self/ci/serial_tests.txt), which run in the next step.
+      # No continue-on-error: a failure here fails the job.
+      - name: Test kore-self (parallel part)
+        run: bash kore-self/ci/run_tests.sh parallel
+
+      # The timing-dependent tests: one at a time, one retry each. A retry is PRINTED as a RETRY line and
+      # as a workflow warning; the second failure fails the job.
+      - name: Test kore-self (serial, one retry that is printed)
+        run: bash kore-self/ci/run_tests.sh serial
+
+      # Clippy: see kore-self/docs/HARDENING.md for the recorded warning count. Non-blocking only because the
+      # repo does not pass clippy today; tests above are never masked.
+      - name: Clippy (non-blocking, repo does not pass clippy yet)
+        continue-on-error: true
+        run: cargo clippy -p kore-self --all-targets
