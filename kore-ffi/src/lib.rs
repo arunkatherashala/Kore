@@ -1795,6 +1795,97 @@ fn block_to_json_stripped(block: &DataBlock) -> String {
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
 }
 
+
+// ── Native aggregates (MCP query hot path) ──────────────────────────────────
+// Distinct/min/max over a raw numeric buffer, for callers (the Python MCP
+// server) that would otherwise sort in numpy. Distinct is exact: f64
+// values are normalized to bits with -0.0 == 0.0 and every NaN counting
+// once, matching Python set semantics. Min/max follow Python's
+// order-dependent NaN semantics (a leading NaN stays the min/max).
+// The sum is deliberately NOT here: float sums need compensated /
+// long-double accumulation, which the caller already does exactly.
+
+fn distinct_u64<T: Copy>(vals: &[T], norm: impl Fn(T) -> u64) -> u64 {
+    // Open-addressing hash set over the normalized bit patterns: no
+    // sorted copy of the column (that lost to numpy's unique). Load
+    // factor <= 1/2, splitmix64 finalizer as the hash.
+    let cap = (vals.len() * 2).next_power_of_two().max(16);
+    let mask = cap - 1;
+    let mut table = vec![0u64; cap];
+    let mut occupied = vec![false; cap];
+    let mut count = 0u64;
+    for &v in vals {
+        let b = norm(v);
+        let mut h = b.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let mut i = ((h ^ (h >> 31)) as usize) & mask;
+        loop {
+            if !occupied[i] {
+                occupied[i] = true;
+                table[i] = b;
+                count += 1;
+                break;
+            }
+            if table[i] == b { break; }
+            i = (i + 1) & mask;
+        }
+    }
+    count
+}
+
+/// Distinct count and min/max of `len` f64 values. Returns 0, or -1 on
+/// null pointers (len 0 writes distinct 0 and min/max 0.0).
+#[no_mangle]
+pub unsafe extern "C" fn kore_aggregate_f64(data: *const c_double, len: u64, distinct_out: *mut u64, min_out: *mut c_double, max_out: *mut c_double) -> c_int {
+    ffi_guard("kore_aggregate_f64", -1, || {
+    if distinct_out.is_null() || min_out.is_null() || max_out.is_null() || (len > 0 && data.is_null()) {
+        set_error("kore_aggregate_f64: null pointer");
+        return -1;
+    }
+    if len == 0 {
+        *distinct_out = 0; *min_out = 0.0; *max_out = 0.0;
+        return 0;
+    }
+    let vals = std::slice::from_raw_parts(data, len as usize);
+    let (mut lo, mut hi) = (vals[0], vals[0]);
+    for &v in &vals[1..] {
+        if v < lo { lo = v; }
+        if v > hi { hi = v; }
+    }
+    *distinct_out = distinct_u64(vals, |v| {
+        if v == 0.0 { 0 } else if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() }
+    });
+    *min_out = lo; *max_out = hi;
+    0
+    })
+}
+
+/// Distinct count and min/max of `len` i64 values. Returns 0, or -1 on
+/// null pointers (len 0 writes distinct 0 and min/max 0).
+#[no_mangle]
+pub unsafe extern "C" fn kore_aggregate_i64(data: *const c_longlong, len: u64, distinct_out: *mut u64, min_out: *mut c_longlong, max_out: *mut c_longlong) -> c_int {
+    ffi_guard("kore_aggregate_i64", -1, || {
+    if distinct_out.is_null() || min_out.is_null() || max_out.is_null() || (len > 0 && data.is_null()) {
+        set_error("kore_aggregate_i64: null pointer");
+        return -1;
+    }
+    if len == 0 {
+        *distinct_out = 0; *min_out = 0; *max_out = 0;
+        return 0;
+    }
+    let vals = std::slice::from_raw_parts(data, len as usize);
+    let (mut lo, mut hi) = (vals[0], vals[0]);
+    for &v in &vals[1..] {
+        if v < lo { lo = v; }
+        if v > hi { hi = v; }
+    }
+    *distinct_out = distinct_u64(vals, |v| v as u64);
+    *min_out = lo; *max_out = hi;
+    0
+    })
+}
+
 #[cfg(test)]
 mod native_column_tests {
     use super::*;
@@ -2184,16 +2275,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 68, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 68, "no_mangle count");
+        assert_eq!(names.len(), 70, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 70, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 68);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 70);
     }
 
-    /// Call all 68 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 70 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -2275,9 +2366,11 @@ mod hardening_tests {
             chk("kore_block_strdict32_info", kore_block_strdict32_info(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_get_strdict32_v", kore_block_get_strdict32_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_add_strdict32_v", kore_block_add_strdict32_v(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), 0, 0) == -1);
+            chk("kore_aggregate_f64", kore_aggregate_f64(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_aggregate_i64", kore_aggregate_i64(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 68);
+        assert_eq!(checked, 70);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -2377,8 +2470,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 68);
-        assert_eq!(h.len(), 68, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 70);
+        assert_eq!(h.len(), 70, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };

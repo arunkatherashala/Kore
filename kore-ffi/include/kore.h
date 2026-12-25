@@ -8,6 +8,13 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Distinct count and min/max of `len` f64 values (exact: -0.0 == 0.0, NaN counts once, */
+/* min/max follow Python order-dependent NaN semantics). Returns 0 or -1 on null pointers. */
+int kore_aggregate_f64(const double* data, uint64_t len, uint64_t* distinct_out, double* min_out, double* max_out);
+
+/* Distinct count and min/max of `len` i64 values. Returns 0 or -1 on null pointers. */
+int kore_aggregate_i64(const long long* data, uint64_t len, uint64_t* distinct_out, long long* min_out, long long* max_out);
+
 #ifdef __cplusplus
 extern "C" {
 #endif

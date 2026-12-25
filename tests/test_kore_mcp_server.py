@@ -404,3 +404,65 @@ def test_trust_header_stats_opt_in_only(tmp_path):
     assert proven["aggregates"]["name"] == trusted["aggregates"]["name"]
     assert proven["columns_read"] == ["name"]
     assert "aggregates_source" not in proven
+
+
+def test_sorted_span_filter_exact(tmp_path):
+    import array as _array
+    if mcp._numpy() is None:
+        pytest.skip("sorted span needs numpy")
+    col = _array.array("q", [i // 3 for i in range(30000)])  # ascending, dupes
+    for op, val in [("eq", 100), ("gt", 100), ("ge", 100), ("lt", 100),
+                    ("le", 100), ("eq", 100.5), ("gt", 100.5), ("ne", 100)]:
+        span = mcp._sorted_span(col, op, val)
+        if op == "ne":
+            assert span is None
+            continue
+        lo, hi = span
+        expect = [v for v in col if mcp._OPS[op](v, val)]
+        assert list(col[lo:hi]) == expect, (op, val)
+    # unrepresentable bounds keep the mask path
+    fcol = _array.array("d", [float(i) for i in range(10000)])
+    assert mcp._sorted_span(fcol, "eq", 2**53 + 1) is None
+    assert mcp._sorted_span(col, "gt", float("nan")) is None
+    # end to end through kore_query
+    block = kore.create_data_block()
+    block.add_column("id", kore.DataType.I64, list(range(20000)))
+    block.add_column("amt", kore.DataType.F64, [float(i) for i in range(20000)])
+    path = str(tmp_path / "sorted.kore")
+    kore.write_file(path, block, preview_rows=0)
+    out = mcp.kore_query(path, ["amt"], {"column": "id", "op": "gt", "value": 19990},
+                         allow_rows=True)
+    assert out["rows_matched"] == 9 and out["rows_returned"] == 9
+    assert out["aggregates"]["amt"]["sum"] == sum(range(19991, 20000))
+
+
+def test_verify_dictionary_hash_stable_and_cached(tmp_path):
+    names = [f"user-{i % 500}" for i in range(20000)]
+    block = kore.create_data_block()
+    block.add_column("name", kore.DataType.STR, names)
+    path = str(tmp_path / "dict.kore")
+    kore.write_file(path, block, preview_rows=0)
+    first = mcp.kore_verify(path)
+    assert first["ok"] and first["columns"]["name"]["nulls"] == 0
+    # repeat verify of the unchanged file returns the cached proof
+    second = mcp.kore_verify(path)
+    assert second == first
+    # migrate rewrites the file; the column hash must not change even
+    # if the writer's dictionary order does
+    out_path = str(tmp_path / "dict-migrated.kore")
+    mig = mcp.kore_migrate(path, out_path)
+    assert mig["data_identical"] is True
+    assert (mcp.kore_verify(out_path)["columns"]["name"]["sha256"]
+            == first["columns"]["name"]["sha256"])
+
+
+def test_native_aggregate_exact_when_present():
+    import array as _array
+    vals = _array.array("d", [1.0, -0.0, 0.0, float("nan"), float("nan")] * 60000)
+    native = mcp._native_distinct_minmax_array(vals)
+    if native is None:
+        pytest.skip("native library with kore_aggregate_f64 not present")
+    distinct, lo, hi = native
+    assert distinct == 3 and lo == 0.0 and hi == 1.0
+    ivals = _array.array("q", [5, -3, 5, 9] * 80000)
+    assert mcp._native_distinct_minmax_array(ivals) == (3, -3, 9)

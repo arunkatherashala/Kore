@@ -66,27 +66,54 @@ def safe_path(path, must_exist=True):
 _SHA_CACHE = {}
 
 
-def sha256_file(p):
+def _sha_key(p):
     try:
         st = os.stat(p)
-        key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+        return (p, st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError:
-        key = None
-    if key is not None and key in _SHA_CACHE:
-        return _SHA_CACHE[key]
-    with open(p, "rb") as f:
-        if hasattr(hashlib, "file_digest"):  # C loop, no Python chunk copies
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
-        else:
-            h = hashlib.sha256()
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-            digest = h.hexdigest()
+        return None
+
+
+def _sha_store(key, digest):
     if key is not None:
         if len(_SHA_CACHE) >= 128:
             _SHA_CACHE.clear()
         _SHA_CACHE[key] = digest
     return digest
+
+
+def sha256_file(p):
+    key = _sha_key(p)
+    if key is not None and key in _SHA_CACHE:
+        return _SHA_CACHE[key]
+    size = key[3] if key is not None else 0
+    if size >= (1 << 20):
+        # mmap: hashlib hashes the mapping in place, no read copies
+        # (~5% on a 14 MB file; the hash itself is the floor).
+        import mmap
+        with open(p, "rb") as f:
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                digest = hashlib.sha256(mm).hexdigest()
+    else:
+        with open(p, "rb") as f:
+            if hasattr(hashlib, "file_digest"):  # C loop, no Python chunk copies
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            else:
+                h = hashlib.sha256()
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+                digest = h.hexdigest()
+    return _sha_store(key, digest)
+
+
+def sha256_bytes(p, data):
+    """Proof SHA of bytes already read for decoding: one file read serves
+    both, instead of the hash thread and the decoder each reading the
+    whole file and contending for the same cores. Cached by identity."""
+    key = _sha_key(p)
+    if key is not None and key in _SHA_CACHE:
+        return _SHA_CACHE[key]
+    return _sha_store(key, hashlib.sha256(data).hexdigest())
 
 
 class _ShaAsync:
@@ -95,13 +122,14 @@ class _ShaAsync:
     decoding instead of paying both in series. result() re-raises any
     hashing error in the calling thread — proof stays loud, never faked."""
 
-    def __init__(self, p):
+    def __init__(self, p, data=None):
         import threading
         self._box = {}
 
         def run():
             try:
-                self._box["digest"] = sha256_file(p)
+                self._box["digest"] = (sha256_bytes(p, data) if data is not None
+                                       else sha256_file(p))
             except BaseException as e:  # re-raised by result()
                 self._box["error"] = e
 
@@ -227,24 +255,38 @@ def _block_bytes(block):
     return total
 
 
-def read_block_cached(path, columns=None):
-    global _DECODE_CACHE_BYTES
+def _decode_cache_cap():
     try:
-        cap = int(os.environ.get("KORE_MCP_CACHE_MB", "512")) << 20
+        return int(os.environ.get("KORE_MCP_CACHE_MB", "512")) << 20
     except ValueError:
-        cap = 512 << 20
-    if cap <= 0:
-        return read_block(path, columns=columns)
+        return 512 << 20
+
+
+def _decode_key(path, columns=None):
     try:
         st = os.stat(path)
-        key = (path, st.st_ino, st.st_mtime_ns, st.st_size,
-               tuple(columns) if columns else None)
     except OSError:
-        return read_block(path, columns=columns)
-    hit = _DECODE_CACHE.get(key)
-    if hit is not None:
-        return hit[0]
-    block = read_block(path, columns=columns)
+        return None
+    return (path, st.st_ino, st.st_mtime_ns, st.st_size,
+            tuple(columns) if columns else None)
+
+
+def _decode_cached(path, columns=None):
+    if _decode_cache_cap() <= 0:
+        return None
+    key = _decode_key(path, columns)
+    hit = _DECODE_CACHE.get(key) if key is not None else None
+    return hit[0] if hit is not None else None
+
+
+def _decode_store(path, columns, block):
+    global _DECODE_CACHE_BYTES
+    cap = _decode_cache_cap()
+    if cap <= 0:
+        return block
+    key = _decode_key(path, columns)
+    if key is None or key in _DECODE_CACHE:
+        return block
     size = _block_bytes(block)
     if size <= cap:
         while _DECODE_CACHE and _DECODE_CACHE_BYTES + size > cap:
@@ -253,6 +295,31 @@ def read_block_cached(path, columns=None):
         _DECODE_CACHE[key] = (block, size)
         _DECODE_CACHE_BYTES += size
     return block
+
+
+def read_block_cached(path, columns=None):
+    if _decode_cache_cap() <= 0:
+        return read_block(path, columns=columns)
+    hit = _decode_cached(path, columns)
+    if hit is not None:
+        return hit
+    return _decode_store(path, columns, read_block(path, columns=columns))
+
+
+def _kore3_bytes(p):
+    """Whole-file bytes when `p` is a kore-3 envelope, else None. Cold
+    query/verify read the file ONCE: the same bytes feed the proof SHA
+    (side thread) and the decoder, instead of each reading it whole."""
+    if p.endswith(".hkore"):
+        return None
+    try:
+        header = parse_header(p)
+    except ValueError:
+        return None  # generic path raises the precise error
+    if header is None or header["layout"] != "kore-3":
+        return None
+    with open(p, "rb") as f:
+        return f.read()
 
 
 def block_columns(block):
@@ -400,46 +467,87 @@ def _aggregate_np(a, values):
     realistic row count — else Python's compensated sum; int sum uses
     numpy only when the total provably fits int64; NaN min/max fall back
     to Python order semantics. Distinct: np.unique counts NaN once and
-    -0.0 == 0.0, matching the set path."""
+    -0.0 == 0.0, matching the set path. Large columns run distinct/min/max
+    and the sum on two threads (numpy releases the GIL for both): the
+    sort and the longdouble sum are independent passes over the column."""
     np = _numpy()
     n = len(a)
     if not n:
         return {"count": 0, "nulls": 0, "distinct": 0}
-    # Sorted columns (ids, timestamps, amounts) are common: a monotonic
-    # scan (~0.3 ms/1M) + diff count replaces np.unique's sort (~18 ms),
-    # and endpoints are min/max. Direction from endpoints so random data
-    # pays one failed scan (~0.3 ms) before the unique fallback. NaN
-    # comparisons are False, so NaN columns always take the fallback.
-    distinct = lo = hi = None
-    if n >= 8192:
-        if a[0] <= a[-1] and bool((a[1:] >= a[:-1]).all()):
-            distinct = 1 + int(np.count_nonzero(a[1:] != a[:-1]))
-            lo, hi = a[0], a[-1]
-        elif a[0] > a[-1] and bool((a[1:] <= a[:-1]).all()):
-            distinct = 1 + int(np.count_nonzero(a[1:] != a[:-1]))
-            lo, hi = a[-1], a[0]
-    if distinct is None:
+
+    def distinct_minmax():
+        # Sorted columns (ids, timestamps, amounts) are common: a monotonic
+        # scan (~0.3 ms/1M) + diff count replaces np.unique's sort (~18 ms),
+        # and endpoints are min/max. Direction from endpoints so random data
+        # pays one failed scan (~0.3 ms) before the unique fallback. NaN
+        # comparisons are False, so NaN columns always take the fallback.
+        if n >= 8192:
+            if a[0] <= a[-1] and bool((a[1:] >= a[:-1]).all()):
+                return 1 + int(np.count_nonzero(a[1:] != a[:-1])), a[0], a[-1]
+            if a[0] > a[-1] and bool((a[1:] <= a[:-1]).all()):
+                return 1 + int(np.count_nonzero(a[1:] != a[:-1])), a[-1], a[0]
         uniq = np.unique(a)  # sorted: endpoints are min/max for free
-        distinct = int(len(uniq))
         if a.dtype.kind == "f" and np.isnan(uniq[-1]):
-            lo, hi = float(min(values)), float(max(values))  # Python NaN order
-        else:
-            lo, hi = uniq[0], uniq[-1]
-    agg = {"count": n, "nulls": 0, "distinct": distinct}
+            return int(len(uniq)), float(min(values)), float(max(values))
+        return int(len(uniq)), uniq[0], uniq[-1]
+
+    def total_sum(lo=None, hi=None):
+        if a.dtype.kind == "f":
+            if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
+                return float(a.sum(dtype=np.longdouble))
+            return float(sum(values))
+        if lo is not None and n * max(abs(int(lo)), abs(int(hi))) >= 2**63:
+            return sum(values)  # exact Python sum, int64 would overflow
+        if lo is None:
+            # parallel path: bound the total by the column extremes first
+            bound = max(abs(int(a.min())), abs(int(a.max())))
+            if n * bound >= 2**63:
+                return sum(values)
+        return int(a.sum(dtype="int64"))
+
+    if n >= 262144 and (os.cpu_count() or 1) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_distinct = ex.submit(distinct_minmax)
+            f_total = ex.submit(total_sum)
+            distinct, lo, hi = f_distinct.result()
+            total = f_total.result()
+    else:
+        distinct, lo, hi = distinct_minmax()
+        total = total_sum(lo, hi)
     if a.dtype.kind == "f":
-        if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
-            total = float(a.sum(dtype=np.longdouble))
-        else:
-            total = float(sum(values))
         lo, hi = float(lo), float(hi)
     else:
         lo, hi = int(lo), int(hi)
-        if n * max(abs(lo), abs(hi)) < 2**63:
-            total = int(a.sum(dtype="int64"))
-        else:
-            total = sum(values)
-    agg.update({"sum": total, "avg": total / n, "min": lo, "max": hi})
-    return agg
+    return {"count": n, "nulls": 0, "distinct": distinct,
+            "sum": total, "avg": total / n, "min": lo, "max": hi}
+
+
+def _native_distinct_minmax_array(values):
+    if len(values) < 262144 or values.typecode not in "qd":
+        return None
+    try:
+        lib = kore._table_lib()
+        if lib is None:
+            return None
+        fn = lib.kore_aggregate_f64 if values.typecode == "d" else lib.kore_aggregate_i64
+    except Exception:
+        return None
+    import ctypes as ct
+    distinct = ct.c_uint64(0)
+    if values.typecode == "d":
+        lo, hi = ct.c_double(0), ct.c_double(0)
+        fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.POINTER(ct.c_uint64),
+                       ct.POINTER(ct.c_double), ct.POINTER(ct.c_double)]
+    else:
+        lo, hi = ct.c_longlong(0), ct.c_longlong(0)
+        fn.argtypes = [ct.c_void_p, ct.c_uint64, ct.POINTER(ct.c_uint64),
+                       ct.POINTER(ct.c_longlong), ct.POINTER(ct.c_longlong)]
+    fn.restype = ct.c_int
+    if fn(values.buffer_info()[0], len(values), ct.byref(distinct),
+          ct.byref(lo), ct.byref(hi)) != 0:
+        return None
+    return int(distinct.value), lo.value, hi.value
 
 
 def _aggregate(values):
@@ -455,6 +563,22 @@ def _aggregate(values):
             a = _np_view(values)
             if a is not None:
                 return _aggregate_np(a, values)
+            if values.typecode in "qd" and len(values) >= 262144:
+                # No numpy: native distinct/min/max beats a Python set
+                # by a wide margin. (With numpy present numpy stays:
+                # measured np.unique 15 ms vs native 18 ms on 1M
+                # random f64 under this machine's CPU quota.)
+                native = _native_distinct_minmax_array(values)
+                if native is not None:
+                    distinct, lo, hi = native
+                    if values.typecode == "d":
+                        total = math.fsum(values)
+                    else:
+                        total = sum(values)
+                    return {"count": len(values), "nulls": 0,
+                            "distinct": distinct, "sum": total,
+                            "avg": total / len(values),
+                            "min": lo, "max": hi}
         n = len(values)
         agg = {"count": n, "nulls": 0, "distinct": len(set(values))}
         if n:
@@ -529,6 +653,44 @@ def _np_mask(col, op, val):
             "ge": a >= val, "lt": a < val, "le": a <= val}[op]
 
 
+def _sorted_span(col, op, val):
+    """(lo, hi) match span when `col` is an ascending numeric array and
+    the filter is a range/equality comparison, else None. Exact: the
+    monotonic scan proves ascending (NaN anywhere fails it), and
+    searchsorted boundaries are the comparison semantics, -0.0 == 0.0
+    included. `ne` is two spans, so it keeps the mask path."""
+    if op not in ("eq", "gt", "ge", "lt", "le"):
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    if isinstance(val, float) and math.isnan(val):
+        return None
+    a = _np_view(col)
+    if a is None or not len(a):
+        return None
+    # searchsorted casts the bound to the column dtype: a bound that
+    # cannot be represented exactly would shift the span. Those keep
+    # the mask path, which compares in Python semantics.
+    if a.dtype.kind == "f" and isinstance(val, int) and abs(val) > 2**53:
+        return None
+    if a.dtype.kind in "iu" and isinstance(val, int) and not -(2**63) <= val < 2**64:
+        return None
+    if a.dtype.kind in "iu" and isinstance(val, float) and abs(val) > 2**63:
+        return None
+    if a.dtype.kind in "iu" and isinstance(val, float) and not val.is_integer():
+        # fractional bound on an int column: searchsorted still exact
+        # for gt/ge/lt/le, but eq can never match
+        if op == "eq":
+            return (0, 0) if bool((a[1:] >= a[:-1]).all()) else None
+    if not bool((a[1:] >= a[:-1]).all()):
+        return None
+    np = _numpy()
+    left = int(np.searchsorted(a, val, side="left"))
+    right = int(np.searchsorted(a, val, side="right"))
+    return {"eq": (left, right), "gt": (right, len(a)), "ge": (left, len(a)),
+            "lt": (0, left), "le": (0, right)}[op]
+
+
 def _codes_aggregate(codes, n, dict_size=None):
     """count/nulls/distinct from dictionary codes (0 = null) — the exact
     string aggregate, without one Python str per row."""
@@ -555,7 +717,7 @@ def _codes_aggregate(codes, n, dict_size=None):
             "distinct": len(set(codes)) - (1 if nulls else 0)}
 
 
-def _string_aggregates_fast(p, want):
+def _string_aggregates_fast(p, want, data=None):
     """(rows, aggregates) for an unfiltered string-only query on a kore-3
     file, computed from dictionary codes — native dictify when the Rust
     library is present, else the pure-Python dictionary transforms.
@@ -569,8 +731,9 @@ def _string_aggregates_fast(p, want):
     types = {c["name"]: c["type"] for c in header["columns"]}
     if any(types.get(c) not in ("STR", "STR_DICT") for c in want):
         return None
-    with open(p, "rb") as f:
-        data = f.read()
+    if data is None:
+        with open(p, "rb") as f:
+            data = f.read()
     split = kore._k3_split(data)
     if split is None:
         return None
@@ -636,7 +799,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
             raise ValueError(f"unknown filter op {filter.get('op')!r}; allowed: {sorted(_OPS)}")
         if filter["column"] not in read_cols:
             read_cols.append(filter["column"])
-    sha = _ShaAsync(p)  # proof hash overlaps decode + aggregates
+    sha = None  # started once the cold/warm path is known (see below)
     if trust_header_stats and not filter and not allow_rows:
         # Explicit opt-in only: answer count/nulls/distinct from the
         # writer's header stats without decoding. Default is False —
@@ -654,7 +817,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
                       "aggregates_source": "header-declared (trust_header_stats=true); "
                                            "payload not decoded, kore_verify proves it"}
             result["proof"] = {
-                "file_sha256": sha.result(),
+                "file_sha256": _ShaAsync(p).result(),
                 "result_sha256": canonical_hash({k: result[k] for k in
                                                  ("rows_scanned", "rows_matched", "aggregates")}),
                 "columns_not_read": "all (header stats trusted by caller)"}
@@ -662,6 +825,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
             return result
     agg_key = _agg_cache_key(p, want) if not filter and not allow_rows else None
     if agg_key is not None and agg_key in _AGG_CACHE:
+        sha = _ShaAsync(p)
         n, aggregates = _AGG_CACHE[agg_key]
         aggregates = {c: dict(a) for c, a in aggregates.items()}
         result = {"file": os.path.basename(p), "rows_scanned": n, "rows_matched": n,
@@ -673,8 +837,13 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
             "columns_not_read": "all others (projection)"}
         audit("kore_query", p, 0)
         return result
+    # Cold path: read a kore-3 file once; the same bytes feed the proof
+    # SHA (side thread) and the decoder. Two whole-file reads (hash +
+    # decode) contended for the same cores and cost more than either.
+    data_bytes = None if _decode_cached(p, read_cols) is not None else _kore3_bytes(p)
+    sha = _ShaAsync(p, data_bytes)
     if agg_key is not None:
-        fast = _string_aggregates_fast(p, want)
+        fast = _string_aggregates_fast(p, want, data_bytes)
         if fast is not None:
             n, aggregates = fast
             if len(_AGG_CACHE) >= 128:
@@ -689,7 +858,14 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
                 "columns_not_read": "all others (projection)"}
             audit("kore_query", p, 0)
             return result
-    block = read_block_cached(p, columns=read_cols)
+    if data_bytes is not None and not kore.KoreFFI.is_available():
+        block = _decode_store(p, read_cols,
+                              kore.kore3_read_bytes(data_bytes, read_cols))
+    else:
+        # Native library present: its mmap reader is zero-copy and
+        # faster than decoding the in-memory bytes; the bytes are
+        # still used for the proof SHA and string aggregates.
+        block = read_block_cached(p, columns=read_cols)
     data = block_columns(block)
     missing = [c for c in read_cols if c not in data]
     if missing:
@@ -697,6 +873,40 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
     n = block.num_rows
     if filter:
         fn, col, val = _OPS[filter["op"]], data[filter["column"]], filter.get("value")
+        span = _sorted_span(col, filter["op"], val) if n >= 8192 else None
+        if span is not None:
+            # Ascending filter column (ids/timestamps): the match set is
+            # one contiguous span. Aggregate slice views in place — no
+            # boolean mask, no gathered copy of every wanted column.
+            lo_i, hi_i = span
+            matched = hi_i - lo_i
+            aggregates = {}
+            for c in want:
+                a = _np_view(data[c]) if isinstance(data[c], array.array) else None
+                aggregates[c] = (_aggregate_np(a[lo_i:hi_i], a[lo_i:hi_i])
+                                 if a is not None else
+                                 _aggregate(data[c][lo_i:hi_i]))
+            idx = range(lo_i, hi_i)
+            result = {
+                "file": os.path.basename(p), "rows_scanned": n,
+                "rows_matched": matched, "columns_read": read_cols,
+                "aggregates": aggregates, "rows_returned": 0,
+            }
+            if allow_rows:
+                cap = max(0, min(int(limit), MAX_ROWS_RETURN))
+                rows = [{c: data[c][i] for c in want} for i in idx[:cap]]
+                result["rows"] = rows
+                result["rows_returned"] = len(rows)
+                if matched > cap:
+                    result["rows_truncated_to"] = cap
+            result["proof"] = {
+                "file_sha256": sha.result(),
+                "result_sha256": canonical_hash({k: result[k] for k in
+                                                 ("rows_scanned", "rows_matched", "aggregates")}),
+                "columns_not_read": "all others (projection)",
+            }
+            audit("kore_query", p, result["rows_returned"])
+            return result
         mask = _np_mask(col, filter["op"], val) if n >= 8192 else None
         if mask is not None and all(isinstance(data[c], array.array) for c in want):
             # Vectorized: mask + gathered aggregates, no 1M Python index list.
@@ -745,10 +955,132 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
 
 
 # ---------------------------------------------------------------- verify
+def _dict_column_hash(codes, words):
+    """Canonical SHA-256 of a dictionary-encoded string column, from
+    codes + dictionary without materializing one Python str per row
+    (the pickle-of-list hash cost ~57 ms per 1M rows; this is ~5 ms).
+    Canonical: distinct words sorted, codes remapped to that order, so
+    the same values hash identically whatever dictionary order the
+    writer chose (migrate before/after compares equal). Null is code 0.
+    Length-prefixed UTF-8 words, then little-endian u32 codes."""
+    distinct = sorted({w for w in words[1:]})
+    index = {w: i + 1 for i, w in enumerate(distinct)}
+    lut = array.array("I", [0] + [index[w] for w in words[1:]])
+    h = hashlib.sha256(b"kore-col-v3\0str-dict\0")
+    # Lengths array + one joined blob: a per-word encode/update loop
+    # over a 50k dictionary cost ~17 ms, this is ~4 ms. Lengths are
+    # byte lengths, so word boundaries stay unambiguous.
+    joined = "".join(distinct)
+    if joined.isascii():
+        lengths = array.array("I", map(len, distinct))
+        blob = joined.encode("ascii")
+    else:
+        enc = list(map(str.encode, distinct))
+        lengths = array.array("I", map(len, enc))
+        blob = b"".join(enc)
+    if sys.byteorder == "big":
+        lengths.byteswap()
+    h.update(lengths)
+    h.update(blob)
+    a = _np_view(codes) if isinstance(codes, array.array) else None
+    if a is not None and len(codes) >= 8192:
+        remapped = _numpy().asarray(lut, dtype="uint32")[a.astype("int64", copy=False)
+                                                        if a.dtype.kind == "i" else a]
+        h.update(remapped.astype("<u4", copy=False))
+        nulls = int((a == 0).sum())
+    else:
+        remapped = array.array("I", map(lut.__getitem__, codes))
+        if sys.byteorder == "big":
+            remapped.byteswap()
+        h.update(remapped)
+        nulls = codes.count(0) if hasattr(codes, "count") else sum(1 for c in codes if c == 0)
+    return h.hexdigest(), nulls
+
+
+def _verify_kore3(p, header, data_bytes):
+    """Verify a kore-3 file column by column from one read of the bytes:
+    dictionary string columns hash from codes (no per-row strings),
+    other columns decode + hash, all in parallel. Same proof shape as
+    the generic path; corruption raises and the caller reports it loud.
+    Returns (rows, columns_info, errors)."""
+    split = kore._k3_split(data_bytes)
+    if split is None:
+        return None
+    payload = split[1]
+    nrows, entries = kore._k3_directory(payload)
+    errors = []
+    if header and header["rows"] is not None and header["rows"] != nrows:
+        errors.append(f"header rows {header['rows']} != payload rows {nrows}")
+    header_types = {c["name"]: c["type"] for c in header["columns"]} if header else {}
+
+    def one(entry):
+        name, dtype = entry[0], entry[1]
+        got = kore._k3_string_codes(payload, entry, nrows, with_words=True)
+        if got is not None:
+            codes, words = got
+            digest, nulls = _dict_column_hash(codes, words)
+            return name, {"type": header_types.get(name, "STR"),
+                          "sha256": digest, "nulls": nulls}
+        col = kore._k3_decode_column(payload, entry, nrows)
+        values = col.data
+        nulls = 0 if isinstance(values, array.array) \
+            else values.count(None) if isinstance(values, list) \
+            else sum(1 for v in values if v is None)
+        return name, {"type": header_types.get(
+                          name, getattr(col.dtype, "name", "unknown")),
+                      "sha256": column_hash(values), "nulls": nulls}
+
+    if nrows >= 8192 and len(entries) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(len(entries),
+                                                os.cpu_count() or 2)) as ex:
+            columns_info = dict(ex.map(one, entries))
+    else:
+        columns_info = dict(map(one, entries))
+    return nrows, columns_info, errors
+
+
+# Verify is a pure function of file identity (same rule as the SHA and
+# decode caches): a repeat verify of an unchanged file returns the
+# cached proof instead of re-decoding and re-hashing every column.
+_VERIFY_CACHE = {}
+
+
 def kore_verify(path):
     p = safe_path(path)
+    cache_key = _sha_key(p)
+    if cache_key is not None and cache_key in _VERIFY_CACHE:
+        cached = _VERIFY_CACHE[cache_key]
+        audit("kore_verify", p, 0)
+        return {**cached, "errors": list(cached["errors"]),
+                "columns": {k: dict(v) for k, v in cached["columns"].items()},
+                "proof": dict(cached["proof"])}
     header = parse_header(p)
-    sha = _ShaAsync(p)  # proof hash overlaps decode + column hashes
+    data_bytes = _kore3_bytes(p)
+    sha = _ShaAsync(p, data_bytes)  # proof hash overlaps decode + hashes
+    if data_bytes is not None:
+        try:
+            verified = _verify_kore3(p, header, data_bytes)
+        except Exception as e:  # loud, never silent
+            return {"file": os.path.basename(p), "ok": False,
+                    "errors": [f"{type(e).__name__}: {e}"],
+                    "proof": {"file_sha256": sha.result()}}
+        if verified is not None:
+            nrows, columns_info, errors = verified
+            result = {
+                "file": os.path.basename(p), "ok": not errors, "errors": errors,
+                "rows": nrows, "columns": columns_info,
+                "preview_leak": bool(header and header["preview_rows"] != 0),
+                "proof": {"file_sha256": sha.result(),
+                          "method": "full decode + per-column hash "
+                                    "(dictionary strings hashed from codes)"},
+            }
+            if cache_key is not None:
+                if len(_VERIFY_CACHE) >= 128:
+                    _VERIFY_CACHE.clear()
+                _VERIFY_CACHE[cache_key] = result
+            audit("kore_verify", p, 0)
+            return result
     errors = []
     try:
         block = read_block_cached(p)
@@ -763,9 +1095,6 @@ def kore_verify(path):
         if len(values) != block.num_rows:
             errors.append(f"column {name} length {len(values)} != rows {block.num_rows}")
     def _nulls(values):
-        # array columns cannot hold None; list.count is C-speed but still
-        # ~14 ms/1M, so it runs as its own task beside the column hash
-        # instead of serially after it in the same thread.
         return 0 if isinstance(values, array.array) \
             else values.count(None) if isinstance(values, list) \
             else sum(1 for v in values if v is None)
@@ -773,8 +1102,6 @@ def kore_verify(path):
     items = list(data.items())
     types = {c.name: getattr(c.dtype, "name", "unknown") for c in block.columns}
     if block.num_rows >= 8192:
-        # Per-column hashes/null-counts are independent and hashlib
-        # releases the GIL on large buffers; result order is preserved.
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(2 * len(items),
                                                 os.cpu_count() or 2)) as ex:
@@ -795,6 +1122,10 @@ def kore_verify(path):
         "proof": {"file_sha256": sha.result(),
                   "method": "full decode + per-column hash"},
     }
+    if cache_key is not None:
+        if len(_VERIFY_CACHE) >= 128:
+            _VERIFY_CACHE.clear()
+        _VERIFY_CACHE[cache_key] = result
     audit("kore_verify", p, 0)
     return result
 

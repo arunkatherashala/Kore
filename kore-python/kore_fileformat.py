@@ -191,6 +191,7 @@ class KoreFFI:
     """FFI wrapper for calling Rust KORE library functions."""
 
     _lib = None
+    _unavailable_key = None  # candidates tuple that already failed to load
 
     @classmethod
     def _candidates(cls) -> List[str]:
@@ -250,11 +251,22 @@ class KoreFFI:
 
     @classmethod
     def is_available(cls) -> bool:
-        """True when the native library can be loaded (loading it if needed)."""
+        """True when the native library can be loaded (loading it if needed).
+
+        A failed load is cached per candidate list: without the library
+        (pure-Python wheel) every read used to retry dlopen on every
+        candidate path. Changing KORE_FFI_LIB changes the candidates, so
+        a library that appears later is still picked up."""
+        if cls._lib is not None:
+            return True
+        key = tuple(cls._candidates())
+        if cls._unavailable_key == key:
+            return False
         try:
             cls.get_library()
             return True
         except KoreNativeUnavailable:
+            cls._unavailable_key = key
             return False
 
 
@@ -1459,25 +1471,37 @@ def _k3_encode_transforms(name: str, dn: str, data, n: int):
     return out
 
 
+_K3_LZ4 = False  # False=untried, None=absent, module=ready
+
+
 def _k3_lz4():
-    """The `lz4.block` module when a working one is installed, else None."""
-    try:
-        import lz4.block as m
-    except ImportError:
-        return None
-    return m if hasattr(m, 'compress') and hasattr(m, 'decompress') else None
+    """The `lz4.block` module when a working one is installed, else None (cached)."""
+    global _K3_LZ4
+    if _K3_LZ4 is False:
+        try:
+            import lz4.block as m
+            _K3_LZ4 = m if hasattr(m, 'compress') and hasattr(m, 'decompress') else None
+        except ImportError:
+            _K3_LZ4 = None
+    return _K3_LZ4
 
 
 _ZSTD_EXTRA_MSG = "install the zstd extra: pip install 'kore-fileformat[zstd]'"
 
 
+_K3_ZSTD = False
+
+
 def _k3_zstd():
-    """The `zstandard` module when a working one is installed, else None."""
-    try:
-        import zstandard as m
-    except ImportError:
-        return None
-    return m if hasattr(m, 'ZstdCompressor') and hasattr(m, 'ZstdDecompressor') else None
+    """The `zstandard` module when a working one is installed, else None (cached)."""
+    global _K3_ZSTD
+    if _K3_ZSTD is False:
+        try:
+            import zstandard as m
+            _K3_ZSTD = m if hasattr(m, 'ZstdCompressor') and hasattr(m, 'ZstdDecompressor') else None
+        except ImportError:
+            _K3_ZSTD = None
+    return _K3_ZSTD
 
 
 def _k3_stage(raw: bytes, stage: int) -> bytes:
@@ -2242,12 +2266,15 @@ def _codes_minmax(codes):
         return min(codes), max(codes)
 
 
-def _k3_string_codes(payload: bytes, entry, nrows: int):
+def _k3_string_codes(payload: bytes, entry, nrows: int, with_words: bool = False):
     """(codes, dictionary_size) of a dictionary-encoded kore-3 string column, WITHOUT
     materializing one Python str per row: codes[i] == 0 is null, else 1..dictionary_size.
     None when the column is not dictionary-encoded (plain/hex strings need the generic
     decoder). Raises ValueError on corrupt payloads, like _k3_decode_column — callers
-    must not silently fall back past corruption they have already detected."""
+    must not silently fall back past corruption they have already detected.
+    With `with_words`, returns (codes, words) instead, words[0] is None and
+    words[code] is the dictionary string (UTF-8 validated); the dictionary
+    is decoded once, still without one Python str per row."""
     name, dtype, t, s, crc, a, b = entry
     if dtype not in (4, 5) or t not in (3, 9) and not (dtype == 5 and t == 0):
         return None
@@ -2261,27 +2288,53 @@ def _k3_string_codes(payload: bytes, entry, nrows: int):
                 raise ValueError('str_dict payload malformed')
             cnt = d[0] | d[1] << 8
             pos = 2
+            words = [None] if with_words else None
             for _ in range(cnt):
                 if pos + 2 > len(d):
                     raise ValueError('str_dict payload malformed')
                 ln = d[pos] | d[pos + 1] << 8
-                pos += 2 + ln
-                if pos > len(d):
+                pos += 2
+                if pos + ln > len(d):
                     raise ValueError('str_dict payload malformed')
+                if with_words:
+                    try:
+                        words.append(d[pos:pos + ln].decode('utf-8'))
+                    except UnicodeDecodeError:
+                        raise ValueError('invalid UTF-8 in dictionary') from None
+                pos += ln
             raw = d[pos:pos + nrows]
             if len(raw) != nrows or pos + nrows != len(d):
                 raise ValueError('str_dict payload malformed')
             codes = _array_mod.array('I', (0 if c == 255 else c + 1 for c in raw))
             if codes and _codes_minmax(codes)[1] > cnt:
                 raise ValueError('dictionary code out of range')
-            return codes, cnt
+            return (codes, words) if with_words else (codes, cnt)
         cnt, pos = _k3_get_varint(d, 0)
         if cnt > len(d):
             raise ValueError('implausible dictionary size')
         lens, pos = _k3_varint_list(d, pos, cnt, False)
-        if pos + sum(lens) > len(d):
+        total = sum(lens)
+        if pos + total > len(d):
             raise ValueError('truncated dictionary')
-        pos += sum(lens)  # dictionary bytes skipped: aggregates need codes only
+        words = None
+        if with_words:
+            blob = d[pos:pos + total]
+            try:
+                if blob.isascii():  # byte offsets are character offsets
+                    text = blob.decode('ascii')
+                    offs = [0]
+                    offs.extend(_itertools.accumulate(lens))
+                    words = [None] + list(map(text.__getitem__,
+                                              map(slice, offs, offs[1:])))
+                else:
+                    words = [None]
+                    o = pos
+                    for ln in lens:
+                        words.append(d[o:o + ln].decode('utf-8'))
+                        o += ln
+            except UnicodeDecodeError:
+                raise ValueError('invalid UTF-8 in dictionary') from None
+        pos += total  # dictionary bytes skipped unless words were asked for
         if t == 9:
             codes, pos = _k3_unpack_blocks(d, pos, nrows)
         else:
@@ -2301,7 +2354,7 @@ def _k3_string_codes(payload: bytes, entry, nrows: int):
             lo, hi = _codes_minmax(codes)
             if lo < 0 or hi > cnt:
                 raise ValueError('dictionary code out of range')
-        return codes, cnt
+        return (codes, words) if with_words else (codes, cnt)
     except ValueError as e:
         raise ValueError(f"column '{name}': {e}") from None
 

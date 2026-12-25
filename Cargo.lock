@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "kore_fileformat"
-version = "1.8.21"
+version = "1.9.0"
 
 [[package]]
 name = "libc"

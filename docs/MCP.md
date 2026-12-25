@@ -61,7 +61,10 @@ Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
   labels the result header-declared; by default stats are never trusted
   and the payload is decoded and proven.
 - **kore_verify** `{path}` — full decode, per-column SHA-256, header/payload
-  row-count check, preview-leak flag.
+  row-count check, preview-leak flag. Dictionary string columns are
+  hashed from codes + sorted dictionary (same values, same hash,
+  regardless of writer dictionary order). A repeat verify of an
+  unchanged file returns the cached proof.
 - **kore_convert** `{src, dst}` — CSV/TSV/JSONL/Parquet → `.kore`/`.hkore`
   (or back to CSV/Parquet), size comparison, round-trip verified by hash.
 - **kore_migrate** `{path, dst}` — rewrite as canonical kore-3, preview off,
