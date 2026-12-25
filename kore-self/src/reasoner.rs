@@ -5,7 +5,8 @@
 //! Unknown words, ties and shapes no rule fits are refused with the reason; nothing is guessed. Learning stores
 //! aliases and question -> SQL mappings in `.kore` tables under the owner directory, every change logged.
 
-use crate::ask::{ident_ok, SqlProposer, TableSchema};
+use crate::ask::{ident_ok, qi, SqlProposer, TableSchema};
+use crate::ties::Check;
 use crate::versioned::{self as vl, NewEvent};
 use kore_core::DataBlock;
 use serde_json::{json, Value};
@@ -131,6 +132,8 @@ pub struct Out {
     pub cols: Vec<String>,
     /// learned aliases this answer relied on
     pub used: Vec<(String, Ln)>,
+    /// what must hold on the data for this to be the only answer (docs/TIES_R7.md)
+    pub checks: Vec<Check>,
 }
 
 pub(crate) fn stem(w: &str) -> String {
@@ -752,7 +755,7 @@ impl Reasoner {
         // 6) plan
         let joined = tnames.len() == 2;
         let alias = |t: &str| -> String { format!("t{}", tnames.iter().position(|x| x == t).unwrap_or(0)) };
-        let cref = |t: &str, c: &str| -> String { if joined { format!("{}.{c}", alias(t)) } else { c.to_string() } };
+        let cref = |t: &str, c: &str| -> String { if joined { format!("{}.{}", alias(t), qi(c)) } else { qi(c) } };
         // every column a word linked to counts as used (learning checks them against the example)
         let mut used_cols: BTreeSet<String> = resolved.iter().map(|r| r.2.clone()).collect();
         let is_tc = |t: &str, c: &str| is_time_col(c, world.numeric(t, c));
@@ -832,6 +835,7 @@ impl Reasoner {
         let measures: Vec<&(String, String)> = plain.iter().filter(|p| world.numeric(&p.0, &p.1)).collect();
         let others: Vec<&(String, String)> = plain.iter().filter(|p| !world.numeric(&p.0, &p.1)).collect();
         let distinct_col = resolved.iter().find(|r| r.0 == Role::Distinct).map(|r| (r.1.clone(), r.2.clone()));
+        let mut checks: Vec<Check> = Vec::new();
         let from = if joined {
             let k = join_key.clone().unwrap();
             used_cols.insert(k.clone());
@@ -840,12 +844,16 @@ impl Reasoner {
                 if lt.len() != 1 || rt.len() != 1 { return Err(Refuse::Other("'as of' needs one time column in each table".into())); }
                 used_cols.insert(lt[0].clone());
                 used_cols.insert(rt[0].clone());
-                format!("{} t0 ASOF JOIN {} t1 ON t0.{k} = t1.{k} AND t0.{} >= t1.{}", tnames[0], tnames[1], lt[0], rt[0])
+                let (k, l, r) = (qi(&k), qi(&lt[0]), qi(&rt[0]));
+                // two rows of the right table with one key and time are exchangeable
+                checks.push(Check::NoRows { sql: format!("SELECT {k}, {r} FROM {} GROUP BY {k}, {r} HAVING COUNT(*) > 1", qi(&tnames[1])) });
+                format!("{} t0 ASOF JOIN {} t1 ON t0.{k} = t1.{k} AND t0.{l} >= t1.{r}", qi(&tnames[0]), qi(&tnames[1]))
             } else {
-                format!("{} t0 JOIN {} t1 ON t0.{k} = t1.{k}", tnames[0], tnames[1])
+                let k = qi(&k);
+                format!("{} t0 JOIN {} t1 ON t0.{k} = t1.{k}", qi(&tnames[0]), qi(&tnames[1]))
             }
         } else {
-            tnames[0].clone()
+            qi(&tnames[0])
         };
         let wh = if where_.is_empty() { String::new() } else { format!(" WHERE {}", where_.join(" AND ")) };
         let one_measure = |what: &str| -> Result<(String, String), Refuse> {
@@ -865,51 +873,56 @@ impl Reasoner {
             let first = world.table(&tnames[0]).unwrap().columns.iter().find(|c| ident_ok(&c.0)).map(|c| c.0.clone()).unwrap();
             let mut proj: Vec<String> = Vec::new();
             for (t, c) in [(&tnames[0], &first), (&tnames[0], &lt), (&tnames[0], &k)] {
-                let e = format!("{}.{c}", alias(t));
+                let e = format!("{}.{}", alias(t), qi(c));
                 if !proj.contains(&e) { proj.push(e); }
                 used_cols.insert(c.clone());
             }
             for (t, c) in &plain {
                 if *c == k { continue; }
-                let e = format!("{}.{c}", alias(t));
+                let e = format!("{}.{}", alias(t), qi(c));
                 if !proj.contains(&e) { proj.push(e); }
                 used_cols.insert(c.clone());
             }
             if agg.is_some() || count || !groups.is_empty() { return Err(Refuse::Other("'as of' with aggregates is not supported".into())); }
-            ("asof_rows", format!("SELECT {} FROM {from}{wh} ORDER BY t0.{first}", proj.join(", ")))
+            ("asof_rows", format!("SELECT {} FROM {from}{wh} ORDER BY t0.{}", proj.join(", "), qi(&first)))
         } else if let Some((n, desc)) = &top {
             if gexprs.is_empty() { return Err(Refuse::Other("top N needs the column to rank".into())); }
             no_others()?;
             let (expr, name) = if measures.is_empty() {
                 if !count { return Err(Refuse::Other("top N by what?".into())); }
-                ("COUNT(*)".to_string(), "row_count".to_string())
+                ("COUNT(*)".to_string(), qi("row_count"))
             } else {
                 let (t, c) = one_measure("top N")?;
                 used_cols.insert(c.clone());
                 let f = agg.clone().unwrap_or_else(|| "SUM".into());
-                (format!("{f}({})", cref(&t, &c)), format!("{}_{c}", f.to_lowercase()))
+                (format!("{f}({})", cref(&t, &c)), qi(&format!("{}_{c}", f.to_lowercase())))
             };
             let dir = if *desc { "DESC" } else { "ASC" };
-            ("top_n", format!("SELECT {gl}, {expr} AS {name} FROM {from}{wh} GROUP BY {gl} ORDER BY {name} {dir}, {gl} LIMIT {n}"))
+            let ranked = format!("SELECT {gl}, {expr} AS {name} FROM {from}{wh} GROUP BY {gl} ORDER BY {name} {dir}, {gl}");
+            let k: usize = n.parse().map_err(|_| Refuse::Other("top / bottom needs a number".into()))?;
+            checks.push(Check::Cut { sql: format!("{ranked} LIMIT {}", k + 1), n: k });
+            ("top_n", format!("{ranked} LIMIT {n}"))
         } else if let Some(desc) = latest {
             if joined { return Err(Refuse::Other("latest across two tables is not supported".into())); }
             if agg.is_some() || count || !buckets.is_empty() { return Err(Refuse::Other("latest with aggregates is not supported".into())); }
-            let (_, tcol) = tc.clone().unwrap();
+            let tcol = qi(&tc.clone().unwrap().1);
             let dir = if desc { "DESC" } else { "ASC" };
-            let extra: Vec<String> = plain.iter().map(|p| p.1.clone()).collect();
-            for e in &extra { used_cols.insert(e.clone()); }
+            for p in &plain { used_cols.insert(p.1.clone()); }
+            let extra: Vec<String> = plain.iter().map(|p| qi(&p.1)).collect();
             if gexprs.is_empty() {
                 let proj = if extra.is_empty() { "*".to_string() } else { extra.join(", ") };
+                checks.push(Check::Cut { sql: format!("SELECT {tcol} FROM {from}{wh} ORDER BY {tcol} {dir} LIMIT 2"), n: 1 });
                 ("latest_row", format!("SELECT {proj} FROM {from}{wh} ORDER BY {tcol} {dir} LIMIT 1"))
             } else {
                 let proj = if extra.is_empty() { "*".to_string() } else { format!("{gl}, {}, {tcol}", extra.join(", ")) };
+                checks.push(Check::OnePerGroup { sql: format!("SELECT {gl}, {tcol} FROM {from}{wh} QUALIFY RANK() OVER (PARTITION BY {gl} ORDER BY {tcol} {dir}) = 1") });
                 ("latest_per_key", format!("SELECT {proj} FROM {from}{wh} QUALIFY ROW_NUMBER() OVER (PARTITION BY {gl} ORDER BY {tcol} {dir}) = 1 ORDER BY {gl}"))
             }
         } else if let Some(f) = &agg {
             no_others()?;
             let (t, c) = one_measure(&f.to_lowercase())?;
             used_cols.insert(c.clone());
-            let e = format!("{f}({}) AS {}_{c}", cref(&t, &c), f.to_lowercase());
+            let e = format!("{f}({}) AS {}", cref(&t, &c), qi(&format!("{}_{c}", f.to_lowercase())));
             if gexprs.is_empty() {
                 ("aggregate", format!("SELECT {e} FROM {from}{wh}"))
             } else {
@@ -928,8 +941,8 @@ impl Reasoner {
                 None
             };
             let e = match &target {
-                Some((t, c)) => { used_cols.insert(c.clone()); format!("COUNT(DISTINCT {}) AS distinct_{c}", cref(t, c)) }
-                None => "COUNT(*) AS row_count".to_string(),
+                Some((t, c)) => { used_cols.insert(c.clone()); format!("COUNT(DISTINCT {}) AS {}", cref(t, c), qi(&format!("distinct_{c}"))) }
+                None => format!("COUNT(*) AS {}", qi("row_count")),
             };
             if gexprs.is_empty() {
                 ("count", format!("SELECT {e} FROM {from}{wh}"))
@@ -991,14 +1004,14 @@ impl Reasoner {
             "top": top.as_ref().map(|t| json!({"n": t.0, "desc": t.1})),
             "matches": matches,
         });
-        Ok(Out { sql, plan, tables: tnames, cols: used_cols.into_iter().collect(), used })
+        Ok(Out { sql, plan, tables: tnames, cols: used_cols.into_iter().collect(), used, checks })
     }
 
     /// Stored question -> SQL first (identical content tokens), then the grammar.
     pub fn answer(&self, q: &str, world: &World) -> Result<Out, Refuse> {
         let key = plan_key(q);
         if let Some(p) = self.plans.iter().find(|p| p.0 == key && p.2 > 0) {
-            return Ok(Out { sql: p.1.clone(), plan: json!({"shape": "stored", "key": key}), tables: vec![], cols: vec![], used: vec![] });
+            return Ok(Out { sql: p.1.clone(), plan: json!({"shape": "stored", "key": key}), tables: vec![], cols: vec![], used: vec![], checks: vec![Check::AnyOrder] });
         }
         self.reason(q, world, &BTreeMap::new())
     }
@@ -1071,6 +1084,7 @@ pub struct ReasonerProposer {
     pub today: i64,
     pub r: Reasoner,
     last: RefCell<Option<Value>>,
+    checks: RefCell<Vec<Check>>,
     /// task models (docs/TASK_MODELS.md), only when the controller sets `reasoner_models = on`
     pub models: RefCell<Option<crate::taskm::Models>>,
 }
@@ -1081,7 +1095,7 @@ fn store_dir(owner: &str) -> PathBuf {
 
 impl ReasonerProposer {
     pub fn new(r: Reasoner) -> ReasonerProposer {
-        ReasonerProposer { today: r.today, r, last: RefCell::new(None), models: RefCell::new(None) }
+        ReasonerProposer { today: r.today, r, last: RefCell::new(None), checks: RefCell::new(Vec::new()), models: RefCell::new(None) }
     }
     /// The owner's learned aliases and mappings (none yet = empty).
     pub fn load(owner: &str, today: i64) -> ReasonerProposer {
@@ -1119,6 +1133,7 @@ impl SqlProposer for ReasonerProposer {
                 let mut p = o.plan;
                 p["sql"] = json!(o.sql);
                 *self.last.borrow_mut() = Some(p);
+                *self.checks.borrow_mut() = o.checks;
                 Some(o.sql)
             }
             Err(e) => {
@@ -1128,6 +1143,7 @@ impl SqlProposer for ReasonerProposer {
         }
     }
     fn explain(&self) -> Option<Value> { self.last.borrow().clone() }
+    fn checks(&self, _question: &str, _tables: &[TableSchema]) -> Vec<Check> { self.checks.borrow().clone() }
 }
 
 pub(crate) fn save(owner: &str, r: &Reasoner) -> Result<(), String> {

@@ -1,4 +1,4 @@
-//! Tests of the grounding verifier and the harness of docs/WRONGFIX_R6.md.
+//! Tests of the grounding verifier and the scoring harness of docs/WRONGFIX_R6.md and docs/TIES_R7.md.
 
 use crate::reasoner::{Reasoner, World};
 use crate::reasoner_exit_tests as ex;
@@ -16,6 +16,7 @@ fn reasoner(verify: bool) -> Reasoner {
 
 /// WF_IN = `;`-separated folders with `<set>_<schema>.tsv` (set, schema, question, gold, ...) and `tables/<schema>/*.csv`;
 /// WF_OUT = one folder for the answers: set, schema, question, gold, rules before, rules after, models before, models after.
+/// Before = without the tie checks, after = with them, run on our engine like `self_ask_data` (docs/TIES_R7.md).
 /// Prints counts only, never a question.
 #[test]
 #[ignore]
@@ -39,15 +40,19 @@ fn wrongfix_score_sets() {
                 blocks.push(b);
             }
             let world = World::new(&schemas, &blocks);
+            let mut ctx = kore_sql::KqlContext::new();
+            for (s, b) in schemas.iter().zip(&blocks) { ctx.register(&s.name, b.clone()); }
+            let named = || schemas.iter().map(|s| s.name.clone()).zip(blocks.iter().cloned()).collect();
             let (mut tsv, mut answered, mut changed) = (String::new(), [0usize; 4], 0);
             for line in text.lines().filter(|l| !l.is_empty()) {
                 let p: Vec<&str> = line.split('\t').collect();
-                let got = [
-                    reasoner(false).answer(p[2], &world),
-                    reasoner(true).answer(p[2], &world),
-                    m.answer(&reasoner(false), p[2], &world),
-                    m.answer(&reasoner(true), p[2], &world),
-                ].map(|g| g.map(|o| o.sql).unwrap_or_else(|_| "UNANSWERABLE".into()));
+                let got: Vec<String> = [reasoner(true).answer(p[2], &world), m.answer(&reasoner(true), p[2], &world)].into_iter().flat_map(|g| match g {
+                    Ok(o) => {
+                        let after = crate::ties::run(&ctx, &named, &o).map_or("UNANSWERABLE".into(), |_| o.sql.clone());
+                        [o.sql, after]
+                    }
+                    Err(_) => ["UNANSWERABLE".to_string(), "UNANSWERABLE".to_string()],
+                }).collect();
                 for (i, g) in got.iter().enumerate() { answered[i] += usize::from(g != "UNANSWERABLE"); }
                 for i in [0, 2] { changed += usize::from(got[i + 1] != "UNANSWERABLE" && got[i + 1] != got[i]); }
                 tsv.push_str(&format!("{dir}\t{}\t{}\t{}\t{}\t{}\n", p[0], p[1], p[2], p[3], got.join("\t")));

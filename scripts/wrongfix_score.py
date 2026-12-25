@@ -1,9 +1,11 @@
-"""DuckDB scoring of docs/WRONGFIX_R6.md. Usage: python -I wrongfix_score.py <WF_OUT folder> [show]
+"""DuckDB scoring of docs/WRONGFIX_R6.md and docs/TIES_R7.md. Usage: python -I wrongfix_score.py <WF_OUT folder> [show]
 Each line: source folder, set, schema, question, gold SQL or REFUSE, rules before, rules after, models before, models after."""
-import pathlib, sys
+import csv, pathlib, sys
 import duckdb
 
 MODES = ("rules before", "rules after", "models before", "models after")
+
+def qi(name): return '"' + name.replace('"', '""') + '"'
 
 def norm(v):
     if v is None: return ("n", "")
@@ -47,11 +49,11 @@ for f in sorted(pathlib.Path(sys.argv[1]).glob("*.tsv")):
     lines = [l.split("\t") for l in f.read_text(encoding="utf-8").splitlines()]
     con, dated = duckdb.connect(), duckdb.connect()
     for c in (pathlib.Path(lines[0][0]) / "tables" / lines[0][2]).glob("*.csv"):
-        head = c.open().readline().strip().split(",")
-        for x in (con, dated): x.execute(f"CREATE TABLE {c.stem} AS SELECT * FROM read_csv(?, header=true)", [str(c)])
+        head = next(csv.reader(c.open(encoding="utf-8", newline="")))
+        for x in (con, dated): x.execute(f"CREATE TABLE {qi(c.stem)} AS SELECT * FROM read_csv(?, header=true)", [str(c)])
         for h in head:  # dates as text, the way the reasoner's engine holds them
-            if con.execute(f"SELECT typeof(\"{h}\") FROM {c.stem} LIMIT 1").fetchone()[0] in ("DATE", "TIMESTAMP"):
-                con.execute(f"ALTER TABLE {c.stem} ALTER \"{h}\" TYPE VARCHAR")
+            if con.execute(f"SELECT typeof({qi(h)}) FROM {qi(c.stem)} LIMIT 1").fetchone()[0] in ("DATE", "TIMESTAMP"):
+                con.execute(f"ALTER TABLE {qi(c.stem)} ALTER {qi(h)} TYPE VARCHAR")
     for _, s, schema, q, gold, *ans in lines:
         v = [judge(dated, con, gold, a) for a in ans]
         res.setdefault(s, []).append(v)

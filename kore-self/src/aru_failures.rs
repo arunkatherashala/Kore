@@ -38,6 +38,7 @@ pub fn real_judge(expected: &str, code: Option<i32>, timed_out: bool, summary: &
 /// Answer on an in-memory copy of the tables; `apply` = with the correction's aliases.
 pub fn ask_with(c: &QCase, apply: bool) -> Result<Rows, String> {
     let mut ctx = kore_sql::KqlContext::new();
+    ctx.set_dquote_strings(false);
     let (mut schemas, mut blocks) = (Vec::new(), Vec::new());
     for (n, csv) in &c.tables {
         let b = crate::ask::csv_block(csv)?;
@@ -53,7 +54,8 @@ pub fn ask_with(c: &QCase, apply: bool) -> Result<Rows, String> {
     }
     let world = World::new(&schemas, &blocks);
     let o = r.answer(&c.question, &world).map_err(|e| e.msg())?;
-    kore_sql::execute(&o.sql, &ctx).map(|b| crate::kore_query::block_to_rows(&b)).map_err(|e| format!("{e:?}"))
+    let named = || schemas.iter().map(|s| s.name.clone()).zip(blocks.iter().cloned()).collect();
+    crate::ties::run(&ctx, &named, &o).map(|b| crate::kore_query::block_to_rows(&b))
 }
 
 pub fn real_ask(c: &QCase) -> Result<Rows, String> {

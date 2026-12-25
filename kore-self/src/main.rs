@@ -65,6 +65,9 @@ mod recall_v3;
 mod recall_v3_exit_tests;
 mod ask;
 mod reasoner;
+mod ties;
+#[cfg(test)]
+mod ties_tests;
 mod grounding;
 #[cfg(test)]
 mod grounding_tests;

@@ -8,6 +8,7 @@
 
 use crate::log_tools::{err, log_err, open, req_str, text};
 use crate::safety;
+use crate::ties::Check;
 use crate::versioned::{self as vl, NewEvent};
 use kore_core::{ColumnData, DataBlock};
 use kore_sql::{EvidenceRecord, KqlContext, TableSource};
@@ -39,6 +40,8 @@ pub trait SqlProposer {
     fn propose_data(&self, question: &str, tables: &[TableSchema], _blocks: &[DataBlock]) -> Option<String> {
         self.propose(question, tables)
     }
+    /// What must hold on the data for the last proposal to be the only answer (docs/TIES_R7.md).
+    fn checks(&self, question: &str, tables: &[TableSchema]) -> Vec<Check>;
     /// Explainable proposers: the plan of the last proposal, or `{"refused": reason}`.
     fn explain(&self) -> Option<Value> {
         None
@@ -52,6 +55,9 @@ pub(crate) fn ident_ok(s: &str) -> bool {
     let mut c = s.chars();
     matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
+
+/// The one way a table, column or output name gets into generated SQL.
+pub(crate) fn qi(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
 
 pub(crate) fn schema_of(name: &str, b: &DataBlock) -> TableSchema {
     TableSchema {
@@ -116,15 +122,17 @@ impl TemplateProposer {
         toks.iter().any(|t| t == "count" || t == "many" || t == "number")
     }
 
-    fn propose_one(t: &TableSchema, q: &[String]) -> Option<String> {
-        let tn = &t.name;
+    /// The SQL, and for "top N" and "latest" what must hold for it to be the only answer.
+    fn propose_one(t: &TableSchema, q: &[String]) -> Option<(String, Vec<Check>)> {
+        let tn = &qi(&t.name);
+        let sure = |sql: String| Some((sql, Vec::new()));
         let measure = |toks: &[String]| Self::cols_in(t, toks).into_iter().find(|c| c.1).map(|c| c.0);
         let any_col = |toks: &[String]| Self::cols_in(t, toks).into_iter().next().map(|c| c.0);
         // count distinct C
         if let Some(i) = q.iter().position(|w| w == "distinct" || w == "unique") {
             if Self::counting(&q[..i]) {
                 let c = any_col(&q[i + 1..])?;
-                return Some(format!("SELECT COUNT(DISTINCT {c}) AS distinct_{c} FROM {tn}"));
+                return sure(format!("SELECT COUNT(DISTINCT {}) AS {} FROM {tn}", qi(&c), qi(&format!("distinct_{c}"))));
             }
             return None;
         }
@@ -134,7 +142,9 @@ impl TemplateProposer {
             let (pre, post) = Self::split_at(&q[i + 2..], &["by"])?;
             let y = any_col(pre)?;
             let x = measure(post)?;
-            return Some(format!("SELECT {y}, SUM({x}) AS total_{x} FROM {tn} GROUP BY {y} ORDER BY total_{x} DESC, {y} LIMIT {n}"));
+            let (y, s) = (qi(&y), qi(&format!("total_{x}")));
+            let ranked = format!("SELECT {y}, SUM({}) AS {s} FROM {tn} GROUP BY {y} ORDER BY {s} DESC, {y}", qi(&x));
+            return Some((format!("{ranked} LIMIT {n}"), vec![Check::Cut { sql: format!("{ranked} LIMIT {}", n + 1), n }]));
         }
         // latest X per K
         if let Some(i) = q.iter().position(|w| w == "latest" || w == "recent" || w == "last") {
@@ -142,23 +152,24 @@ impl TemplateProposer {
             let (pre, post) = Self::split_at(&q[i + 1..], &["per", "each", "by"])?;
             let x = any_col(pre).filter(|x| *x != d)?;
             let k = any_col(post).filter(|k| *k != x && *k != d)?;
-            return Some(format!(
+            let (k, x, d) = (qi(&k), qi(&x), qi(&d));
+            return Some((format!(
                 "SELECT t.{k}, t.{x}, t.{d} FROM {tn} t JOIN (SELECT {k} AS k0, MAX({d}) AS d0 FROM {tn} GROUP BY {k}) m ON t.{k} = m.k0 AND t.{d} = m.d0 ORDER BY t.{k}"
-            ));
+            ), vec![Check::OnePerGroup { sql: format!("SELECT {k}, {d} FROM {tn} QUALIFY RANK() OVER (PARTITION BY {k} ORDER BY {d} DESC) = 1") }]));
         }
         // ... between D1 and D2
         if let Some(i) = q.iter().position(|w| w == "between" || w == "from") {
             let dates: Vec<&String> = q[i + 1..].iter().filter(|w| Self::is_date(w)).collect();
             if dates.len() != 2 { return None; }
             let d = Self::date_col(t)?;
-            let (a, b) = (dates[0], dates[1]);
+            let (a, b, d) = (dates[0], dates[1], qi(&d));
             let filter = format!("WHERE {d} >= '{a}' AND {d} <= '{b}'");
             if let Some(agg) = Self::agg_of(&q[..i]) {
                 let x = measure(&q[..i])?;
-                return Some(format!("SELECT {agg}({x}) AS {}_{x} FROM {tn} {filter}", agg.to_lowercase()));
+                return sure(format!("SELECT {agg}({}) AS {} FROM {tn} {filter}", qi(&x), qi(&format!("{}_{x}", agg.to_lowercase()))));
             }
             if Self::counting(&q[..i]) {
-                return Some(format!("SELECT COUNT(*) AS row_count FROM {tn} {filter}"));
+                return sure(format!("SELECT COUNT(*) AS {} FROM {tn} {filter}", qi("row_count")));
             }
             return None;
         }
@@ -167,21 +178,22 @@ impl TemplateProposer {
         if let Some(agg) = Self::agg_of(q) {
             let (pre, post) = by.unwrap_or((q, &[]));
             let x = measure(pre)?;
-            let a = agg.to_lowercase();
+            let a = qi(&format!("{}_{x}", agg.to_lowercase()));
             if post.is_empty() {
-                return if by.is_some() { None } else { Some(format!("SELECT {agg}({x}) AS {a}_{x} FROM {tn}")) };
+                return if by.is_some() { None } else { sure(format!("SELECT {agg}({}) AS {a} FROM {tn}", qi(&x))) };
             }
             let y = any_col(post).filter(|y| *y != x)?;
-            return Some(format!("SELECT {y}, {agg}({x}) AS {a}_{x} FROM {tn} GROUP BY {y} ORDER BY {y}"));
+            let y = qi(&y);
+            return sure(format!("SELECT {y}, {agg}({}) AS {a} FROM {tn} GROUP BY {y} ORDER BY {y}", qi(&x)));
         }
         // count by Y | how many rows
         if Self::counting(q) {
             if let Some((_, post)) = by {
-                let y = any_col(post)?;
-                return Some(format!("SELECT {y}, COUNT(*) AS row_count FROM {tn} GROUP BY {y} ORDER BY {y}"));
+                let y = qi(&any_col(post)?);
+                return sure(format!("SELECT {y}, COUNT(*) AS {} FROM {tn} GROUP BY {y} ORDER BY {y}", qi("row_count")));
             }
             if q.iter().any(|w| matches!(w.as_str(), "rows" | "records" | "entries")) {
-                return Some(format!("SELECT COUNT(*) AS row_count FROM {tn}"));
+                return sure(format!("SELECT COUNT(*) AS {} FROM {tn}", qi("row_count")));
             }
         }
         None
@@ -191,6 +203,15 @@ impl TemplateProposer {
 impl SqlProposer for TemplateProposer {
     fn name(&self) -> &str { "template" }
     fn propose(&self, question: &str, tables: &[TableSchema]) -> Option<String> {
+        Self::read(question, tables).map(|p| p.0)
+    }
+    fn checks(&self, question: &str, tables: &[TableSchema]) -> Vec<Check> {
+        Self::read(question, tables).map(|p| p.1).unwrap_or_default()
+    }
+}
+
+impl TemplateProposer {
+    fn read(question: &str, tables: &[TableSchema]) -> Option<(String, Vec<Check>)> {
         let q = tokens(question);
         let ok: Vec<&TableSchema> = tables.iter().filter(|t| ident_ok(&t.name) && t.columns.iter().all(|c| ident_ok(&c.0))).collect();
         let t = if ok.len() == 1 && tables.len() == 1 {
@@ -282,6 +303,7 @@ pub fn evidence_hash(rec: &EvidenceRecord) -> String {
 /// SQL, hash the result; returns the recomputed evidence hash.
 pub fn replay(owner: &str, rec: &EvidenceRecord) -> Result<String, String> {
     let mut ctx = KqlContext::new();
+    ctx.set_dquote_strings(false);
     for i in &rec.inputs {
         let (canon, _, _) = crate::ingest_tools::resolve_input(owner, &i.source.location).map_err(|e| e.to_string())?;
         let b = register(&mut ctx, &i.table, &canon)?;
@@ -320,6 +342,7 @@ pub(crate) fn load_tables(owner: &str, tables: &[(String, String)]) -> Result<(K
         resolved.push((name.clone(), canon));
     }
     let mut ctx = KqlContext::new();
+    ctx.set_dquote_strings(false);
     let mut schemas = Vec::new();
     let mut blocks = Vec::new();
     for (name, canon) in &resolved {
@@ -359,6 +382,11 @@ pub fn answer(owner: &str, question: &str, tables: &[(String, String)], sql: Opt
         "ok"
     };
     let record = ctx.last_evidence().ok_or("the engine left no evidence record")?;
+    if by != "caller" {
+        // after the record is taken: the checks run on the same tables, their queries are not the answer's evidence
+        let tables = || schemas.iter().map(|s| s.name.clone()).zip(blocks.iter().cloned()).collect();
+        crate::ties::settle(&ctx, &tables, &sql, &block, &proposer.checks(question, &schemas))?;
+    }
     Ok(Answer { sql, proposer: by, block, verify: verify.into(), record, explain })
 }
 
