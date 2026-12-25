@@ -74,8 +74,10 @@ Code measured on the blind set: b6384238. F4 hashes matched; the reasoner answer
 - Both wrong answers are "latest ..." questions that name a date column: "latest <date column> for <code> 38" returned the code, and "latest X for each K, by <date column>"
   grouped by the date. The check looked for the separate word "date" and missed full column names such as `reading_date`.
 
-What is refused now although it was answered correctly before: "distinct flour types" where the first word is not in the schema's name for the row, counts and averages where one word fits a
-numeric column only through a table noun, "the maximum value of X", names with one changed letter when short or when another name is nearly as close, "across" as "per", and keys or values that fit two joinable tables.
+What is refused now although it was answered correctly before (15 on F4, reasons read after the run): grouping by a numeric column ("per floor", "per rating"; 4),
+a threshold after a two-word column name ("item count over 100"; 2), "distinct" with a two-word name (3), words such as "shown" that only resemble a date column (2), a named row noun
+next to a distinct count (1), "average item count by theme" (1), "over 2000" that may be a year (1), "how many ... in total" (1). On the older sets also "the maximum value of X",
+short or close misspellings, and "across" as "per".
 
 ### Post-hoc repair (made after seeing F4, so F4 cannot confirm it)
 
@@ -96,4 +98,4 @@ Ties are not checked: several rows on the latest date, or equal values at the cu
 
 ## Tests (W4)
 
-Full `cargo test --offline -p kore-self` on the repaired code: 816 passed, 1 failed, 15 ignored. The failure is the time-budget test `daily::tests::vii_hundred_idle_ticks_no_events_under_budget`; rerun alone: see the commit message.
+Full `cargo test --offline -p kore-self` on the repaired code: 816 passed, 1 failed, 15 ignored. The failure is the time-budget test `daily::tests::vii_hundred_idle_ticks_no_events_under_budget`; rerun alone: 1 passed.

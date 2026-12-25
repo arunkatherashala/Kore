@@ -16,10 +16,15 @@ def eq(a, b):
 
 def rows(con, sql): return sorted(tuple(norm(v) for v in r) for r in con.execute(sql).fetchall())
 
-def judge(con, gold, ans):
+def gold_rows(dated, con, gold):
+    """gold SQL is written for DATE columns; the oldest sets use text functions on dates"""
+    try: return rows(dated, gold)
+    except duckdb.Error: return rows(con, gold)
+
+def judge(dated, con, gold, ans):
     if ans == "UNANSWERABLE": return "refused"
     if gold == "REFUSE": return "wrong"
-    g = rows(con, gold)
+    g = gold_rows(dated, con, gold)
     try: a = rows(con, ans)
     except Exception: return "wrong"
     ok = len(g) == len(a) and all(len(p) == len(q) and all(eq(x, y) for x, y in zip(p, q)) for p, q in zip(g, a))
@@ -39,15 +44,15 @@ def upper(w, n):
 res, changed = {}, {}
 for f in sorted(pathlib.Path(sys.argv[1]).glob("*.tsv")):
     lines = [l.split("\t") for l in f.read_text(encoding="utf-8").splitlines()]
-    con = duckdb.connect()
+    con, dated = duckdb.connect(), duckdb.connect()
     for c in (pathlib.Path(lines[0][0]) / "tables" / lines[0][2]).glob("*.csv"):
         head = c.open().readline().strip().split(",")
-        con.execute(f"CREATE TABLE {c.stem} AS SELECT * FROM read_csv(?, header=true)", [str(c)])
+        for x in (con, dated): x.execute(f"CREATE TABLE {c.stem} AS SELECT * FROM read_csv(?, header=true)", [str(c)])
         for h in head:  # dates as text, the way the reasoner's engine holds them
             if con.execute(f"SELECT typeof({h}) FROM {c.stem} LIMIT 1").fetchone()[0] in ("DATE", "TIMESTAMP"):
                 con.execute(f"ALTER TABLE {c.stem} ALTER {h} TYPE VARCHAR")
     for _, s, schema, q, gold, *ans in lines:
-        v = [judge(con, gold, a) for a in ans]
+        v = [judge(dated, con, gold, a) for a in ans]
         res.setdefault(s, []).append(v)
         changed[s] = changed.get(s, 0) + sum(ans[i + 1] not in ("UNANSWERABLE", ans[i]) for i in (0, 2))
         if len(sys.argv) > 2:
