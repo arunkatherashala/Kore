@@ -557,6 +557,46 @@ fn r4(x: f64) -> f64 {
     (x * 10_000.0).round() / 10_000.0
 }
 
+/// Weights of a mode under the v3 ranking.
+pub fn mode_weights(mode: &str) -> Weights {
+    match mode {
+        "bm25" => Weights { bm25: 1.0, e1: 0.0, e2: 0.0, rec: 0.3, imp: 0.2 },
+        "e1" => Weights { bm25: 0.0, e1: 1.0, e2: 0.0, rec: 0.0, imp: 0.0 },
+        "e2" => Weights { bm25: 0.0, e1: 0.0, e2: 1.0, rec: 0.0, imp: 0.0 },
+        _ => DEFAULT_W,
+    }
+}
+
+/// Every score part of every document; embeds missing events. Sets `w.e2` to 0 (with a note) when E2 is unavailable.
+/// Returns the parts, the vectors added per space, and the notes.
+pub fn all_parts(docs: &[Doc], query: &str, w: &mut Weights, mode: &str, owner: &str) -> Result<(Vec<Parts>, (usize, usize), Vec<String>), Value> {
+    let mut parts = base_parts(docs, query, 7.0);
+    let mut notes: Vec<String> = vec![];
+    let mut added = (0usize, 0usize);
+    if w.e1 > 0.0 && !docs.is_empty() {
+        let (st, n) = sync(owner, "e1", E1_MODEL, docs, &e1_embed).map_err(err)?;
+        added.0 = n;
+        let cs = cosines(&space_for(docs, &st), &e1_embed(query));
+        parts.iter_mut().zip(cs).for_each(|(p, c)| p.e1 = c);
+    }
+    if w.e2 > 0.0 && !docs.is_empty() {
+        match tinylm() {
+            Ok(lm) => {
+                let (st, n) = sync(owner, "e2", &lm.tag, docs, &|s: &str| lm.embed(s)).map_err(err)?;
+                added.1 = n;
+                let cs = cosines(&space_for(docs, &st), &lm.embed(query));
+                parts.iter_mut().zip(cs).for_each(|(p, c)| p.e2 = c);
+            }
+            Err(e) if mode == "e2" => return Err(err(e)),
+            Err(e) => {
+                notes.push(e);
+                w.e2 = 0.0;
+            }
+        }
+    }
+    Ok((parts, added, notes))
+}
+
 pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
     let query = req_str(args, "query")?;
     let k = match args.get("top_k") {
@@ -567,37 +607,14 @@ pub fn handle(_name: &str, args: &Value, owner: &str) -> Result<Value, Value> {
     if !["hybrid", "bm25", "e1", "e2"].contains(&mode) {
         return Err(err("'mode' must be one of hybrid, bm25, e1, e2"));
     }
+    match args.get("ranking").map(|v| v.as_str()) {
+        None | Some(Some("r5")) => return crate::recall_r5::handle(args, owner, k, mode),
+        Some(Some("v3")) => {}
+        _ => return Err(err("'ranking' must be r5 or v3")),
+    }
     let docs = recall_v2::load_docs(owner)?;
-    let mut parts = base_parts(&docs, query, 7.0);
-    let mut notes: Vec<String> = vec![];
-    let mut w = match mode {
-        "bm25" => Weights { bm25: 1.0, e1: 0.0, e2: 0.0, rec: 0.3, imp: 0.2 },
-        "e1" => Weights { bm25: 0.0, e1: 1.0, e2: 0.0, rec: 0.0, imp: 0.0 },
-        "e2" => Weights { bm25: 0.0, e1: 0.0, e2: 1.0, rec: 0.0, imp: 0.0 },
-        _ => DEFAULT_W,
-    };
-    let mut added = (0usize, 0usize);
-    if w.e1 > 0.0 && !docs.is_empty() {
-        let (st, n) = sync(owner, "e1", E1_MODEL, &docs, &e1_embed).map_err(err)?;
-        added.0 = n;
-        let cs = cosines(&space_for(&docs, &st), &e1_embed(query));
-        parts.iter_mut().zip(cs).for_each(|(p, c)| p.e1 = c);
-    }
-    if w.e2 > 0.0 && !docs.is_empty() {
-        match tinylm() {
-            Ok(lm) => {
-                let (st, n) = sync(owner, "e2", &lm.tag, &docs, &|s: &str| lm.embed(s)).map_err(err)?;
-                added.1 = n;
-                let cs = cosines(&space_for(&docs, &st), &lm.embed(query));
-                parts.iter_mut().zip(cs).for_each(|(p, c)| p.e2 = c);
-            }
-            Err(e) if mode == "e2" => return Err(err(e)),
-            Err(e) => {
-                notes.push(e);
-                w.e2 = 0.0;
-            }
-        }
-    }
+    let mut w = mode_weights(mode);
+    let (parts, added, notes) = all_parts(&docs, query, &mut w, mode, owner)?;
     let scores: Vec<f64> = parts.iter().map(|p| p.score(&w)).collect();
     let mut ix = top_k(&docs, &scores, k);
     if mode == "bm25" {
@@ -625,7 +642,8 @@ pub fn tool_defs() -> Vec<Value> {
       "inputSchema": { "type": "object", "properties": {
         "query": { "type": "string" },
         "top_k": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 5" },
-        "mode": { "type": "string", "enum": ["hybrid", "bm25", "e1", "e2"], "description": "Default hybrid" }
+        "mode": { "type": "string", "enum": ["hybrid", "bm25", "e1", "e2"], "description": "Default hybrid" },
+        "ranking": { "type": "string", "enum": ["r5", "v3"], "description": "Default r5: fact ranking; each result has fact_date, fact_date_basis and ingested_at; a fact stated again later is returned once, latest value first, with the earlier values under superseded; abstention says whether the top result is likely an answer (abstain true = treat as not known). v3: the previous ranking and output" }
       }, "required": ["query"] } })]
 }
 

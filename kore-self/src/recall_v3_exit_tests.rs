@@ -85,7 +85,7 @@ fn typo_phrase(p: &str, r: &mut Rng) -> String {
 }
 
 /// 320 items (subject, action) and 160 queries (text, gold item, category).
-fn benchmark() -> (Vec<String>, Vec<(String, usize, &'static str)>) {
+pub(super) fn benchmark() -> (Vec<String>, Vec<(String, usize, &'static str)>) {
     let mut r = Rng(20261217);
     let mut combos: Vec<(usize, usize)> = (0..SUBJ.len()).flat_map(|s| (0..ACT.len()).map(move |a| (s, a))).collect();
     for i in (1..combos.len()).rev() {
@@ -118,7 +118,7 @@ fn benchmark() -> (Vec<String>, Vec<(String, usize, &'static str)>) {
     (items, queries)
 }
 
-fn recall_at3(ranked: &[Vec<usize>], golds: &[usize], sel: &[usize]) -> f64 {
+pub(super) fn recall_at3(ranked: &[Vec<usize>], golds: &[usize], sel: &[usize]) -> f64 {
     sel.iter().filter(|&&q| ranked[q].iter().take(3).any(|&g| g == golds[q])).count() as f64 / sel.len().max(1) as f64
 }
 

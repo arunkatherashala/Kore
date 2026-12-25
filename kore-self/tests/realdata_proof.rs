@@ -1,6 +1,7 @@
 //! Contract tests behind docs/REALDATA_PROOF.md: the real binary (stdio MCP, temp home) on a tiny dated
 //! corpus that mimics the proof adapter (one event per doc line, dated by source history).
-//! They pin what the proof relies on and the gaps it reports: no supersession marker in recall output,
+//! They pin what the proof relies on and the gaps it reports in the v3 ranking (no supersession marker, no fact date),
+//! that recall r5 closes them (docs/RECALL_R5.md),
 //! the prediction ledger orders writes before outcomes, and a made_at before logged events is refused.
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -88,13 +89,15 @@ fn recall_keeps_old_and_new_dated_values_and_has_no_supersession_marker() {
     ]);
     let r = s.ok("self_ingest_csv", json!({"path": t0, "mapping": mapping()}));
     assert_eq!(r["added"].as_u64().or(r["events_added"].as_u64()).unwrap_or(3), 3, "{r}");
-    let q = json!({"query": "SCOREBOARD KORE med for Q3", "top_k": 5, "mode": "bm25"});
+    let q = json!({"query": "SCOREBOARD KORE med for Q3", "top_k": 5, "mode": "bm25", "ranking": "v3"});
     let a = s.ok("self_recall_v3", q.clone());
     let top = &a["results"][0];
     assert!(top["text"].as_str().unwrap().contains("KORE med: 689"), "{a}");
     // GAP pinned: recall reports the record (ingest) time, not the event's own date (2026-12-09 here).
     assert!(!top["recorded_at"].as_str().unwrap().starts_with("2026-12-09"), "recall now reports the event date: update docs/REALDATA_PROOF.md: {a}");
     assert!(!top["event_id"].as_str().unwrap_or("").is_empty());
+    // stored times have one-second resolution, and one ingest stating a key twice is ambiguous: keep the two ingests apart
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     // later snapshot: Q3 changed, Q4 unchanged (same date, so it dedupes)
     let t1 = csv(&od, "t1.csv", &[
         ("2026-12-10T08:53:00Z", "SCOREBOARD :: Results :: Query: Q3 | KORE med: 49.4 | ratio: 0.99", "doc:docs/SCOREBOARD.md", "realdata"),
@@ -102,14 +105,26 @@ fn recall_keeps_old_and_new_dated_values_and_has_no_supersession_marker() {
     ]);
     let r1 = s.ok("self_ingest_csv", json!({"path": t1, "mapping": mapping()}));
     assert!(r1.to_string().contains("duplicate"), "{r1}");
-    let b = s.ok("self_recall_v3", q);
+    let b = s.ok("self_recall_v3", q.clone());
     let texts: Vec<(String, String)> = b["results"].as_array().unwrap().iter().map(|x| (x["text"].as_str().unwrap().to_string(), x["recorded_at"].as_str().unwrap().to_string())).collect();
     let old = texts.iter().find(|(t, _)| t.contains("KORE med: 689")).expect("old value kept");
     let new = texts.iter().find(|(t, _)| t.contains("KORE med: 49.4")).expect("new value present");
     assert!(old.1 <= new.1, "old recorded no later than new (ingest order)");
-    // GAP pinned: nothing in the output says the old value was superseded. Flip this test when that lands.
+    // GAP pinned for the v3 ranking: nothing in the output says the old value was superseded.
     let lower = b.to_string().to_lowercase();
-    assert!(!["supersed", "stale", "outdated", "replaced by"].iter().any(|w| lower.contains(w)), "supersession marker now exists: update docs/REALDATA_PROOF.md and the proof exit tests");
+    assert!(!["supersed", "stale", "outdated", "replaced by"].iter().any(|w| lower.contains(w)), "the v3 ranking must keep its old output");
+    // r5 (default) closes both gaps: newest value first with its own date, the old one listed as superseded.
+    for mode in ["hybrid", "bm25"] {
+        let mut q5 = q.clone();
+        q5["mode"] = json!(mode);
+        q5.as_object_mut().unwrap().remove("ranking");
+        let c = s.ok("self_recall_v3", q5);
+        let top = &c["results"][0];
+        assert!(top["text"].as_str().unwrap().contains("KORE med: 49.4"), "{c}");
+        assert_eq!(top["fact_date"], "2026-12-10T08:53:00Z");
+        assert!(top["superseded"][0]["text"].as_str().unwrap().contains("KORE med: 689"), "{c}");
+        assert_eq!(top["superseded"][0]["fact_date"], "2026-12-09T22:43:00Z");
+    }
     s.stop();
 }
 

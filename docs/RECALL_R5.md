@@ -54,3 +54,14 @@ Units, dating (git blame), judge and ingest path (`self_ingest_csv`) as in the p
 8. `ranking: "v3"` returns the same ids and scores as the binary built from `96af4b29` on all DEV T0 questions.
 9. `cargo test --offline -p kore-self`: no new failure (wall-clock flakes rerun alone, both reported).
 Grep is reported on every line; beating grep is NOT a target (it won the proof at 95.7%) and is reported as won or lost.
+
+---
+
+# Results (appended; everything above is unchanged since `8b3f0c3c`)
+
+## Frozen system (committed before the held-out questions were generated)
+Fitted on DEV only (`rd5_fit_weights.py`, `rd5_fit_abstain.py`, run on dev outputs of earlier builds of this branch):
+content-word BM25 0.5, coverage 2.0, row key 0.5, E1 2.0, E2 0.5 (E2 not fitted: v3's E1:E2 ratio kept). 146 of the grid's
+settings are within 2 answers of the best, so the exact values carry little information. An adjacent-pair feature was tried
+and dropped (no gain). Abstention: logistic over coverage, rarest missing term and row key; threshold 0.6 was chosen by
+looking at dev, so the dev refusal numbers are in-sample (5-fold at 0.5: 183 of 188 correct, 46 of 51 refused).

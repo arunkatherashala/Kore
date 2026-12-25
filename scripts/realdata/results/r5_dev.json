@@ -1,0 +1,272 @@
+{
+ "pair": "dev",
+ "units": [
+  2374,
+  4856
+ ],
+ "ingest": [
+  {
+   "added": 2374,
+   "duplicate": 0,
+   "errors": 0,
+   "_error": null
+  },
+  {
+   "added": 2522,
+   "duplicate": 2334,
+   "errors": 0,
+   "_error": null
+  }
+ ],
+ "taus": {
+  "brain_hybrid": 1.65005,
+  "brain_bm25": 0.0,
+  "bm25": 0.6516940417719874,
+  "grep": 0.0,
+  "bm25_refit": 0.6843367619906464
+ },
+ "T0": {
+  "new": {
+   "n": 188,
+   "correct": 183,
+   "wrong": 0,
+   "refused": 5,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 51
+  },
+  "new_no_refusal": {
+   "n": 188,
+   "correct": 185,
+   "wrong": 3,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 0
+  },
+  "old": {
+   "n": 188,
+   "correct": 3,
+   "wrong": 1,
+   "refused": 184,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 49
+  },
+  "old_no_refusal": {
+   "n": 188,
+   "correct": 50,
+   "wrong": 138,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 0
+  },
+  "old_bm25": {
+   "n": 188,
+   "correct": 159,
+   "wrong": 29,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 0
+  },
+  "grep": {
+   "n": 188,
+   "correct": 180,
+   "wrong": 3,
+   "refused": 5,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 51
+  },
+  "bm25": {
+   "n": 188,
+   "correct": 133,
+   "wrong": 39,
+   "refused": 16,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 33
+  },
+  "bm25_refit": {
+   "n": 188,
+   "correct": 119,
+   "wrong": 35,
+   "refused": 34,
+   "stale": 0,
+   "n_absent": 51,
+   "correct_refusal": 39
+  }
+ },
+ "T1_changed": {
+  "new": {
+   "n": 68,
+   "correct": 63,
+   "wrong": 0,
+   "refused": 5,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "new_no_refusal": {
+   "n": 68,
+   "correct": 65,
+   "wrong": 3,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old": {
+   "n": 68,
+   "correct": 0,
+   "wrong": 0,
+   "refused": 68,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old_no_refusal": {
+   "n": 68,
+   "correct": 11,
+   "wrong": 57,
+   "refused": 0,
+   "stale": 3,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old_bm25": {
+   "n": 68,
+   "correct": 12,
+   "wrong": 56,
+   "refused": 0,
+   "stale": 50,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "grep": {
+   "n": 68,
+   "correct": 63,
+   "wrong": 0,
+   "refused": 5,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "bm25": {
+   "n": 68,
+   "correct": 52,
+   "wrong": 14,
+   "refused": 2,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "bm25_refit": {
+   "n": 68,
+   "correct": 52,
+   "wrong": 14,
+   "refused": 2,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  }
+ },
+ "T1_same": {
+  "new": {
+   "n": 120,
+   "correct": 120,
+   "wrong": 0,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "new_no_refusal": {
+   "n": 120,
+   "correct": 120,
+   "wrong": 0,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old": {
+   "n": 120,
+   "correct": 2,
+   "wrong": 1,
+   "refused": 117,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old_no_refusal": {
+   "n": 120,
+   "correct": 39,
+   "wrong": 81,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "old_bm25": {
+   "n": 120,
+   "correct": 94,
+   "wrong": 26,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "grep": {
+   "n": 120,
+   "correct": 117,
+   "wrong": 3,
+   "refused": 0,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "bm25": {
+   "n": 120,
+   "correct": 93,
+   "wrong": 26,
+   "refused": 1,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  },
+  "bm25_refit": {
+   "n": 120,
+   "correct": 87,
+   "wrong": 23,
+   "refused": 10,
+   "stale": 0,
+   "n_absent": 0,
+   "correct_refusal": 0
+  }
+ },
+ "T1_absent": {
+  "new": 51,
+  "new_no_refusal": 0,
+  "old": 49,
+  "old_no_refusal": 0,
+  "old_bm25": 0,
+  "grep": 51,
+  "bm25": 23,
+  "bm25_refit": 32
+ },
+ "old_value_marked": [
+  66,
+  68
+ ],
+ "fact_date_ok": [
+  478,
+  478
+ ],
+ "median_ms_new_old": [
+  107,
+  68
+ ]
+}
