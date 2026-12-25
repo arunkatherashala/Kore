@@ -8,7 +8,7 @@
 import * as kore from './kore_fileformat';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as assert from 'assert';
+import { strict as assert } from 'assert';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DATA TYPES

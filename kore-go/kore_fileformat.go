@@ -75,7 +75,6 @@ extern int64_t  kore_block_get_str_v(KoreBlock block, size_t idx, uint32_t* offs
 import "C"
 
 import (
-	"errors"
 	"fmt"
 	"unicode/utf8"
 	"unsafe"

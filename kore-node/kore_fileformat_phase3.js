@@ -150,15 +150,29 @@ class BloomFilter {
     return true;
   }
 
+  // Serialized form: 4-byte big-endian k, 4-byte big-endian m, then the bit array.
+  // m must travel with the bits: the hash index is taken modulo m.
   toBuffer() {
-    return this.bitmap;
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(this.k, 0);
+    head.writeUInt32BE(this.m, 4);
+    return Buffer.concat([head, this.bitmap]);
   }
 
-  static fromBuffer(data, k = 3) {
+  static fromBuffer(data) {
+    if (!Buffer.isBuffer(data) || data.length < 8) {
+      throw new Error('BloomFilter.fromBuffer: buffer too short');
+    }
+    const k = data.readUInt32BE(0);
+    const m = data.readUInt32BE(4);
+    const bitmap = Buffer.from(data.subarray(8));
+    if (bitmap.length !== Math.ceil(m / 8)) {
+      throw new Error('BloomFilter.fromBuffer: bit array length does not match m');
+    }
     const bf = Object.create(BloomFilter.prototype);
-    bf.bitmap = data;
+    bf.bitmap = bitmap;
     bf.k = k;
-    bf.m = data.length * 8;
+    bf.m = m;
     return bf;
   }
 }

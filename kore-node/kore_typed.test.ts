@@ -7,7 +7,7 @@ import * as kore from './kore_fileformat';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import * as assert from 'assert';
+import { strict as assert } from 'assert';
 
 function tmpFile(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kore-node-typed-')), 'x.kore');
