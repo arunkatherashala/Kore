@@ -1,7 +1,7 @@
 {
   "name": "kore-fileformat",
   "displayName": "KORE FileFormat",
-  "description": "Preview and inspect .hkore and .kore files — the world's fastest human-readable columnar format",
+  "description": "Preview and inspect .hkore and .kore files — a columnar format with a human-readable header",
   "version": "0.1.0",
   "publisher": "arunkatherashala",
   "engines": { "vscode": "^1.80.0" },

@@ -2,7 +2,7 @@
 
 **Version 1.8.21** | [npm](https://www.npmjs.com/package/kore-fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
-World's fastest human-readable columnar format. `.kore` v3 opens in any text editor AND reads 12x faster than CSV.
+A columnar file format with a human-readable text header (schema and row count open in any text editor). In our benchmarks it produces smaller files than Parquet (zstd) on most datasets; read speed depends on the output type, see docs/benchmarks/BENCH-2026-12-24.md and BENCH-MULTI-2026-12-24.md for the numbers, including where KORE loses.
 
 ## Install
 
