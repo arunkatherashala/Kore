@@ -58,6 +58,7 @@ pub(crate) mod joinpre;
 pub(crate) mod bandjoin;
 pub(crate) mod asof;
 pub(crate) mod sfdialect;
+pub(crate) mod distinctfast;
 
 pub use ast::*;
 pub use selfcheck::{VerifyMode, VerifyEntry, VerifyStats};

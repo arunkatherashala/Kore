@@ -1843,9 +1843,21 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         }
     }
 
+    // COUNT(*) over one inner equi-join: count from key frequencies, never materialise the join
+    if ctx.memory_limit.is_none() {
+        if let Some(done) = crate::distinctfast::try_count_join(stmt, base_ref, base_alias, ctx) {
+            return Ok(done);
+        }
+    }
+
     // Single-table filter + aggregate: aggregate straight off the borrowed table (fusedagg.rs).
-    let fused: Option<DataBlock> = if planned && stmt.joins.is_empty() && !use_general && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
-        crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts)
+    let fused: Option<DataBlock> = if planned && stmt.joins.is_empty() && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
+        // SELECT DISTINCT over plain columns is a general-tail shape, but distinctfast covers it
+        // on the borrowed table; it guards force_general itself
+        // distinctfast first: its shapes are narrow, and for high-cardinality text GROUP BY
+        // COUNT(*) its sorted-hash pass beats the fused interning path several times over
+        crate::distinctfast::try_fast(stmt, base_ref, base_alias, &conjuncts)
+            .or_else(|| if use_general { None } else { crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts) })
     } else { None };
     let agg_done = fused.is_some();
     // Comma joins: big tables are loaded last, restricted to the join keys that the already-loaded,

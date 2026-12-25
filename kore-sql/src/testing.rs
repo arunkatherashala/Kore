@@ -1168,6 +1168,12 @@ pub fn set_no_laws(on: bool) { NO_LAWS.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_laws() -> bool { NO_LAWS.load(Ordering::Relaxed) }
 
+pub(crate) static NO_DISTINCT_FAST: Switch = Switch::new(102);
+/// Disable the borrowed DISTINCT / COUNT(DISTINCT) / text MIN-MAX path (distinctfast.rs); A/B oracle.
+pub fn set_no_distinct_fast(on: bool) { NO_DISTINCT_FAST.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_distinct_fast() -> bool { NO_DISTINCT_FAST.load(Ordering::Relaxed) }
+
 pub(crate) static BREAK_FAST_PATH: AtomicBool = AtomicBool::new(false);
 /// TEST ONLY: deliberately corrupt the result of one fast path (the fused filter + aggregate, fusedagg.rs
 /// `try_fused`: the first numeric cell is changed), so the self-checking mode (`SET verify`, selfcheck.rs) can be
@@ -1214,7 +1220,7 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
     ("no_pooled_nodes", set_no_pooled_nodes), ("no_bg_drop", set_no_bg_drop), ("no_fused_dense_filter", set_no_fused_dense_filter),
     ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
     ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
-    ("no_asof", set_no_asof),
+    ("no_asof", set_no_asof), ("no_distinct_fast", set_no_distinct_fast),
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
@@ -1354,6 +1360,7 @@ pub const ALL_SWITCHES: &[(&str, fn() -> bool)] = &[
     ("no_small_windows", || NO_SMALL_WINDOWS.load(Ordering::Relaxed)),
     ("no_laws", || NO_LAWS.load(Ordering::Relaxed)),
     ("no_asof", || NO_ASOF.load(Ordering::Relaxed)),
+    ("no_distinct_fast", || NO_DISTINCT_FAST.load(Ordering::Relaxed)),
     ("break_fast_path", || BREAK_FAST_PATH.load(Ordering::Relaxed)),
 ];
 
