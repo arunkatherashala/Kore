@@ -1,213 +1,575 @@
 #!/usr/bin/env python3
-"""
-KORE MCP Server — AI agents can query .kore/.hkore files via Model Context Protocol.
-World's first file format with native MCP support.
+"""KORE MCP server — the file format AI agents can use without leaking data.
 
-Usage:
-  python kore_mcp_server.py
+World-best design (not a regular file reader):
+  * Header-first: kore_inspect reads ONLY the human-readable header.
+    It never returns row values and reports if a plaintext preview leaks.
+  * Token saver: kore_query reads only the columns you name and returns
+    aggregates by default. Row values require explicit allow_rows=true
+    and are capped.
+  * Proof-backed: every answer carries the file SHA-256, rows scanned,
+    columns read and a SHA-256 of the canonical result. No silent wrong.
+  * Safe filters: structured {column, op, value} — no eval(), ever.
+  * Audit: set KORE_MCP_AUDIT=/path/audit.jsonl to log every call
+    (tool, file, rows returned — never values).
+  * Sandbox: set KORE_MCP_ROOT=/dir to confine all paths to that tree.
+  * Zero dependencies beyond kore-fileformat itself: stdio JSON-RPC
+    MCP protocol (initialize / tools/list / tools/call / ping),
+    newline-delimited and Content-Length framing both accepted.
 
-Tools exposed to AI:
-  - kore_read: Read a .kore/.hkore file
-  - kore_schema: Get schema/metadata
-  - kore_query: Filter/aggregate data
-  - kore_convert: Convert between formats
-  - kore_write: Create .hkore files
+Run:  pip install kore-fileformat && python kore_mcp_server.py
+Creator: Sai Arun Kumar Katherashala — KORE, Killer Optimized Record Exchange.
 """
-import sys, os, json
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'kore-python'))
+import csv
+import hashlib
+import json
+import os
+import statistics
+import sys
+import tempfile
+import time
 
 try:
-    from mcp.server import Server
-    from mcp.server.stdio import stdio_server
-    from mcp import types
-    HAS_MCP = True
-except ImportError:
-    HAS_MCP = False
+    import kore_fileformat as kore
+except ImportError:  # repo checkout layout
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "kore-python"))
+    import kore_fileformat as kore
 
-import kore_fileformat as kore
-
-
-def block_to_dict(block, max_rows=100):
-    result = {}
-    for c in block.columns:
-        data = list(c.data)[:max_rows]
-        result[c.name] = data
-    return {"rows": block.num_rows, "columns": block.num_columns, "data": result}
+VERSION = "2.0.0"
+MAX_ROWS_RETURN = 100
+MAX_HEADER_BYTES = 1 << 20
 
 
-def schema_info(path):
-    if path.endswith('.hkore'):
-        header = kore.read_hybrid_header(path)
-        return header
-    b = kore.read_hybrid(path)
-    return {"rows": b.num_rows, "columns": [c.name for c in b.columns]}
+# ---------------------------------------------------------------- helpers
+def _root():
+    r = os.environ.get("KORE_MCP_ROOT")
+    return os.path.realpath(r) if r else None
 
 
-if HAS_MCP:
-    server = Server("kore-fileformat")
+def safe_path(path, must_exist=True):
+    p = os.path.realpath(os.path.expanduser(str(path)))
+    root = _root()
+    if root and not (p == root or p.startswith(root + os.sep)):
+        raise ValueError(f"path outside KORE_MCP_ROOT: {path}")
+    if must_exist and not os.path.isfile(p):
+        raise FileNotFoundError(f"no such file: {path}")
+    return p
 
-    @server.list_tools()
-    async def list_tools():
-        return [
-            types.Tool(
-                name="kore_read",
-                description="Read a .kore or .hkore file and return data as JSON. Supports column pruning.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "Path to .kore or .hkore file"},
-                        "columns": {"type": "array", "items": {"type": "string"}, "description": "Optional: specific columns to read"},
-                        "max_rows": {"type": "integer", "description": "Max rows to return (default 100)", "default": 100}
-                    },
-                    "required": ["path"]
-                }
-            ),
-            types.Tool(
-                name="kore_schema",
-                description="Get schema, metadata, and preview of a .kore/.hkore file without reading all data.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "Path to .kore or .hkore file"}
-                    },
-                    "required": ["path"]
-                }
-            ),
-            types.Tool(
-                name="kore_query",
-                description="Query a .hkore file with filter conditions. Returns matching rows.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "Path to .hkore file"},
-                        "filter": {"type": "string", "description": "Python expression for filtering, e.g. \"row['age'] > 30\""},
-                        "columns": {"type": "array", "items": {"type": "string"}, "description": "Columns to return"},
-                        "max_rows": {"type": "integer", "default": 100}
-                    },
-                    "required": ["path", "filter"]
-                }
-            ),
-            types.Tool(
-                name="kore_write",
-                description="Create a .hkore file from JSON data.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "Output .hkore file path"},
-                        "data": {"type": "object", "description": "Column data as {col_name: [values]}"}
-                    },
-                    "required": ["path", "data"]
-                }
-            ),
-            types.Tool(
-                name="kore_convert",
-                description="Convert between CSV, JSON, Parquet, and .hkore formats.",
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "src": {"type": "string", "description": "Source file path"},
-                        "dst": {"type": "string", "description": "Destination file path"}
-                    },
-                    "required": ["src", "dst"]
-                }
-            ),
-        ]
 
-    @server.call_tool()
-    async def call_tool(name, arguments):
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def canonical_hash(obj):
+    return hashlib.sha256(
+        json.dumps(obj, sort_keys=True, default=str, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def column_hash(values):
+    return canonical_hash([repr(v) for v in values])
+
+
+def audit(tool, path, rows_returned):
+    log = os.environ.get("KORE_MCP_AUDIT")
+    if not log:
+        return
+    try:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "tool": tool, "file": os.path.basename(str(path)),
+                "rows_returned": rows_returned}) + "\n")
+    except OSError:
+        pass  # audit failure must not break the answer; it is opt-in
+
+
+def read_block(path, columns=None):
+    if path.endswith(".hkore"):
+        return kore.read_hybrid(path, columns=columns)
+    return kore.read_file(path, columns=columns)
+
+
+def block_columns(block):
+    return {c.name: list(c.data) for c in block.columns}
+
+
+# ---------------------------------------------------------------- inspect
+def parse_header(path):
+    """Read only the KORE2 header. Row values are never touched."""
+    with open(path, "rb") as f:
+        first = f.readline(4096).decode("utf-8", "replace").strip()
+        if not first.startswith("KORE2 offset="):
+            return None
         try:
-            if name == "kore_read":
-                path = arguments["path"]
-                columns = arguments.get("columns")
-                max_rows = arguments.get("max_rows", 100)
-                block = kore.read_hybrid(path, columns=columns)
-                result = block_to_dict(block, max_rows)
-                return [types.TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
+            offset = int(first.split("=", 1)[1])
+        except ValueError:
+            raise ValueError("corrupt KORE2 header offset")
+        if offset > MAX_HEADER_BYTES:
+            raise ValueError(f"header too large: {offset} bytes")
+        f.seek(0)
+        raw = f.read(offset)
+    text = raw.decode("utf-8", "replace")
+    info = {"layout": None, "rows": None, "columns": [], "preview_rows": 0}
+    in_schema = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("# Layout:"):
+            info["layout"] = s.split(":", 1)[1].strip()
+        elif s.startswith("# Rows:"):
+            parts = s.replace("# Rows:", "").split()
+            if parts:
+                info["rows"] = int(parts[0])
+        elif s == "# Schema:":
+            in_schema = True
+        elif s.startswith("# Preview"):
+            in_schema = False
+            # "# Preview (first N rows):" — count only, values never returned
+            try:
+                info["preview_rows"] = int(s.split("first")[1].split("rows")[0])
+            except (IndexError, ValueError):
+                info["preview_rows"] = -1
+        elif in_schema and line.startswith("#   ") and len(s.split()) >= 2:
+            bits = s.lstrip("#").split()
+            if bits[-1] in ("I64", "F64", "BOOL", "STR", "STR_DICT", "ARRAY", "STRUCT"):
+                info["columns"].append({"name": bits[0], "type": bits[-1]})
+        elif s.startswith("#") and "Hybrid Format" in s and not info["layout"]:
+            info["layout"] = "hkore-hybrid"
+    info["header_bytes"] = offset
+    return info
 
-            elif name == "kore_schema":
-                path = arguments["path"]
-                info = schema_info(path)
-                if isinstance(info, str):
-                    return [types.TextContent(type="text", text=info)]
-                return [types.TextContent(type="text", text=json.dumps(info, indent=2))]
 
-            elif name == "kore_query":
-                path = arguments["path"]
-                filter_expr = arguments["filter"]
-                columns = arguments.get("columns")
-                max_rows = arguments.get("max_rows", 100)
-                block = kore.read_hybrid(path)
-                keep = []
-                for i in range(block.num_rows):
-                    row = {c.name: c.data[i] for c in block.columns}
-                    if eval(filter_expr, {"__builtins__": {}}, {"row": row}):
-                        keep.append(i)
-                        if len(keep) >= max_rows:
-                            break
-                result_block = kore.DataBlock()
-                want = set(columns) if columns else None
-                for c in block.columns:
-                    if want and c.name not in want:
-                        continue
-                    filtered = [c.data[i] for i in keep]
-                    result_block.add_column(c.name, c.dtype, filtered)
-                result_block.num_rows = len(keep)
-                return [types.TextContent(type="text", text=json.dumps(block_to_dict(result_block, max_rows), indent=2, default=str))]
+def kore_inspect(path):
+    p = safe_path(path)
+    size = os.path.getsize(p)
+    header = parse_header(p)
+    if header is None:
+        raise ValueError("not a KORE2-header file (.kore/.hkore); refusing to guess")
+    leak = header["preview_rows"] != 0
+    result = {
+        "file": os.path.basename(p), "size_bytes": size,
+        "layout": header["layout"], "rows": header["rows"],
+        "columns": header["columns"], "column_count": len(header["columns"]),
+        "header_bytes": header["header_bytes"],
+        "preview_leak": leak, "preview_rows_in_header": header["preview_rows"],
+        "rows_returned": 0,
+        "token_estimate_header_only": max(1, header["header_bytes"] // 4),
+        "proof": {"file_sha256": sha256_file(p), "method": "header-only, payload not read for values"},
+    }
+    if leak:
+        result["warning"] = ("plaintext preview rows are in the header; "
+                             "rewrite with preview_rows=0 (kore_migrate does this)")
+    audit("kore_inspect", p, 0)
+    return result
 
-            elif name == "kore_write":
-                path = arguments["path"]
-                data = arguments["data"]
-                block = kore.DataBlock()
-                for col_name, values in data.items():
-                    if all(isinstance(v, int) for v in values):
-                        block.add_column(col_name, kore.DataType.I64, values)
-                    elif all(isinstance(v, (int, float)) for v in values):
-                        block.add_column(col_name, kore.DataType.F64, [float(v) for v in values])
-                    else:
-                        block.add_column(col_name, kore.DataType.STR, [str(v) for v in values])
-                kore.write_hybrid(path, block)
-                return [types.TextContent(type="text", text=f"Written {block.num_rows} rows to {path}")]
 
-            elif name == "kore_convert":
-                import kore_convert as kc
-                src, dst = arguments["src"], arguments["dst"]
-                block = kc.read_any(src)
-                kc.write_any(block, dst)
-                return [types.TextContent(type="text", text=f"Converted {src} → {dst} ({block.num_rows} rows)")]
+# ---------------------------------------------------------------- query
+_OPS = {
+    "eq": lambda a, b: a == b, "ne": lambda a, b: a != b,
+    "gt": lambda a, b: a is not None and a > b,
+    "ge": lambda a, b: a is not None and a >= b,
+    "lt": lambda a, b: a is not None and a < b,
+    "le": lambda a, b: a is not None and a <= b,
+    "contains": lambda a, b: a is not None and str(b) in str(a),
+    "is_null": lambda a, b: a is None,
+    "not_null": lambda a, b: a is not None,
+}
 
+
+def _aggregate(values):
+    non_null = [v for v in values if v is not None]
+    agg = {"count": len(values), "nulls": len(values) - len(non_null),
+           "distinct": len({repr(v) for v in non_null})}
+    nums = [v for v in non_null if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if nums and len(nums) == len(non_null):
+        agg.update({"sum": sum(nums), "avg": sum(nums) / len(nums),
+                    "min": min(nums), "max": max(nums)})
+    elif non_null and all(isinstance(v, str) for v in non_null):
+        agg.update({"min": min(non_null), "max": max(non_null)})
+    return agg
+
+
+def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
+    if not columns:
+        raise ValueError("columns is required: name only what you need (token saver)")
+    p = safe_path(path)
+    want = list(columns)
+    read_cols = list(want)
+    if filter:
+        if filter.get("op") not in _OPS:
+            raise ValueError(f"unknown filter op {filter.get('op')!r}; allowed: {sorted(_OPS)}")
+        if filter["column"] not in read_cols:
+            read_cols.append(filter["column"])
+    block = read_block(p, columns=read_cols)
+    data = block_columns(block)
+    missing = [c for c in read_cols if c not in data]
+    if missing:
+        raise ValueError(f"unknown columns: {missing}")
+    n = block.num_rows
+    idx = list(range(n))
+    if filter:
+        fn, col, val = _OPS[filter["op"]], data[filter["column"]], filter.get("value")
+        idx = [i for i in idx if fn(col[i], val)]
+    aggregates = {c: _aggregate([data[c][i] for i in idx]) for c in want}
+    result = {
+        "file": os.path.basename(p), "rows_scanned": n, "rows_matched": len(idx),
+        "columns_read": read_cols, "aggregates": aggregates, "rows_returned": 0,
+    }
+    if allow_rows:
+        cap = max(0, min(int(limit), MAX_ROWS_RETURN))
+        rows = [{c: data[c][i] for c in want} for i in idx[:cap]]
+        result["rows"] = rows
+        result["rows_returned"] = len(rows)
+        if len(idx) > cap:
+            result["rows_truncated_to"] = cap
+    result["proof"] = {
+        "file_sha256": sha256_file(p),
+        "result_sha256": canonical_hash({k: result[k] for k in
+                                         ("rows_scanned", "rows_matched", "aggregates")}),
+        "columns_not_read": "all others (projection)",
+    }
+    audit("kore_query", p, result["rows_returned"])
+    return result
+
+
+# ---------------------------------------------------------------- verify
+def kore_verify(path):
+    p = safe_path(path)
+    header = parse_header(p)
+    errors = []
+    try:
+        block = read_block(p)
+        data = block_columns(block)
+    except Exception as e:  # loud, never silent
+        return {"file": os.path.basename(p), "ok": False,
+                "errors": [f"{type(e).__name__}: {e}"],
+                "proof": {"file_sha256": sha256_file(p)}}
+    if header and header["rows"] is not None and header["rows"] != block.num_rows:
+        errors.append(f"header rows {header['rows']} != payload rows {block.num_rows}")
+    for name, values in data.items():
+        if len(values) != block.num_rows:
+            errors.append(f"column {name} length {len(values)} != rows {block.num_rows}")
+    result = {
+        "file": os.path.basename(p), "ok": not errors, "errors": errors,
+        "rows": block.num_rows,
+        "columns": {name: {"type": str(next(c.dtype for c in block.columns if c.name == name)),
+                           "sha256": column_hash(values),
+                           "nulls": sum(1 for v in values if v is None)}
+                    for name, values in data.items()},
+        "preview_leak": bool(header and header["preview_rows"] != 0),
+        "proof": {"file_sha256": sha256_file(p), "method": "full decode + per-column hash"},
+    }
+    audit("kore_verify", p, 0)
+    return result
+
+
+# ---------------------------------------------------------------- convert
+def _infer(values):
+    non_null = [v for v in values if v is not None and v != ""]
+    def conv(kind):
+        out = []
+        for v in values:
+            if v is None or v == "":
+                out.append(None)
+            elif kind == "I64":
+                out.append(int(v))
+            elif kind == "F64":
+                out.append(float(v))
+            elif kind == "BOOL":
+                out.append(str(v).lower() in ("true", "1", "yes"))
             else:
-                return [types.TextContent(type="text", text=f"Unknown tool: {name}")]
+                out.append(str(v))
+        return out
+    for kind, test in (("I64", int), ("F64", float)):
+        try:
+            for v in non_null:
+                test(v)
+            if kind == "I64" and any("." in str(v) or "e" in str(v).lower() for v in non_null):
+                continue
+            return kind, conv(kind)
+        except (ValueError, TypeError):
+            continue
+    if non_null and all(str(v).lower() in ("true", "false") for v in non_null):
+        return "BOOL", conv("BOOL")
+    return "STR", conv("STR")
+
+
+def _block_from_columns(cols):
+    block = kore.create_data_block()
+    for name, (kind, values) in cols.items():
+        block.add_column(name, getattr(kore.DataType, kind), values)
+    return block
+
+
+def kore_convert(src, dst):
+    s = safe_path(src)
+    d = safe_path(dst, must_exist=False)
+    src_size = os.path.getsize(s)
+    if s.endswith((".csv", ".tsv")):
+        with open(s, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f, delimiter="\t" if s.endswith(".tsv") else ","))
+        names = list(rows[0].keys()) if rows else []
+        cols = {n: _infer([r[n] for r in rows]) for n in names}
+        block = _block_from_columns(cols)
+    elif s.endswith(".jsonl"):
+        rows = [json.loads(l) for l in open(s, encoding="utf-8") if l.strip()]
+        names = list(rows[0].keys()) if rows else []
+        cols = {}
+        for n in names:
+            vals = [r.get(n) for r in rows]
+            kind = "I64" if all(isinstance(v, int) or v is None for v in vals) else \
+                   "F64" if all(isinstance(v, (int, float)) or v is None for v in vals) else \
+                   "BOOL" if all(isinstance(v, bool) or v is None for v in vals) else "STR"
+            cols[n] = (kind, [v if kind != "STR" or v is None else str(v) for v in vals])
+        block = _block_from_columns(cols)
+    elif s.endswith(".parquet"):
+        try:
+            import pyarrow.parquet as pq
+        except ImportError:
+            raise ValueError("parquet input needs pyarrow: pip install pyarrow")
+        table = pq.read_table(s)
+        cols = {}
+        for name in table.column_names:
+            vals = table.column(name).to_pylist()
+            kind = "I64" if all(isinstance(v, int) and not isinstance(v, bool) or v is None for v in vals) else \
+                   "F64" if all(isinstance(v, (int, float)) or v is None for v in vals) else \
+                   "BOOL" if all(isinstance(v, bool) or v is None for v in vals) else "STR"
+            cols[name] = (kind, [v if kind != "STR" or v is None else str(v) for v in vals])
+        block = _block_from_columns(cols)
+    elif s.endswith((".kore", ".hkore")):
+        block = read_block(s)
+    else:
+        raise ValueError(f"unsupported source type: {src} (csv/tsv/jsonl/parquet/kore/hkore)")
+
+    if d.endswith(".hkore"):
+        kore.write_hybrid(d, block, preview_rows=0)
+    elif d.endswith(".kore"):
+        kore.write_file(d, block, preview_rows=0)
+    elif d.endswith(".csv"):
+        data = block_columns(block)
+        with open(d, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(list(data))
+            for i in range(block.num_rows):
+                w.writerow([data[c][i] for c in data])
+    elif d.endswith(".parquet"):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            raise ValueError("parquet output needs pyarrow: pip install pyarrow")
+        pq.write_table(pa.table(block_columns(block)), d, compression="zstd")
+    else:
+        raise ValueError(f"unsupported destination type: {dst} (kore/hkore/csv/parquet)")
+
+    dst_size = os.path.getsize(d)
+    # proof: re-read destination, row count + column hashes must match source block
+    src_data = block_columns(block)
+    if d.endswith((".kore", ".hkore")):
+        back = block_columns(read_block(d))
+        verified = all(column_hash(back[c]) == column_hash(src_data[c]) for c in src_data)
+    else:
+        verified = None
+    result = {
+        "src": os.path.basename(s), "dst": os.path.basename(d),
+        "rows": block.num_rows, "columns": list(src_data),
+        "src_bytes": src_size, "dst_bytes": dst_size,
+        "size_ratio_dst_over_src": round(dst_size / src_size, 4) if src_size else None,
+        "roundtrip_verified": verified,
+        "proof": {"dst_sha256": sha256_file(d)},
+    }
+    audit("kore_convert", s, 0)
+    return result
+
+
+def kore_migrate(path, dst):
+    """Self-heal: rewrite any .kore/.hkore as canonical kore-3, preview off."""
+    s = safe_path(path)
+    d = safe_path(dst, must_exist=False)
+    if os.path.realpath(s) == os.path.realpath(d):
+        raise ValueError("dst must differ from src (never overwrite in place)")
+    before = kore_verify(s)
+    if not before["ok"]:
+        raise ValueError(f"source does not verify, refusing to migrate: {before['errors']}")
+    block = read_block(s)
+    kore.write_file(d, block, preview_rows=0)
+    after = kore_verify(d)
+    same = all(before["columns"][c]["sha256"] == after["columns"][c]["sha256"]
+               for c in before["columns"])
+    result = {"src": os.path.basename(s), "dst": os.path.basename(d),
+              "rows": after["rows"], "data_identical": same,
+              "preview_leak_before": before["preview_leak"],
+              "preview_leak_after": after["preview_leak"],
+              "src_bytes": os.path.getsize(s), "dst_bytes": os.path.getsize(d),
+              "proof": {"dst_sha256": sha256_file(d)}}
+    audit("kore_migrate", s, 0)
+    return result
+
+
+# ---------------------------------------------------------------- benchmark
+def kore_benchmark(path, reps=5):
+    p = safe_path(path)
+    reps = max(1, min(int(reps), 20))
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        raise ValueError("benchmark needs pyarrow for the Parquet side: pip install pyarrow")
+    block = read_block(p)
+    data = block_columns(block)
+    first_col = next(iter(data))
+    with tempfile.TemporaryDirectory() as td:
+        pq_path = os.path.join(td, "bench.parquet")
+        pq.write_table(pa.table(data), pq_path, compression="zstd")
+
+        def timed(fn):
+            times = []
+            for _ in range(reps):
+                t0 = time.perf_counter()
+                out = fn()
+                times.append((time.perf_counter() - t0) * 1000)
+            return statistics.median(times), out
+
+        kore_ms, _ = timed(lambda: read_block(p))
+        pq_ms, _ = timed(lambda: pq.read_table(pq_path))
+        kore_1col_ms, k1 = timed(lambda: read_block(p, columns=[first_col]))
+        pq_1col_ms, p1 = timed(lambda: pq.read_table(pq_path, columns=[first_col]))
+        same = column_hash(block_columns(k1)[first_col]) == \
+            column_hash(p1.column(first_col).to_pylist())
+        result = {
+            "file": os.path.basename(p), "rows": block.num_rows, "reps_median_of": reps,
+            "kore_bytes": os.path.getsize(p), "parquet_zstd_bytes": os.path.getsize(pq_path),
+            "kore_read_ms": round(kore_ms, 2), "parquet_read_ms": round(pq_ms, 2),
+            "kore_1col_ms": round(kore_1col_ms, 2), "parquet_1col_ms": round(pq_1col_ms, 2),
+            "first_column": first_col, "values_identical": same,
+            "note": "same data both sides, median timing, this machine; quote with care",
+            "proof": {"file_sha256": sha256_file(p)},
+        }
+    audit("kore_benchmark", p, 0)
+    return result
+
+
+# ---------------------------------------------------------------- MCP wire
+TOOLS = [
+    {"name": "kore_inspect",
+     "description": "Header-only inspect of a .kore/.hkore file: schema, rows, layout, "
+                    "preview-leak check. NEVER returns row values. Start here.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "kore_query",
+     "description": "Query with column projection (token saver). Returns aggregates by "
+                    "default; row values only with allow_rows=true (capped 100). "
+                    "Safe structured filter, proof hash included.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"},
+         "columns": {"type": "array", "items": {"type": "string"}},
+         "filter": {"type": "object", "properties": {
+             "column": {"type": "string"},
+             "op": {"type": "string", "enum": sorted(_OPS)},
+             "value": {}}, "required": ["column", "op"]},
+         "allow_rows": {"type": "boolean", "default": False},
+         "limit": {"type": "integer", "default": 20}},
+         "required": ["path", "columns"]}},
+    {"name": "kore_verify",
+     "description": "Full decode + per-column SHA-256 proof. Loud errors, no silent wrong.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "kore_convert",
+     "description": "Convert CSV/TSV/JSONL/Parquet to .kore/.hkore (or back to CSV/Parquet) "
+                    "with size comparison and round-trip verification.",
+     "inputSchema": {"type": "object", "properties": {
+         "src": {"type": "string"}, "dst": {"type": "string"}},
+         "required": ["src", "dst"]}},
+    {"name": "kore_migrate",
+     "description": "Self-heal: rewrite any .kore/.hkore as canonical kore-3 with preview "
+                    "off; proves data identical by column hashes.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "dst": {"type": "string"}},
+         "required": ["path", "dst"]}},
+    {"name": "kore_benchmark",
+     "description": "Genuine same-data benchmark vs Parquet-zstd: size, full read, "
+                    "1-column read, median of reps, values verified identical.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"}, "reps": {"type": "integer", "default": 5}},
+         "required": ["path"]}},
+]
+
+_DISPATCH = {
+    "kore_inspect": lambda a: kore_inspect(a["path"]),
+    "kore_query": lambda a: kore_query(a["path"], a["columns"], a.get("filter"),
+                                       a.get("allow_rows", False), a.get("limit", 20)),
+    "kore_verify": lambda a: kore_verify(a["path"]),
+    "kore_convert": lambda a: kore_convert(a["src"], a["dst"]),
+    "kore_migrate": lambda a: kore_migrate(a["path"], a["dst"]),
+    "kore_benchmark": lambda a: kore_benchmark(a["path"], a.get("reps", 5)),
+}
+
+
+def handle(msg):
+    method, mid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "kore-fileformat", "version": VERSION}}}
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name not in _DISPATCH:
+            return {"jsonrpc": "2.0", "id": mid, "error": {
+                "code": -32602, "message": f"unknown tool: {name}"}}
+        try:
+            out = _DISPATCH[name](args)
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": json.dumps(out, indent=2, default=str)}],
+                "structuredContent": out, "isError": False}}
         except Exception as e:
-            return [types.TextContent(type="text", text=f"Error: {str(e)}")]
+            return {"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": f"Error: {type(e).__name__}: {e}"}],
+                "isError": True}}
+    if mid is None:
+        return None
+    return {"jsonrpc": "2.0", "id": mid,
+            "error": {"code": -32601, "message": f"method not found: {method}"}}
 
-    async def main():
-        async with stdio_server() as (read, write):
-            await server.run(read, write, server.create_initialization_options())
 
-    if __name__ == "__main__":
-        import asyncio
-        asyncio.run(main())
+def main():
+    stream = sys.stdin.buffer
+    while True:
+        line = stream.readline()
+        if not line:
+            return
+        line = line.strip()
+        if not line:
+            continue
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1])
+            while True:  # consume remaining headers
+                h = stream.readline()
+                if h in (b"\r\n", b"\n", b""):
+                    break
+            payload = stream.read(length)
+        else:
+            payload = line
+        try:
+            msg = json.loads(payload)
+        except ValueError:
+            continue
+        resp = handle(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
 
-else:
-    # Standalone mode without MCP SDK
-    if __name__ == "__main__":
-        print("KORE MCP Server — Standalone Mode")
-        print("Install MCP SDK: pip install mcp")
-        print()
-        print("Available tools:")
-        print("  kore_read   — Read .kore/.hkore files")
-        print("  kore_schema — Get file schema/metadata")
-        print("  kore_query  — Filter data with expressions")
-        print("  kore_write  — Create .hkore files")
-        print("  kore_convert — Convert formats")
-        print()
-        print("VS Code MCP config:")
-        print(json.dumps({
-            "mcpServers": {
-                "kore-fileformat": {
-                    "command": "python",
-                    "args": [os.path.abspath(__file__)],
-                    "env": {}
-                }
-            }
-        }, indent=2))
+
+if __name__ == "__main__":
+    main()
