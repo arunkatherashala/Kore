@@ -2911,6 +2911,7 @@ dependencies = [
  "aes-gcm",
  "crc",
  "kore-core",
+ "kore_fileformat",
  "lz4_flex 0.11.6",
  "memchr",
  "memmap2",
@@ -3001,6 +3002,10 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "kore_fileformat"
+version = "1.8.21"
 
 [[package]]
 name = "lazy_static"
