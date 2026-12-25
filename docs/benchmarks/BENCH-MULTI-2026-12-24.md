@@ -156,8 +156,7 @@ Size (KORE default layout vs the best of the others in each dataset):
 Write time:
 - KORE loses to Feather zstd in every dataset except small (about even) and to Parquet / ORC on nulls and strings.
 - Roughly even with Parquet zstd (close or overlapping values): classic, sensors, finance, small. Wide: KORE
-  faster in run 1, slower in run 2 (run 2 (
-  hit a machine slowdown that hit most formats).
+  faster in run 1, slower in run 2 (run 2 had a machine slowdown that hit most formats).
 - `python-1` is the slowest KORE path everywhere (and the pure-Python wide write is far slower than the rest).
 
 Full read and 1-column read:
