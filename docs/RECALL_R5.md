@@ -111,3 +111,12 @@ Dev with E2 on (`r5_dev_e2.json`): 183 of 188, 51 of 51 refusals, 63 of 68 chang
   ingests within one second are treated as one.
 - `self_ingest_folder` with `split: "doc_lines"` is covered by unit tests only; the evaluation used `self_ingest_csv`.
 - Median recall time in the lightly optimised build with about 2400 events: 107 ms, v3 68 ms.
+
+### Test suite (exit test 9)
+`cargo test --offline -p kore-self --no-fail-fast` (dev profile, opt-level 1) after the rebase onto `aba28ad2`: 949 passed, 1 failed, 15 ignored.
+The failure is `watchbee::wb_i_crash_restarts_with_backoff`, a wall-clock test (its health check fired before the exit was seen);
+rerun alone it passes 3 of 3. PASS under the flake rule.
+
+### Commit ids
+The branch was rebased after the held-out run. Pre-registration `8b3f0c3c` is now `1c38c990`, freeze `e688eda8` is now `10b5356e`.
+The held-out numbers come from the build before the rebase; the recall modules are the same in both.
