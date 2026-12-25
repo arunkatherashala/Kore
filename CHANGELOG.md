@@ -22,6 +22,7 @@ Next release: 1.9.0. What changed since 1.8.21, with upgrade notes and known lim
 - Rust crate `kore_fileformat` (`kore-standalone`): use `kore-store`
 
 ### Added
+- KORE MCP server (`pip install kore-fileformat && kore-mcp`): header-only `kore_inspect` (zero row leak), projection `kore_query` with aggregates by default, proof hashes on every answer, `kore_verify`/`kore_convert`/`kore_migrate`/`kore_benchmark`. Hot paths avoid per-value `repr`/list copies and cache the file SHA-256 by file identity; on a 1M-row file (this machine, pure-Python reader) repeat inspect 12.5 ms -> 0.08 ms, aggregate query 1020 -> 186 ms, verify 1277 -> 237 ms
 - Compressed `.hkore` payloads (`write_hybrid(..., compress='zlib'|'zstd')`, magic `K2RZ`)
 - Java `KoreCanonicalReader`; typed string and boolean columns with nulls in the Node, Go, PHP, C# and Ruby bindings
 - Time travel: append-only version log (`kore-store::versioned`), FFI `kore_version_append/select`, Python `append_version/list_versions/read_at_version`

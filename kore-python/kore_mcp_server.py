@@ -20,11 +20,13 @@ World-best design (not a regular file reader):
 Run:  pip install kore-fileformat && kore-mcp   (or: kore mcp)
 Creator: Sai Arun Kumar Katherashala — KORE, Killer Optimized Record Exchange.
 """
+import array
 import csv
 import hashlib
 import json
 import math
 import os
+import pickle
 import re
 import statistics
 import sys
@@ -58,12 +60,30 @@ def safe_path(path, must_exist=True):
     return p
 
 
+# Proof hashes are cached per file identity: a repeat inspect/query on an
+# unchanged file (same inode, mtime_ns, size) must not re-hash the payload.
+# That was ~12 ms of every call on a 10 MB file; cached it is microseconds.
+_SHA_CACHE = {}
+
+
 def sha256_file(p):
+    try:
+        st = os.stat(p)
+        key = (p, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None and key in _SHA_CACHE:
+        return _SHA_CACHE[key]
     h = hashlib.sha256()
     with open(p, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if key is not None:
+        if len(_SHA_CACHE) >= 128:
+            _SHA_CACHE.clear()
+        _SHA_CACHE[key] = digest
+    return digest
 
 
 def canonical_hash(obj):
@@ -73,7 +93,49 @@ def canonical_hash(obj):
 
 
 def column_hash(values):
-    return canonical_hash([repr(v) for v in values])
+    """SHA-256 of a column's values, representation-independent.
+
+    Numeric columns hash their raw little-endian array bytes (the old
+    repr-per-value JSON cost ~440 ms per 1M floats; this is ~10 ms).
+    A list of ints/floats hashes identically to the equivalent array, so
+    KORE-vs-Parquet comparisons still match. Other columns (str/bool/nulls)
+    hash a protocol-5 pickle of the list. Empty hashes the same either way.
+    """
+    h = hashlib.sha256(b"kore-col-v2\0")
+    if isinstance(values, array.array):
+        if len(values):
+            a = values
+            if sys.byteorder == "big":
+                a = array.array(values.typecode, values)
+                a.byteswap()
+            h.update(b"array:" + values.typecode.encode() + b"\0")
+            h.update(a.tobytes())
+        return h.hexdigest()
+    vals = values if isinstance(values, list) else list(values)
+    if not vals:
+        return h.hexdigest()
+    first = next((v for v in vals if v is not None), None)
+    if isinstance(first, (int, float)) and not isinstance(first, bool):
+        try:
+            # array() itself rejects None/str; ints only ever hash as 'q'
+            # (never lossy 'd'), floats as 'd' — matching the array path.
+            code = "q" if isinstance(first, int) else "d"
+            h.update(b"array:" + code.encode() + b"\0")
+            h.update(array.array(code, vals).tobytes()
+                     if sys.byteorder == "little" else
+                     _swapped(code, vals))
+            return h.hexdigest()
+        except (OverflowError, TypeError):
+            pass  # out-of-range ints: fall through to pickle
+    h.update(b"pickle\0")
+    h.update(pickle.dumps(vals, protocol=5))
+    return h.hexdigest()
+
+
+def _swapped(code, vals):
+    a = array.array(code, vals)
+    a.byteswap()
+    return a.tobytes()
 
 
 def sanitize(obj):
@@ -114,7 +176,10 @@ def read_block(path, columns=None):
 
 
 def block_columns(block):
-    return {c.name: list(c.data) for c in block.columns}
+    # No list() copy: numeric columns arrive as array('q'/'d') and every
+    # consumer (aggregate/hash/index) is faster on the array than on a
+    # 1M-element Python list copy. Callers must not mutate the result.
+    return {c.name: c.data for c in block.columns}
 
 
 # ---------------------------------------------------------------- inspect
@@ -128,7 +193,8 @@ def parse_header(path):
             offset = int(first.split("=", 1)[1])
         except ValueError:
             raise ValueError("corrupt KORE2 header offset")
-        if offset <= 0 or offset > MAX_HEADER_BYTES or offset > os.path.getsize(path):
+        file_bytes = os.fstat(f.fileno()).st_size
+        if offset <= 0 or offset > MAX_HEADER_BYTES or offset > file_bytes:
             raise ValueError(f"corrupt KORE2 header offset: {offset}")
         f.seek(0)
         raw = f.read(offset)
@@ -164,6 +230,7 @@ def parse_header(path):
         elif s.startswith("#") and "Hybrid Format" in s and not info["layout"]:
             info["layout"] = "hkore-hybrid"
     info["header_bytes"] = offset
+    info["file_bytes"] = file_bytes
     if info["rows"] is None or not info["columns"]:
         raise ValueError("corrupt KORE2 header: missing rows/schema")
     return info
@@ -171,10 +238,10 @@ def parse_header(path):
 
 def kore_inspect(path):
     p = safe_path(path)
-    size = os.path.getsize(p)
     header = parse_header(p)
     if header is None:
         raise ValueError("not a KORE2-header file (.kore/.hkore); refusing to guess")
+    size = header["file_bytes"]
     leak = header["preview_rows"] != 0
     result = {
         "file": os.path.basename(p), "size_bytes": size,
@@ -208,14 +275,69 @@ _OPS = {
 
 
 def _aggregate(values):
-    non_null = [v for v in values if v is not None]
-    agg = {"count": len(values), "nulls": len(values) - len(non_null),
-           "distinct": len({repr(v) for v in non_null})}
-    nums = [v for v in non_null if isinstance(v, (int, float)) and not isinstance(v, bool)]
-    if nums and len(nums) == len(non_null):
-        agg.update({"sum": sum(nums), "avg": sum(nums) / len(nums),
-                    "min": min(nums), "max": max(nums)})
-    # No string min/max: those are row values and would leak without allow_rows.
+    """Aggregates without repr() or intermediate lists.
+
+    Numeric array columns (the common case) use C builtins directly.
+    Distinct is by value equality (NaN counts once via a sentinel;
+    -0.0 and 0.0 are one distinct value). No string min/max: those are
+    row values and would leak without allow_rows.
+    """
+    if isinstance(values, array.array) and values.typecode in "bBhHiIlLqQfd":
+        n = len(values)
+        agg = {"count": n, "nulls": 0, "distinct": len(set(values))}
+        if n:
+            total = sum(values)
+            agg.update({"sum": total, "avg": total / n,
+                        "min": min(values), "max": max(values)})
+        return agg
+    if isinstance(values, list):
+        # C builtins beat a Python loop ~10x on 1M strings. Columns are
+        # homogeneous; a heterogeneous list raises in sum/min/max and
+        # falls through to the exact single-pass below.
+        try:
+            nulls = values.count(None)
+            vals = values if not nulls else [v for v in values if v is not None]
+            agg = {"count": len(values), "nulls": nulls,
+                   "distinct": len(set(vals))}
+            if vals and isinstance(vals[0], (int, float)) \
+                    and not isinstance(vals[0], bool):
+                total = sum(vals)
+                if isinstance(total, float) and math.isnan(total):
+                    # set() counts each NaN object separately; NaN is one value
+                    agg["distinct"] = len(
+                        {"NaN" if isinstance(v, float) and math.isnan(v) else v
+                         for v in vals})
+                agg.update({"sum": total, "avg": total / len(vals),
+                            "min": min(vals), "max": max(vals)})
+            return agg
+        except TypeError:
+            pass
+    count = nulls = num_count = 0
+    total = 0
+    lo = hi = None
+    all_numeric = True
+    seen = set()
+    for v in values:
+        count += 1
+        if v is None:
+            nulls += 1
+            continue
+        try:
+            seen.add("NaN" if isinstance(v, float) and math.isnan(v) else v)
+        except TypeError:  # unhashable (ARRAY/STRUCT values)
+            seen.add(repr(v))
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            num_count += 1
+            total += v
+            if lo is None or v < lo:
+                lo = v
+            if hi is None or v > hi:
+                hi = v
+        else:
+            all_numeric = False
+    agg = {"count": count, "nulls": nulls, "distinct": len(seen)}
+    if num_count and all_numeric:
+        agg.update({"sum": total, "avg": total / num_count, "min": lo, "max": hi})
     return agg
 
 
@@ -242,21 +364,28 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
     if missing:
         raise ValueError(f"unknown columns: {missing}")
     n = block.num_rows
-    idx = list(range(n))
     if filter:
         fn, col, val = _OPS[filter["op"]], data[filter["column"]], filter.get("value")
-        idx = [i for i in idx if fn(col[i], val)]
-    aggregates = {c: _aggregate([data[c][i] for i in idx]) for c in want}
+        idx = [i for i, v in enumerate(col) if fn(v, val)]
+        matched = len(idx)
+        aggregates = {c: _aggregate(data[c][i] for i in idx) for c in want}
+    else:
+        # No filter: aggregate the column in place. Building list(range(n))
+        # plus a gathered copy per column was most of the old query cost.
+        idx = None
+        matched = n
+        aggregates = {c: _aggregate(data[c]) for c in want}
     result = {
-        "file": os.path.basename(p), "rows_scanned": n, "rows_matched": len(idx),
+        "file": os.path.basename(p), "rows_scanned": n, "rows_matched": matched,
         "columns_read": read_cols, "aggregates": aggregates, "rows_returned": 0,
     }
     if allow_rows:
         cap = max(0, min(int(limit), MAX_ROWS_RETURN))
-        rows = [{c: data[c][i] for c in want} for i in idx[:cap]]
+        take = idx[:cap] if idx is not None else range(min(cap, n))
+        rows = [{c: data[c][i] for c in want} for i in take]
         result["rows"] = rows
         result["rows_returned"] = len(rows)
-        if len(idx) > cap:
+        if matched > cap:
             result["rows_truncated_to"] = cap
     result["proof"] = {
         "file_sha256": sha256_file(p),
@@ -290,7 +419,10 @@ def kore_verify(path):
         "rows": block.num_rows,
         "columns": {name: {"type": getattr(next(c.dtype for c in block.columns if c.name == name), "name", "unknown"),
                            "sha256": column_hash(values),
-                           "nulls": sum(1 for v in values if v is None)}
+                           # array columns cannot hold None; list.count is C-speed
+                           "nulls": 0 if isinstance(values, array.array)
+                           else values.count(None) if isinstance(values, list)
+                           else sum(1 for v in values if v is None)}
                     for name, values in data.items()},
         "preview_leak": bool(header and header["preview_rows"] != 0),
         "proof": {"file_sha256": sha256_file(p), "method": "full decode + per-column hash"},
@@ -608,9 +740,19 @@ def handle(msg):
             return {"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32602, "message": f"unknown tool: {name}"}}
         try:
-            out = sanitize(_DISPATCH[name](args))
+            out = _DISPATCH[name](args)
+            try:
+                # Fast path: strict dumps succeeds => no NaN/Infinity to
+                # sanitize, skip the recursive copy. Compact separators:
+                # indent=2 was pure token waste for an AI consumer.
+                text = json.dumps(out, default=str, allow_nan=False,
+                                  separators=(",", ":"))
+            except ValueError:
+                out = sanitize(out)
+                text = json.dumps(out, default=str, allow_nan=False,
+                                  separators=(",", ":"))
             return {"jsonrpc": "2.0", "id": mid, "result": {
-                "content": [{"type": "text", "text": json.dumps(out, indent=2, default=str, allow_nan=False)}],
+                "content": [{"type": "text", "text": text}],
                 "structuredContent": out, "isError": False}}
         except Exception as e:
             return {"jsonrpc": "2.0", "id": mid, "result": {
@@ -691,7 +833,7 @@ def main(argv=None):
             resp = {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
                     "error": {"code": -32603, "message": f"internal error: {type(e).__name__}: {e}"}}
         if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.write(json.dumps(resp, separators=(",", ":")) + "\n")
             sys.stdout.flush()
 
 

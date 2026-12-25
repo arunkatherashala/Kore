@@ -219,6 +219,39 @@ def test_nan_output_is_strict_json(tmp_path):
     json.dumps(resp, allow_nan=False)  # must not raise
 
 
+# --- ns optimization regressions (2026-12-25) ---
+def test_sha256_cache_invalidates_on_change(tmp_path):
+    p = tmp_path / "f.bin"
+    p.write_bytes(b"aaaa")
+    first = mcp.sha256_file(str(p))
+    assert mcp.sha256_file(str(p)) == first  # cached, same identity
+    p.write_bytes(b"bbbb")  # same size, new mtime
+    os.utime(p, ns=(0, 123456789))
+    assert mcp.sha256_file(str(p)) != first
+
+
+def test_column_hash_representation_independent():
+    from array import array
+    assert mcp.column_hash(array("q", [1, 2, 3])) == mcp.column_hash([1, 2, 3])
+    assert mcp.column_hash(array("d", [1.5, 2.5])) == mcp.column_hash([1.5, 2.5])
+    assert mcp.column_hash(array("q", [])) == mcp.column_hash([])
+    assert mcp.column_hash([True, False]) != mcp.column_hash([1, 0])
+    assert mcp.column_hash(["a", None]) != mcp.column_hash(["a", "None"])
+
+
+def test_aggregate_fast_paths_exact():
+    from array import array
+    agg = mcp._aggregate(array("d", [1.0, 2.0, 2.0]))
+    assert agg == {"count": 3, "nulls": 0, "distinct": 2,
+                   "sum": 5.0, "avg": 5.0 / 3, "min": 1.0, "max": 2.0}
+    agg = mcp._aggregate([1.0, float("nan"), float("nan"), None])
+    assert agg["count"] == 4 and agg["nulls"] == 1 and agg["distinct"] == 2
+    agg = mcp._aggregate(["b", "a", "b", None])  # no string min/max leak
+    assert agg == {"count": 4, "nulls": 1, "distinct": 2}
+    agg = mcp._aggregate([1, "a"])  # heterogeneous: exact fallback, no sum
+    assert agg["distinct"] == 2 and "sum" not in agg
+
+
 def test_one_command_surface(capsys):
     assert mcp.main(["--help"]) == 0
     out = capsys.readouterr().out
