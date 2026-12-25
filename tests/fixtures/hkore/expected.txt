@@ -1,0 +1,8 @@
+# hkore fixtures: "== <file> sha256 <hex>" then "values-sha256 <hex>" (sha256 over rows + per-column repr of the decoded table).
+# refusals/*.hkore must raise ValueError in a conformant reader.
+== small.hkore sha256 7964ffa70ecc1c88d04e3aa702a4dfdf922466623d4f0fbe1f4298fbd0682394
+values-sha256 3f49907643b082e0bc28a460058652ce958f695ff692ed7c958982d3427641d7
+== small_zlib.hkore sha256 21f9be6f6583d83f2e4f615f2b52d7bf1c581dc050e2014b172998e01cf30d9f
+values-sha256 3f49907643b082e0bc28a460058652ce958f695ff692ed7c958982d3427641d7
+== small_zstd.hkore sha256 cd729a55f386096185ea8b55c94832bea51255e685d38bb469f6e7857db7d397
+values-sha256 3f49907643b082e0bc28a460058652ce958f695ff692ed7c958982d3427641d7

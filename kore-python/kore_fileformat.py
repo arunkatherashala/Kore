@@ -6085,9 +6085,61 @@ _HKORE_RAW_MARKER    = b'\x00KORE_RAW_V2\x00'          # v2 raw IEEE-754
 _HKORE_OFFSET_LINE = 24   # "KORE2 offset=0000000000\n" is always exactly 24 bytes
 
 
-def write_hybrid(path, block, preview_rows=0):
-    """Write .hkore v2 � O(1) seek offset in header, raw IEEE-754 binary columns."""
+# Compressed profile (spec 1, 8.4): the payload after the marker is
+#   'K2RZ' | 1B codec (1=zlib, 2=zstd) | 8B raw_len u64LE | 4B crc32(raw) u32LE | compressed(raw)
+# where raw is the complete uncompressed K2RW payload. The text header is unchanged (plus one
+# '# Payload: K2RZ <codec>' line). Released readers check the K2RW magic and refuse K2RZ loudly.
+_HKORE_ZMAGIC = b'K2RZ'
+_HKORE_CODECS = {'zlib': 1, 'zstd': 2}
+_HKORE_MAX_RAW = 1 << 36   # refuse a declared raw size above 64 GiB (decompression-bomb guard)
+
+
+def _hk_compress(raw: bytes, codec: str) -> bytes:
+    if codec == 'zlib':
+        return _zlib_mod.compress(raw, 6)
+    try:
+        import zstandard as zstd
+    except ImportError:
+        raise KoreNativeUnavailable(_ZSTD_EXTRA_MSG + " (compress='zstd' needs the 'zstandard' package)")
+    return zstd.ZstdCompressor(level=3).compress(raw)
+
+
+def _hk_decompress(codec_id: int, body: bytes, raw_len: int) -> bytes:
+    if codec_id == 1:
+        d = _zlib_mod.decompressobj()
+        try:
+            out = d.decompress(body, raw_len + 1)
+        except _zlib_mod.error as e:
+            raise ValueError(f"corrupt .hkore payload (zlib): {e}")
+        if not d.eof:
+            raise ValueError("corrupt .hkore payload: zlib stream is truncated or longer than declared")
+        return out
+    if codec_id == 2:
+        try:
+            import zstandard as zstd
+        except ImportError:
+            raise KoreNativeUnavailable(_ZSTD_EXTRA_MSG + " (this .hkore payload is zstd-compressed)")
+        try:
+            return zstd.ZstdDecompressor().decompress(body, max_output_size=raw_len + 1)
+        except zstd.ZstdError as e:
+            raise ValueError(f"corrupt .hkore payload (zstd): {e}")
+    raise ValueError(f"unknown .hkore payload codec id {codec_id} (this reader knows 1=zlib, 2=zstd): "
+                     f"file written by a newer writer; upgrade kore-fileformat")
+
+
+def write_hybrid(path, block, preview_rows=0, compress=None):
+    """Write .hkore v2 - O(1) seek offset in header, raw IEEE-754 binary columns.
+
+    compress: None (default, uncompressed K2RW payload, byte-identical to earlier versions),
+    'zlib' (stdlib) or 'zstd' (needs the optional `zstandard` extra). True means 'zlib'.
+    The text header stays readable in any editor; only the payload is compressed."""
     import array as _arr, struct, datetime
+    if compress is True:
+        compress = 'zlib'
+    if compress is False or compress == '':
+        compress = None
+    if compress is not None and compress not in _HKORE_CODECS:
+        raise ValueError(f"unknown compress={compress!r} (None, 'zlib', 'zstd')")
 
     cols = block.columns
     nrows, ncols = block.num_rows, block.num_columns
@@ -6146,6 +6198,8 @@ def write_hybrid(path, block, preview_rows=0):
         dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
         buf.write(f"#   {_esc_name(col.name):<20} {dn}\n".encode())
     if True:
+        if compress:
+            buf.write(f"# Payload: K2RZ {compress}\n".encode())
         buf.write(f"{_ESCAPE_MARK}\n".encode())
         buf.write(f"# Preview (first {n_prev} rows):\n".encode())
         for i in range(n_prev):
@@ -6163,9 +6217,15 @@ def write_hybrid(path, block, preview_rows=0):
         f.write(offset_line)
         f.write(text_body)
         f.write(_HKORE_RAW_MARKER)
-        f.write(bin_hdr)
-        for cb in col_bufs:
-            f.write(cb)
+        if compress:
+            raw = bin_hdr + b''.join(col_bufs)
+            f.write(_HKORE_ZMAGIC + struct.pack('<BQI', _HKORE_CODECS[compress], len(raw),
+                                                 _zlib_mod.crc32(raw) & 0xFFFFFFFF))
+            f.write(_hk_compress(raw, compress))
+        else:
+            f.write(bin_hdr)
+            for cb in col_bufs:
+                f.write(cb)
 
 
 def read_hybrid(path, columns=None):
@@ -6179,11 +6239,31 @@ def read_hybrid(path, columns=None):
             binary_start = int(prefix[13:23])
             f.seek(binary_start)
             k2rw = f.read(10)
+            if len(k2rw) < 10:
+                raise ValueError("truncated .hkore file (payload header)")
+            if k2rw[:4] == _HKORE_ZMAGIC:
+                import io as _io
+                rest = k2rw[4:] + f.read(7)
+                if len(rest) < 13:
+                    raise ValueError("truncated .hkore file (compressed payload header)")
+                codec_id, raw_len, crc = struct.unpack('<BQI', rest)
+                if raw_len > _HKORE_MAX_RAW:
+                    raise ValueError(f"corrupt .hkore payload: declared size {raw_len} is implausible")
+                raw = _hk_decompress(codec_id, f.read(), raw_len)
+                if len(raw) != raw_len:
+                    raise ValueError("corrupt .hkore payload: decompressed size differs from the header")
+                if (_zlib_mod.crc32(raw) & 0xFFFFFFFF) != crc:
+                    raise ValueError("corrupt .hkore payload: CRC-32 mismatch")
+                f = _io.BytesIO(raw)
+                k2rw = f.read(10)
+                if len(k2rw) < 10:
+                    raise ValueError("truncated .hkore file (payload header)")
             _magic, nrows, ncols = struct.unpack('<4sIH', k2rw)
             if _magic != b'K2RW':
                 raise ValueError(
-                    "not an .hkore (K2RW) payload: this looks like a .kore v3 file "
-                    "(native-1 / python-1 / legacy layout); read it with read_file")
+                    f"not an .hkore (K2RW) payload (magic {_magic!r}): this looks like a .kore v3 file "
+                    "(native-1 / python-1 / legacy layout) or a newer .hkore profile; read it with "
+                    "read_file or upgrade kore-fileformat")
             cols_meta = []
             for _ in range(ncols):
                 dtype_byte, name_len = struct.unpack('<BH', f.read(3))
@@ -6235,7 +6315,10 @@ def read_hybrid(path, columns=None):
                     else:
                         is_f64 = dtype_tag == 0
                         a = _arr.array('d' if is_f64 else 'q')
-                        a.fromfile(f, nrows)
+                        data = f.read(nbytes)
+                        if len(data) != nbytes:
+                            raise ValueError("truncated .hkore file (column data)")
+                        a.frombytes(data)
                         block.add_column(name, DataType.F64 if is_f64 else DataType.I64, a)
             block.num_rows = nrows
             return block
