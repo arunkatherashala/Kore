@@ -9,9 +9,9 @@ use rayon::prelude::*;
 use kore_core::{Column, DataBlock, JoinKey, JoinType, KoreError};
 
 use crate::JoinConfig;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
-static SERIAL: AtomicBool = AtomicBool::new(false);
+static SERIAL: crate::switches::Switch = crate::switches::Switch::new(0);
 /// Per-stage switches (mask 1 = hash build, 2 = probe concatenation, 4 = in-column gather); used by the benchmark.
 static STAGE_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -461,7 +461,7 @@ impl FlatTable {
     }
 }
 
-static NO_TEXT_JOIN: AtomicBool = AtomicBool::new(false);
+static NO_TEXT_JOIN: crate::switches::Switch = crate::switches::Switch::new(1);
 
 /// Send text-key joins down the generic `JoinKey` path again (A/B oracle for `join_text_row_ids`).
 pub fn set_no_text_join(on: bool) { NO_TEXT_JOIN.store(on, Ordering::Relaxed); }
@@ -585,7 +585,7 @@ fn build_result_idx_owned(left: DataBlock, right: DataBlock, lidx: &[u32], ridx:
     DataBlock { columns, num_rows: lidx.len() }
 }
 
-static NO_IDENTITY: AtomicBool = AtomicBool::new(false);
+static NO_IDENTITY: crate::switches::Switch = crate::switches::Switch::new(2);
 
 /// Always gather join output columns, even when the row ids are the identity (A/B oracle for the move shortcut).
 pub fn set_no_identity_gather(on: bool) { NO_IDENTITY.store(on, Ordering::Relaxed); }
@@ -618,7 +618,7 @@ fn gather_with<T: Send, F: Fn(u32) -> T + Sync>(idx: &[u32], f: F) -> Vec<T> {
     out
 }
 
-static NO_DICT_GATHER: AtomicBool = AtomicBool::new(false);
+static NO_DICT_GATHER: crate::switches::Switch = crate::switches::Switch::new(3);
 
 /// Always gather plain text as plain text (A/B oracle for `dict_gather`).
 pub fn set_no_dict_gather(on: bool) { NO_DICT_GATHER.store(on, Ordering::Relaxed); }

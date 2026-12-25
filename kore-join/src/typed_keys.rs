@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 use rayon::prelude::*;
 use kore_core::{ColumnData, JoinType, DICT_NULL};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 const NONE: u32 = u32::MAX;
 const PCHUNK: usize = 32_768;
 
-static NO_TYPED_KEYS: AtomicBool = AtomicBool::new(false);
+static NO_TYPED_KEYS: crate::switches::Switch = crate::switches::Switch::new(4);
 
 /// Switch the typed key kernels off: callers use the gathered-key kernels (`join_text_row_ids`) again.
 pub fn set_no_typed_keys(on: bool) { NO_TYPED_KEYS.store(on, Ordering::Relaxed); }

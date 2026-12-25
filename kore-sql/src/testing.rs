@@ -1,11 +1,12 @@
 //! Switches for differential testing: the same query can be run through the fast paths, the general
 //! row-based tail only, and without the column-at-a-time predicate evaluation, and the answers compared.
 
+use kore_join::switches::Switch;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) static FORCE_GENERAL: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_VECEXPR: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_FUSED: AtomicBool = AtomicBool::new(false);
+pub(crate) static FORCE_GENERAL: Switch = Switch::new(8);
+pub(crate) static NO_VECEXPR: Switch = Switch::new(9);
+pub(crate) static NO_FUSED: Switch = Switch::new(10);
 
 /// Run every SELECT through the general tail (general.rs) instead of the specialised executor paths.
 pub fn set_force_general(on: bool) { FORCE_GENERAL.store(on, Ordering::Relaxed); }
@@ -25,7 +26,7 @@ pub fn set_no_fused(on: bool) { NO_FUSED.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_fused() -> bool { NO_FUSED.load(Ordering::Relaxed) }
 
-pub(crate) static NO_GS_SHARED: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_GS_SHARED: Switch = Switch::new(11);
 
 /// Run ROLLUP / CUBE / GROUPING SETS the old way (every set hashes and aggregates the input rows itself)
 /// instead of deriving the coarser sets from the finest one (rollup.rs), so the two can be compared.
@@ -34,7 +35,7 @@ pub fn set_no_gs_shared(on: bool) { NO_GS_SHARED.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_gs_shared() -> bool { NO_GS_SHARED.load(Ordering::Relaxed) }
 
-pub(crate) static NO_DATE_ACCEL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_DATE_ACCEL: Switch = Switch::new(12);
 
 /// Disable the ISO-date integer accelerator (dateaccel.rs) so it can be compared with the string path.
 pub fn set_no_date_accel(on: bool) { NO_DATE_ACCEL.store(on, Ordering::Relaxed); }
@@ -56,7 +57,7 @@ pub fn set_no_hash_residual(on: bool) { NO_HASH_RESIDUAL.store(on, Ordering::Rel
 
 #[inline]
 pub(crate) fn no_hash_residual() -> bool { NO_HASH_RESIDUAL.load(Ordering::Relaxed) }
-pub(crate) static SLOW_WINDOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static SLOW_WINDOW: Switch = Switch::new(13);
 
 /// Run window functions through the original (quadratic) reference implementation, for A/B tests.
 pub fn set_slow_window(on: bool) { SLOW_WINDOW.store(on, Ordering::Relaxed); }
@@ -77,7 +78,7 @@ pub(crate) static FD_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::A
 /// Aggregations that grouped by the numeric keys only after verifying the text keys follow from them.
 pub fn fd_hits() -> usize { FD_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_FD_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_FD_AGG: Switch = Switch::new(14);
 
 /// Intern every text key column instead of verifying that it follows from the numeric ones.
 pub fn set_no_fd_agg(on: bool) { NO_FD_AGG.store(on, Ordering::Relaxed); }
@@ -85,7 +86,7 @@ pub fn set_no_fd_agg(on: bool) { NO_FD_AGG.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_fd_agg() -> bool { NO_FD_AGG.load(Ordering::Relaxed) }
 
-pub(crate) static NO_WIDE_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_WIDE_AGG: Switch = Switch::new(15);
 
 /// Limit the fused GROUP BY to the old shapes (at most three integer / text columns, serial string interning).
 pub fn set_no_wide_agg(on: bool) { NO_WIDE_AGG.store(on, Ordering::Relaxed); }
@@ -93,7 +94,7 @@ pub fn set_no_wide_agg(on: bool) { NO_WIDE_AGG.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_wide_agg() -> bool { NO_WIDE_AGG.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SORTED_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SORTED_AGG: Switch = Switch::new(16);
 
 /// Do not detect sorted key columns in the fused GROUP BY (always hash).
 pub fn set_no_sorted_agg(on: bool) { NO_SORTED_AGG.store(on, Ordering::Relaxed); }
@@ -101,7 +102,7 @@ pub fn set_no_sorted_agg(on: bool) { NO_SORTED_AGG.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn no_sorted_agg() -> bool { NO_SORTED_AGG.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SUBSTR_DICT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SUBSTR_DICT: Switch = Switch::new(17);
 
 /// SUBSTR projections always produce one String per row (no dictionary column for few distinct values).
 pub fn set_no_substr_dict(on: bool) { NO_SUBSTR_DICT.store(on, Ordering::Relaxed); }
@@ -121,14 +122,14 @@ pub fn set_no_text_join(on: bool) { kore_join::set_no_text_join(on); }
 /// (docs/QUERY_SPEED.md); A/B oracle, the values are identical.
 pub fn set_no_dict_gather(on: bool) { kore_join::set_no_dict_gather(on); }
 
-static NO_EXPR_KEYS: AtomicBool = AtomicBool::new(false);
+static NO_EXPR_KEYS: Switch = Switch::new(18);
 /// Evaluate GROUP BY expression keys row by row in the general path (the old code) instead of once as a column
 /// (docs/QUERY_SPEED.md); A/B oracle.
 pub fn set_no_expr_keys(on: bool) { NO_EXPR_KEYS.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_expr_keys() -> bool { NO_EXPR_KEYS.load(Ordering::Relaxed) }
 
-static NO_TYPED_SORT: AtomicBool = AtomicBool::new(false);
+static NO_TYPED_SORT: Switch = Switch::new(19);
 /// Sort window partitions and general-path output with the generic `cmp_keys` comparator on one thread (the
 /// old code) instead of typed comparators and the parallel stable sort (docs/QUERY_SPEED.md); A/B oracle.
 pub fn set_no_typed_sort(on: bool) { NO_TYPED_SORT.store(on, Ordering::Relaxed); }
@@ -137,15 +138,15 @@ pub(crate) fn no_typed_sort() -> bool { NO_TYPED_SORT.load(Ordering::Relaxed) }
 
 #[inline]
 pub(crate) fn no_par_join() -> bool { kore_join::serial_join() }
-pub(crate) static NO_PLAN_SIP: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_PLAN_ORDER: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_STAR_PLAN: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_KEY_INDEX: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_PLAN_LAZY_BASE: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_PLAN_DEFER: AtomicBool = AtomicBool::new(false);
-pub(crate) static NO_PLAN_SETS_FIRST: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_PLAN_SIP: Switch = Switch::new(20);
+pub(crate) static NO_PLAN_ORDER: Switch = Switch::new(21);
+pub(crate) static NO_STAR_PLAN: Switch = Switch::new(22);
+pub(crate) static NO_KEY_INDEX: Switch = Switch::new(23);
+pub(crate) static NO_PLAN_LAZY_BASE: Switch = Switch::new(24);
+pub(crate) static NO_PLAN_DEFER: Switch = Switch::new(25);
+pub(crate) static NO_PLAN_SETS_FIRST: Switch = Switch::new(26);
 pub(crate) static PLAN_SETS_FIRST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(crate) static NO_PLAN_PACK: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_PLAN_PACK: Switch = Switch::new(27);
 pub(crate) static PLAN_PACKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Disable the bitmap/hash-set SIP side channel and derived equalities (back to capped `IN (...)` lists), for A/B tests.
@@ -232,7 +233,7 @@ pub(crate) static PLAN_ESTIMATED_PICKS: std::sync::atomic::AtomicUsize = std::sy
 /// How many join steps picked their next table from distinct-key estimates so far.
 pub fn plan_estimated_picks() -> usize { PLAN_ESTIMATED_PICKS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_STMT_CACHE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_STMT_CACHE: Switch = Switch::new(28);
 
 /// Re-parse every statement instead of reusing the cached AST.
 pub fn set_no_stmt_cache(on: bool) { NO_STMT_CACHE.store(on, Ordering::Relaxed); }
@@ -249,7 +250,7 @@ pub fn set_dquote_string(on: bool) { DQUOTE_STRING.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn dquote_string() -> bool { DQUOTE_STRING.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SERIAL_SMALL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SERIAL_SMALL: Switch = Switch::new(29);
 
 /// Always take the parallel code path, even for tiny inputs.
 pub fn set_no_serial_small(on: bool) { NO_SERIAL_SMALL.store(on, Ordering::Relaxed); }
@@ -257,7 +258,7 @@ pub fn set_no_serial_small(on: bool) { NO_SERIAL_SMALL.store(on, Ordering::Relax
 #[inline]
 #[allow(dead_code)]
 pub(crate) fn no_serial_small() -> bool { NO_SERIAL_SMALL.load(Ordering::Relaxed) }
-pub(crate) static NO_DEFER_GB: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_DEFER_GB: Switch = Switch::new(30);
 pub(crate) static DEFER_GB_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Gather text/payload group keys before the GROUP BY (the old behaviour) instead of after it, for A/B tests.
@@ -271,7 +272,7 @@ pub(crate) fn no_defer_gb() -> bool {
     NO_DEFER_GB.load(Ordering::Relaxed) || *E.get_or_init(|| std::env::var_os("KORE_NO_DEFER_GB").is_some())
 }
 
-pub(crate) static NO_HAVING_PUSH: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_HAVING_PUSH: Switch = Switch::new(31);
 pub(crate) static HAVING_PUSH_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Keep every group of an aggregate subquery until the outer `WHERE agg > c` runs (the old behaviour), for A/B tests.
@@ -285,7 +286,7 @@ pub(crate) fn no_having_push() -> bool {
     NO_HAVING_PUSH.load(Ordering::Relaxed) || *E.get_or_init(|| std::env::var_os("KORE_NO_HAVING_PUSH").is_some())
 }
 
-pub(crate) static NO_TOPN_EXT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_TOPN_EXT: Switch = Switch::new(32);
 pub(crate) static TOPN_EXT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Use the bounded top-N only for NULL-free keys without OFFSET / NULLS clauses (the old behaviour), for A/B tests.
@@ -296,7 +297,7 @@ pub fn topn_ext_hits() -> usize { TOPN_EXT_HITS.load(Ordering::Relaxed) }
 #[inline]
 pub(crate) fn no_topn_ext() -> bool { NO_TOPN_EXT.load(Ordering::Relaxed) }
 // ---- phase 2: subquery / outer-join operators ----
-pub(crate) static NO_SUBQ_DIRECT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SUBQ_DIRECT: Switch = Switch::new(33);
 pub(crate) static SUBQ_DIRECT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Evaluate a correlated scalar aggregate subquery over a single table straight from the catalog table (filter ids +
@@ -313,7 +314,7 @@ pub(crate) fn no_subq_direct() -> bool {
     NO_SUBQ_DIRECT.load(Ordering::Relaxed) || env_flag("KORE_NO_SUBQ_DIRECT", &E)
 }
 
-pub(crate) static NO_SUBQ_LEFTCOUNT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SUBQ_LEFTCOUNT: Switch = Switch::new(34);
 pub(crate) static SUBQ_LEFTCOUNT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Evaluate `a LEFT JOIN b ... GROUP BY a.k` with COUNTs through the joined rows (the old way), for A/B tests.
 pub fn set_no_subq_leftcount(on: bool) { NO_SUBQ_LEFTCOUNT.store(on, Ordering::Relaxed); }
@@ -326,7 +327,7 @@ pub(crate) fn no_subq_leftcount() -> bool {
 }
 
 // ---- TPC-DS round ----
-pub(crate) static NO_EXISTS_MULTI: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_EXISTS_MULTI: Switch = Switch::new(35);
 pub(crate) static EXISTS_MULTI_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Run EXISTS / NOT EXISTS over a multi-table (comma join) subquery per outer row (the old way) instead of turning it
 /// into an IN list built once, for A/B tests.
@@ -339,7 +340,7 @@ pub(crate) fn no_exists_multi() -> bool {
     NO_EXISTS_MULTI.load(Ordering::Relaxed) || env_flag("KORE_NO_EXISTS_MULTI", &E)
 }
 
-pub(crate) static NO_INNER_IMPLICIT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_INNER_IMPLICIT: Switch = Switch::new(36);
 pub(crate) static INNER_IMPLICIT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Run leading `JOIN .. ON` inner joins as written (left-deep chain) instead of handing them to the comma-join planner,
 /// for A/B tests.
@@ -352,7 +353,7 @@ pub(crate) fn no_inner_implicit() -> bool {
     NO_INNER_IMPLICIT.load(Ordering::Relaxed) || env_flag("KORE_NO_INNER_IMPLICIT", &E)
 }
 
-pub(crate) static NO_PLANNED_TAIL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_PLANNED_TAIL: Switch = Switch::new(37);
 /// Do not plan the comma-join prefix of a statement that also has trailing LEFT JOINs (the old behaviour), for A/B tests.
 pub fn set_no_planned_tail(on: bool) { NO_PLANNED_TAIL.store(on, Ordering::Relaxed); }
 #[inline]
@@ -360,7 +361,7 @@ pub(crate) fn no_planned_tail() -> bool {
     static E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_PLANNED_TAIL.load(Ordering::Relaxed) || env_flag("KORE_NO_PLANNED_TAIL", &E)
 }
-pub(crate) static NO_DEEP_UNCORR: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_DEEP_UNCORR: Switch = Switch::new(38);
 
 /// Treat a subquery that contains nested subqueries as correlated whenever any nested column is foreign to its own
 /// level (the old, conservative rule), so the scope-aware check can be compared with it.
@@ -372,7 +373,7 @@ pub(crate) fn no_deep_uncorr() -> bool { NO_DEEP_UNCORR.load(Ordering::Relaxed) 
 /// Master switch for the p3-gap optimisations (each also has its own switch): everything off = the 830475a4 behaviour.
 pub fn set_no_gap(on: bool) { set_no_deep_uncorr(on); set_no_small_dict(on); set_no_proj_take(on); set_no_sets_accel(on); set_no_semi_fuse(on); set_no_semi_direct_int(on); set_no_lz_substr(on); kore_join::set_no_identity_gather(on); set_no_fused_sparse(on); }
 
-pub(crate) static NO_SMALL_DICT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SMALL_DICT: Switch = Switch::new(39);
 
 /// Keep text columns of small tables as plain strings through joins (no dictionary codes), for A/B comparison.
 pub fn set_no_small_dict(on: bool) { NO_SMALL_DICT.store(on, Ordering::Relaxed); }
@@ -380,7 +381,7 @@ pub fn set_no_small_dict(on: bool) { NO_SMALL_DICT.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn no_small_dict() -> bool { NO_SMALL_DICT.load(Ordering::Relaxed) }
 
-pub(crate) static NO_PROJ_TAKE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_PROJ_TAKE: Switch = Switch::new(40);
 
 /// Always clone the source column for a plain-column projection that sits beside computed expressions.
 pub fn set_no_proj_take(on: bool) { NO_PROJ_TAKE.store(on, Ordering::Relaxed); }
@@ -388,7 +389,7 @@ pub fn set_no_proj_take(on: bool) { NO_PROJ_TAKE.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_proj_take() -> bool { NO_PROJ_TAKE.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SETS_ACCEL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SETS_ACCEL: Switch = Switch::new(41);
 
 /// Key-set-first table loads clone the date strings of the candidate rows even when the date accelerator could serve them.
 pub fn set_no_sets_accel(on: bool) { NO_SETS_ACCEL.store(on, Ordering::Relaxed); }
@@ -396,7 +397,7 @@ pub fn set_no_sets_accel(on: bool) { NO_SETS_ACCEL.store(on, Ordering::Relaxed);
 #[inline]
 pub(crate) fn no_sets_accel() -> bool { NO_SETS_ACCEL.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SEMI_FUSE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SEMI_FUSE: Switch = Switch::new(42);
 pub(crate) static SEMI_FUSE_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Build the inner row list of EXISTS / NOT EXISTS filters before the scan instead of filtering inside it.
@@ -407,7 +408,7 @@ pub fn semi_fuse_hits() -> usize { SEMI_FUSE_HITS.load(Ordering::Relaxed) }
 #[inline]
 pub(crate) fn no_semi_fuse() -> bool { NO_SEMI_FUSE.load(Ordering::Relaxed) }
 
-pub(crate) static NO_SEMI_DIRECT_INT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SEMI_DIRECT_INT: Switch = Switch::new(43);
 
 /// Hash the inner keys of EXISTS / NOT EXISTS even when one exact BIGINT key spans a modest range (flat slot table).
 pub fn set_no_semi_direct_int(on: bool) { NO_SEMI_DIRECT_INT.store(on, Ordering::Relaxed); }
@@ -415,7 +416,7 @@ pub fn set_no_semi_direct_int(on: bool) { NO_SEMI_DIRECT_INT.store(on, Ordering:
 #[inline]
 pub(crate) fn no_semi_direct_int() -> bool { NO_SEMI_DIRECT_INT.load(Ordering::Relaxed) }
 
-pub(crate) static NO_LZ_SUBSTR: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_LZ_SUBSTR: Switch = Switch::new(44);
 pub(crate) static LZ_SUBSTR_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Gather payload text columns that are only read through SUBSTR instead of computing the SUBSTR from the source rows.
@@ -426,7 +427,7 @@ pub fn lz_substr_hits() -> usize { LZ_SUBSTR_HITS.load(Ordering::Relaxed) }
 #[inline]
 pub(crate) fn no_lz_substr() -> bool { NO_LZ_SUBSTR.load(Ordering::Relaxed) }
 
-pub(crate) static NO_FUSED_SPARSE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_FUSED_SPARSE: Switch = Switch::new(45);
 
 /// Evaluate fused-aggregate input expressions over whole windows even when few rows pass the filter.
 pub fn set_no_fused_sparse(on: bool) { NO_FUSED_SPARSE.store(on, Ordering::Relaxed); }
@@ -453,7 +454,7 @@ pub fn bind_check(sql: &str, ctx: &crate::executor::KqlContext) -> Result<(), ko
     crate::bind::check_query(&q, ctx, sql)
 }
 
-pub(crate) static NO_EXPR_JOIN: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_EXPR_JOIN: Switch = Switch::new(46);
 
 /// Do not turn equalities with an expression on one side (`a.rn = b.rn + 1`) into hash-join keys, and keep the
 /// single-key + post-filter shape of `hash_join_with_residual` (A/B oracle for the expression-key joins).
@@ -469,7 +470,7 @@ pub(crate) static EXPR_JOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::at
 /// Joins that used at least one expression key so far (tests assert the path was really exercised).
 pub fn expr_join_hits() -> usize { EXPR_JOIN_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_TYPED_GROUPS: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_TYPED_GROUPS: Switch = Switch::new(47);
 
 /// Group by value-per-cell key strings in the general aggregation (the original code) instead of typed key codes.
 pub fn set_no_typed_groups(on: bool) { NO_TYPED_GROUPS.store(on, Ordering::Relaxed); }
@@ -480,7 +481,7 @@ pub(crate) fn no_typed_groups() -> bool {
     NO_TYPED_GROUPS.load(Ordering::Relaxed) || *ENV.get_or_init(|| std::env::var_os("KORE_NO_TYPED_GROUPS").is_some())
 }
 
-pub(crate) static NO_SEMI_CTE: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_SEMI_CTE: Switch = Switch::new(48);
 pub(crate) static SEMI_CTE_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Keep self-join pair CTEs (`a.k = b.k AND a.x <> b.x`) that are only used as IN key sets as pair
@@ -496,38 +497,38 @@ pub(crate) fn no_semi_cte() -> bool {
 /// How many pair CTEs were replaced by their key sets so far.
 pub fn semi_cte_hits() -> usize { SEMI_CTE_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_UNION_COLS: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_UNION_COLS: Switch = Switch::new(49);
 /// UNION ALL of numeric columns of different types goes through the row-at-a-time path (A/B tests).
 pub fn set_no_union_cols(on: bool) { NO_UNION_COLS.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_union_cols() -> bool { NO_UNION_COLS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_CONJ_SPLIT: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_CONJ_SPLIT: Switch = Switch::new(50);
 /// Evaluate a WHERE conjunction that the column path does not cover as one row-wise predicate (A/B tests).
 pub fn set_no_conj_split(on: bool) { NO_CONJ_SPLIT.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_conj_split() -> bool { NO_CONJ_SPLIT.load(Ordering::Relaxed) }
 
-pub(crate) static NO_UNCORR_QUAL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_UNCORR_QUAL: Switch = Switch::new(51);
 /// Treat a table qualifier inside a join subquery as an unknown column, i.e. judge `from a, b where a.k = b.k`
 /// subqueries correlated (the old behaviour, for A/B tests).
 pub fn set_no_uncorr_qual(on: bool) { NO_UNCORR_QUAL.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_uncorr_qual() -> bool { NO_UNCORR_QUAL.load(Ordering::Relaxed) }
 
-pub(crate) static NO_EARLY_SCALAR: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_EARLY_SCALAR: Switch = Switch::new(52);
 /// Leave uncorrelated scalar subqueries of comma-join predicates to the late evaluation (A/B tests).
 pub fn set_no_early_scalar(on: bool) { NO_EARLY_SCALAR.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_early_scalar() -> bool { NO_EARLY_SCALAR.load(Ordering::Relaxed) }
 
-pub(crate) static NO_CAST_FOLD: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_CAST_FOLD: Switch = Switch::new(53);
 /// Do not fold `CAST('literal' AS DATE)` in comma-join predicates (A/B tests).
 pub fn set_no_cast_fold(on: bool) { NO_CAST_FOLD.store(on, Ordering::Relaxed); }
 #[inline]
 pub(crate) fn no_cast_fold() -> bool { NO_CAST_FOLD.load(Ordering::Relaxed) }
 
-pub(crate) static NO_UNION_PUSH: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_UNION_PUSH: Switch = Switch::new(54);
 /// Do not push join keys of a comma-joined dimension table into the arms of a UNION ALL derived table (A/B tests).
 pub fn set_no_union_push(on: bool) { NO_UNION_PUSH.store(on, Ordering::Relaxed); }
 #[inline]
@@ -540,7 +541,7 @@ fn env_on(name: &'static str, cell: &'static std::sync::OnceLock<bool>) -> bool 
     *cell.get_or_init(|| std::env::var_os(name).is_some())
 }
 
-pub(crate) static NO_TYPED_AGG: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_TYPED_AGG: Switch = Switch::new(55);
 pub(crate) static TYPED_AGG_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// General-path GROUP BY with Values per row and row lists per group (the old code) instead of typed group ids and
 /// typed accumulators (typedagg.rs). Also `KORE_NO_TYPED_AGG`.
@@ -553,7 +554,7 @@ pub(crate) fn no_typed_agg() -> bool {
 /// Aggregations the typed general path served so far.
 pub fn typed_agg_hits() -> usize { TYPED_AGG_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_CASE_COL: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_CASE_COL: Switch = Switch::new(56);
 pub(crate) static CASE_COL_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Evaluate a searched CASE GROUP BY key row by row (the old code) instead of as one column (casecol.rs).
 /// Also `KORE_NO_CASE_COL`.
@@ -566,7 +567,7 @@ pub(crate) fn no_case_col() -> bool {
 /// CASE keys computed as a column so far.
 pub fn case_col_hits() -> usize { CASE_COL_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_WINDOW_ORDER: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_WINDOW_ORDER: Switch = Switch::new(57);
 pub(crate) static WINDOW_ORDER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A window query without an outer ORDER BY sorts all its rows again by the window's keys (the old code) instead of
 /// concatenating the window's already sorted partitions. Also `KORE_NO_WINDOW_ORDER`.
@@ -579,7 +580,7 @@ pub(crate) fn no_window_order() -> bool {
 /// Window outputs ordered from the window's own partitions so far.
 pub fn window_order_hits() -> usize { WINDOW_ORDER_HITS.load(Ordering::Relaxed) }
 
-pub(crate) static NO_AGG_SHADOW: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_AGG_SHADOW: Switch = Switch::new(58);
 pub(crate) static AGG_SHADOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Copy the columns a GROUP BY expression key reads and compute the key on the copy (the old code) instead of
 /// computing it on the registered table first (aggshadow.rs). Also `KORE_NO_AGG_SHADOW`.
@@ -593,7 +594,7 @@ pub(crate) fn no_agg_shadow() -> bool {
 pub fn agg_shadow_hits() -> usize { AGG_SHADOW_HITS.load(Ordering::Relaxed) }
 // ─── join speed (docs/JOIN_SPEED.md) ─────────────────────────────────────────
 
-static NO_JOIN_CHAIN: AtomicBool = AtomicBool::new(false);
+static NO_JOIN_CHAIN: Switch = Switch::new(59);
 /// Run explicit equi-join chains through the join loop again (A/B oracle for `joinchain::try_join_chain`).
 pub fn set_no_join_chain(on: bool) { NO_JOIN_CHAIN.store(on, Ordering::Relaxed); }
 pub(crate) fn no_join_chain() -> bool {
@@ -607,7 +608,7 @@ pub fn join_chain_hits() -> usize { JOIN_CHAIN_HITS.load(Ordering::Relaxed) }
 pub fn set_no_typed_keys(on: bool) { kore_join::typed_keys::set_no_typed_keys(on); }
 // ─── synthetic-harness speed (docs/SYNTH_SPEED.md) ───────────────────────────
 
-static NO_FAST_TS: AtomicBool = AtomicBool::new(false);
+static NO_FAST_TS: Switch = Switch::new(60);
 /// Parse every date / timestamp text with the general parser, and compare a text column with a date literal through
 /// `scalar::cmp_str` per row (the old code), instead of the fixed-width parser and the literal parsed once.
 /// Also `KORE_NO_FAST_TS`.
@@ -618,7 +619,7 @@ pub(crate) fn no_fast_ts() -> bool {
     NO_FAST_TS.load(Ordering::Relaxed) || env_on("KORE_NO_FAST_TS", &ENV)
 }
 
-static NO_ORDER_KEY_SHADOW: AtomicBool = AtomicBool::new(false);
+static NO_ORDER_KEY_SHADOW: Switch = Switch::new(61);
 pub(crate) static ORDER_KEY_SHADOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Copy fixed-width text columns that a statement only sorts on (window ORDER BY / PARTITION BY, IS NULL) and sort
 /// on the text (the old code), instead of reading them as order-preserving integers from the registered table
@@ -632,7 +633,7 @@ pub(crate) fn no_order_key_shadow() -> bool {
 /// Statements whose text sort keys were replaced by integer keys so far.
 pub fn order_key_shadow_hits() -> usize { ORDER_KEY_SHADOW_HITS.load(Ordering::Relaxed) }
 
-static NO_WINDOW_COLS: AtomicBool = AtomicBool::new(false);
+static NO_WINDOW_COLS: Switch = Switch::new(62);
 pub(crate) static WINDOW_COLS_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// General path with windows, the old code: LAG / LEAD of a numeric column through one value per row, window result
 /// columns re-evaluated row by row in the projection, the output gathered on one thread. Off (default): LAG / LEAD
@@ -656,7 +657,7 @@ pub fn set_old_float_order(on: bool) { OLD_FLOAT_ORDER.store(on, Ordering::Relax
 #[inline]
 pub(crate) fn old_float_order() -> bool { OLD_FLOAT_ORDER.load(Ordering::Relaxed) }
 
-static NO_FAST_WINDOW: AtomicBool = AtomicBool::new(false);
+static NO_FAST_WINDOW: Switch = Switch::new(63);
 pub(crate) static FAST_WINDOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Window partitions the old way (partition ids from one hash map per key column, a list per partition), ROW_NUMBER
 /// through one value per row, partitions of the output ordered on one thread. Off (default): partition ids from the
@@ -671,7 +672,7 @@ pub(crate) fn no_fast_window() -> bool {
 /// Typed ROW_NUMBER evaluations so far.
 pub fn fast_window_hits() -> usize { FAST_WINDOW_HITS.load(Ordering::Relaxed) }
 
-static NO_HIVE_PRUNE: AtomicBool = AtomicBool::new(false);
+static NO_HIVE_PRUNE: Switch = Switch::new(64);
 /// Parquet prefix scans with `hive_partitions` (kore-coord scan.rs) the old way: a filter may not name a `name=value`
 /// directory column, and no directory / object is skipped by its directory values. Off (default): the AND-parts of the
 /// filter that name only directory columns skip whole directories while listing and objects before any byte is read;
@@ -696,7 +697,7 @@ pub fn no_local_recurse() -> bool {
     NO_LOCAL_RECURSE.load(Ordering::Relaxed) || env_on("KORE_NO_LOCAL_RECURSE", &ENV)
 }
 
-static NO_JOIN_PREFILTER: AtomicBool = AtomicBool::new(false);
+static NO_JOIN_PREFILTER: Switch = Switch::new(65);
 pub(crate) static JOIN_PREFILTER_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Explicit INNER / LEFT join chains the old way: the whole first table is joined and WHERE runs on the joined rows.
 /// Off (default): WHERE AND-parts that read only the first table's columns filter it before the joins
@@ -710,7 +711,7 @@ pub(crate) fn no_join_prefilter() -> bool {
 /// Join chains whose first table was filtered before the joins so far.
 pub fn join_prefilter_hits() -> usize { JOIN_PREFILTER_HITS.load(Ordering::Relaxed) }
 
-static NO_DATE_LIT_FOLD: AtomicBool = AtomicBool::new(false);
+static NO_DATE_LIT_FOLD: Switch = Switch::new(66);
 /// The vectorised evaluators (vecexpr.rs) give up on `DATE '..'` literals (a `TO_DATE('..')` call), so predicates and
 /// expressions using them run row by row (the old way). Off (default): the call is taken as the ISO text it returns.
 /// Also `KORE_NO_DATE_LIT_FOLD`.
@@ -721,7 +722,7 @@ pub(crate) fn no_date_lit_fold() -> bool {
     NO_DATE_LIT_FOLD.load(Ordering::Relaxed) || env_on("KORE_NO_DATE_LIT_FOLD", &ENV)
 }
 
-static NO_PAR_PROJECT: AtomicBool = AtomicBool::new(false);
+static NO_PAR_PROJECT: Switch = Switch::new(67);
 pub(crate) static PAR_PROJECT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Projected expressions without a vectorised form are evaluated row by row on one thread (the old way). Off
 /// (default): column / literal / arithmetic / comparison / CASE / COALESCE / CAST expressions over at least 65,536
@@ -735,7 +736,7 @@ pub(crate) fn no_par_project() -> bool {
 /// Projections evaluated by `par_eval_rows` so far.
 pub fn par_project_hits() -> usize { PAR_PROJECT_HITS.load(Ordering::Relaxed) }
 
-static NO_ASOF: AtomicBool = AtomicBool::new(false);
+static NO_ASOF: Switch = Switch::new(68);
 pub(crate) static ASOF_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// `ASOF [LEFT] JOIN` (asof.rs, docs/DIRECTION.md T1). Off (default): the right side is grouped by its equality keys,
 /// each group sorted by the inequality column once, and every left row finds its match by binary search. On: the
@@ -749,7 +750,7 @@ pub(crate) fn no_asof() -> bool {
 /// ASOF joins run on the sorted path so far.
 pub fn asof_hits() -> usize { ASOF_HITS.load(Ordering::Relaxed) }
 
-static NO_BAND_JOIN: AtomicBool = AtomicBool::new(false);
+static NO_BAND_JOIN: Switch = Switch::new(69);
 pub(crate) static BAND_JOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Two join inputs linked only by `x BETWEEN lo AND hi` are joined by their cross product, filtered afterwards (the
 /// old way). Off (default): the side holding `x` is sorted and each row of the other side finds its range by binary
@@ -763,7 +764,7 @@ pub(crate) fn no_band_join() -> bool {
 /// Band joins so far.
 pub fn band_join_hits() -> usize { BAND_JOIN_HITS.load(Ordering::Relaxed) }
 
-static NO_VEC_MATH: AtomicBool = AtomicBool::new(false);
+static NO_VEC_MATH: Switch = Switch::new(70);
 /// LN / EXP are left to the row interpreter (the old way). Off (default): the vectorised numeric evaluator covers
 /// them with the row interpreter's rules (vecexpr.rs). Also `KORE_NO_VEC_MATH`.
 pub fn set_no_vec_math(on: bool) { NO_VEC_MATH.store(on, Ordering::Relaxed); }
@@ -805,7 +806,7 @@ pub(crate) fn no_sf_dialect() -> bool { NO_SF_DIALECT.load(Ordering::Relaxed) }
 
 // ── WORKLOAD round 2 (docs/WORKLOAD_BENCH.md, "Round 2") ───────────────────────────────────────────────────────
 
-static NO_UNION_TEXT: AtomicBool = AtomicBool::new(false);
+static NO_UNION_TEXT: Switch = Switch::new(71);
 /// UNION ALL of two arms whose text columns are dictionary / plain text in either arm goes through rows of values (the
 /// old way). Off (default): such arms are concatenated column by column like identically typed arms (text with text,
 /// dictionaries merged). Also `KORE_NO_UNION_TEXT`.
@@ -816,7 +817,7 @@ pub(crate) fn no_union_text() -> bool {
     NO_UNION_TEXT.load(Ordering::Relaxed) || env_on("KORE_NO_UNION_TEXT", &ENV)
 }
 
-static NO_TYPED_WINDOW: AtomicBool = AtomicBool::new(false);
+static NO_TYPED_WINDOW: Switch = Switch::new(72);
 pub(crate) static TYPED_WINDOW_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Window functions go through the earlier paths only (one value per row for most functions). Off (default):
 /// ROW_NUMBER / RANK / DENSE_RANK, LAG / LEAD, FIRST_VALUE / LAST_VALUE (also IGNORE NULLS) and running SUM / AVG /
@@ -832,7 +833,7 @@ pub(crate) fn no_typed_window() -> bool {
 /// Windows computed by `window_typed` so far.
 pub fn typed_window_hits() -> usize { TYPED_WINDOW_HITS.load(Ordering::Relaxed) }
 
-static NO_CONST_PROJECT: AtomicBool = AtomicBool::new(false);
+static NO_CONST_PROJECT: Switch = Switch::new(73);
 /// A projected expression that reads no column (`CAST(NULL AS DOUBLE)`) is evaluated once per row (the old way). Off
 /// (default): it is evaluated once and repeated. Also `KORE_NO_CONST_PROJECT`.
 pub fn set_no_const_project(on: bool) { NO_CONST_PROJECT.store(on, Ordering::Relaxed); }
@@ -842,7 +843,7 @@ pub(crate) fn no_const_project() -> bool {
     NO_CONST_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_CONST_PROJECT", &ENV)
 }
 
-static NO_FUSED_CASE: AtomicBool = AtomicBool::new(false);
+static NO_FUSED_CASE: Switch = Switch::new(74);
 /// The fused aggregation (fusedagg.rs) evaluates `CASE WHEN .. THEN .. END` and LN / EXP inputs as opaque
 /// expressions, each on its own (the old way). Off (default): they are plan nodes, so a sub-expression shared by
 /// several aggregates (`LN(1 + r)` under six CASEs) is computed once per window. Also `KORE_NO_FUSED_CASE`.
@@ -853,7 +854,7 @@ pub(crate) fn no_fused_case() -> bool {
     NO_FUSED_CASE.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_CASE", &ENV)
 }
 
-static NO_VEC_COALESCE: AtomicBool = AtomicBool::new(false);
+static NO_VEC_COALESCE: Switch = Switch::new(75);
 /// An aggregate over COALESCE / NVL / IFNULL makes the fused aggregation give up (the old way). Off (default): they
 /// are plan nodes of fusedagg.rs (the first non-NULL numeric operand), so such aggregates run there.
 /// Also `KORE_NO_VEC_COALESCE`.
@@ -864,7 +865,7 @@ pub(crate) fn no_vec_coalesce() -> bool {
     NO_VEC_COALESCE.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_COALESCE", &ENV)
 }
 
-static NO_KEYED_BAND: AtomicBool = AtomicBool::new(false);
+static NO_KEYED_BAND: Switch = Switch::new(76);
 pub(crate) static KEYED_BAND_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A join on one equality plus `x BETWEEN lo AND hi` across the two sides is a hash join on the equality whose
 /// result is filtered by the BETWEEN afterwards (the old way). Off (default): the bounds side is grouped by key and
@@ -880,7 +881,7 @@ pub(crate) fn no_keyed_band() -> bool {
 /// Keyed band joins so far.
 pub fn keyed_band_hits() -> usize { KEYED_BAND_HITS.load(Ordering::Relaxed) }
 
-static NO_BAND_DICT: AtomicBool = AtomicBool::new(false);
+static NO_BAND_DICT: Switch = Switch::new(77);
 /// A band join copies the text of its small side once per output row (the old way). Off (default): a text column
 /// of an input of at most 65,536 rows repeated at least 4x in the result comes out dictionary-encoded (bandjoin.rs
 /// `take_small`). Also `KORE_NO_BAND_DICT`.
@@ -891,7 +892,7 @@ pub(crate) fn no_band_dict() -> bool {
     NO_BAND_DICT.load(Ordering::Relaxed) || env_on("KORE_NO_BAND_DICT", &ENV)
 }
 
-static NO_GEN_VEC_PROJECT: AtomicBool = AtomicBool::new(false);
+static NO_GEN_VEC_PROJECT: Switch = Switch::new(78);
 /// General-path projection items are evaluated row by row (the old way). Off (default): DOUBLE arithmetic over
 /// numeric columns (`+ - *`, COALESCE, integer literals) is computed column-wise (general.rs `vec_float`). Also
 /// `KORE_NO_GEN_VEC_PROJECT`. The same switch keeps LN / EXP operands out of the column-wise DOUBLE projection of
@@ -903,7 +904,7 @@ pub(crate) fn no_gen_vec_project() -> bool {
     NO_GEN_VEC_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_GEN_VEC_PROJECT", &ENV)
 }
 
-static NO_FUSED_RUN_CACHE: AtomicBool = AtomicBool::new(false);
+static NO_FUSED_RUN_CACHE: Switch = Switch::new(79);
 /// The fused GROUP BY probes its hash table for every row (the old way). Off (default): a row whose key equals the
 /// previous selected row's key reuses that group (fusedagg.rs). Also `KORE_NO_FUSED_RUN_CACHE`.
 pub fn set_no_fused_run_cache(on: bool) { NO_FUSED_RUN_CACHE.store(on, Ordering::Relaxed); }
@@ -913,7 +914,7 @@ pub(crate) fn no_fused_run_cache() -> bool {
     NO_FUSED_RUN_CACHE.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_RUN_CACHE", &ENV)
 }
 
-static NO_FUSED_FUNC: AtomicBool = AtomicBool::new(false);
+static NO_FUSED_FUNC: Switch = Switch::new(80);
 /// A single-table aggregate whose expressions contain a function call (a DATE literal, LN, ..) copies the table
 /// before aggregating (the old way). Off (default): it is aggregated straight off the stored table when the fused
 /// evaluator covers the call (fusedagg.rs `unq`). Also `KORE_NO_FUSED_FUNC`.
@@ -924,7 +925,7 @@ pub(crate) fn no_fused_func() -> bool {
     NO_FUSED_FUNC.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_FUNC", &ENV)
 }
 
-static NO_FUSED_CASE_FAST: AtomicBool = AtomicBool::new(false);
+static NO_FUSED_CASE_FAST: Switch = Switch::new(81);
 /// The fused aggregate evaluates every CASE's WHEN separately and allocates fresh value buffers per window (the old
 /// way). Off (default): a WHEN shared by several CASEs is evaluated once per window and value buffers are reused
 /// per thread (fusedagg.rs `eval_nodes`). Also `KORE_NO_FUSED_CASE_FAST`.
@@ -935,7 +936,7 @@ pub(crate) fn no_fused_case_fast() -> bool {
     NO_FUSED_CASE_FAST.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_CASE_FAST", &ENV)
 }
 
-static NO_PART_SORT_ORDER: AtomicBool = AtomicBool::new(false);
+static NO_PART_SORT_ORDER: Switch = Switch::new(82);
 /// The partitioned fused GROUP BY restores first-appearance order with one slot per input row (the old way). Off
 /// (default): when there are far fewer groups than rows, the groups are sorted by their first row instead
 /// (fusedagg.rs `run_partitioned`; same order). Also `KORE_NO_PART_SORT_ORDER`.
@@ -946,7 +947,7 @@ pub(crate) fn no_part_sort_order() -> bool {
     NO_PART_SORT_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_PART_SORT_ORDER", &ENV)
 }
 
-static NO_QUALIFY_FAST: AtomicBool = AtomicBool::new(false);
+static NO_QUALIFY_FAST: Switch = Switch::new(83);
 /// QUALIFY is evaluated row by row and, without an outer ORDER BY, the kept rows are sorted again by the last
 /// window's keys (the old way). Off (default): a vectorised QUALIFY predicate, and the kept rows take their order
 /// from the last window's partitions (the same order restricted to the kept rows; general.rs). Also
@@ -958,7 +959,7 @@ pub(crate) fn no_qualify_fast() -> bool {
     NO_QUALIFY_FAST.load(Ordering::Relaxed) || env_on("KORE_NO_QUALIFY_FAST", &ENV)
 }
 
-static NO_BAND_GROUPJOIN: AtomicBool = AtomicBool::new(false);
+static NO_BAND_GROUPJOIN: Switch = Switch::new(84);
 pub(crate) static BAND_GROUPJOIN_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A GROUP BY over an equality-plus-BETWEEN join of two stored tables materialises the keyed band join and then
 /// groups it (the old way). Off (default): each x row adds itself to partial aggregates per matched bounds row and
@@ -972,7 +973,7 @@ pub(crate) fn no_band_groupjoin() -> bool {
 /// Band group joins so far.
 pub fn band_groupjoin_hits() -> usize { BAND_GROUPJOIN_HITS.load(Ordering::Relaxed) }
 
-static NO_VEC_TEXT_PROJECT: AtomicBool = AtomicBool::new(false);
+static NO_VEC_TEXT_PROJECT: Switch = Switch::new(85);
 /// `COALESCE(text, 'lit')`, CASE with text-literal results, `CAST(BIGINT AS STRING)` and `CAST(<DOUBLE arithmetic>
 /// AS DOUBLE)` projections are evaluated one value per row (the old way). Off (default): column-wise
 /// (executor.rs `text_project`). Also `KORE_NO_VEC_TEXT_PROJECT`.
@@ -983,7 +984,7 @@ pub(crate) fn no_vec_text_project() -> bool {
     NO_VEC_TEXT_PROJECT.load(Ordering::Relaxed) || env_on("KORE_NO_VEC_TEXT_PROJECT", &ENV)
 }
 
-static NO_SORTED_MULTI: AtomicBool = AtomicBool::new(false);
+static NO_SORTED_MULTI: Switch = Switch::new(86);
 /// The fused GROUP BY takes the sorted-run mode only for one integer key column (the old way). Off (default): also
 /// for two or three NULL-free integer key columns whose rows are in key order (fusedagg.rs `sorted_multi`). Also
 /// `KORE_NO_SORTED_MULTI`.
@@ -996,7 +997,7 @@ pub(crate) fn no_sorted_multi() -> bool {
 
 // ─── round 5 (docs/WORKLOAD_BENCH.md, "Round 5") ───────────────────────────────────────────────
 
-static NO_FAST_LN: AtomicBool = AtomicBool::new(false);
+static NO_FAST_LN: Switch = Switch::new(87);
 /// The fused aggregation computes LN with the platform `ln` (the old way). Off (default): with the fdlibm algorithm
 /// in plain arithmetic (fusedagg.rs `fast_ln`, within 1 ulp of the exact value). Also `KORE_NO_FAST_LN`.
 pub fn set_no_fast_ln(on: bool) { NO_FAST_LN.store(on, Ordering::Relaxed); }
@@ -1006,7 +1007,7 @@ pub(crate) fn no_fast_ln() -> bool {
     NO_FAST_LN.load(Ordering::Relaxed) || env_on("KORE_NO_FAST_LN", &ENV)
 }
 
-static NO_TYPED_NULL_CAST: AtomicBool = AtomicBool::new(false);
+static NO_TYPED_NULL_CAST: Switch = Switch::new(88);
 /// A projected `CAST(NULL AS DOUBLE)` / `CAST(NULL AS BIGINT)` column is an untyped (text) all-NULL column (the old
 /// way). Off (default): a DOUBLE / BIGINT column of NULLs, filled in parallel (executor.rs projection). Also
 /// `KORE_NO_TYPED_NULL_CAST`.
@@ -1017,7 +1018,7 @@ pub(crate) fn no_typed_null_cast() -> bool {
     NO_TYPED_NULL_CAST.load(Ordering::Relaxed) || env_on("KORE_NO_TYPED_NULL_CAST", &ENV)
 }
 
-static NO_DICT_RANK_SORT: AtomicBool = AtomicBool::new(false);
+static NO_DICT_RANK_SORT: Switch = Switch::new(89);
 /// A dictionary text sort key (window ORDER BY, ORDER BY) is compared as text per row pair (the old way). Off
 /// (default): when every dictionary value has the same length (ISO dates), by the rank of its dictionary entry
 /// (window.rs `KCol::from_col`). Also `KORE_NO_DICT_RANK_SORT`.
@@ -1028,7 +1029,7 @@ pub(crate) fn no_dict_rank_sort() -> bool {
     NO_DICT_RANK_SORT.load(Ordering::Relaxed) || env_on("KORE_NO_DICT_RANK_SORT", &ENV)
 }
 
-static NO_PACKED_KEYS: AtomicBool = AtomicBool::new(false);
+static NO_PACKED_KEYS: Switch = Switch::new(90);
 /// The fused GROUP BY hashes two or three key columns as a tuple (the old way). Off (default): when their value
 /// ranges fit in 62 bits, they are packed into one integer key first (fusedagg.rs `pack_parts`). Also
 /// `KORE_NO_PACKED_KEYS`.
@@ -1043,7 +1044,7 @@ pub(crate) static PACKED_KEY_HITS: std::sync::atomic::AtomicUsize = std::sync::a
 /// Fused GROUP BYs whose key columns were packed into one integer so far.
 pub fn packed_key_hits() -> usize { PACKED_KEY_HITS.load(Ordering::Relaxed) }
 
-static NO_PAR_GROUP_ORDER: AtomicBool = AtomicBool::new(false);
+static NO_PAR_GROUP_ORDER: Switch = Switch::new(91);
 /// The partitioned fused GROUP BY restores first-appearance order with one serial pass (the old way). Off
 /// (default): by merging the partitions' (already ordered) group lists per row range in parallel. Also
 /// `KORE_NO_PAR_GROUP_ORDER`.
@@ -1054,7 +1055,7 @@ pub(crate) fn no_par_group_order() -> bool {
     NO_PAR_GROUP_ORDER.load(Ordering::Relaxed) || env_on("KORE_NO_PAR_GROUP_ORDER", &ENV)
 }
 
-static NO_COND_ACCUM: AtomicBool = AtomicBool::new(false);
+static NO_COND_ACCUM: Switch = Switch::new(92);
 /// The fused GROUP BY builds every `CASE WHEN c THEN v END` aggregate input as a column first (the old way). Off
 /// (default): `SUM / COUNT / MIN / MAX / AVG` of a one-branch CASE without ELSE read `v` where `c` holds directly
 /// (fusedagg.rs `direct_cases`). Also `KORE_NO_COND_ACCUM`.
@@ -1065,7 +1066,7 @@ pub(crate) fn no_cond_accum() -> bool {
     NO_COND_ACCUM.load(Ordering::Relaxed) || env_on("KORE_NO_COND_ACCUM", &ENV)
 }
 
-static NO_POOLED_NODES: AtomicBool = AtomicBool::new(false);
+static NO_POOLED_NODES: Switch = Switch::new(93);
 /// The fused GROUP BY allocates a new value buffer for every computed input (arithmetic, LN / EXP, COALESCE, integer
 /// column) of every window (the old way). Off (default): those buffers come from the per-thread pool that the
 /// finished windows return them to, so a window reuses memory that is already mapped (fusedagg.rs `node_buf`).
@@ -1077,7 +1078,7 @@ pub(crate) fn no_pooled_nodes() -> bool {
     NO_POOLED_NODES.load(Ordering::Relaxed) || env_on("KORE_NO_POOLED_NODES", &ENV)
 }
 
-static NO_BG_DROP: AtomicBool = AtomicBool::new(false);
+static NO_BG_DROP: Switch = Switch::new(94);
 /// Large intermediate buffers (the partitioned fused GROUP BY's per-window rows and per-partition groups, a GROUP BY
 /// input block) are freed on the calling thread (the old way). Off (default): they are handed to one background thread
 /// that frees them, so the query does not wait for the memory to go back to the OS (fusedagg.rs `drop_later`).
@@ -1089,7 +1090,7 @@ pub(crate) fn no_bg_drop() -> bool {
     NO_BG_DROP.load(Ordering::Relaxed) || env_on("KORE_NO_BG_DROP", &ENV)
 }
 
-static NO_FUSED_DENSE_FILTER: AtomicBool = AtomicBool::new(false);
+static NO_FUSED_DENSE_FILTER: Switch = Switch::new(95);
 /// A single-table GROUP BY whose WHERE has a function call (a DATE literal) always loads the filtered rows first and
 /// aggregates the copy (the old way). Off (default): when a sample shows that the filter keeps at least half of the
 /// rows and that they fall into many groups, the fused GROUP BY filters and aggregates the table in place instead
@@ -1102,7 +1103,7 @@ pub(crate) fn no_fused_dense_filter() -> bool {
     NO_FUSED_DENSE_FILTER.load(Ordering::Relaxed) || env_on("KORE_NO_FUSED_DENSE_FILTER", &ENV)
 }
 
-static NO_PART_KEYS: AtomicBool = AtomicBool::new(false);
+static NO_PART_KEYS: Switch = Switch::new(96);
 /// The partitioned fused GROUP BY reads each row's group key from the key columns at that row while it aggregates a
 /// partition (the old way: one random read per row). Off (default): the window pass that sorts rows into partitions
 /// also writes their keys in that order, and the partition pass reads them sequentially (fusedagg.rs `WinOut`).
@@ -1114,7 +1115,7 @@ pub(crate) fn no_part_keys() -> bool {
     NO_PART_KEYS.load(Ordering::Relaxed) || env_on("KORE_NO_PART_KEYS", &ENV)
 }
 
-static NO_LAZY_GROUPS: AtomicBool = AtomicBool::new(false);
+static NO_LAZY_GROUPS: Switch = Switch::new(97);
 /// The partitioned fused GROUP BY copies every aggregate's accumulators into first-appearance order before it builds
 /// the output columns (the old way). Off (default): the output columns are built straight from the partitions'
 /// accumulators through the group order (fusedagg.rs `Split`); the copy is only made when a HAVING bound edits them.
@@ -1126,7 +1127,7 @@ pub(crate) fn no_lazy_groups() -> bool {
     NO_LAZY_GROUPS.load(Ordering::Relaxed) || env_on("KORE_NO_LAZY_GROUPS", &ENV)
 }
 
-static NO_ROW_ACC: AtomicBool = AtomicBool::new(false);
+static NO_ROW_ACC: Switch = Switch::new(98);
 /// The partitioned fused GROUP BY keeps one accumulator array and one count array per aggregate in every partition
 /// (the old way: a row touches two cache lines per aggregate). Off (default): a group's (accumulator, count) pairs
 /// lie side by side (fusedagg.rs `PartAgg::st`). Same arithmetic in the same order. Also `KORE_NO_ROW_ACC`.
@@ -1137,7 +1138,7 @@ pub(crate) fn no_row_acc() -> bool {
     NO_ROW_ACC.load(Ordering::Relaxed) || env_on("KORE_NO_ROW_ACC", &ENV)
 }
 
-static NO_RUN_ACCUM: AtomicBool = AtomicBool::new(false);
+static NO_RUN_ACCUM: Switch = Switch::new(99);
 /// The fused GROUP BY adds every row straight into its group's accumulator in memory (the old way: each add waits
 /// for the previous store when consecutive rows share a group). Off (default): a run of rows of one group is summed in
 /// registers and stored once (fusedagg.rs `accum`), in windows where fewer than one row in eight changes group; same
@@ -1149,7 +1150,7 @@ pub(crate) fn no_run_accum() -> bool {
     NO_RUN_ACCUM.load(Ordering::Relaxed) || env_on("KORE_NO_RUN_ACCUM", &ENV)
 }
 
-static NO_SMALL_WINDOWS: AtomicBool = AtomicBool::new(false);
+static NO_SMALL_WINDOWS: Switch = Switch::new(100);
 /// A vectorised numeric projection works in 65,536-row windows whatever the column length (the old way: a
 /// 200,000-row column is four windows, so at most four threads). Off (default): columns shorter than two windows per
 /// thread are cut into two windows per thread of at least 4,096 rows (vecexpr.rs `windows_spread`).
@@ -1161,7 +1162,7 @@ pub(crate) fn no_small_windows() -> bool {
     NO_SMALL_WINDOWS.load(Ordering::Relaxed) || env_on("KORE_NO_SMALL_WINDOWS", &ENV)
 }
 
-pub(crate) static NO_LAWS: AtomicBool = AtomicBool::new(false);
+pub(crate) static NO_LAWS: Switch = Switch::new(101);
 /// Do not let verified data laws (src/laws/) rewrite or short-circuit a statement; A/B oracle, same answers.
 pub fn set_no_laws(on: bool) { NO_LAWS.store(on, Ordering::Relaxed); }
 #[inline]
@@ -1217,7 +1218,30 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
+/// Process-wide, for A/B tests; to run one query that way next to others use [`run_with_switches`].
 pub fn set_all_fast_paths_off(on: bool) { for (_, f) in FAST_PATH_SWITCHES { f(on); } }
+
+/// The per-query form of these `FAST_PATH_SWITCHES` setters (no process-wide switch is touched).
+fn overlay_of(set: impl Fn(&str) -> bool) -> kore_join::switches::Overlay {
+    kore_join::switches::capture(|| for (n, f) in FAST_PATH_SWITCHES { if set(n) { f(true); } })
+}
+
+/// Run `f` with the `FAST_PATH_SWITCHES` named in `names` on for this call only: other queries of the process
+/// never see them (kore-join `switches`). `Err` when the worker threads cannot be started.
+pub fn run_with_switches<R: Send>(names: &[&str], f: impl FnOnce() -> R + Send) -> Result<R, String> {
+    kore_join::switches::run_with(overlay_of(|n| names.contains(&n)), f)
+}
+
+fn reference_overlay() -> kore_join::switches::Overlay {
+    static O: std::sync::OnceLock<kore_join::switches::Overlay> = std::sync::OnceLock::new();
+    *O.get_or_init(|| overlay_of(|_| true))
+}
+/// Run `f` on the reference path (every fast path off) for this call only.
+pub(crate) fn run_reference<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, String> {
+    kore_join::switches::run_with(reference_overlay(), f)
+}
+/// This thread is running a reference query (`run_reference`).
+pub(crate) fn in_reference() -> bool { kore_join::switches::current() == reference_overlay() }
 
 /// Every boolean switch of this module with its current value reader (evidence records list the ones that are on,
 /// docs/DIRECTION.md P1).

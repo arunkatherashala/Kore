@@ -1,13 +1,13 @@
 //! Self-checking mode (docs/DIRECTION.md stage S1).
 //!
 //! `SET verify = 'off' | 'all' | 'sample:<p>'` (or `KqlContext::set_verify`): a read-only query is also run on the
-//! reference path (every fast path switched off, `testing::set_all_fast_paths_off`) and the two answers are
+//! reference path (every fast path switched off, `testing::run_reference`) and the two answers are
 //! compared: same column count, same row count, same rows (in order only when the statement has an ORDER BY),
 //! numbers within a relative tolerance of 1e-9, NULL equal to NULL. On a mismatch the REFERENCE answer is returned
 //! and an entry is recorded (`KqlContext::verify_log`, SQL `SELECT * FROM kore_verify_log()`).
 //!
-//! The switches are process-wide, so verified queries are serialised by one lock while the reference runs (other
-//! threads running queries at the same moment would also see the reference path, which is slower but correct).
+//! The switches are off for the reference run only (kore-join `switches`): queries running at the same moment are not
+//! affected, and verified queries may run at the same time (docs/VERIFY_RACE.md).
 //! Sampling is deterministic: query number `n` (counted per context) is checked when
 //! `splitmix64(seed ^ n ^ fnv(sql)) / 2^64 < p` (`SET verify_seed = <u64>`, default 0).
 
@@ -103,7 +103,6 @@ pub struct VerifyStats {
 
 const LOG_MAX: usize = 1000;
 
-static REF_LOCK: Mutex<()> = Mutex::new(());
 thread_local! { static IN_VERIFY: Cell<bool> = const { Cell::new(false) }; }
 
 fn splitmix64(mut z: u64) -> u64 {
@@ -134,7 +133,7 @@ impl VerifyState {
     /// not read-only or not deterministic are never checked.
     fn pick(&self, sql: &str) -> Option<u64> {
         let mode = self.mode();
-        if mode == VerifyMode::Off || IN_VERIFY.with(|c| c.get()) || !eligible(sql) { return None; }
+        if mode == VerifyMode::Off || IN_VERIFY.with(|c| c.get()) || crate::testing::in_reference() || !eligible(sql) { return None; }
         let mut g = self.0.lock().unwrap();
         let n = g.seen;
         g.seen += 1;
@@ -194,22 +193,21 @@ pub(crate) fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
 
 /// Run `fast` (the normal query), and when this statement is picked, the same query on the reference path;
 /// compare and return the reference answer on a mismatch.
-pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<DataBlock, KoreError>) -> Result<DataBlock, KoreError> {
+pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<DataBlock, KoreError> + Sync) -> Result<DataBlock, KoreError> {
     let Some(seq) = ctx.verify_state().pick(sql) else { return fast() };
-    let _g = REF_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     IN_VERIFY.with(|c| c.set(true));
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) { crate::testing::set_all_fast_paths_off(false); IN_VERIFY.with(|c| c.set(false)); }
+        fn drop(&mut self) { IN_VERIFY.with(|c| c.set(false)); }
     }
     let _reset = Reset;
     let fres = fast();
     let Ok(fblock) = fres else { return fres };
-    crate::testing::set_all_fast_paths_off(true);
+    // the switches are off for this run only (never process-wide: other queries may be running, docs/VERIFY_RACE.md);
     // a panic on the reference path is a reference failure, not the caller's
-    let rres = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&fast))
-        .unwrap_or_else(|_| Err(KoreError::InvalidArgument("reference path panicked".into())));
-    crate::testing::set_all_fast_paths_off(false);
+    let rres = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::testing::run_reference(&fast)))
+        .unwrap_or_else(|_| Err("reference path panicked".into()))
+        .unwrap_or_else(|e| Err(KoreError::InvalidArgument(e)));
     let fast_plan = format!("fast paths on (default switches){}", ctx.plan_summary(sql));
     let reference_plan = format!("reference: all {} fast-path switches off ({})", crate::testing::FAST_PATH_SWITCHES.len(),
         crate::testing::FAST_PATH_SWITCHES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
@@ -346,5 +344,49 @@ mod tests {
         assert_eq!(VerifyMode::parse("'sample:0.25'"), Some(VerifyMode::Sample(0.25)));
         assert_eq!(VerifyMode::parse("sample:2"), None);
         assert!(v_eq(&V::F(1.0), &V::F(1.0 + 1e-12)) && !v_eq(&V::F(1.0), &V::F(1.0001)) && v_eq(&V::I(3), &V::F(3.0)));
+    }
+}
+
+#[cfg(test)]
+mod race_tests {
+    use crate::testing::{active_switches, in_reference, run_reference, run_with_switches, ALL_SWITCHES, FAST_PATH_SWITCHES};
+    use rayon::prelude::*;
+
+    /// docs/VERIFY_RACE.md E5
+    #[test]
+    fn reference_overlay_covers_every_switch_and_every_worker() {
+        // semantic or test-only switches the reference leaves alone (see FAST_PATH_SWITCHES)
+        const KEPT: [&str; 11] = ["no_hash_residual", "dquote_string", "no_bind_check", "old_float_order", "no_local_recurse",
+            "no_sf_syntax", "no_merge_v2", "no_charindex_start", "no_sf_dialect", "break_fast_path", ""];
+        let want: Vec<&str> = ALL_SWITCHES.iter().map(|(n, _)| *n).filter(|n| !KEPT.contains(n)).collect();
+        let want = want.join(",");
+        let (own, workers) = run_reference(|| {
+            (active_switches(), (0..512).into_par_iter().with_max_len(1).map(|_| (in_reference(), active_switches())).collect::<Vec<_>>())
+        }).unwrap();
+        assert_eq!(own, want);
+        assert!(workers.iter().all(|(r, w)| *r && *w == want));
+        assert!(!in_reference());
+        assert_eq!(active_switches(), "");
+    }
+
+    /// Two switches sharing a bit would turn each other on.
+    #[test]
+    fn every_switch_has_its_own_bit() {
+        for (n, _) in FAST_PATH_SWITCHES {
+            let on = run_with_switches(&[n], active_switches).unwrap();
+            match *n {
+                "no_plan" | "no_subq" | "no_gap" => assert!(on.contains(','), "{n}: {on}"),
+                _ => assert_eq!(on, *n),
+            }
+        }
+        assert_eq!(active_switches(), "");
+    }
+
+    #[test]
+    fn a_panic_leaves_no_switch_changed() {
+        let r = std::panic::catch_unwind(|| run_reference(|| -> () { panic!("on purpose") }));
+        assert!(r.is_err());
+        assert_eq!(active_switches(), "");
+        assert!(run_reference(in_reference).unwrap());
     }
 }

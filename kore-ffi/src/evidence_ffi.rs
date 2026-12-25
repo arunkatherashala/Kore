@@ -173,11 +173,9 @@ pub fn replay_evidence(rec: &EvidenceRecord) -> Result<String, String> {
             return Err(format!("recorded switch {w} cannot be set by replay"));
         }
     }
-    struct Reset(bool);
-    impl Drop for Reset { fn drop(&mut self) { if self.0 { kore_sql::testing::set_all_fast_paths_off(false); } } }
-    let _reset = Reset(!want.is_empty());
-    for (n, f) in kore_sql::testing::FAST_PATH_SWITCHES { if want.contains(n) { f(true); } }
-    let b = ctx.query(&rec.sql).map_err(|e| format!("{e}"))?;
+    // only this replay runs with the recorded switches, not other sessions of the process (docs/VERIFY_RACE.md)
+    let run = || ctx.query(&rec.sql).map_err(|e| format!("{e}"));
+    let b = if want.is_empty() { run()? } else { kore_sql::testing::run_with_switches(&want, run)?? };
     Ok(evidence::result_hash(&b, rec.ordered))
 }
 
