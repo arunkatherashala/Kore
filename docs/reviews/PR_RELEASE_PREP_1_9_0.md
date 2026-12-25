@@ -45,3 +45,22 @@ appended in a separate section. Nothing in this branch publishes, tags or bumps 
 
 GitHub Actions behaviour itself (reusable workflow calls, artifact hand-over, runner labels), the Linux and
 macOS wheel builds, and the PyPI upload. The dry run on GitHub is the check for all but the upload.
+
+## Results (appended after measuring; the tests above are unchanged)
+
+- E1 pass: 12 workflow files parse (ruamel.yaml), 86 `run:` blocks pass `bash -n`. `actionlint`: not run (not installed).
+- E2 pass. E3 pass: `scripts/test_check_dist.py`, 17 tests (3 accept, 14 refuse).
+- E4 pass on Windows: the local fallback wheel passes `--pure` and fails without it. The sdist also passes `--pure`
+  (built with the already installed setuptools, no network).
+- E5 pass: both jobs completed = 1 poll; one job queued = stops at the limit; exit status 0; warning printed.
+- E6 pass: 22 files changed, all in the 8 guard lists. Before this branch the bump did not touch
+  `kore-python/pyproject.toml` and `kore-ffi/README.md`, which `check_versions.py` checks, so every release would have
+  stopped at that step. Both are now in the bump and in the guard lists.
+- E7 pass. E8 pass: 31 figures, all found in the benchmark files; no multiplier. E9 pass.
+
+Seen in the two earlier `build-wheels.yml` runs on GitHub: the Linux, Windows and sdist jobs succeeded, `macos-14` was
+cancelled and `macos-13` stayed queued. The macOS entries now use `macos-15` and `macos-15-intel`; whether these get a
+runner is not known.
+
+Not verified: the changed workflows on GitHub (reusable calls, artifact hand-over, macOS), and the PyPI upload with
+several wheels. The fallback smoke test on Linux runs for the first time in the dry run.
