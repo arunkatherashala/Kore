@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>KORE Viewer - open any .kore / .hkore header</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:#0d1117;color:#c9d1d9;min-height:100vh;line-height:1.4}
+header{background:#161b22;padding:14px 20px;border-bottom:1px solid #30363d}
+header h1{color:#58a6ff;font-size:1.3em}
+header p{color:#8b949e;font-size:.85em}
+main{max-width:1100px;margin:0 auto;padding:16px}
+#drop{border:2px dashed #30363d;border-radius:12px;padding:40px 16px;text-align:center;margin:20px 0}
+#drop.active{border-color:#58a6ff;background:#161b22}
+#drop button,label.btn{background:#238636;color:#fff;border:0;border-radius:6px;padding:12px 22px;font-size:1em;cursor:pointer}
+#drop p{color:#8b949e;margin-top:10px}
+input[type=file]{display:none}
+.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin:14px 0}
+.stats{display:flex;gap:12px;flex-wrap:wrap}
+.stat{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:10px 14px;min-width:110px}
+.stat b{display:block;font-size:1.4em;color:#58a6ff;word-break:break-all}
+.stat span{color:#8b949e;font-size:.8em}
+.note{border-left:4px solid #d29922;padding:8px 12px;color:#e3b341;background:#161b22;margin:14px 0}
+.err{border-left:4px solid #f85149;padding:8px 12px;color:#ff7b72;background:#161b22;margin:14px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{border:1px solid #30363d;padding:6px 9px;text-align:left;font-size:.9em;white-space:pre-wrap;word-break:break-word}
+th{background:#161b22;color:#58a6ff}
+td.null{color:#8b949e;font-style:italic}
+pre{white-space:pre-wrap;word-break:break-word;font-size:.8em;color:#8b949e}
+h2{font-size:1em;color:#58a6ff;margin-bottom:8px}
+</style>
+</head>
+<body>
+<header><h1>KORE Viewer</h1>
+<p>Reads only the human-readable text header of a .kore / .hkore file, entirely on this device. No server, no network, no upload.</p></header>
+<main>
+<div id="drop"><label class="btn" for="f">Open a .kore / .hkore file</label><input id="f" type="file">
+<p>or drop a file here. The file never leaves your browser.</p></div>
+<div id="out"></div>
+<div class="note" id="scope">Scope: this page shows the schema, row count and preview rows written in the file header. The header is
+informational and is not checked against the data. Decoding the binary payload (all rows, compressed profiles) needs the WASM
+reader (Phase 3), which is not built yet; this viewer does not decode it and does not guess.</div>
+</main>
+<script>

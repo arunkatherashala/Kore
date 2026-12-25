@@ -22,7 +22,7 @@ never guess, never return partial or reinterpreted data, never crash.
 |---|---|---|
 | **Canonical `.kore`** | envelope (section 2) + header text with `# Layout: kore-3` (section 3) + kore-3 payload (sections 4-7) | **the** format; default of every writer |
 | Raw kore-3 | the kore-3 payload alone (starts `KORE` + version 3) | allowed for machine pipelines; no human-readable header |
-| `.hkore` | envelope + `K2RW` uncompressed payload | interchange/teaching profile, unchanged by this document |
+| `.hkore` | envelope + `K2RW` uncompressed payload, or `K2RZ` compressed payload (section 8.4) | interchange/teaching profile |
 | Pre-canonical layouts | section 10 | read forever by the implementations that read them today; not written by default |
 
 Why this shape: the envelope makes schema (and an opt-in preview) readable with zero native code (a
@@ -344,6 +344,33 @@ without it writes only the stages it has (so the bytes of the `auto` writer depe
 compressors) and MUST refuse a stage-3 column with a message that names the missing capability
 ("install the zstd extra" / "build with the zstd feature"); it must never skip or zero-fill it.
 
+### 8.4 `.hkore` payload profiles (`K2RW`, `K2RZ`)
+
+A `.hkore` file is the envelope of section 2 (offset line, human-readable text header, marker
+`00 4B 4F 52 45 5F 52 41 57 5F 56 32 00`, i.e. `"\0KORE_RAW_V2\0"`) followed by a payload that starts with a 4-byte magic:
+
+| Magic | Payload | Status |
+|---|---|---|
+| `K2RW` | u32 rows, u16 cols, per column (u8 dtype, u16 name length, name), then raw column data | the original profile; written when no compression is requested |
+| `K2RZ` | u8 codec, u64 LE `raw_len`, u32 LE `crc32(raw)`, then the compressed bytes of the complete `K2RW` payload `raw` | compressed profile |
+
+Codec ids: `1` = zlib (RFC 1950 stream; stdlib everywhere), `2` = Zstandard frame (optional capability,
+same rule as the optional zstd above: never a default dependency; a reader without it MUST refuse
+naming the missing capability). Any other id MUST be refused ("unknown .hkore payload codec id").
+
+Rules: the text header of a compressed file is the same as for an uncompressed one plus one line
+`# Payload: K2RZ <zlib|zstd>` (informational; before `# HeaderEscape:`), so schema, row count and the
+opt-in preview remain readable in any editor. A reader MUST check, in this order: magic known,
+`raw_len` plausible (the Python reader refuses above 2^36), codec known, decompressed length equals
+`raw_len` (decompression is bounded by it), CRC-32 equals the stored value; any failure is a refusal. Writers
+choose the profile explicitly (Python: `write_hybrid(path, block, compress=None|'zlib'|'zstd')`; default
+`None`, bytes unchanged). **Forward compatibility:** every released reader verifies the `K2RW` magic
+and therefore refuses a `K2RZ` file loudly instead of misreading it (Python <= 1.8.21 raises "not an
+.hkore (K2RW) payload"). Reader status: Python reads and writes both profiles. The Rust FFI writer
+(`kore-py` `write_hkore`) writes `K2RW` only; there is no Rust or Java `.hkore` reader (nothing to
+update); a Rust or Java reader added later MUST implement this section. Conformance:
+`tests/fixtures/hkore/` (section 12).
+
 ---
 
 ## 9. Versioning
@@ -452,6 +479,9 @@ int32_t    kore_detect_layout(const uint8_t* data, size_t len, char* buf, size_t
 - `tests/fixtures/canonical/packed/`: the same conformance table with transform 7, 8 and 9 (one file each,
   plus `raw_*` = the same payload without envelope; a reader that does not know the id MUST refuse
   the file) and `packed_table.kore`, the output of the fast writer (it picks ids 0-4 for this table).
+- `tests/fixtures/hkore/`: `.hkore` in the `K2RW`, `K2RZ`-zlib and `K2RZ`-zstd profiles (same 200-row table),
+  `expected.txt` with sha256 per file and a values digest, and `refusals/` (unknown codec, bad CRC,
+  truncated body, unknown magic) that a reader MUST refuse. Regenerate with `scripts/gen_hkore_fixtures.py`.
 - `conformance/*.kore` and `kore-store/tests/fixtures/old_files.digest`: pre-canonical files; their
   pinned digests never change.
 
@@ -462,6 +492,27 @@ int32_t    kore_detect_layout(const uint8_t* data, size_t len, char* buf, size_t
    must say so. Version-log entries stay `native-1` until decided.
 2. Bare `pip install` without `zstandard`/`lz4` and without the native library writes kore-3 with
    stage None (larger than the old zlib `python-1` payload). Option: depend on `zstandard`.
-3. MIME type / file association (proposal: `application/vnd.kore`, extension `.kore`; `.hkore` for the
-   interchange profile).
+3. MIME type / file association: proposal in section 14, not registered with IANA (owner decides whether to register).
 4. A row-group kore profile (lifts the 2^28-row limit and restores `where=` pruning in canonical files).
+
+---
+
+## 14. Media type, file association, viewer
+
+Proposed (not IANA-registered): media type `application/vnd.kore` for both extensions; `.kore` is the
+canonical file, `.hkore` the interchange profile (section 8.4). Both begin with the ASCII bytes
+`KORE2 offset=` (magic for `file`-style sniffing; raw kore-3 payloads begin `KORE` + u16 3 and are not
+sniffed as envelopes). Desktop association: register `.kore`/`.hkore` with the media type above in the OS; a browser cannot be
+launched with a file argument, so the viewer is opened by drag-and-drop or its Open button (phone:
+open the saved page, tap Open, pick the file). Linux shared-mime-info fragment:
+`<mime-type type="application/vnd.kore"><glob pattern="*.kore"/><glob pattern="*.hkore"/><magic priority="50"><match type="string" value="KORE2 offset=" offset="0"/></magic></mime-type>`.
+
+`docs/viewer.html` is a single static file (no server, no network, no dependencies) that opens any
+envelope file locally. It parses ONLY the text header (`docs/kore-header.js`, a pure module, inlined in
+the page and mirrored for tests): layout, row count, column count, schema, preview rows when present,
+`# Payload:` line. Every file-derived string is HTML-escaped (rendered with `textContent`); preview
+`\N` is shown as NULL. It does NOT decode the binary payload: that needs a WASM reader (Phase 3) and
+the viewer says so instead of showing fabricated data. Raw kore-3 payloads (no header) and non-KORE files are
+reported as such, never guessed. Tests: `kore-python/test_viewer_header.py` (Python golden
+re-implementation compared with a pinned expectation per fixture) and `docs/kore-header.test.js`
+(node, for CI; not run in the authoring environment).

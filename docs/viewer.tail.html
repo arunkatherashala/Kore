@@ -1,0 +1,66 @@
+</script>
+<script>
+(function () {
+  'use strict';
+  var out = document.getElementById('out'), drop = document.getElementById('drop'), input = document.getElementById('f');
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text); // textContent only: file data is never parsed as HTML
+    return e;
+  }
+  function stat(box, val, lbl) { var s = el('div', 'stat'); s.appendChild(el('b', null, val)); s.appendChild(el('span', null, lbl)); box.appendChild(s); }
+  function fmtSize(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB'; }
+  function show(name, bytes, size) {
+    out.textContent = '';
+    var r = KoreHeader.parseKoreHeader(bytes, size);
+    var c = el('div', 'card'); c.appendChild(el('h2', null, name));
+    var box = el('div', 'stats'); stat(box, fmtSize(size), 'file size'); c.appendChild(box);
+    out.appendChild(c);
+    if (!r.ok) { out.appendChild(el('div', 'err', 'Cannot show this file: ' + r.error)); return; }
+    stat(box, r.layout === null ? '(none)' : r.layout, 'layout');
+    stat(box, r.rows === null ? 'unknown' : r.rows.toLocaleString('en-US'), 'rows (per header)');
+    stat(box, r.columns === null ? r.schema.length : r.columns, 'columns');
+    stat(box, r.payloadMagic === null ? 'unknown' : r.payloadMagic + (r.payloadCodec ? ' ' + r.payloadCodec : ''), 'payload');
+    if (r.created) stat(box, r.created, 'created');
+    r.warnings.forEach(function (w) { out.appendChild(el('div', 'note', 'Warning: ' + w)); });
+    var sc = el('div', 'card'); sc.appendChild(el('h2', null, 'Schema'));
+    var tw = el('div', 'tw'), t = el('table'), h = el('tr');
+    h.appendChild(el('th', null, '#')); h.appendChild(el('th', null, 'name')); h.appendChild(el('th', null, 'type')); t.appendChild(h);
+    r.schema.forEach(function (col, i) {
+      var tr = el('tr'); tr.appendChild(el('td', null, i + 1)); tr.appendChild(el('td', null, col.name)); tr.appendChild(el('td', null, col.type)); t.appendChild(tr);
+    });
+    tw.appendChild(t); sc.appendChild(tw); out.appendChild(sc);
+    var pc = el('div', 'card'); pc.appendChild(el('h2', null, 'Preview rows'));
+    if (!r.preview.length) {
+      pc.appendChild(el('p', null, 'No preview rows in this file (previews are opt-in when writing; the default is none).'));
+    } else {
+      if (!r.previewExact) pc.appendChild(el('p', null, 'Values in this layout are not escaped by the writer: a value containing " | " may be split wrongly.'));
+      var tw2 = el('div', 'tw'), t2 = el('table'), h2 = el('tr');
+      r.preview[0].forEach(function (cell) { h2.appendChild(el('th', null, cell.name)); }); t2.appendChild(h2);
+      r.preview.forEach(function (row) {
+        var tr = el('tr');
+        row.forEach(function (cell) { tr.appendChild(cell.value === null ? el('td', 'null', 'NULL') : el('td', null, cell.value)); });
+        t2.appendChild(tr);
+      });
+      tw2.appendChild(t2); pc.appendChild(tw2);
+    }
+    out.appendChild(pc);
+    if (r.payloadMagic === 'K2RZ' || r.payloadMagic === 'K2RW' || r.payloadMagic === 'KORE')
+      out.appendChild(el('div', 'note', 'The data itself (' + (r.rows === null ? 'all' : r.rows.toLocaleString('en-US')) + ' rows) is in the binary payload. Decoding it needs the WASM reader (Phase 3); not available in this page.'));
+  }
+  function open(file) {
+    if (!file) return;
+    var rd = new FileReader();
+    rd.onload = function () { show(file.name, new Uint8Array(rd.result), file.size); };
+    rd.onerror = function () { out.textContent = ''; out.appendChild(el('div', 'err', 'Could not read the file.')); };
+    rd.readAsArrayBuffer(file.slice(0, 8 * 1048576)); // header only: never load a multi-GB payload into memory
+  }
+  input.addEventListener('change', function (e) { open(e.target.files[0]); });
+  ['dragenter', 'dragover'].forEach(function (n) { drop.addEventListener(n, function (e) { e.preventDefault(); drop.classList.add('active'); }); });
+  ['dragleave', 'drop'].forEach(function (n) { drop.addEventListener(n, function (e) { e.preventDefault(); drop.classList.remove('active'); }); });
+  drop.addEventListener('drop', function (e) { open(e.dataTransfer.files[0]); });
+})();
+</script>
+</body>
+</html>

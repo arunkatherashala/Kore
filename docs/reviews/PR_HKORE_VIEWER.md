@@ -25,3 +25,25 @@ str with 5000 distinct values). Size = bytes of the `.hkore` file written by `wr
   file-derived string via `textContent` (no `innerHTML` with file data), and states that binary payload
   decode needs the WASM reader (Phase 3) without decoding it.
 - Not claimed: node execution of the JS (node is not installed here); a node test file is provided for CI.
+
+## Results (appended after measuring; the tests above are unchanged)
+
+Measured with `python -I scripts/bench_hkore_size.py` (1,000,000 rows):
+
+| profile | bytes | ratio vs uncompressed | round trip |
+|---|---|---|---|
+| uncompressed K2RW | 48,779,385 | 1.000 | exact |
+| zlib (K2RZ) | 16,697,718 | 0.342 | exact |
+| zstd level 3 (K2RZ, optional extra) | 10,585,693 | 0.217 | exact |
+
+- T1 pass (0.342 <= 0.50). T2 pass (0.217 <= 0.40). For reference kore-3 on the same data was 6.6 MB, so
+  compressed .hkore is still larger than kore-3; it keeps the K2RW layout and the readable header.
+- T3 pass, T4 pass (the `KORE2 offset=` line differs because the offset moves; it is the envelope, not the text header),
+  T5 pass (refusal fixtures: unknown codec, bad CRC, truncated body, unknown magic), T6 pass.
+- T7 pass: Python golden equals pinned expectations on all 38 fixtures; the JS module run in headless Edge
+  gave the same result on all 38 (node itself not available; `docs/kore-header.test.js` is for CI).
+- T8 pass: no network/innerHTML, CSP `default-src 'none'`; an XSS-shaped header rendered as inert text in headless Edge.
+- Pre-existing failures unchanged by this branch: 9 in test_kore_fileformat.py and 11 in test_canonical_kore3.py/test_conformance.py
+  (native library not present in this environment; identical counts before the change).
+- Owner decisions open: register `application/vnd.kore` with IANA (or keep it a convention); whether the
+  Rust FFI writer should also gain `compress=` (currently K2RW only).
