@@ -47,10 +47,15 @@ Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
 
 - **kore_inspect** `{path}` — header-only: schema, rows, layout, size,
   preview-leak check, header token estimate. Start here, always.
+  Files written with opt-in `write_file(..., header_stats=True)` also
+  carry per-column null/distinct counts in the header (counts only,
+  never values; off by default, older readers ignore the lines);
+  inspect reports them as header-declared, `kore_verify` proves payload.
 - **kore_query** `{path, columns, filter?, allow_rows?, limit?}` —
   aggregates (count/nulls/distinct/sum/avg/min/max) by default.
   Row values only with `allow_rows=true`, capped at 100.
   Filter: `{column, op, value}`, op in eq/ne/gt/ge/lt/le/contains/is_null/not_null.
+  String aggregates read dictionary codes directly — no per-row strings.
 - **kore_verify** `{path}` — full decode, per-column SHA-256, header/payload
   row-count check, preview-leak flag.
 - **kore_convert** `{src, dst}` — CSV/TSV/JSONL/Parquet → `.kore`/`.hkore`

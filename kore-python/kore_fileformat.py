@@ -1256,8 +1256,11 @@ def _k3_preview_value(v, dn: str) -> str:
 _K3_CREATED_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 
 
-def _k3_header(cols, nrows: int, preview_rows, created=None) -> str:
-    """cols: list of (name, dtype name, data). Byte-identical to kore_store::canonical header::build."""
+def _k3_header(cols, nrows: int, preview_rows, created=None, header_stats: bool = False) -> str:
+    """cols: list of (name, dtype name, data). Byte-identical to kore_store::canonical header::build
+    unless header_stats (opt-in): one '# ColumnStats:' line per column with null/distinct counts
+    only — never values, so no preview-style leak. Readers that predate it ignore the unknown
+    header line (both header parsers skip lines they do not know); the payload is unchanged."""
     lines = ['# KORE Format v3.0', '# Layout: kore-3']
     if created is not None:
         if not _K3_CREATED_RE.fullmatch(created):
@@ -1268,6 +1271,15 @@ def _k3_header(cols, nrows: int, preview_rows, created=None) -> str:
     for name, dn, _ in cols:
         lines.append(f'#   {_k3_esc(name)} {dn}')
     lines.append('# HeaderEscape: 1')
+    if header_stats:
+        for name, dn, data in cols:
+            vals = list(data)
+            nulls = vals.count(None)
+            seen = set()
+            for v in vals:
+                if v is not None:
+                    seen.add('NaN' if isinstance(v, float) and v != v else v)
+            lines.append(f'# ColumnStats: {_k3_esc(name)} nulls={nulls} distinct={len(seen)}')
     k = _preview_count(preview_rows, nrows)
     if k:
         lines.append(f'# Preview (first {k} rows):')
@@ -1564,10 +1576,12 @@ def kore3_envelope(header_text: str, payload: bytes) -> bytes:
 
 
 def kore3_bytes(block: 'DataBlock', preview_rows: Optional[int] = 0, stage: str = 'auto',
-                created: Optional[str] = None) -> bytes:
-    """Canonical file bytes (envelope + kore-3) of a DataBlock."""
+                created: Optional[str] = None, header_stats: bool = False) -> bytes:
+    """Canonical file bytes (envelope + kore-3) of a DataBlock. header_stats=True adds opt-in
+    per-column null/distinct counts to the header (no values); off by default, bytes unchanged."""
     cols = _k3_columns(block)
-    return kore3_envelope(_k3_header(cols, block.num_rows, preview_rows, created), kore3_payload(block, stage))
+    return kore3_envelope(_k3_header(cols, block.num_rows, preview_rows, created, header_stats),
+                          kore3_payload(block, stage))
 
 
 # ── decode ───────────────────────────────────────────────────────────────────
@@ -2197,6 +2211,84 @@ def _k3_decode_column(payload: bytes, entry, nrows: int, fast_only: bool = False
     except ValueError as e:
         raise ValueError(f"column '{name}': {e}") from None
     return Column(name=name, dtype=dt, data=vals)
+
+
+def _codes_minmax(codes):
+    """(min, max) of a codes array without a Python-level scan (max() over
+    1M array elements costs ~28 ms; numpy does it in ~1 ms)."""
+    if not codes:
+        return 0, 0
+    try:
+        import numpy as _np
+        a = _np.frombuffer(codes, dtype={'B': 'uint8', 'H': 'uint16',
+                                         'I': 'uint32', 'q': 'int64'}[codes.typecode])
+        return int(a.min()), int(a.max())
+    except Exception:
+        return min(codes), max(codes)
+
+
+def _k3_string_codes(payload: bytes, entry, nrows: int):
+    """(codes, dictionary_size) of a dictionary-encoded kore-3 string column, WITHOUT
+    materializing one Python str per row: codes[i] == 0 is null, else 1..dictionary_size.
+    None when the column is not dictionary-encoded (plain/hex strings need the generic
+    decoder). Raises ValueError on corrupt payloads, like _k3_decode_column — callers
+    must not silently fall back past corruption they have already detected."""
+    name, dtype, t, s, crc, a, b = entry
+    if dtype not in (4, 5) or t not in (3, 9) and not (dtype == 5 and t == 0):
+        return None
+    p = payload[a:b]
+    if _zlib.crc32(p) != crc:
+        raise ValueError(f"checksum mismatch in column '{name}'")
+    d = _k3_unstage(p, s, name)
+    try:
+        if dtype == 5:  # legacy str_dict: u16 count, words, u8 codes (255 = null)
+            if len(d) < 2:
+                raise ValueError('str_dict payload malformed')
+            cnt = d[0] | d[1] << 8
+            pos = 2
+            for _ in range(cnt):
+                if pos + 2 > len(d):
+                    raise ValueError('str_dict payload malformed')
+                ln = d[pos] | d[pos + 1] << 8
+                pos += 2 + ln
+                if pos > len(d):
+                    raise ValueError('str_dict payload malformed')
+            raw = d[pos:pos + nrows]
+            if len(raw) != nrows or pos + nrows != len(d):
+                raise ValueError('str_dict payload malformed')
+            codes = _array_mod.array('I', (0 if c == 255 else c + 1 for c in raw))
+            if codes and _codes_minmax(codes)[1] > cnt:
+                raise ValueError('dictionary code out of range')
+            return codes, cnt
+        cnt, pos = _k3_get_varint(d, 0)
+        if cnt > len(d):
+            raise ValueError('implausible dictionary size')
+        lens, pos = _k3_varint_list(d, pos, cnt, False)
+        if pos + sum(lens) > len(d):
+            raise ValueError('truncated dictionary')
+        pos += sum(lens)  # dictionary bytes skipped: aggregates need codes only
+        if t == 9:
+            codes, pos = _k3_unpack_blocks(d, pos, nrows)
+        else:
+            if pos >= len(d):
+                raise ValueError('truncated dictionary')
+            width = d[pos]
+            pos += 1
+            if width not in (1, 2, 4):
+                raise ValueError('bad code width')
+            if len(d) - pos != nrows * width:
+                raise ValueError('dictionary codes length mismatch')
+            codes = _k3_from({1: 'B', 2: 'H', 4: 'I'}[width], d[pos:])
+            pos += nrows * width
+        if pos != len(d):
+            raise ValueError('trailing bytes in column payload')
+        if codes:
+            lo, hi = _codes_minmax(codes)
+            if lo < 0 or hi > cnt:
+                raise ValueError('dictionary code out of range')
+        return codes, cnt
+    except ValueError as e:
+        raise ValueError(f"column '{name}': {e}") from None
 
 
 def _k3_arrow_strings(payload: bytes, entry, nrows: int):
@@ -2999,7 +3091,8 @@ def _r3_arrow(lib, buf, columns, dictionary):
         lib.kore_block_free(handle)
 
 
-def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 'auto') -> None:
+def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 'auto',
+                      header_stats: bool = False) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = os.environ.get('KORE_K3_WRITER')
@@ -3009,11 +3102,11 @@ def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 
             payload = _native_kore3_payload(data_block)
             if payload is not None:
                 cols = _k3_columns(data_block)
-                data = kore3_envelope(_k3_header(cols, data_block.num_rows, preview_rows, None), payload)
-        elif not preview_rows:  # default: the Rust fast writer (bit-packed transforms 7-9 allowed)
+                data = kore3_envelope(_k3_header(cols, data_block.num_rows, preview_rows, None, header_stats), payload)
+        elif not preview_rows and not header_stats:  # default: the Rust fast writer (bit-packed transforms 7-9 allowed)
             data = _native_table_file(data_block)
     if data is None:
-        data = kore3_bytes(data_block, preview_rows, stage)
+        data = kore3_bytes(data_block, preview_rows, stage, header_stats=header_stats)
     with open(str(path), 'wb') as f:
         f.write(data)
 
@@ -3033,12 +3126,14 @@ def _write_layout(layout_arg) -> str:
 
 def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Optional[int] = 0,
                row_group_rows: Optional[int] = None, layout: Optional[str] = None,
-               stage: str = 'auto') -> None:
+               stage: str = 'auto', header_stats: bool = False) -> None:
     """Write a .kore file. The default layout is the canonical "kore-3" (docs/spec/KORE-FORMAT.md):
     KORE2 text header (schema; plaintext preview only with preview_rows=N) + a kore-store version-3
     payload that Rust and every conformant reader opens. It is written the same with or without the
     native library; `stage` picks the compression stage ('auto' = smallest of none and the
     available compressors: lz4 with the `lz4` module, zstd with `zstandard`).
+    `header_stats=True` (kore-3 only, off by default) adds per-column null/distinct counts to
+    the header — counts only, never values; older readers ignore the lines.
 
     `layout=` (or $KORE_LAYOUT) writes an older layout on purpose: "native-1", "python-1" or
     "legacy" (KORE_LEGACY_LAYOUT=1 also selects "legacy"). `row_group_rows` needs row groups, which
@@ -3070,9 +3165,11 @@ def write_file(path: Union[str, Path], data_block: DataBlock, preview_rows: Opti
                 raise ValueError("kore-3 files have no row groups; use layout='native-1' with row_group_rows")
             chosen = _NATIVE_LAYOUT
         elif layout == _KORE3_LAYOUT or all(_dtype_name(c) in _K3_DTYPE_CODE for c in data_block.columns):
-            return _write_file_kore3(path, data_block, preview_rows, stage)
+            return _write_file_kore3(path, data_block, preview_rows, stage, header_stats)
         else:
             chosen = _NATIVE_LAYOUT
+    if header_stats:
+        raise ValueError("header_stats needs the kore-3 layout (opt-in '# ColumnStats:' header lines)")
     if chosen == _PYTHON_LAYOUT or not KoreFFI.is_available():
         if row_group_rows:
             import warnings

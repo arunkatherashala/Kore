@@ -330,3 +330,40 @@ def test_proof_sha_matches_file(sample):
     out = mcp.kore_verify(sample)
     assert out["ok"] is True
     assert out["proof"]["file_sha256"] == mcp.sha256_file(sample)
+
+
+def test_string_query_from_codes_exact_with_nulls(tmp_path):
+    # Dictionary-encoded strings aggregate from codes, no str materialization;
+    # result must equal the generic aggregate exactly, nulls included.
+    block = kore.create_data_block()
+    vals = [None, "a", "b", "a", None, "c"] * 3000
+    block.add_column("name", kore.DataType.STR, vals)
+    path = str(tmp_path / "codes.kore")
+    kore.write_file(path, block, preview_rows=0)
+    mcp._AGG_CACHE.clear()
+    out = mcp.kore_query(path, ["name"])
+    assert out["aggregates"]["name"] == {"count": 18000, "nulls": 6000, "distinct": 3}
+    assert out["aggregates"]["name"] == mcp._aggregate(vals)
+    # repeat served from aggregate cache, identical result
+    assert mcp.kore_query(path, ["name"])["aggregates"] == out["aggregates"]
+
+
+def test_header_stats_opt_in_counts_only(tmp_path):
+    block = kore.create_data_block()
+    block.add_column("name", kore.DataType.STR, [SECRET, "bob", None, "bob"])
+    block.add_column("amt", kore.DataType.F64, [1.5, None, 1.5, float("nan")])
+    path = str(tmp_path / "stats.kore")
+    kore.write_file(path, block, preview_rows=0, header_stats=True)
+    out = mcp.kore_inspect(path)
+    assert out["column_stats"] == {"name": {"nulls": 1, "distinct": 2},
+                                   "amt": {"nulls": 1, "distinct": 2}}  # NaN counts once
+    assert SECRET not in json.dumps(out)  # counts only, never values
+    # payload unchanged in meaning: normal readers still open it exactly
+    back = kore.read_file(path)
+    assert back.columns[0].data == [SECRET, "bob", None, "bob"]
+    # default write has no stats lines (bytes/compat unchanged)
+    plain = str(tmp_path / "plain.kore")
+    kore.write_file(plain, block, preview_rows=0)
+    assert "column_stats" not in mcp.kore_inspect(plain)
+    with pytest.raises(ValueError):
+        kore.write_file(str(tmp_path / "x.kore"), block, layout="python-1", header_stats=True)

@@ -281,7 +281,7 @@ def parse_header(path):
         if escaped:
             return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), token)
         return token
-    info = {"layout": None, "rows": None, "columns": [], "preview_rows": 0}
+    info = {"layout": None, "rows": None, "columns": [], "preview_rows": 0, "column_stats": {}}
     in_schema = False
     for line in text.splitlines():
         s = line.strip()
@@ -293,6 +293,12 @@ def parse_header(path):
                 info["rows"] = int(parts[0].replace(",", ""))
         elif s == "# Schema:":
             in_schema = True
+        elif s.startswith("# ColumnStats:"):
+            # opt-in writer stats: counts only, never values (declared, not proven)
+            m = re.match(r"# ColumnStats: (\S+) nulls=(\d+) distinct=(\d+)$", s)
+            if m:
+                info["column_stats"][_name(m.group(1))] = {
+                    "nulls": int(m.group(2)), "distinct": int(m.group(3))}
         elif s.startswith("# Preview"):
             in_schema = False
             # "# Preview (first N rows):" — count only, values never returned
@@ -331,6 +337,9 @@ def kore_inspect(path):
         "proof": {"file_sha256": sha256_file(p), "method": "header-only, payload not read for values"},
         "note": "rows/schema are as declared in the header; kore_verify proves them against the payload",
     }
+    if header.get("column_stats"):
+        result["column_stats"] = header["column_stats"]
+        result["column_stats_source"] = "header-declared (opt-in writer stats); kore_verify proves the payload"
     if leak:
         result["warning"] = ("plaintext preview rows are in the header; "
                              "rewrite with preview_rows=0 (kore_migrate does this)")
@@ -500,6 +509,95 @@ def _np_mask(col, op, val):
             "ge": a >= val, "lt": a < val, "le": a <= val}[op]
 
 
+def _codes_aggregate(codes, n, dict_size=None):
+    """count/nulls/distinct from dictionary codes (0 = null) — the exact
+    string aggregate, without one Python str per row."""
+    if n >= 8192 and isinstance(codes, array.array):
+        a = _np_view(codes)
+        if a is not None:
+            np = _numpy()
+            if dict_size is not None and dict_size <= 4_000_000:
+                # bincount beats unique ~3x and validates the code range
+                counts = np.bincount(a.astype("int64", copy=False)
+                                      if a.dtype.kind == "i" else a,
+                                      minlength=dict_size + 1)
+                if len(counts) > dict_size + 1:
+                    raise ValueError("dictionary code out of range")
+                nulls = int(counts[0]) if len(counts) else 0
+                return {"count": n, "nulls": nulls,
+                        "distinct": int(np.count_nonzero(counts)) - (1 if nulls else 0)}
+            uniq = np.unique(a)
+            nulls = int((a == 0).sum()) if len(uniq) and uniq[0] == 0 else 0
+            return {"count": n, "nulls": nulls,
+                    "distinct": int(len(uniq)) - (1 if nulls else 0)}
+    nulls = codes.count(0) if hasattr(codes, "count") else sum(1 for c in codes if c == 0)
+    return {"count": n, "nulls": nulls,
+            "distinct": len(set(codes)) - (1 if nulls else 0)}
+
+
+def _string_aggregates_fast(p, want):
+    """(rows, aggregates) for an unfiltered string-only query on a kore-3
+    file, computed from dictionary codes — native dictify when the Rust
+    library is present, else the pure-Python dictionary transforms.
+    Materializing 1M Python strings was the whole name-query cost
+    (native ~190 ms, pure ~137 ms); codes are ~10x less work. None when
+    any column is not dictionary-encoded (generic path then runs).
+    Corruption raises, exactly like the generic decoder."""
+    header = parse_header(p)
+    if header is None or header["layout"] != "kore-3":
+        return None
+    types = {c["name"]: c["type"] for c in header["columns"]}
+    if any(types.get(c) not in ("STR", "STR_DICT") for c in want):
+        return None
+    with open(p, "rb") as f:
+        data = f.read()
+    split = kore._k3_split(data)
+    if split is None:
+        return None
+    payload = split[1]
+    nrows, entries = kore._k3_directory(payload)
+    if header["rows"] != nrows:
+        raise ValueError("header rows disagree with payload (corrupt or edited file)")
+    by_name = {e[0]: e for e in entries}
+    if any(c not in by_name for c in want):
+        return None
+    # Pure codes first: measured on 1M rows, reading the on-disk
+    # dictionary codes directly (~24 ms) beats asking Rust to dictify
+    # materialized strings (~96 ms), which beats materializing in
+    # Python (~137 ms). Native dictify is the fallback for plain
+    # (non-dictionary) string transforms.
+    aggregates = {}
+    for c in want:
+        got = kore._k3_string_codes(payload, by_name[c], nrows)
+        if got is None:
+            break
+        aggregates[c] = _codes_aggregate(got[0], nrows, got[1])
+    else:
+        return nrows, aggregates
+    if os.environ.get("KORE_K3_READER") != "python":
+        lib = kore._table_lib()
+        if lib is not None:
+            r = kore._table_read_cols(lib, payload, list(want), True)
+            if r is not None and all(kind == "dict32" for _, kind, *_ in r[1]):
+                return nrows, {name: _codes_aggregate(codes, nrows, len(extra[0]) - 1)
+                               for name, kind, codes, _valid, extra in r[1]}
+    return None
+
+
+# Unfiltered aggregates are a pure function of file identity + columns;
+# an agent re-asking the same question should not re-decode. Same
+# identity rule as the SHA/decode caches. Bounded, oldest evicted.
+_AGG_CACHE = {}
+
+
+def _agg_cache_key(p, want):
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    return (p, st.st_ino, st.st_mtime_ns, st.st_size, tuple(want))
+
+
 def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
     if (not isinstance(columns, (list, tuple)) or not columns
             or not all(isinstance(c, str) and c for c in columns)):
@@ -518,6 +616,35 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
         if filter["column"] not in read_cols:
             read_cols.append(filter["column"])
     sha = _ShaAsync(p)  # proof hash overlaps decode + aggregates
+    agg_key = _agg_cache_key(p, want) if not filter and not allow_rows else None
+    if agg_key is not None and agg_key in _AGG_CACHE:
+        n, aggregates = _AGG_CACHE[agg_key]
+        aggregates = {c: dict(a) for c, a in aggregates.items()}
+        result = {"file": os.path.basename(p), "rows_scanned": n, "rows_matched": n,
+                  "columns_read": read_cols, "aggregates": aggregates, "rows_returned": 0}
+        result["proof"] = {
+            "file_sha256": sha.result(),
+            "result_sha256": canonical_hash({k: result[k] for k in
+                                             ("rows_scanned", "rows_matched", "aggregates")}),
+            "columns_not_read": "all others (projection)"}
+        audit("kore_query", p, 0)
+        return result
+    if agg_key is not None:
+        fast = _string_aggregates_fast(p, want)
+        if fast is not None:
+            n, aggregates = fast
+            if len(_AGG_CACHE) >= 128:
+                _AGG_CACHE.clear()
+            _AGG_CACHE[agg_key] = (n, {c: dict(a) for c, a in aggregates.items()})
+            result = {"file": os.path.basename(p), "rows_scanned": n, "rows_matched": n,
+                      "columns_read": read_cols, "aggregates": aggregates, "rows_returned": 0}
+            result["proof"] = {
+                "file_sha256": sha.result(),
+                "result_sha256": canonical_hash({k: result[k] for k in
+                                                 ("rows_scanned", "rows_matched", "aggregates")}),
+                "columns_not_read": "all others (projection)"}
+            audit("kore_query", p, 0)
+            return result
     block = read_block_cached(p, columns=read_cols)
     data = block_columns(block)
     missing = [c for c in read_cols if c not in data]
@@ -547,6 +674,10 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
         idx = None
         matched = n
         aggregates = {c: _aggregate(data[c]) for c in want}
+        if agg_key is not None:
+            if len(_AGG_CACHE) >= 128:
+                _AGG_CACHE.clear()
+            _AGG_CACHE[agg_key] = (n, {c: dict(a) for c, a in aggregates.items()})
     result = {
         "file": os.path.basename(p), "rows_scanned": n, "rows_matched": matched,
         "columns_read": read_cols, "aggregates": aggregates, "rows_returned": 0,
