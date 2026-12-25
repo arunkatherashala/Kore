@@ -12,6 +12,7 @@
 //! ```
 
 pub mod ast;
+pub mod fft;
 pub mod lexer;
 pub mod parser;
 pub mod executor;

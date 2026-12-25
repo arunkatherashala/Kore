@@ -326,6 +326,7 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                 _ => if sxx == 0.0 { V::Null } else if syy == 0.0 { V::Float(1.0) } else { V::Float(sxy * sxy / (sxx * syy)) },
             }
         }
+        "FFT_MAG" | "DOMINANT_FREQ" | "SPECTRAL_ENERGY" => return signal_agg(inp, &rows),
         "HISTOGRAM_NUMERIC" => {
             let nb = match inp.args.get(1).and_then(|a| a.first()) { Some(V::Int(n)) if *n >= 1 => *n as usize, _ => return Err(KoreError::InvalidArgument("histogram_numeric needs a positive number of bins".into())) };
             // Ben-Haim / Tom-Tov online histogram, as in Hive's NumericHistogram (which Spark uses)
@@ -411,4 +412,64 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
     }
     let filter = filter.map(|f| (0..n).map(|r| matches!(ev(&f, r), V::Bool(true))).collect());
     Some(AggInput { name, args: vals, filter, distinct, star })
+}
+
+/// FFT_MAG / DOMINANT_FREQ / SPECTRAL_ENERGY: args are `[x, t, extra?]`; see docs/FFT_SQL.md.
+fn signal_agg(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
+    use crate::fft::{mag, rfft};
+    let name = inp.name.as_str();
+    if inp.args.len() < 2 { return Err(KoreError::InvalidArgument(format!("{name} needs x ORDER BY t"))); }
+    let (xa, ta) = (&inp.args[0], &inp.args[1]);
+    let extra = inp.args.get(2).and_then(|a| a.first());
+    // parameter checks first, so errors do not depend on the data
+    let k_req: usize = match (name, extra) {
+        ("FFT_MAG", Some(v)) => match v {
+            V::Int(i) if *i >= 0 => *i as usize,
+            V::Float(f) if f.fract() == 0.0 && *f >= 0.0 && *f < 9.0e15 => *f as usize,
+            _ => return Err(KoreError::InvalidArgument("FFT_MAG: k must be a non-negative integer constant".into())),
+        },
+        _ => 0,
+    };
+    let rate: f64 = match (name, extra) {
+        ("DOMINANT_FREQ", Some(v)) => match num(v) {
+            Some(r) if r.is_finite() && r > 0.0 => r,
+            _ => return Err(KoreError::InvalidArgument("DOMINANT_FREQ: sample_rate must be a finite number > 0".into())),
+        },
+        _ => 1.0,
+    };
+    if (name == "SPECTRAL_ENERGY" && inp.args.len() > 2) || (name == "DOMINANT_FREQ" && inp.args.len() > 3) || (name == "FFT_MAG" && inp.args.len() > 3) {
+        return Err(KoreError::InvalidArgument(format!("{name}: too many arguments")));
+    }
+    let mut pts: Vec<(usize, f64)> = Vec::with_capacity(rows.len());
+    for &r in rows {
+        if matches!(xa[r], V::Null) || matches!(ta[r], V::Null) { continue; }
+        let x = match &xa[r] { V::Str(_) => None, v => num(v) };
+        match x { Some(x) => pts.push((r, x)), None => return Err(KoreError::InvalidArgument(format!("{name}: x must be numeric"))) }
+    }
+    if pts.is_empty() { return Ok(V::Null); }
+    // order by t (stable); already-ordered input skips the sort
+    let ordered = pts.windows(2).all(|w| total_cmp(&ta[w[0].0], &ta[w[1].0]) != Ordering::Greater);
+    if !ordered { pts.sort_by(|a, b| total_cmp(&ta[a.0], &ta[b.0])); }
+    let x: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    let n = x.len();
+    if name == "DOMINANT_FREQ" && n < 2 { return Ok(V::Null); }
+    if name == "FFT_MAG" && k_req > n / 2 { return Ok(V::Null); }
+    let f = rfft(&x);
+    Ok(match name {
+        "FFT_MAG" => V::Float(mag(f[k_req])),
+        "DOMINANT_FREQ" => {
+            let (mut best, mut bm) = (1usize, -1.0f64);
+            for k in 1..f.len() { let m = mag(f[k]); if m > bm { bm = m; best = k; } }
+            let scale: f64 = x.iter().map(|v| v.abs()).sum();
+            if bm <= 1e-12 * scale { V::Null } else { V::Float(best as f64 * rate / n as f64) }
+        }
+        _ => {
+            let mut e = mag(f[0]).powi(2);
+            for k in 1..f.len() {
+                let w = if n % 2 == 0 && k == n / 2 { 1.0 } else { 2.0 };
+                e += w * mag(f[k]).powi(2);
+            }
+            V::Float(e / n as f64)
+        }
+    })
 }

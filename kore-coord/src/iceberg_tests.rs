@@ -478,3 +478,60 @@ fn evidence_lists_exactly_the_files_read() {
     assert_eq!(r2.delete_files, r.delete_files);
     assert_eq!(kore_sql::evidence::content_hash(&b2), kore_sql::evidence::content_hash(&b));
 }
+
+/// A snapshot whose data files are `files` (rows of each; an empty list = a 0-row file with no row group).
+fn fixture_files(tag: &str, files: &[Vec<Row>]) -> (Arc<dyn ObjectStore>, String) {
+    let dir = std::env::temp_dir().join(format!("kore_iceberg_{tag}"));
+    std::fs::remove_dir_all(&dir).ok();
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalStore::new(&dir));
+    let put = |path: &str, b: &[u8]| store.put(&key_of(path).unwrap(), b).unwrap();
+    let t = format!("{BUCKET}warehouse/tbl");
+    let mut entries = Vec::new();
+    for (i, rows) in files.iter().enumerate() {
+        let path = format!("{t}/data/f{i}.parquet");
+        let bytes = data_file(rows, false);
+        put(&path, &bytes);
+        entries.push(Entry { status: 1, seq: None, content: 0, path, part: vec![Value::Int(0), Value::Int(54)], rows: rows.len() as i64,
+                             size: bytes.len() as i64, bounds: None, eq_ids: vec![] });
+    }
+    let m = format!("{t}/metadata/m1.avro");
+    put(&m, &manifest(&entry_schema(PART_FIELDS), &entries));
+    let l = format!("{t}/metadata/snap-1.avro");
+    put(&l, &manifest_list(&[(m, 0, 1, 1, vec![(0, 3), (0, 100)])]));
+    let meta = format!(r#"{{"format-version":2,"table-uuid":"u","location":"{t}","last-sequence-number":1,"last-updated-ms":1000,
+      "last-column-id":4,"current-schema-id":0,
+      "schemas":[{{"type":"struct","schema-id":0,"fields":[{{"id":1,"name":"id","required":false,"type":"long"}},{{"id":2,"name":"name","required":false,"type":"string"}},
+                  {{"id":3,"name":"d","required":false,"type":"date"}},{{"id":4,"name":"amt","required":false,"type":"double"}}]}}],
+      "default-spec-id":0,"partition-specs":[{{"spec-id":0,"fields":[{{"name":"id_bucket","transform":"bucket[4]","source-id":1,"field-id":1000}},{{"name":"d_year","transform":"year","source-id":3,"field-id":1001}}]}}],
+      "last-partition-id":1001,"default-sort-order-id":0,"sort-orders":[{{"order-id":0,"fields":[]}}],"properties":{{}},
+      "current-snapshot-id":1,
+      "snapshots":[{{"snapshot-id":1,"sequence-number":1,"timestamp-ms":1000,"manifest-list":"{l}","schema-id":0,"summary":{{"operation":"append"}}}}],
+      "snapshot-log":[{{"timestamp-ms":1000,"snapshot-id":1}}],"metadata-log":[]}}"#);
+    let meta_path = format!("{t}/metadata/00001-x.metadata.json");
+    put(&meta_path, meta.as_bytes());
+    (store, key_of(&meta_path).unwrap())
+}
+
+fn kinds(b: &DataBlock) -> Vec<(String, &'static str)> {
+    b.columns.iter().map(|c| (c.name.clone(), match c.data {
+        ColumnData::Int64(_) => "int", ColumnData::Float64(_) => "float", ColumnData::Bool(_) => "bool",
+        ColumnData::Str(_) | ColumnData::StrDict { .. } => "text",
+    })).collect()
+}
+
+#[test]
+fn empty_data_file_keeps_schema() {
+    // the data file has 0 rows and no row group; before the fix the scan failed with "has no row groups"
+    let (store, key) = fixture_files("empty_only", &[vec![]]);
+    for o in [IcebergScan { threads: 2, ..Default::default() }, IcebergScan { filter: Some("id > 5".into()), threads: 2, ..Default::default() }] {
+        let (b, _) = scan_iceberg(store.clone(), &key, &key_of, &o).unwrap();
+        assert_eq!(b.num_rows, 0);
+        let want: Vec<(String, &str)> = [("id", "int"), ("name", "text"), ("d", "text"), ("amt", "float")].iter().map(|(n, k)| (n.to_string(), *k)).collect();
+        assert_eq!(kinds(&b), want);
+    }
+    // an empty file next to a non-empty one: the rows of the non-empty one
+    let rows: Vec<Row> = (0..5).map(|i| row(i, false)).collect();
+    let (store, key) = fixture_files("empty_mixed", &[vec![], rows.clone()]);
+    let (b, _) = scan_iceberg(store, &key, &key_of, &IcebergScan { threads: 2, ..Default::default() }).unwrap();
+    assert_eq!(rows_of(&b), model(&rows, |_| true, &["id", "name", "d", "amt"]));
+}
