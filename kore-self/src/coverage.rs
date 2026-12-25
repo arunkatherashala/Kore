@@ -115,7 +115,7 @@ pub(crate) fn rewrite(raw: &[String], world: &World, known: &dyn Fn(&str) -> boo
             return Err(Refuse::Other(format!("'{w} {next}' may mean one total or one per group")));
         }
         // "amount of orders": a count only when a table follows
-        if matches!(w, "amount" | "quantity" | "volume") && next == "of" && !known(w) {
+        if matches!(w, "amount" | "quantity" | "volume") && next == "of" {
             let is_t = |k: usize| v.get(k).map_or(false, |x| world.tables.iter().any(|t| same(x, &t.name.to_lowercase())));
             let is_v = |k: usize| v.get(k).map_or(false, |x| world.values.iter().any(|y| same(x, &y.2)));
             if is_t(i + 2) || (is_v(i + 2) && is_t(i + 3)) {
