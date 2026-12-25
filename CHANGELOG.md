@@ -25,6 +25,7 @@ Entries for releases 1.7.17 through 1.8.21 were never written and are not backfi
 - Stress tests: large roundtrip, truncation, bit flips, garbage decoders, concurrency
 
 ### Fixed
+- Python `from_arrow` no longer turns date, timestamp, time, duration, decimal, binary, nested or null columns into strings: it raises `TypeError` naming the column and Arrow type (uint64 above the int64 maximum too); dictionary-of-string is decoded
 - Corrupt or truncated files no longer abort the process (bounds-checked parsing, size limits, column length check)
 - ZSTD decode failure returned zeros; now an error
 - RLE decoder read past the buffer; string decoder panicked on inverted offsets

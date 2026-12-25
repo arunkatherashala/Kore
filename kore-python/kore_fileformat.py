@@ -4277,36 +4277,74 @@ def to_arrow(path_or_block: Union[str, 'Path', 'DataBlock'], columns: Optional[L
     return table if columns is None else table.select(list(dict.fromkeys(columns)))
 
 
+def _arrow_check_column(pa, name, col):
+    """Classify one Arrow column for `from_arrow`: 'F64', 'I64', 'BOOL', 'STR', or 'DICT_STR'.
+
+    KORE has four scalar dtypes (I64, F64, BOOL, STR) and no per-column metadata in the header, so a type
+    that cannot be stored exactly is refused here instead of being turned into a string or a wrong number.
+    """
+    t = col.type
+    if pa.types.is_floating(t):
+        return 'F64'
+    if pa.types.is_integer(t):
+        if t == pa.uint64():
+            import pyarrow.compute as pc
+            mx = pc.max(col).as_py()
+            if mx is not None and mx > 9223372036854775807:
+                raise TypeError("from_arrow: column %r has type uint64 with value %d above the int64 maximum; "
+                                "KORE stores integers as int64 and would not keep it exactly" % (name, mx))
+        return 'I64'
+    if pa.types.is_boolean(t):
+        return 'BOOL'
+    is_sv = getattr(pa.types, 'is_string_view', lambda _t: False)
+    if pa.types.is_string(t) or pa.types.is_large_string(t) or is_sv(t):
+        return 'STR'
+    if pa.types.is_dictionary(t) and (pa.types.is_string(t.value_type) or pa.types.is_large_string(t.value_type)):
+        return 'DICT_STR'
+    raise TypeError("from_arrow: column %r has Arrow type %s, which KORE cannot store exactly (supported: "
+                    "integers, floats, bool, string, dictionary of strings); cast the column yourself, for example "
+                    "dates and timestamps to int64 or to ISO strings, decimals to float64 or string, binary to string, "
+                    "and nothing is written" % (name, t))
+
+
 def from_arrow(path: Union[str, 'Path'], table) -> None:
     """Write a PyArrow Table to a .kore file.
 
         import pyarrow as pa
         table = pa.table({"price": [10.5, 20.0], "qty": [100, 200]})
         kore.from_arrow("data.kore", table)
+
+    Only types KORE can hold exactly are accepted: integers (stored as int64; uint64 only while every value fits),
+    floats (stored as float64), bool, string / large_string (stored as string) and dictionary-of-string (decoded).
+    Any other Arrow type (date, timestamp, time, duration, decimal, binary, list, struct, null, ...) raises
+    TypeError naming the column and the type; nothing is converted to a string behind your back and no file is written.
     """
     try:
         import pyarrow as pa
     except ImportError:
         raise ImportError("pyarrow required: pip install pyarrow")
 
+    kinds = {name: _arrow_check_column(pa, name, table.column(name)) for name in table.schema.names}  # all checks first
     block = DataBlock()
     zero_copy = _r3_lib() is not None  # the native writer reads Arrow buffers directly (no Python objects)
     for name in table.schema.names:
         col = table.column(name)
         t = col.type
+        kind = kinds[name]
         kept = None
-        if pa.types.is_floating(t):
+        if kind == 'F64':
             dt, kept = DataType.F64, zero_copy and _r3_keep(col, 'F64')
             block.add_column(name, dt, kept if kept is not None and kept is not False else col.to_pylist())
-        elif pa.types.is_integer(t):
+        elif kind == 'I64':
             dt, kept = DataType.I64, zero_copy and _r3_keep(col, 'I64')
             block.add_column(name, dt, kept if kept is not None and kept is not False else col.to_pylist())
-        elif pa.types.is_boolean(t):
+        elif kind == 'BOOL':
             block.add_column(name, DataType.BOOL, col.to_pylist())
-        else:
-            kept = zero_copy and (pa.types.is_string(t) or pa.types.is_large_string(t)) and _r3_keep(col, 'STR')
+        else:  # STR / DICT_STR: the values already are Python str or None
+            kept = zero_copy and kind == 'STR' and (pa.types.is_string(t) or pa.types.is_large_string(t)) \
+                and _r3_keep(col, 'STR')
             block.add_column(name, DataType.STR, kept if kept is not None and kept is not False
-                             else [None if v is None else str(v) for v in col.to_pylist()])
+                             else col.to_pylist())
     write_file(path, block)
 
 

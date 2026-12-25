@@ -202,6 +202,22 @@ table = pa.table({"price": [10.5, 20.0], "qty": [100, 200]})
 kore.from_arrow("output.kore", table)
 ```
 
+`from_arrow` stores only what KORE can hold exactly, and refuses everything else instead of converting it silently:
+
+| Arrow type | Result |
+|---|---|
+| int8..int64, uint8..uint32 | stored as int64 (values exact; to_arrow returns int64) |
+| uint64 | int64 if every value fits, else `TypeError` |
+| float16/32/64 | stored as float64 (exact) |
+| bool | bool |
+| string, large_string, string_view | string |
+| dictionary of string | decoded to string |
+| date32/64, timestamp, time, duration, decimal, binary (all widths), list, struct, map, union, null, dictionary of non-string | `TypeError` naming the column and the Arrow type; no file is written |
+
+The file header carries file-level key/value metadata only, not per-column metadata, so there is no tag that could bring a
+date or timestamp back as the same Arrow type. Cast first, for example `col.cast(pa.int64())` for dates and timestamps
+(you keep the unit and tz yourself), `col.cast(pa.string())` for an ISO text form, or `col.cast(pa.float64())` for decimals.
+
 ### Pandas
 
 ```bash
