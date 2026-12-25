@@ -46,3 +46,47 @@ an answer whose SQL our engine cannot run is a refusal there too. Each with rule
 - (T4) Quoting: columns and tables named limit, order, group, select, from, table, where, key, index, value, date, a name with a space, a non-ASCII name and a name with a quote inside run correctly on our engine; a question on a `limit` column is answered correctly.
 - (T5) For each of C1 to C5 a unit test with tied data refuses and the same question on untied data is still answered. Correct answers lost on F6 answerable questions are counted and reported.
 - (T6) `cargo test --offline -p kore-self` passes; a failing test is rerun alone and both results are reported.
+
+## Results
+
+Frozen code: b2288691. F6 hashes matched; the reasoner answered F6 once. correct / wrong / refused; rules only and with models are the same on F6.
+
+| part | n | before | after |
+|---|---|---|---|
+| **F6 answerable (blind)** | 369 | 51/1/317 | 51/1/317 |
+| **F6 must-refuse (blind)** | 236 | 0/6/230 | 0/0/236 |
+
+- **T1 FAIL: 1 wrong of 52 answered on F6 (1.9%, exact 95% upper bound 10.3%). Zero wrong is NOT claimed.** Before the checks: 7 of 58 (12.1%).
+- The wrong answer: "below -5" was read as "below 5"; the tokenizer drops the minus sign of a number. It is neither a tie nor quoting, so it was out of the approved scope and is not fixed. F6 is burned now.
+- The tie checks removed all 6 other wrong answers and no correct answer on F6. Only 52 of 605 questions are answered (51 of 369 answerable, 14%), so F6 is weak evidence about the rate.
+
+T2 pass, regression only (after, wrong = 0 on every set; models, with rules only in brackets where different):
+
+| set | round 6 correct/wrong | now correct/wrong |
+|---|---|---|
+| F1 | 180/0 (91/0) | 180/0 (91/0) |
+| F2 | 130/0 (104/0) | 130/0 (104/0) |
+| F2-R | 0/0 | 0/0 |
+| F3gen | 238/0 (174/0) | 238/0 (174/0) |
+| F3hand | 87/0 | 85/0 |
+| F3refuse | 0/0 | 0/0 |
+| F4 with must-refuse | 108/2 as blind, 108/0 after its repair | 108/0 |
+| F5 with must-refuse | 157/14 (161/15) | 159/0 (163/0) |
+| frozen S7-S8 | 87/0 (50/0) | 87/0 (50/0) |
+| frozen 60-set | 54/0 | 53/0 |
+
+- The 3 answers lost are real ties at the cut, confirmed in DuckDB ("top 3 transaction types by count": four types with 60 each). Their gold broke the tie by name; under the principle above they are refused.
+- The 2 answers gained on F5 are the `limit` column.
+- T3 pass: 0 answers differ from the answer before. T4 and T5 pass (9 unit tests).
+- T6: first full run 825 passed, 1 failed in the main test binary (`l32_exit_e1_e2_e3_heldout_rises_with_n`, no panic message in the log); alone it passed, and a second full run of that binary gave 826 passed, 0 failed, 15 ignored.
+  The cause of the single failure was not found. All other test binaries passed.
+
+## Deviations
+
+1. Whole-number keys below 9e15 are compared exactly; the 1e-9 tolerance is used only for fractions. Otherwise large whole totals that differ by 1 would count as equal.
+2. Before F6 was run, the scorer was changed to quote identifiers and read CSV headers as UTF-8; it gives the same F5 scores as before on the saved round-6 answers.
+3. In three new unit tests the data or wording was corrected before the freeze (they did not reach the check they were written for).
+
+## Known limits
+
+Negative numbers in a question lose their sign (see T1). Dates that are not written year-first are compared as text.
