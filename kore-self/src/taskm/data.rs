@@ -29,6 +29,22 @@ pub struct Schema {
     pub syn: &'static [(&'static str, &'static [&'static str])],
 }
 
+/// Wordings for the operations of a question (docs/COVERAGE_R4.md); `None` in `Gen` = the built-in ones.
+pub struct Phrasing {
+    pub sum: &'static [&'static str],
+    pub avg: &'static [&'static str],
+    pub max: &'static [&'static str],
+    pub min: &'static [&'static str],
+    pub count: &'static [&'static str],
+    pub latest: &'static [&'static str],
+    pub distinct: &'static [&'static str],
+    pub list: &'static [&'static str],
+    pub per: &'static [&'static str],
+    pub over: &'static [&'static str],
+    pub under: &'static [&'static str],
+    pub front: &'static [&'static str],
+}
+
 pub const SCHEMAS: [Schema; 8] = [
     Schema { name: "shop", fact: "orders", id: "order_id", key: "customer_id", key_word: "customer", cat1: ("product", &["widget", "gadget", "gizmo"]), date: "order_date", m1: "price", m2: "quantity", cat2: ("status", &["shipped", "pending", "returned"]),
         dim: "customers", dname: "cname", cat3: ("city", &["paris", "lyon", "nice", "lille"]), cat4: ("segment", &["retail", "wholesale"]), ddate: "joined_date",
@@ -176,6 +192,8 @@ struct Gen<'a> {
     r: Rng,
     avoid: Vec<String>,
     ext: bool,
+    phr: Option<&'static Phrasing>,
+    keys: &'static [&'static str],
 }
 
 impl<'a> Gen<'a> {
@@ -197,11 +215,13 @@ impl<'a> Gen<'a> {
         }
     }
     fn filler(&mut self, b: &mut B) {
+        if let Some(p) = self.phr { if self.r.f() < 0.3 { let f = *pick(&mut self.r, p.front); b.l(f, Ln::Ignore); } return; }
         if self.ext && self.r.f() < 0.15 { let f = *pick(&mut self.r, &["pray tell", "quick question"]); b.l(f, Ln::Ignore); return; }
         if self.r.f() < 0.3 { let f = *pick(&mut self.r, &FILLERS); b.l(f, Ln::Ignore); }
     }
     fn agg(&mut self, b: &mut B, sum_only: bool) -> &'static str {
         let (f, rule, model) = if sum_only { AGGS[0] } else { AGGS[self.r.below(4)] };
+        if let Some(p) = self.phr { let w = *pick(&mut self.r, match f { "SUM" => p.sum, "AVG" => p.avg, "MAX" => p.max, _ => p.min }); b.w(w); return f; }
         if self.ext && self.r.f() < 0.15 {
             let w = match f { "SUM" => *pick(&mut self.r, &["gross", "cumulative"]), "AVG" => "mean", "MAX" => "greatest", _ => "tiniest" };
             if w != "mean" { b.l(w, Ln::Kw(f.to_lowercase())); } else { b.w(w); }
@@ -214,6 +234,7 @@ impl<'a> Gen<'a> {
         f
     }
     fn by(&mut self, b: &mut B) {
+        if let Some(p) = self.phr { b.w(pick(&mut self.r, p.per)); return; }
         if self.ext && self.r.f() < 0.2 {
             match self.r.below(3) { 0 => { b.l("sliced", Ln::Ignore).w("by"); } 1 => { b.l("segmented", Ln::Ignore).w("by"); } _ => { b.w("across").l("each", Ln::Kw("per".into())); } }
             return;
@@ -225,6 +246,7 @@ impl<'a> Gen<'a> {
         }
     }
     fn count(&mut self, b: &mut B) {
+        if let Some(p) = self.phr { b.w(pick(&mut self.r, p.count)); return; }
         if self.ext && self.r.f() < 0.2 { b.l("amount", Ln::Kw("count".into())).w("of"); return; }
         if self.r.f() < 0.25 { b.l("tally", Ln::Kw("count".into())).w("of"); } else { b.w(pick(&mut self.r, &["how many", "number of", "count of"])); }
     }
@@ -306,6 +328,7 @@ impl<'a> Gen<'a> {
                 self.col(&mut b, f, m);
                 let n = if m == s.m1 { *pick(&mut self.r, &[100, 200, 300, 400]) } else { *pick(&mut self.r, &[20, 40, 60]) };
                 let (op, sym) = *pick(&mut self.r, &[("over", ">"), ("above", ">"), ("greater than", ">"), ("under", "<"), ("below", "<")]);
+                let op = match self.phr { Some(p) => *pick(&mut self.r, if sym == ">" { p.over } else { p.under }), None => op };
                 b.w(&format!("{op} {n}"));
                 (format!("SELECT COUNT(*) FROM {f} WHERE {m} {sym} {n}"), 2)
             }
@@ -337,12 +360,12 @@ impl<'a> Gen<'a> {
                 }
             }
             9 => {
-                if self.r.f() < 0.25 { b.l("final", Ln::Kw("latest".into())); } else { b.w(pick(&mut self.r, &["latest", "most recent", "newest"])); }
+                if let Some(p) = self.phr { b.w(pick(&mut self.r, p.latest)); } else if self.r.f() < 0.25 { b.l("final", Ln::Kw("latest".into())); } else { b.w(pick(&mut self.r, &["latest", "most recent", "newest"])); }
                 let m = self.measure();
                 self.col(&mut b, f, m);
-                b.w(pick(&mut self.r, &["for each", "per", "for every"]));
+                if self.phr.is_some() { self.by(&mut b); } else { b.w(pick(&mut self.r, &["for each", "per", "for every"])); }
                 let g = if self.r.below(2) == 0 {
-                    let kw = if self.ext && self.r.f() < 0.4 { *pick(&mut self.r, EXT_KEY[self.si - 6]) } else { s.key_word };
+                    let kw = if !self.keys.is_empty() && self.r.f() < 0.4 { *pick(&mut self.r, self.keys) } else if self.ext && self.r.f() < 0.4 { *pick(&mut self.r, EXT_KEY[self.si - 6]) } else { s.key_word };
                     b.l(kw, Ln::Col(f.into(), key.into()));
                     key
                 } else {
@@ -353,17 +376,17 @@ impl<'a> Gen<'a> {
                 (format!("SELECT t.{g}, t.{m}, t.{d} FROM {f} t JOIN (SELECT {g} AS a, MAX({d}) AS dd FROM {f} GROUP BY {g}) x ON t.{g} = x.a AND t.{d} = x.dd"), 5)
             }
             10 => {
-                match self.r.below(4) {
+                if let Some(p) = self.phr { b.w(pick(&mut self.r, p.distinct)); } else { match self.r.below(4) {
                     0 => { b.w("how many").l("separate", Ln::Kw("distinct".into())); }
                     1 => { b.w("number of unique"); }
                     _ => { b.w("how many distinct"); }
-                }
+                } }
                 let (_, c, _) = self.dimcol(false);
                 self.col(&mut b, f, c);
                 (format!("SELECT COUNT(DISTINCT {c}) FROM {f}"), 6)
             }
             _ => {
-                if self.r.below(4) == 0 { b.l("enumerate", Ln::Kw("list".into())).w("the distinct"); } else { b.w(pick(&mut self.r, &["list the distinct", "list the different", "show the unique"])); }
+                if let Some(p) = self.phr { b.w(pick(&mut self.r, p.list)); } else if self.r.below(4) == 0 { b.l("enumerate", Ln::Kw("list".into())).w("the distinct"); } else { b.w(pick(&mut self.r, &["list the distinct", "list the different", "show the unique"])); }
                 let (_, c, _) = self.dimcol(false);
                 self.col(&mut b, f, c);
                 (format!("SELECT DISTINCT {c} FROM {f}"), 7)
@@ -381,13 +404,17 @@ pub fn questions(si: usize) -> Vec<Q> {
 
 /// `n` questions of one schema from an explicit seed (the L3.1 seeding uses a seed other than the frozen sets').
 pub fn questions_n(si: usize, n: usize, seed: u64) -> Vec<Q> {
-    let s = &SCHEMAS[si];
+    questions_of(&SCHEMAS[si], si, n, seed, is_ext(si), None, &[])
+}
+
+/// `n` questions of any schema; `phr` replaces the built-in wordings, `keys` are other words for the key.
+pub fn questions_of(s: &'static Schema, si: usize, n: usize, seed: u64, ext: bool, phr: Option<&'static Phrasing>, keys: &'static [&'static str]) -> Vec<Q> {
     let mut avoid: Vec<String> = vec![s.fact.into(), s.dim.into(), s.key_word.into()];
     for (c, v) in [s.cat1, s.cat2, s.cat3, s.cat4] {
         avoid.push(c.into());
         avoid.extend(v.iter().map(|x| x.to_string()));
     }
     for c in [s.id, s.key, s.date, s.m1, s.m2, s.dname, s.ddate] { avoid.push(c.into()); }
-    let mut g = Gen { s, si, r: Rng::new(seed), avoid, ext: is_ext(si) };
+    let mut g = Gen { s, si, r: Rng::new(seed), avoid, ext, phr, keys };
     (0..n).map(|k| g.one(k)).collect()
 }

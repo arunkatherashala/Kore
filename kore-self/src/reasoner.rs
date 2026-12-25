@@ -173,6 +173,8 @@ pub struct Reasoner {
     pub today: i64,
     pub aliases: Vec<(String, Ln, i64)>,
     pub plans: Vec<(String, String, i64)>,
+    /// coverage round 4 (docs/COVERAGE_R4.md): lexicon, unique typo link, extra ambiguity refusals
+    pub cov: bool,
 }
 
 /// Everything the grammar sees about the tables.
@@ -292,7 +294,7 @@ pub fn plan_key(q: &str) -> String {
 
 impl Reasoner {
     pub fn new(today: i64) -> Reasoner {
-        Reasoner { today, aliases: Vec::new(), plans: Vec::new() }
+        Reasoner { today, aliases: Vec::new(), plans: Vec::new(), cov: false }
     }
 
     pub(crate) fn link(&self, w: &str, world: &World, ov: &BTreeMap<String, Ln>, used: &mut Vec<(String, Ln)>) -> Vec<Ln> {
@@ -331,6 +333,11 @@ impl Reasoner {
                 if s == best { cols.push(Ln::Col(t.name.clone(), c.clone())); }
             }
         }
+        if self.cov {
+            if best == 1 { cols.clear(); }
+            // a table's own word names its rows: only an id column can stand for it, never "order" -> order_date
+            if best == 2 && !out.is_empty() { cols.retain(|l| matches!(l, Ln::Col(_, c) if c.to_lowercase().ends_with("_id"))); }
+        }
         out.extend(cols);
         for (t, c, lv, v) in &world.values {
             if w == lv || sw == *lv || stem(lv) == sw { out.push(Ln::Val(t.clone(), c.clone(), v.clone())); }
@@ -351,14 +358,23 @@ impl Reasoner {
                 }
             }
         }
+        if self.cov && out.is_empty() && w != "month" && w != "year" { out = crate::coverage::typo(w, world); }
         if out.is_empty() && (w == "month" || w == "year") { out.push(Ln::Kw(w.to_string())); }
         out
+    }
+
+    /// The question's tokens as the grammar reads them (with `cov`: after the closed-class lexicon).
+    pub(crate) fn tokens(&self, q: &str, world: &World, ov: &BTreeMap<String, Ln>) -> Result<Vec<String>, Refuse> {
+        let raw = raw_tokens(q);
+        if !self.cov { return Ok(raw); }
+        let known = |w: &str| { let s = stem(w); ov.contains_key(&s) || self.aliases.iter().any(|a| a.0 == s && a.2 > 0) || crate::coverage::is_name(w, world) };
+        crate::coverage::rewrite(&raw, world, &known)
     }
 
     /// Question -> plan -> SQL, or a refusal with the reason.
     pub fn reason(&self, q: &str, world: &World, ov: &BTreeMap<String, Ln>) -> Result<Out, Refuse> {
         if world.tables.is_empty() { return Err(Refuse::Other("no usable table".into())); }
-        let raw = raw_tokens(q);
+        let raw = self.tokens(q, world, ov)?;
         let today = self.today;
         // 1) dates
         let mut ranges: Vec<(i64, i64)> = Vec::new();
@@ -502,6 +518,19 @@ impl Reasoner {
             It::K(k) if matches!(k.as_str(), "sum" | "avg" | "max" | "min") => Some(k.to_uppercase()),
             _ => None,
         });
+        if self.cov {
+            // two readings of what to compute: refuse instead of taking the first
+            let aggs: Vec<&str> = items.iter().filter_map(|x| match x { It::K(k) if matches!(k.as_str(), "sum" | "avg" | "max" | "min") => Some(k.as_str()), _ => None }).collect();
+            let topn = has("top") || has("bottom");
+            if aggs.len() > 1 { return Err(Refuse::Other(format!("more than one aggregate: {}", aggs.into_iter().collect::<Vec<_>>().join(", ")))); }
+            if (1..items.len()).any(|k| matches!((&items[k - 1], &items[k]), (It::W(_, l), It::K(o)) if matches!(o.as_str(), "gt" | "lt" | "ge" | "le") && l.iter().any(|x| matches!(x, Ln::Table(_))))) {
+                return Err(Refuse::Other("a table is compared with a number".into()));
+            }
+            if agg.is_some() && count { return Err(Refuse::Other("both a count and an aggregate".into())); }
+            if has("distinct") && (agg.is_some() || topn || latest.is_some()) { return Err(Refuse::Other("'distinct' with an aggregate or a ranking".into())); }
+            if topn && latest.is_some() || has("latest") && has("earliest") { return Err(Refuse::Other("two rankings in one question".into())); }
+            if raw.iter().any(|w| w == "which") && !topn && (agg.is_some() || latest.is_some()) { return Err(Refuse::Other("'which' asks for the row, not the value".into())); }
+        }
         let mut consumed = vec![false; items.len()];
         let has_col = |l: &[Ln]| l.iter().any(|x| matches!(x, Ln::Col(..)));
         let cols_of = |l: &[Ln]| -> Vec<(String, String)> { l.iter().filter_map(|x| if let Ln::Col(t, c) = x { Some((t.clone(), c.clone())) } else { None }).collect() };
@@ -624,6 +653,10 @@ impl Reasoner {
                     vals.push((w.clone(), vs, k));
                 }
             }
+        }
+        // "orders by customers in lyon": made by them, or one group each?
+        if self.cov && !vals.is_empty() && mentions.iter().any(|m| m.role == Role::Group && per_seen && m.word != stem(&m.word) && matches!(&items[m.pos], It::W(_, l) if l.iter().any(|x| matches!(x, Ln::Table(_))))) {
+            return Err(Refuse::Other("'by' a table with a filter: per row of it, or only a filter?".into()));
         }
         // a table word right before a column word narrows it ("transaction date")
         for m in mentions.iter_mut() {
@@ -836,6 +869,7 @@ impl Reasoner {
         } else if let Some((n, desc)) = &top {
             if gexprs.is_empty() { return Err(Refuse::Other("top N needs the column to rank".into())); }
             no_others()?;
+            if self.cov && count && !measures.is_empty() { return Err(Refuse::Other("top N by a count or by a measure?".into())); }
             let (expr, name) = if measures.is_empty() {
                 if !count { return Err(Refuse::Other("top N by what?".into())); }
                 ("COUNT(*)".to_string(), "row_count".to_string())
@@ -872,6 +906,11 @@ impl Reasoner {
                 ("aggregate_by", format!("SELECT {gl}, {e} FROM {from}{wh} GROUP BY {gl} ORDER BY {gl}"))
             }
         } else if count {
+            if self.cov && joined && distinct_col.is_none() {
+                // counting join rows is only right for the table on the many side
+                let one_side = |t: &String| world.table(t).and_then(|s| s.columns.first()).map_or(false, |c| Some(&c.0) == join_key.as_ref());
+                if tabs.iter().min_by_key(|t| t.1).map_or(true, |t| one_side(&t.0)) { return Err(Refuse::Other("count of which table's rows?".into())); }
+            }
             let target: Option<(String, String)> = if let Some(d) = &distinct_col {
                 Some(d.clone())
             } else if tabs.is_empty() && plain.len() == 1 && gexprs.is_empty() {
@@ -903,6 +942,8 @@ impl Reasoner {
             if distinct_col.is_some() {
                 let l = cols.join(", ");
                 ("distinct_rows", format!("SELECT DISTINCT {l} FROM {from}{wh} ORDER BY {l}"))
+            } else if self.cov && !cols.is_empty() {
+                return Err(Refuse::Other("list every row or the distinct values?".into()));
             } else if cols.is_empty() {
                 ("rows", format!("SELECT * FROM {from}{wh}"))
             } else {
@@ -1025,6 +1066,7 @@ impl ReasonerProposer {
                 r.plans.push((k.to_string(), s.to_string(), w));
             }
         }
+        r.cov = crate::coverage::enabled_from_text(crate::being_v2_tools::load_controller_text(owner).as_deref());
         let p = ReasonerProposer::new(r);
         *p.models.borrow_mut() = crate::taskm::for_owner(owner, today);
         p

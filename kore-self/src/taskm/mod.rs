@@ -339,6 +339,9 @@ impl Models {
             let pick = cands[idx[0]].clone();
             let unseen = self.alias.get(&w, &pick).1 == 0.0;
             let ev = evidence(&w, &pick);
+            if r.cov && unseen && matches!(pick, Ln::Ignore | Ln::Kw(_)) {
+                return Err(Refuse::Other(format!("models: '{w}' was never seen, not read as a filler or an operation")));
+            }
             if self.r2 {
                 // out-of-vocabulary guard: an unseen word with weak lexical evidence needs a wide margin
                 if unseen && ev < self.g.e_min && top - second < self.g.m_oov {
@@ -389,9 +392,9 @@ impl Models {
     /// Round 2 guard against the rule grammar's one-edit fuzzy link on short words: a 4-letter word that is
     /// unknown (no alias, not a stopword or keyword, not a name) and differs from a 4-letter column name or name
     /// part by one substituted letter is more likely another real word (rate/date, team/term) than a typo.
-    fn weak_fuzzy(&self, q: &str, world: &World) -> Option<String> {
+    fn weak_fuzzy(&self, toks: Vec<String>, world: &World) -> Option<String> {
         let known_kw: Vec<&str> = KWS.iter().flat_map(|k| kw_words(k).iter().copied()).collect();
-        for w in raw_tokens(q) {
+        for w in toks {
             if w.chars().count() != 4 || w.chars().any(|c| !c.is_ascii_alphabetic()) { continue; }
             if STOP.contains(&w.as_str()) || known_kw.contains(&w.as_str()) || self.alias.m.contains_key(&stem(&w)) { continue; }
             let mut exact = false;
@@ -418,7 +421,7 @@ impl Models {
     pub fn answer(&mut self, r: &Reasoner, q: &str, world: &World) -> Result<Out, Refuse> {
         let (mut o, tr, b2) = self.repair(r, q, world)?;
         if self.r2 {
-            if let Some(w) = self.weak_fuzzy(q, world) {
+            if let Some(w) = self.weak_fuzzy(r.tokens(q, world, &BTreeMap::new())?, world) {
                 return Err(Refuse::Other(format!("models: '{w}' only matches a column by a one-letter change of a 4-letter word")));
             }
         }

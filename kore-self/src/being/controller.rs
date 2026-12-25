@@ -230,6 +230,9 @@ impl Controller {
                 // Reasoner task models (docs/TASK_MODELS.md, default off) are read by `taskm::enabled_from_text`; here it is only validated
                 "reasoner_models" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
                 "reasoner_models" => {}
+                // Reasoner coverage round 4 (docs/COVERAGE_R4.md, default off), read by `coverage::enabled_from_text`
+                "reasoner_coverage" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
+                "reasoner_coverage" => {}
                 // LLM bridge keys (docs/LLM_BRIDGE.md, default off) are read by `llmbridge::ctl`; here they are only validated
                 "llm_bridge" if v != "on" && v != "off" => return Err(format!("line {n}: {k} must be on or off")),
                 "llm_bridge" => {}

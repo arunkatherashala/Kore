@@ -69,6 +69,9 @@ mod aliaslearn;
 #[allow(dead_code, unused_imports)]
 #[path = "reasoner_exit_tests.rs"]
 mod reasoner_exit_tests;
+mod coverage;
+#[cfg(test)]
+mod coverage_blind;
 #[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
