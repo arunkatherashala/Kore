@@ -65,6 +65,8 @@ pub const TEST2: [usize; 2] = [6, 7];
 /// schemas whose questions use the extra unseen phrasings
 fn is_ext(si: usize) -> bool { si >= 6 }
 const EXT_KEY: [&[&str]; 2] = [&["visitor", "guest"], &["customer", "client"]];
+/// a key word a question may use instead of the schema's own (S7-S8 only)
+pub fn is_key_trap(w: &str) -> bool { EXT_KEY.iter().any(|k| k.contains(&w)) }
 pub const PER_SCHEMA: usize = 120;
 const FACT_ROWS: i64 = 200;
 const DIM_ROWS: i64 = 15;
