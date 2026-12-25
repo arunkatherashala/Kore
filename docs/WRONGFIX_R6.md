@@ -109,3 +109,18 @@ Written by a third independent agent that read no code, docs or earlier set; not
 - The reasoner code is the repaired build (ad0deef4) merged with main 82b006cc, unchanged. It is run once, in both modes. Ties are a known gap, not fixed before this run.
 - Any answer to a must-refuse question is wrong. "Zero wrong" is claimed only if wrong = 0 on both parts, and then with the exact 95% upper bound.
 - Fixed before the run: F5 gold returns years as integers, our SQL as text; "2025" and 2025 count as equal.
+
+### Result of F5 (code 03d0598b = repaired build merged with main 82b006cc; run once, hashes matched)
+
+| part | n | rules before | rules after | models before | models after |
+|---|---|---|---|---|---|
+| F5 answerable | 371 | 187/24/160 | 161/2/208 | 183/26/162 | 157/2/212 |
+| F5 must-refuse | 169 | 0/24/145 | 0/13/156 | 0/21/148 | 0/12/157 |
+
+**F5 FAIL: 14 wrong of 171 answered with models (8.2%, exact 95% upper bound 13.4%); rules only 15 of 176 (8.5%, 13.7%). Zero wrong is NOT claimed.** Before: 47 of 230 (20.4%).
+
+- 12 of the 14 (13 of 15) are ties: a top N whose cut falls between equal values, or several rows on the latest or first date. This is the known gap above; a check of the data for ties would refuse them.
+- 2 are on a column named `limit`, a reserved word our SQL does not quote, so DuckDB rejects it. Whether our own engine answers it correctly was not checked; they count as wrong.
+- F5 is burned now. Final claim: F4 had 2 of 110 wrong before the post-hoc repair; the repaired build had 14 of 171 wrong on the blind set F5. It lowers wrong answers, it does not end them.
+- Deviation: the scorer stopped on the column `limit` before giving any score; its identifiers were quoted and the saved answers scored. The reasoner was not rerun.
+- Full suite on 03d0598b: 817 passed, 0 failed, 15 ignored.

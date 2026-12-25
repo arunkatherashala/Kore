@@ -50,8 +50,8 @@ for f in sorted(pathlib.Path(sys.argv[1]).glob("*.tsv")):
         head = c.open().readline().strip().split(",")
         for x in (con, dated): x.execute(f"CREATE TABLE {c.stem} AS SELECT * FROM read_csv(?, header=true)", [str(c)])
         for h in head:  # dates as text, the way the reasoner's engine holds them
-            if con.execute(f"SELECT typeof({h}) FROM {c.stem} LIMIT 1").fetchone()[0] in ("DATE", "TIMESTAMP"):
-                con.execute(f"ALTER TABLE {c.stem} ALTER {h} TYPE VARCHAR")
+            if con.execute(f"SELECT typeof(\"{h}\") FROM {c.stem} LIMIT 1").fetchone()[0] in ("DATE", "TIMESTAMP"):
+                con.execute(f"ALTER TABLE {c.stem} ALTER \"{h}\" TYPE VARCHAR")
     for _, s, schema, q, gold, *ans in lines:
         v = [judge(dated, con, gold, a) for a in ans]
         res.setdefault(s, []).append(v)
