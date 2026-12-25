@@ -65,6 +65,9 @@ Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
 - `KORE_MCP_ROOT=/dir` — confine every path to that tree.
 - `KORE_MCP_AUDIT=/path/audit.jsonl` — log every call (tool, file,
   rows returned — never values).
+- `KORE_MCP_CACHE_MB=512` — decoded-column cache cap (repeat questions
+  about an unchanged file skip re-decoding; `0` disables). If numpy is
+  installed, numeric aggregates/filters are vectorized automatically.
 
 ## Tests
 

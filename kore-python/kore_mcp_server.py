@@ -175,6 +175,57 @@ def read_block(path, columns=None):
     return kore.read_file(path, columns=columns)
 
 
+# Decoded-column cache: an MCP server is long-lived and an agent asks
+# several questions about the same file. Re-decoding 1M rows per question
+# was most of query/verify cost; an unchanged file (same inode, mtime_ns,
+# size — the same identity the SHA cache trusts) decodes once.
+# KORE_MCP_CACHE_MB=0 disables; default cap 512 MB approx, oldest evicted.
+# kore_benchmark deliberately bypasses this (it measures real reads).
+_DECODE_CACHE = {}
+_DECODE_CACHE_BYTES = 0
+
+
+def _block_bytes(block):
+    total = 0
+    for c in block.columns:
+        d = c.data
+        if isinstance(d, array.array):
+            total += len(d) * d.itemsize
+        elif isinstance(d, list):
+            total += len(d) * 64  # pointer + object, approx
+        else:
+            total += len(d) * 8
+    return total
+
+
+def read_block_cached(path, columns=None):
+    global _DECODE_CACHE_BYTES
+    try:
+        cap = int(os.environ.get("KORE_MCP_CACHE_MB", "512")) << 20
+    except ValueError:
+        cap = 512 << 20
+    if cap <= 0:
+        return read_block(path, columns=columns)
+    try:
+        st = os.stat(path)
+        key = (path, st.st_ino, st.st_mtime_ns, st.st_size,
+               tuple(columns) if columns else None)
+    except OSError:
+        return read_block(path, columns=columns)
+    hit = _DECODE_CACHE.get(key)
+    if hit is not None:
+        return hit[0]
+    block = read_block(path, columns=columns)
+    size = _block_bytes(block)
+    if size <= cap:
+        while _DECODE_CACHE and _DECODE_CACHE_BYTES + size > cap:
+            old_key = next(iter(_DECODE_CACHE))
+            _DECODE_CACHE_BYTES -= _DECODE_CACHE.pop(old_key)[1]
+        _DECODE_CACHE[key] = (block, size)
+        _DECODE_CACHE_BYTES += size
+    return block
+
+
 def block_columns(block):
     # No list() copy: numeric columns arrive as array('q'/'d') and every
     # consumer (aggregate/hash/index) is faster on the array than on a
@@ -274,6 +325,62 @@ _OPS = {
 }
 
 
+_NP = False  # False=untried, None=absent, module=ready
+
+
+def _numpy():
+    global _NP
+    if _NP is False:
+        try:
+            import numpy
+            _NP = numpy
+        except ImportError:
+            _NP = None
+    return _NP
+
+
+_NP_DTYPES = {"b": "int8", "B": "uint8", "h": "int16", "H": "uint16",
+              "i": "int32", "I": "uint32", "l": "int64", "L": "uint64",
+              "q": "int64", "Q": "uint64", "f": "float32", "d": "float64"}
+
+
+def _np_view(values):
+    """Zero-copy numpy view of an array column, or None."""
+    np = _numpy()
+    if np is None or not isinstance(values, array.array):
+        return None
+    dtype = _NP_DTYPES.get(values.typecode)
+    if dtype is None:
+        return None
+    return np.frombuffer(values, dtype=dtype)
+
+
+def _aggregate_np(a, values):
+    """Vectorized aggregates. Exactness guards: float sum stays Python's
+    compensated sum (numpy pairwise loses cancellation cases); int sum
+    uses numpy only when the total provably fits int64; NaN min/max fall
+    back to Python order semantics. Distinct: np.unique counts NaN once
+    and -0.0 == 0.0, matching the set path."""
+    n = len(a)
+    agg = {"count": n, "nulls": 0, "distinct": int(len(_numpy().unique(a)))}
+    if not n:
+        return agg
+    if a.dtype.kind == "f":
+        total = float(sum(values))
+        if _numpy().isnan(a).any():
+            lo, hi = float(min(values)), float(max(values))
+        else:
+            lo, hi = float(a.min()), float(a.max())
+    else:
+        lo, hi = int(a.min()), int(a.max())
+        if n * max(abs(lo), abs(hi)) < 2**63:
+            total = int(a.sum(dtype="int64"))
+        else:
+            total = sum(values)
+    agg.update({"sum": total, "avg": total / n, "min": lo, "max": hi})
+    return agg
+
+
 def _aggregate(values):
     """Aggregates without repr() or intermediate lists.
 
@@ -283,6 +390,10 @@ def _aggregate(values):
     row values and would leak without allow_rows.
     """
     if isinstance(values, array.array) and values.typecode in "bBhHiIlLqQfd":
+        if len(values) >= 8192:
+            a = _np_view(values)
+            if a is not None:
+                return _aggregate_np(a, values)
         n = len(values)
         agg = {"count": n, "nulls": 0, "distinct": len(set(values))}
         if n:
@@ -341,6 +452,22 @@ def _aggregate(values):
     return agg
 
 
+def _np_mask(col, op, val):
+    """Boolean numpy mask for a numeric comparison filter, or None to
+    fall back to the exact Python path (strings, nulls, contains...)."""
+    if op not in ("eq", "ne", "gt", "ge", "lt", "le"):
+        return None
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    a = _np_view(col)
+    if a is None:
+        return None
+    if a.dtype.kind in "iu" and isinstance(val, float) and not val.is_integer():
+        return None  # int column vs fractional value: Python semantics differ
+    return {"eq": a == val, "ne": a != val, "gt": a > val,
+            "ge": a >= val, "lt": a < val, "le": a <= val}[op]
+
+
 def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
     if (not isinstance(columns, (list, tuple)) or not columns
             or not all(isinstance(c, str) and c for c in columns)):
@@ -358,7 +485,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
             raise ValueError(f"unknown filter op {filter.get('op')!r}; allowed: {sorted(_OPS)}")
         if filter["column"] not in read_cols:
             read_cols.append(filter["column"])
-    block = read_block(p, columns=read_cols)
+    block = read_block_cached(p, columns=read_cols)
     data = block_columns(block)
     missing = [c for c in read_cols if c not in data]
     if missing:
@@ -366,9 +493,21 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
     n = block.num_rows
     if filter:
         fn, col, val = _OPS[filter["op"]], data[filter["column"]], filter.get("value")
-        idx = [i for i, v in enumerate(col) if fn(v, val)]
-        matched = len(idx)
-        aggregates = {c: _aggregate(data[c][i] for i in idx) for c in want}
+        mask = _np_mask(col, filter["op"], val) if n >= 8192 else None
+        if mask is not None and all(isinstance(data[c], array.array) for c in want):
+            # Vectorized: mask + gathered aggregates, no 1M Python index list.
+            matched = int(mask.sum())
+            aggregates = {}
+            for c in want:
+                a = _np_view(data[c])
+                aggregates[c] = (_aggregate_np(a[mask], a[mask])
+                                 if a is not None else
+                                 _aggregate(data[c][i] for i in _numpy().flatnonzero(mask)))
+            idx = _numpy().flatnonzero(mask) if allow_rows else None
+        else:
+            idx = [i for i, v in enumerate(col) if fn(v, val)]
+            matched = len(idx)
+            aggregates = {c: _aggregate(data[c][i] for i in idx) for c in want}
     else:
         # No filter: aggregate the column in place. Building list(range(n))
         # plus a gathered copy per column was most of the old query cost.
@@ -403,7 +542,7 @@ def kore_verify(path):
     header = parse_header(p)
     errors = []
     try:
-        block = read_block(p)
+        block = read_block_cached(p)
         data = block_columns(block)
     except Exception as e:  # loud, never silent
         return {"file": os.path.basename(p), "ok": False,

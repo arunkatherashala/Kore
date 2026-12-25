@@ -263,3 +263,27 @@ def test_one_command_surface(capsys):
     assert json.loads(capsys.readouterr().out)["servers"]["kore"]["command"] == "kore-mcp"
     assert mcp.main(["--config", "nope"]) == 2
     capsys.readouterr()
+
+
+def test_decode_cache_invalidates_on_change(tmp_path):
+    from array import array
+    p = tmp_path / "c.kore"
+    for vals, expect in (([1, 2, 3], 6), ([10, 20], 30)):
+        block = mcp.kore.create_data_block()
+        block.add_column("x", mcp.kore.DataType.I64, vals)
+        mcp.kore.write_file(str(p), block, preview_rows=0)
+        out = mcp.kore_query(str(p), ["x"])
+        assert out["aggregates"]["x"]["sum"] == expect
+        assert out["rows_scanned"] == len(vals)
+
+
+def test_numpy_aggregate_and_filter_exact():
+    pytest.importorskip("numpy")
+    from array import array
+    vals = array("d", [i * 0.5 for i in range(20000)] + [float("nan")] * 3)
+    agg = mcp._aggregate(vals)
+    assert agg["count"] == 20003 and agg["distinct"] == 20001  # NaN once
+    assert agg["sum"] != agg["sum"]  # NaN sum, not silently dropped
+    ints = array("q", [2**62] * 20000)  # total overflows int64: exact Python sum
+    agg = mcp._aggregate(ints)
+    assert agg["sum"] == 20000 * 2**62 and agg["distinct"] == 1
