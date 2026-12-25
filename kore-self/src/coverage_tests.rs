@@ -245,3 +245,43 @@ fn coverage_table_word_is_its_id_not_its_date() {
     let s = shop("average quantity per order", true).unwrap();
     assert!(s.contains("GROUP BY order_id"), "{s}");
 }
+
+/// columns spelled like lexicon words
+static CLASH: data::Schema = data::Schema { name: "clash", fact: "payments", id: "payment_id", key: "payer_id", key_word: "payer", cat1: ("peak", &["dawn", "noon"]), date: "pay_date", m1: "amount", m2: "volume", cat2: ("final", &["yes", "maybe"]),
+    dim: "payers", dname: "pname", cat3: ("overall", &["solid", "weak"]), cat4: ("separate", &["joint", "single"]), ddate: "start_date", syn: &[] };
+
+#[test]
+fn coverage_schema_name_wins_over_the_lexicon() {
+    let (_, schemas, blocks) = CLASH.load();
+    let world = World::new(&schemas, &blocks);
+    let ask = |q: &str| cov(true).answer(q, &world).map(|o| o.sql).map_err(|e| e.msg());
+    for m in ["amount", "volume"] {
+        for q in [format!("total {m} of noon payments"), format!("the total {m} of payments with peak noon"), format!("{m} of payments"), format!("combined {m} of noon payments")] {
+            if let Ok(s) = ask(&q) { assert!(s.contains(&format!("SUM({m})")) && !s.contains("COUNT"), "{q}: {s}"); }
+        }
+        assert!(ask(&format!("total {m} of noon payments")).is_ok());
+    }
+    for (q, g) in [("total amount by peak", "peak"), ("total amount by final", "final"), ("total amount by overall", "overall"), ("total amount by separate", "separate")] {
+        let s = ask(q).unwrap();
+        assert!(s.contains("GROUP BY") && s.split("GROUP BY").nth(1).unwrap().contains(g), "{q}: {s}");
+    }
+}
+
+/// F3 (docs/COVERAGE_R4.md, Deviations): confirmation after the fix, seeds never used before.
+#[test]
+#[ignore]
+fn coverage_confirm() {
+    use crate::coverage_blind::{BLIND, KEY_WORDS, PHR, REFUSE};
+    static B: [data::Schema; 4] = BLIND;
+    static P: data::Phrasing = PHR;
+    static K: [&[&str]; 4] = KEY_WORDS;
+    let mut m = models();
+    for si in data::TEST2 { run_set("F3a", data::SCHEMAS[si].name, tabs(&data::SCHEMAS[si]), &pairs(data::questions_n(si, 240, 0xC0F4_0300 + si as u64)), &mut m, false); }
+    for i in 0..4 {
+        run_set("F3b", B[i].name, tabs(&B[i]), &pairs(data::questions_of(&B[i], 100 + i, 240, 0xC0F4_0400 + i as u64, false, Some(&P), K[i])), &mut m, false);
+        let r: Vec<(String, String)> = REFUSE[i].iter().map(|q| (q.to_string(), "REFUSE".to_string())).collect();
+        run_set("F3R", B[i].name, tabs(&B[i]), &r, &mut m, false);
+    }
+    run_set("F3c", CLASH.name, tabs(&CLASH), &pairs(data::questions_of(&CLASH, 200, 240, 0xC0F4_0500, false, None, &[])), &mut m, false);
+    run_set("F3d", CLASH.name, tabs(&CLASH), &pairs(data::questions_of(&CLASH, 201, 240, 0xC0F4_0501, false, Some(&P), &[])), &mut m, false);
+}

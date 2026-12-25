@@ -58,3 +58,30 @@ Before = `cov` off, after = `cov` on, same binary, same round-2 models (trained 
 
 The round succeeds only if C1-C4 all hold. A fix made after seeing F1, F2 or a frozen result is reported as a deviation, and the
 sets it was seen on no longer count as held out.
+
+## Results (code fd69b31b, each held-out set run once; DuckDB scoring, `scripts/coverage_score.py`)
+
+correct / wrong / refused; "answered diff" in points with the 95% paired bootstrap CI.
+
+| set | n | before | after | answered diff |
+|---|---|---|---|---|
+| F1 | 480 | 202/0/278 | 297/0/183 | +19.8 [16.2, 23.5] |
+| F2 (blind author) | 480 | 143/0/337 | 278/0/202 | +28.1 [24.2, 32.3] |
+| F2-R must-refuse | 60 | 0/0/60 | 0/0/60 | 0 |
+| frozen S7-S8 | 240 | 97/0/143 | 154/0/86 | +23.8 [18.3, 29.6] |
+| frozen 60-set (our engine) | 60 | 55/0/5 | 53/1/6 | -1.7 |
+
+**C1 pass, C3 pass, C2 FAIL: the round does not succeed as pre-registered.** The 60-set got one wrong answer, "total amount of mobile
+transactions" -> COUNT(*), and one new refusal, "total ammount by chanel". The two as-of questions are scored wrong
+by DuckDB both before and after; see Deviations.
+
+## Deviations
+
+1. Cause of the wrong answer: the "amount of <table>" = count rule did not check for a column named `amount`, although Design 1 says
+   a schema name wins. Fixed after seeing the frozen result by applying that check, with a test on a schema whose
+   columns are lexicon words. The 60-set is therefore no longer held out for this round, and its rerun below is a regression check only.
+2. "total ammount by chanel" stays refused: a second schema name is within one more edit of a misspelled word (Design 2). The rule is
+   not loosened to win back a frozen question.
+3. Confirmation set F3, fixed before running the repaired code: new seeds on the F1 schemas (F3a, 480), on the blind schemas (F3b, 960), the 60
+   must-refuse questions again (F3R, already seen as counts), and the lexicon-clash schema with built-in (F3c, 240) and blind (F3d, 240) wordings. Rule: 0 wrong
+   on all. It repeats known schemas, so it is weaker evidence than F2.
