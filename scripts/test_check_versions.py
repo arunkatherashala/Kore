@@ -5,6 +5,7 @@ Run: python -I -m pytest scripts/test_check_versions.py   (or python -I scripts/
 import contextlib
 import importlib.util
 import io
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -14,8 +15,9 @@ spec = importlib.util.spec_from_file_location('check_versions', HERE / 'check_ve
 cv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cv)
 REAL = cv.REPO
-V = '1.8.21'
-BUMP = '1.8.22'
+# the current version, so the test keeps working after a release bump
+V = re.search(r'(?m)^version\s*=\s*"([^"]+)"', (REAL / 'pyproject.toml').read_text(encoding='utf-8')).group(1)
+BUMP = V.rsplit('.', 1)[0] + '.' + str(int(V.rsplit('.', 1)[1]) + 1)
 
 # (file, old text, new text): each mutation drifts exactly one place
 MUTATIONS = [

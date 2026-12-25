@@ -1,10 +1,17 @@
 name: Build Python wheels
 
 # Builds platform wheels that bundle the kore-ffi shared library and smoke-tests each one.
-# This workflow NEVER publishes. Publishing stays in publish-pypi.yml.
+# This workflow NEVER publishes. publish-pypi.yml calls it (workflow_call) and publishes the artifacts.
+# A wheel is uploaded as an artifact only after its smoke test passed, in the same job.
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      platforms:
+        description: "core = Linux, Windows, sdist and fallback wheel; macos = macOS wheels only; all = everything"
+        type: string
+        default: all
   pull_request:
     paths:
       - "pyproject.toml"
@@ -19,17 +26,38 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Select platforms
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          CORE='{"name":"windows-x64","os":"windows-latest","archs":"AMD64","expect":"win_amd64"},{"name":"linux-x86_64","os":"ubuntu-latest","archs":"x86_64","expect":"manylinux"}'
+          # macos-13 / macos-14 never got a runner here (jobs stayed queued or were cancelled)
+          MACOS='{"name":"macos-arm64","os":"macos-15","archs":"arm64","expect":"macosx"},{"name":"macos-x64","os":"macos-15-intel","archs":"x86_64","expect":"macosx"}'
+          case "$PLATFORMS" in
+            core)  LIST="$CORE" ;;
+            macos) LIST="$MACOS" ;;
+            all)   LIST="$CORE,$MACOS" ;;
+            *) echo "::error::unknown platforms value: $PLATFORMS"; exit 1 ;;
+          esac
+          echo "matrix={\"include\":[$LIST]}" >> "$GITHUB_OUTPUT"
+
   wheels:
+    needs: plan
     name: Wheel ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # Only a macOS job of a publish run (platforms == 'macos') may fail without failing the run:
+    # its wheel is then simply not published. In every other case a failure is a failure.
+    continue-on-error: ${{ inputs.platforms == 'macos' }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: windows-x64,   os: windows-latest, archs: AMD64,  expect: win_amd64 }
-          - { name: linux-x86_64,  os: ubuntu-latest,  archs: x86_64, expect: manylinux }
-          - { name: macos-arm64,   os: macos-14,       archs: arm64,  expect: macosx }
-          - { name: macos-x64,     os: macos-13,       archs: x86_64, expect: macosx }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +73,7 @@ jobs:
           CIBW_SKIP: "*-musllinux_*"
           CIBW_ARCHS: ${{ matrix.archs }}
           CIBW_ENVIRONMENT: KORE_REQUIRE_NATIVE=1
+          CIBW_ENVIRONMENT_MACOS: KORE_REQUIRE_NATIVE=1 MACOSX_DEPLOYMENT_TARGET=11.0
           CIBW_ENVIRONMENT_LINUX: KORE_REQUIRE_NATIVE=1 PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/project/target
           # the library is built once per platform (inside the manylinux container on Linux)
           CIBW_BEFORE_ALL_LINUX: >
@@ -90,6 +119,7 @@ jobs:
           if-no-files-found: error
 
   sdist:
+    if: ${{ inputs.platforms != 'macos' }}
     name: Pure-Python sdist and fallback wheel
     runs-on: ubuntu-latest
     steps:
@@ -103,6 +133,18 @@ jobs:
           python -m build --sdist --wheel
           ls dist
           case "$(ls dist/*.whl)" in *py3-none-any*) ;; *) echo "::error::fallback wheel is not py3-none-any"; exit 1;; esac
+      - name: Smoke-test the fallback wheel and the sdist in clean venvs
+        run: |
+          set -eu
+          unset KORE_FFI_LIB
+          for f in "$PWD"/dist/*.whl "$PWD"/dist/*.tar.gz; do
+            echo "== $f"
+            rm -rf "$RUNNER_TEMP/venv"
+            python -m venv "$RUNNER_TEMP/venv"
+            "$RUNNER_TEMP/venv/bin/python" -m pip install "$f"
+            # run away from the checkout so the source tree cannot be imported
+            (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" "$GITHUB_WORKSPACE/scripts/wheel_smoke_test.py" --pure "$GITHUB_WORKSPACE/tests/fixtures/canonical")
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: sdist-and-fallback-wheel

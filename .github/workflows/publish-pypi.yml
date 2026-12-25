@@ -5,13 +5,21 @@ on:
   # or by hand on a v* tag. No push/tag/release triggers: a pushed tag alone never publishes.
   # Every publishing job needs the guard job (v* tag + green CI) and runs in the "release"
   # environment (add required reviewers and the registry secrets there in GitHub settings).
+  # dry_run = true (any branch or tag): build, smoke-test and verify everything and upload the
+  # result as the artifact "pypi-dist", but publish nothing.
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and smoke-test only; publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   guard:
+    if: ${{ !inputs.dry_run }}
     name: "Release guard: v* tag and green CI"
     runs-on: ubuntu-latest
     permissions:
@@ -42,7 +50,7 @@ jobs:
             NPAR="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length')"
             case "$MSG" in "chore: auto-bump "*) ;; *) fail "tag commit has no successful CI run and is not a version-bump commit";; esac
             [ "$WHO" = "github-actions[bot]" ] && [ "$NPAR" = "1" ] || fail "version-bump commit not made by the release workflow"
-            ALLOWED=" pyproject.toml kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md VERSION README.md docs/USER_GUIDE.md "
+            ALLOWED=" pyproject.toml kore-python/pyproject.toml kore-ffi/README.md kore-python/kore_fileformat.py kore-python/README.md kore-node/package.json kore-node/README.md kore-ruby/kore_fileformat.gemspec kore-ruby/README.md kore-go/go.mod kore-go/README.md kore-php/composer.json kore-php/README.md maven/README.md maven/pom.xml csharp/Kore.FileFormat/README.md csharp/Kore.FileFormat/Kore.FileFormat.csproj kore-standalone/Cargo.toml kore-standalone/README.md VERSION README.md docs/USER_GUIDE.md "
             for f in $(gh api "repos/$REPO/commits/$SHA" --jq '.files[].filename'); do
               case "$ALLOWED" in *" $f "*) ;; *) fail "version-bump commit also changes $f";; esac
             done
@@ -52,34 +60,111 @@ jobs:
           fi
           [ "$C" = "success" ] || fail "CI has not passed (conclusion: $C); not publishing"
 
-  build-and-publish:
+  wheels:
+    name: Core wheels
     needs: guard
-    environment: release
-    name: Build and publish Python wheel
+    # in a dry run the guard is skipped; otherwise it must have succeeded
+    if: ${{ !cancelled() && (needs.guard.result == 'success' || (inputs.dry_run && needs.guard.result == 'skipped')) }}
+    uses: ./.github/workflows/build-wheels.yml
+    with:
+      platforms: core
+
+  # Optional: never blocks the publish. "assemble" waits for these jobs for a limited time and takes
+  # only the wheels that were built and smoke-tested by then; without them macOS users get the fallback wheel.
+  wheels-macos:
+    name: macOS wheels
+    needs: guard
+    if: ${{ !cancelled() && (needs.guard.result == 'success' || (inputs.dry_run && needs.guard.result == 'skipped')) }}
+    uses: ./.github/workflows/build-wheels.yml
+    with:
+      platforms: macos
+
+  assemble:
+    name: Collect and verify the files for PyPI
+    needs: [guard, wheels]
+    if: ${{ !cancelled() && needs.wheels.result == 'success' }}
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      actions: read
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-    - name: Install build tools
-      run: pip install --upgrade build twine
+      - name: Wait (limited) for the optional macOS wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          TRIES: "60"        # 60 x 30 s = 30 minutes after the core wheels are ready
+          PAUSE: "30"
+        run: |
+          STATE="unknown"
+          for _ in $(seq "$TRIES"); do
+            # status of each macOS wheel job of this run, one per line (empty until they are created)
+            STATE="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name | test("Wheel macos-")) | "\(.name): \(.status) \(.conclusion // "")"' || true)"
+            if [ "$(printf '%s\n' "$STATE" | grep -c ': completed')" -ge 2 ]; then break; fi
+            sleep "$PAUSE"
+          done
+          echo "macOS jobs:"; echo "${STATE:-none found}"
+          if printf '%s\n' "$STATE" | grep -q ': completed success' ; then :; else
+            echo "::warning::No macOS wheel job succeeded in time. macOS gets the pure-Python fallback wheel."
+          fi
 
-    # NOTE: this job builds a pure-Python wheel (py3-none-any) and an sdist, WITHOUT the native
-    # kore-ffi library. Platform wheels that bundle it come from build-wheels.yml, which does not
-    # publish. Until the owner decides how to wire those artifacts in here (and bumps the version),
-    # publishing stays as it was; a refusal step is deliberately not added because it would block
-    # every release today. See docs/reviews/PR_NATIVE_WHEELS.md.
-    - name: Build wheel + sdist
-      run: python -m build --wheel --sdist
+      # An artifact wheel-<platform> exists only if that wheel passed its smoke test.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
 
-    - name: Publish to PyPI
-      env:
-        TWINE_USERNAME: __token__
-        TWINE_PASSWORD: ${{ secrets.PYPI_AUG }}
-      run: |
-        twine check dist/*
-        twine upload dist/*
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist-and-fallback-wheel
+          path: dist
+
+      - name: Verify the set of files and report which platforms ship
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          ARGS=()
+          if [ "$REF_TYPE" = "tag" ]; then ARGS=(--version "${REF_NAME#v}"); fi
+          python -I scripts/check_dist.py dist "${ARGS[@]}"
+          pip install --upgrade twine
+          twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: [guard, assemble]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.guard.result == 'success' && needs.assemble.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # exactly the files that "assemble" verified; nothing is built here
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Upload to PyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_AUG }}
+        run: |
+          pip install --upgrade twine
+          twine upload dist/*

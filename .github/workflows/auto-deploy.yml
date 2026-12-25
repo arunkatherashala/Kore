@@ -165,6 +165,8 @@ jobs:
           NEW="${{ steps.bump.outputs.new }}"
           FILES=(
             "pyproject.toml"
+            "kore-python/pyproject.toml"
+            "kore-ffi/README.md"
             "VERSION"
             "README.md"
             "docs/USER_GUIDE.md"

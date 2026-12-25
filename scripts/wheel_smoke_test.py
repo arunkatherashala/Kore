@@ -3,6 +3,8 @@
     python scripts/wheel_smoke_test.py <repo>/tests/fixtures/canonical
 
 Fails (non-zero exit, loud message) when the bundled native library is missing or unusable.
+With --pure it tests the pure-Python fallback wheel (or an installed sdist) instead: the package must
+contain no native library and must write and read without one.
 """
 import os
 import sys
@@ -16,9 +18,13 @@ def fail(msg):
 
 
 def main():
-    if len(sys.argv) != 2:
-        fail("usage: wheel_smoke_test.py <canonical fixtures dir>")
-    fixtures = Path(sys.argv[1])
+    args = sys.argv[1:]
+    pure = "--pure" in args
+    if pure:
+        args.remove("--pure")
+    if len(args) != 1:
+        fail("usage: wheel_smoke_test.py [--pure] <canonical fixtures dir>")
+    fixtures = Path(args[0])
     if os.environ.get("KORE_FFI_LIB"):
         fail("KORE_FFI_LIB must be unset: the test must use the bundled library")
     import kore_fileformat as kore
@@ -29,16 +35,23 @@ def main():
 
     # 1. native available and bundled
     bundled = [p for p in (pkg / "_kore_native").glob("*kore_ffi*")] if (pkg / "_kore_native").is_dir() else []
-    if not bundled:
-        fail(f"no native library in {pkg / '_kore_native'}: this wheel does not bundle kore-ffi")
-    if not kore.KoreFFI.is_available():
-        fail("KoreFFI.is_available() is False although the library file is present")
-    loaded = Path(kore.KoreFFI.get_library()._name).resolve()
-    if pkg not in loaded.parents:
-        fail(f"library loaded from {loaded}, not from the package dir {pkg}")
-    print(f"native library: {loaded}")
+    if pure:
+        if bundled:
+            fail(f"the fallback package contains a native library: {bundled}")
+        if kore.KoreFFI.is_available():
+            fail("a native library was found outside the package; the fallback was not tested")
+        print("native library: none (pure-Python fallback)")
+    else:
+        if not bundled:
+            fail(f"no native library in {pkg / '_kore_native'}: this wheel does not bundle kore-ffi")
+        if not kore.KoreFFI.is_available():
+            fail("KoreFFI.is_available() is False although the library file is present")
+        loaded = Path(kore.KoreFFI.get_library()._name).resolve()
+        if pkg not in loaded.parents:
+            fail(f"library loaded from {loaded}, not from the package dir {pkg}")
+        print(f"native library: {loaded}")
 
-    # 2. write/read round trip through the native layout
+    # 2. write/read round trip through the default layout
     cols = [
         kore.Column("id", kore.DataType.I64, [1, 2, 3, None]),
         kore.Column("x", kore.DataType.F64, [1.5, None, 3.25, 4.0]),
@@ -56,7 +69,7 @@ def main():
             fail(f"round trip mismatch in column {want.name}: {have.data}")
     print("round trip: ok")
 
-    # 3. canonical kore-3 read through the native reader
+    # 3. canonical kore-3 read
     fx = fixtures / "table_plain.kore"
     if not fx.is_file():
         fail(f"canonical fixture not found: {fx}")
