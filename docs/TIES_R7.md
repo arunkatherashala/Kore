@@ -100,3 +100,10 @@ Made after F6 was seen; the F6 record above is unchanged and F6 was not run agai
 - Before, the tokenizer dropped these characters: ".5" was read as 5, "!=" as "=", "≥ 5" as "= 5".
 - A stored question with such a number no longer shares its key with the question without the sign.
 - Regression on all burned sets: every answer is identical to the frozen round-7 build. None of those sets can confirm the repair; that needs a new blind set.
+
+### Tests after the merge with main c0d06c64
+
+- Full `cargo test --offline -p kore-self`: main test binary 832 passed, 1 failed, 15 ignored; all other test binaries passed. The failure is again `l32_exit_e1_e2_e3_heldout_rises_with_n`; alone it passed 3 of 3.
+- Cause (this also explains the failure noted under T6): `SET verify = 'all'` switches the engine's process-wide fast-path flags while its reference query runs. A query running at the same time on another thread can see
+  them change midway and panics in `kore-sql/src/window.rs:547` (index out of bounds). It is older than this branch: main c0d06c64 without it fails the same way in 11 of 60 runs of a small test group.
+  It is an engine bug that can also reach concurrent queries outside tests. It is not fixed here (the engine is synced from its own branch).
