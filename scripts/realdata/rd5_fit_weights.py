@@ -1,8 +1,8 @@
 """DEV-only fit of ranking weights and the abstention model from the top-100 parts of a dev run."""
-import sys, os; sys.path.insert(0, "C:/Users/skathera/kw/brain-recall-fix/scripts/realdata")
+import sys, os; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import json, pickle, itertools, math
 import rd_run as R
-qs={q["id"]:q for q in json.load(open("C:/Users/skathera/kw/brain-recall-fix/scripts/realdata/data/q_test.json"))}
+qs={q["id"]:q for q in json.load(open(os.path.join(HERE, "data", "q_test.json")))}
 r0,r1=pickle.load(open(sys.argv[1],"rb"))
 def prep(rows,key):
     out=[]

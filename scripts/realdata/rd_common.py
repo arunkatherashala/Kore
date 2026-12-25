@@ -1,7 +1,7 @@
 """Shared helpers for the real-data proof (docs/REALDATA_PROOF.md). Python stdlib only, run with -I."""
 import csv, json, math, os, random, re, subprocess, sys, tempfile, datetime
 
-REPO = os.environ.get("RD_REPO", "C:/Users/skathera/kw/brain-realdata")
+REPO = os.environ.get("RD_REPO", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 REF = "origin/master-kore-engine"
 T_DEV, T0, T1 = "27a19c0f", "bdb4dd35", "f12c4de2"   # docs commits (see prereg doc)
 OWNER = "rdproof"
@@ -157,7 +157,7 @@ def boot_diff(a, b, B=4000, seed=7):
     return (sum(d) / n, ms[int(0.025 * B)], ms[int(0.975 * B)])
 
 
-_CACHE = os.environ.get("RD_CACHE", "C:/Users/skathera/kw/rd_work/cache")
+_CACHE = os.environ.get("RD_CACHE", os.path.join(tempfile.gettempdir(), "rd_cache"))
 
 
 def unitize_cached(commit):

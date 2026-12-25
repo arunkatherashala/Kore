@@ -1,8 +1,8 @@
 """DEV-only: logistic abstention over (coverage, missing, row_key) of the top result under the chosen weights."""
-import sys; sys.path.insert(0, "C:/Users/skathera/kw/brain-recall-fix/scripts/realdata")
+import sys, os; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import json, pickle, math, random
 import rd_run as R
-qs={q["id"]:q for q in json.load(open("C:/Users/skathera/kw/brain-recall-fix/scripts/realdata/data/q_test.json"))}
+qs={q["id"]:q for q in json.load(open(os.path.join(HERE, "data", "q_test.json")))}
 r0,_=pickle.load(open(sys.argv[1],"rb")); W=dict(bm25_norm=.5,coverage=2,row_key=.5,e1=2)
 rows=[]
 for r in r0:
