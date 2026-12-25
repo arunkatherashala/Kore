@@ -71,6 +71,7 @@ mod recall_v3_exit_tests;
 mod ask;
 mod reasoner;
 mod ties;
+mod numlit;
 #[cfg(test)]
 mod ties_tests;
 mod grounding;

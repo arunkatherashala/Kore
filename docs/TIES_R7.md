@@ -90,3 +90,13 @@ T2 pass, regression only (after, wrong = 0 on every set; models, with rules only
 ## Known limits
 
 Negative numbers in a question lose their sign (see T1). Dates that are not written year-first are compared as text.
+
+## Post-hoc repair of number literals: unit-tested, not blind-validated
+
+Made after F6 was seen; the F6 record above is unchanged and F6 was not run again.
+
+- After a comparison a number keeps its sign: "below -5", "below minus 5", "at least -2.5", "<-5". Also read there: `.5`, `1e3`, `1.5e-3`, `1,000`, and the signs `≥` and `≤`.
+- Refused as unclear: "- 5", "-$5", "below-5", "(5)", "5 - 3", "5-10", a signed number that does not follow a comparison, "2,5", "1,000" without a comparison, a number with `%` ("-5%": the scale of the column is unknown), "1/2", `!=`.
+- Before, the tokenizer dropped these characters: ".5" was read as 5, "!=" as "=", "≥ 5" as "= 5".
+- A stored question with such a number no longer shares its key with the question without the sign.
+- Regression on all burned sets: every answer is identical to the frozen round-7 build. None of those sets can confirm the repair; that needs a new blind set.

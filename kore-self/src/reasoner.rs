@@ -271,29 +271,7 @@ pub(crate) const STOP: &[&str] = &[
     "during", "within", "into",
 ];
 
-pub(crate) fn raw_tokens(q: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let cs: Vec<char> = q.to_lowercase().chars().collect();
-    for (i, &c) in cs.iter().enumerate() {
-        let digit_around = i > 0 && cs[i - 1].is_ascii_digit() && cs.get(i + 1).map_or(false, |n| n.is_ascii_digit());
-        if c.is_alphanumeric() || c == '_' || ((c == '-' || c == '.') && digit_around) {
-            cur.push(c);
-        } else {
-            if !cur.is_empty() { out.push(std::mem::take(&mut cur)); }
-            if c == '>' || c == '<' || c == '=' {
-                if c == '=' && matches!(out.last().map(String::as_str), Some(">") | Some("<")) {
-                    let l = out.pop().unwrap();
-                    out.push(format!("{l}="));
-                } else {
-                    out.push(c.to_string());
-                }
-            }
-        }
-    }
-    if !cur.is_empty() { out.push(cur); }
-    out
-}
+pub(crate) fn raw_tokens(q: &str) -> Vec<String> { crate::numlit::lex(q).0 }
 
 fn is_num(w: &str) -> bool {
     !w.is_empty() && w.parse::<f64>().map_or(false, |f| f.is_finite()) && w.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
@@ -301,7 +279,10 @@ fn is_num(w: &str) -> bool {
 
 /// The stored-plan key: sorted distinct content tokens.
 pub fn plan_key(q: &str) -> String {
-    let set: BTreeSet<String> = raw_tokens(q).into_iter().filter(|w| !STOP.contains(&w.as_str())).collect();
+    let (words, unclear) = crate::numlit::lex(q);
+    let mut set: BTreeSet<String> = words.into_iter().filter(|w| !STOP.contains(&w.as_str())).collect();
+    // a sign that cannot be read makes the key exact: it must not meet the question without the sign
+    if unclear.is_some() { set.insert(format!("#{}", q.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "))); }
     set.into_iter().collect::<Vec<_>>().join(" ")
 }
 
@@ -378,7 +359,8 @@ impl Reasoner {
     /// `verify` false = the grammar's reading without the grounding check.
     fn read(&self, q: &str, world: &World, ov: &BTreeMap<String, Ln>, verify: bool) -> Result<Out, Refuse> {
         if world.tables.is_empty() { return Err(Refuse::Other("no usable table".into())); }
-        let raw = raw_tokens(q);
+        let (raw, unclear) = crate::numlit::lex(q);
+        if let Some(why) = unclear { return Err(Refuse::Other(why)); }
         let today = self.today;
         // 1) dates
         let mut ranges: Vec<(i64, i64)> = Vec::new();
