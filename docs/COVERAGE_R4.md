@@ -121,3 +121,6 @@ Causes, read after the run and not fixed here (F3 is now used up; any fix needs 
 
 The unchanged system (`cov` off) also has 3 wrong on F3hand (of 90 answered): "fewer than 10 bags" becomes `pickup_id < 10`, the same with
 "less than 15 crates", and "across pickups" groups by date. Its earlier "0 wrong" holds for the earlier sets, not in general.
+
+SHA note: the branch was rebased before its first push, so the commits named above are now: fd69b31b -> 14042fc4 (measured in the round),
+1aad4e65 -> e18fea4f (post-hoc repair), a7b98d73 -> 3fae8d58 (F3 pre-registration). The patches are the same.
