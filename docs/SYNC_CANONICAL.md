@@ -19,3 +19,15 @@ kore-core format code; the brain copies it, never forks it).
   `cargo test --offline -p kore-store --features zstd` has 0 failures.
 * X7 The brain's writer is NOT changed: bytes written by the brain writers are identical before and after (the
   existing writer-byte tests, X5, stay green). Switching the writer to canonical is a decision for the owner.
+
+## Results (measured after the edits; tests above unchanged)
+
+* X1 gap: kore-core identical; kore-store: fileformat f439b67a is a strict superset (108 files, no brain-only item);
+  kore-ffi not a kore-self dependency (left unchanged).
+* X2 `git diff origin/fileformat -- kore-store` empty. Pin in `format_pin_tests.rs` moved to f439b67a.
+* X3 builds offline with feature zstd on in every kore-store dependent.
+* X4 `sync_canonical_tests` (4 tests) pass: canonical table_auto/table_zstd/raw_kore3, packed ids 7-9, 4 old files.
+* X5/X6 kore-self: bin 787 tests ok on rerun alone of the 2 timing tests (first full run: 786 + 2 wall-clock
+  flakes, both ok alone); integration tests ok (examples must be built for e2e_advisor/chat/watchbee);
+  kore-store: 40 pass without zstd, 144 pass with zstd.
+* X7 writer untouched. Decision for the owner: switching the brain writer to canonical.
