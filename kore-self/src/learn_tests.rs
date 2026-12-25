@@ -510,11 +510,13 @@ fn tools_learn_explain_ledger_and_refuse_rule_entity() {
 
 #[test]
 fn no_tool_can_write_code() {
+    const CATALOGUE_TOOLS: [&str; 3] = ["self_patch_propose", "self_patch_list", "self_patch_approve"];
+    assert_eq!(crate::patches::TOOLS, CATALOGUE_TOOLS, "the patch catalogue must expose exactly these three tools; a new tool needs an owner-reviewed change here");
     let names: Vec<String> = crate::tool_list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     for n in &names {
-        // L3.5: the three bounded-patch tools (closed catalogue, sandbox only, owner approval) are the one allowed exception
-        if crate::patches::TOOLS.contains(&n.as_str()) { continue; }
-        for bad in ["write_code", "write_source", "codegen", "generate_code", "self_modify", "edit_source", "apply_patch", "self_rewrite", "compile", "self_exec", "shell"] {
+        // L3.5: exactly these three bounded-patch tools (closed catalogue, sandbox only, owner approval) are exempt
+        if CATALOGUE_TOOLS.contains(&n.as_str()) { continue; }
+        for bad in ["write_code", "write_source", "codegen", "generate_code", "self_modify", "self_patch", "edit_source", "apply_patch", "self_rewrite", "compile", "self_exec", "shell"] {
             assert!(!n.contains(bad), "tool {n} looks like a code-writing tool");
         }
     }
