@@ -117,6 +117,9 @@ Dev with E2 on (`r5_dev_e2.json`): 183 of 188, 51 of 51 refusals, 63 of 68 chang
 The failure is `watchbee::wb_i_crash_restarts_with_backoff`, a wall-clock test (its health check fired before the exit was seen);
 rerun alone it passes 3 of 3. PASS under the flake rule.
 
+Again after the rebase onto `bfb442fd`, the tree that was merged: 952 passed, 0 failed, 18 ignored.
+
 ### Commit ids
-The branch was rebased after the held-out run. Pre-registration `8b3f0c3c` is now `1c38c990`, freeze `e688eda8` is now `10b5356e`.
-The held-out numbers come from the build before the rebase; the recall modules are the same in both.
+The branch was rebased several times after the held-out run, so ids changed; find the commits by subject: "Recall r5:
+pre-registration" (was `8b3f0c3c`), then "Recall r5: fact ranking ... (frozen before the held-out run)" (was `e688eda8`),
+then "Recall r5: held-out results". The held-out numbers come from the build before the rebases; the recall modules are unchanged.
