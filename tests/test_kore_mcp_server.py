@@ -487,3 +487,32 @@ def test_native_aggregate_exact_when_present():
     assert distinct == 3 and lo == 0.0 and hi == 1.0
     ivals = _array.array("q", [5, -3, 5, 9] * 80000)
     assert mcp._native_distinct_minmax_array(ivals) == (3, -3, 9)
+
+
+def test_dict_column_hash_large_dictionary_order_stable():
+    # >=1024 dictionary words take the numpy bytes-sort path; the hash
+    # must stay canonical (same values, any dictionary order, duplicate
+    # dictionary entries) and identical for the NUL/long-word fallbacks.
+    import array as _array
+    import random as _random
+    rng = _random.Random(7)
+    words = [f"user-{i}" for i in range(5000)] + ["éclair", "user-1"]
+    codes = _array.array("H", [rng.randrange(len(words) + 1)
+                               for _ in range(50000)])
+    digest, nulls = mcp._dict_column_hash(codes, [None] + words)
+    assert nulls == list(codes).count(0)
+    perm = list(range(len(words)))
+    rng.shuffle(perm)
+    remap = {old + 1: new + 1 for new, old in enumerate(perm)}
+    codes2 = _array.array("H", [0 if c == 0 else remap[c] for c in codes])
+    words2 = [words[old] for old in perm]
+    assert mcp._dict_column_hash(codes2, [None] + words2) == (digest, nulls)
+    # NUL in a word and >128-byte words keep the exact Python path
+    for extra in ("a\x00b", "x" * 200):
+        w = words + [extra]
+        c = _array.array("H", list(codes) + [len(w)])
+        d1, _ = mcp._dict_column_hash(c, [None] + w)
+        w2 = list(reversed(w))
+        remap = {old + 1: len(w) - old for old in range(len(w))}
+        c2 = _array.array("H", [0 if x == 0 else remap[x] for x in c])
+        assert mcp._dict_column_hash(c2, [None] + w2)[0] == d1

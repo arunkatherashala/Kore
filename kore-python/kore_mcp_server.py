@@ -982,6 +982,44 @@ def _dict_column_hash(codes, words):
     the same values hash identically whatever dictionary order the
     writer chose (migrate before/after compares equal). Null is code 0.
     Length-prefixed UTF-8 words, then little-endian u32 codes."""
+    # Large dictionary: sort the UTF-8 bytes with numpy instead of
+    # Python strings. UTF-8 byte order is codepoint order, so the
+    # distinct order — and therefore the hash value — is identical;
+    # np.unique also returns the code remap (inverse) for free, where
+    # the Python path pays sorted() + an index dict + a lut loop
+    # (~46 ms at 50k words, this is ~36 ms). Guards: a NUL byte would
+    # be conflated with numpy's fixed-width padding, and very long
+    # words would blow up the padded array — both keep the exact
+    # Python path below.
+    np = _numpy() if len(words) >= 1024 else None
+    if np is not None:
+        enc = list(map(str.encode, words[1:]))
+        if enc and max(map(len, enc)) <= 128 and b"\x00" not in b"".join(enc):
+            uniq, inv = np.unique(np.asarray(enc), return_inverse=True)
+            distinct_b = uniq.tolist()
+            lut_np = np.empty(len(words), dtype="uint32")
+            lut_np[0] = 0
+            lut_np[1:] = inv.astype("uint32") + 1
+            h = hashlib.sha256(b"kore-col-v3\0str-dict\0")
+            lengths = array.array("I", map(len, distinct_b))
+            if sys.byteorder == "big":
+                lengths.byteswap()
+            h.update(lengths)
+            h.update(b"".join(distinct_b))
+            a = _np_view(codes) if isinstance(codes, array.array) else None
+            if a is not None and len(codes) >= 8192:
+                remapped = lut_np[a.astype("int64", copy=False)
+                                  if a.dtype.kind == "i" else a]
+                h.update(remapped.astype("<u4", copy=False))
+                return h.hexdigest(), len(a) - int(np.count_nonzero(a))
+            lut = array.array("I", lut_np.tolist())
+            remapped = array.array("I", map(lut.__getitem__, codes))
+            if sys.byteorder == "big":
+                remapped.byteswap()
+            h.update(remapped)
+            nulls = codes.count(0) if hasattr(codes, "count") \
+                else sum(1 for c in codes if c == 0)
+            return h.hexdigest(), nulls
     distinct = sorted({w for w in words[1:]})
     index = {w: i + 1 for i, w in enumerate(distinct)}
     lut = array.array("I", [0] + [index[w] for w in words[1:]])
@@ -1006,7 +1044,7 @@ def _dict_column_hash(codes, words):
         remapped = _numpy().asarray(lut, dtype="uint32")[a.astype("int64", copy=False)
                                                         if a.dtype.kind == "i" else a]
         h.update(remapped.astype("<u4", copy=False))
-        nulls = int((a == 0).sum())
+        nulls = len(a) - int(_numpy().count_nonzero(a))
     else:
         remapped = array.array("I", map(lut.__getitem__, codes))
         if sys.byteorder == "big":

@@ -2242,7 +2242,16 @@ def _k3_decode_column(payload: bytes, entry, nrows: int, fast_only: bool = False
     name, dtype, t, s, crc, a, b = entry
     if fast_only and (s == 2 or (s == 1 and _k3_lz4() is None) or (s == 3 and _k3_zstd() is None)):
         raise _K3Slow()
-    p = payload[a:b]
+    # Stage-0 numeric columns decode straight from a memoryview of the
+    # payload: slicing an 8 MB f64 column out of the payload, then
+    # slicing it again in the transform, copies it twice before
+    # array.frombytes copies it a third time. crc32 and frombytes both
+    # accept the view; other transforms keep the bytes path (they use
+    # bytes methods a view does not have).
+    if s == 0 and t == 0 and dtype in (1, 2, 3):
+        p = memoryview(payload)[a:b]
+    else:
+        p = payload[a:b]
     if _zlib.crc32(p) != crc:
         raise ValueError(f"checksum mismatch in column '{name}'")
     try:
