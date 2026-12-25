@@ -113,7 +113,7 @@ fn grounding_refuses_what_it_cannot_prove() {
         // V3 column proof
         "total discount", "total vol by material", "how many boxes", "total amount",
         // V4 aggregates
-        "average total volume", "number of pickups and total volume", "number of bags", "top 2 materials by volume", "top 2 materials by number of bags", "which material has the highest volume", "average volume for the top 2 materials", "average number of bags per material", "latest pickup in material glass",
+        "average total volume", "number of pickups and total volume", "number of bags", "top 2 materials by volume", "top 2 materials by number of bags", "which material has the highest volume", "average volume for the top 2 materials", "average number of bags per material", "latest pickup in material glass", "latest volume for each material by pickup_date", "latest pickup_date for depot_id 1", "latest pickup_date for depot id 1",
         "pickups with the highest volume", "total bags across pickups with a volume under 100",
         // V5 dropped words
         "latest value for each material", "total volume of glass or harbor pickups", "total volume with bags under 10 or weight_kg over 20", "total volume in 2025 and 2026", "total volume not glass",

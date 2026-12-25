@@ -52,3 +52,48 @@ Debatable gold still counts as wrong.
 - Coverage has no target; the drop is reported per set.
 
 ## Results
+
+Code measured on the blind set: b6384238. F4 hashes matched; the reasoner answered F4 once. correct / wrong / refused.
+
+| set | n | rules before | rules after | models before | models after |
+|---|---|---|---|---|---|
+| **F4 (blind)** | 319 | 124/2/193 | 108/2/209 | 123/9/187 | 108/2/209 |
+| **F4 must-refuse (blind)** | 161 | 0/6/155 | 0/0/161 | 0/7/154 | 0/0/161 |
+| F1 | 480 | 96/0/384 | 91/0/389 | 202/0/278 | 180/0/300 |
+| F2 | 480 | 115/0/365 | 104/0/376 | 143/0/337 | 130/0/350 |
+| F2-R | 60 | 0/0/60 | 0/0/60 | 0/0/60 | 0/0/60 |
+| frozen S7-S8 | 240 | 56/0/184 | 50/0/190 | 97/0/143 | 87/0/153 |
+| frozen 60-set | 60 | 55/0/5 | 54/0/6 | 55/0/5 | 54/0/6 |
+| F3gen (burned) | 960 | 197/0/763 | 174/0/786 | 263/0/697 | 238/0/722 |
+| F3hand (burned) | 160 | 87/0/73 | 87/0/73 | 87/3/70 | 87/0/73 |
+| F3refuse (burned) | 100 | 0/1/99 | 0/0/100 | 0/0/100 | 0/0/100 |
+
+- **W1 FAIL: 2 wrong of 110 answered on F4 (1.8%, exact 95% upper bound 6.4%). Zero wrong is NOT claimed.** Before, with models: 16 wrong of 139 answered
+  (F4 and its must-refuse part together).
+- W2 pass, W3 pass (0 answers differ from the answer before, on every set and mode).
+- Both wrong answers are "latest ..." questions that name a date column: "latest <date column> for <code> 38" returned the code, and "latest X for each K, by <date column>"
+  grouped by the date. The check looked for the separate word "date" and missed full column names such as `reading_date`.
+
+What is refused now although it was answered correctly before: "distinct flour types" where the first word is not in the schema's name for the row, counts and averages where one word fits a
+numeric column only through a table noun, "the maximum value of X", names with one changed letter when short or when another name is nearly as close, "across" as "per", and keys or values that fit two joinable tables.
+
+### Post-hoc repair (made after seeing F4, so F4 cannot confirm it)
+
+In "latest" questions a named or grouped date column now refuses, and a column that filters is not also returned. Rerun as a regression check only: F4 108/0/211 and 0/0/161, all other
+sets unchanged, 0 wrong everywhere. A claim about this build needs a new blind set.
+
+## Deviations
+
+1. The scoring script was corrected after the F4 answers were written: F4 gold SQL needs DATE columns and the script had loaded dates as text, so it stopped before giving any score. The saved answers were scored; the reasoner was not rerun.
+2. Before F4 was run, the hard-coded 60-set count in two existing task-model tests was changed from 55 to 54 correct ("total ammount by chanel" is refused: `account` is nearly as close as `amount`).
+   The two as-of questions needed no separate judging: DuckDB agrees with them here.
+3. Before F4 was run, four checks found with the developer's own trap questions were added (an aggregate over a top N, the latest row versus its column, average number per group, a fully named column in the other table),
+   and false alarms were removed for "broken down by", "distinct count of X", "distinct <row noun> <column>" and same-named columns in tables that cannot be joined.
+
+## Known limits
+
+Ties are not checked: several rows on the latest date, or equal values at the cut of a top N, still return one arbitrary choice.
+
+## Tests (W4)
+
+Full `cargo test --offline -p kore-self` on the repaired code: 816 passed, 1 failed, 15 ignored. The failure is the time-budget test `daily::tests::vii_hundred_idle_ticks_no_events_under_budget`; rerun alone: see the commit message.

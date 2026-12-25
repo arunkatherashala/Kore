@@ -259,6 +259,10 @@ fn columns_proven(r: &Reading) -> Result<(), Refuse> {
         let elsewhere = l.iter().any(|x| matches!(x, Ln::Col(u, _) if u != t && reachable(r, t, u)));
         if elsewhere && !id_like(c) && !r.tabs.iter().any(|x| &x.0 == t) { return no(format!("'{w}' is a column of two tables")); }
     }
+    // a column that filters is not also what is asked for ("... for observer code 38")
+    for p in r.plain {
+        if matches!(r.shape, "latest_row" | "latest_per_key" | "rows" | "distinct_rows") && r.resolved.iter().any(|x| matches!(x.0, Role::Num(_) | Role::Cmp(..)) && (&x.1, &x.2) == (&p.0, &p.1)) { return no(format!("the column '{}' has two roles", p.1)); }
+    }
     for t in &r.world.tables {
         for (c, _) in &t.columns {
             let ps = parts(c);
@@ -454,6 +458,12 @@ fn rows(r: &Reading) -> Result<(), Refuse> {
         "latest_row" | "latest_per_key" => {
             let ks: Vec<usize> = (0..r.items.len()).filter(|&k| is_k(r.items.get(k), &["latest", "earliest"])).collect();
             if ks.len() != 1 { return no("two 'latest' words"); }
+            // a date column asked for or grouped by is not the hidden ordering of "latest"
+            for (role, t, c, k) in r.resolved {
+                if !crate::reasoner::is_time_col(c, r.world.numeric(t, c)) { continue; }
+                let says_date = matches!(&r.items[*k], It::W(w, _) if w.split('_').any(|p| matches!(stem(p).as_str(), "date" | "time" | "day" | "at")));
+                if *role == Role::Group || says_date { return no(format!("the date column '{c}' has two roles")); }
+            }
             if r.plain.is_empty() {
                 if r.raw.iter().any(|w| matches!(stem(w).as_str(), "date" | "time" | "day")) { return no("asks for a date, not for a row"); }
                 let next = (ks[0] + 1..r.items.len()).find(|&k| table_word(r, k).is_some()).filter(|&k| (ks[0] + 1..k).all(|j| matches!(r.items[j], It::W(..))));
