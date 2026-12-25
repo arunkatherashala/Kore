@@ -71,6 +71,9 @@ export interface ColumnStats {
   crc32: number;
 }
 
+/** Values accepted for a column: numbers, BigInt (int64), strings, booleans, null for missing. */
+export type ColumnValues = ArrayLike<number | bigint | string | boolean | null | undefined>;
+
 /**
  * Column data container.
  */
