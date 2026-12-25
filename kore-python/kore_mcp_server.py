@@ -74,11 +74,14 @@ def sha256_file(p):
         key = None
     if key is not None and key in _SHA_CACHE:
         return _SHA_CACHE[key]
-    h = hashlib.sha256()
     with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
+        if hasattr(hashlib, "file_digest"):  # C loop, no Python chunk copies
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        else:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+            digest = h.hexdigest()
     if key is not None:
         if len(_SHA_CACHE) >= 128:
             _SHA_CACHE.clear()
@@ -135,7 +138,7 @@ def column_hash(values):
                 a = array.array(values.typecode, values)
                 a.byteswap()
             h.update(b"array:" + values.typecode.encode() + b"\0")
-            h.update(a.tobytes())
+            h.update(a)  # buffer protocol: no 8 MB tobytes() copy
         return h.hexdigest()
     vals = values if isinstance(values, list) else list(values)
     if not vals:
@@ -400,20 +403,37 @@ def _aggregate_np(a, values):
     -0.0 == 0.0, matching the set path."""
     np = _numpy()
     n = len(a)
-    agg = {"count": n, "nulls": 0, "distinct": int(len(np.unique(a)))}
     if not n:
-        return agg
+        return {"count": 0, "nulls": 0, "distinct": 0}
+    # Sorted columns (ids, timestamps, amounts) are common: a monotonic
+    # scan (~0.3 ms/1M) + diff count replaces np.unique's sort (~18 ms),
+    # and endpoints are min/max. Direction from endpoints so random data
+    # pays one failed scan (~0.3 ms) before the unique fallback. NaN
+    # comparisons are False, so NaN columns always take the fallback.
+    distinct = lo = hi = None
+    if n >= 8192:
+        if a[0] <= a[-1] and bool((a[1:] >= a[:-1]).all()):
+            distinct = 1 + int(np.count_nonzero(a[1:] != a[:-1]))
+            lo, hi = a[0], a[-1]
+        elif a[0] > a[-1] and bool((a[1:] <= a[:-1]).all()):
+            distinct = 1 + int(np.count_nonzero(a[1:] != a[:-1]))
+            lo, hi = a[-1], a[0]
+    if distinct is None:
+        uniq = np.unique(a)  # sorted: endpoints are min/max for free
+        distinct = int(len(uniq))
+        if a.dtype.kind == "f" and np.isnan(uniq[-1]):
+            lo, hi = float(min(values)), float(max(values))  # Python NaN order
+        else:
+            lo, hi = uniq[0], uniq[-1]
+    agg = {"count": n, "nulls": 0, "distinct": distinct}
     if a.dtype.kind == "f":
         if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
             total = float(a.sum(dtype=np.longdouble))
         else:
             total = float(sum(values))
-        if _numpy().isnan(a).any():
-            lo, hi = float(min(values)), float(max(values))
-        else:
-            lo, hi = float(a.min()), float(a.max())
+        lo, hi = float(lo), float(hi)
     else:
-        lo, hi = int(a.min()), int(a.max())
+        lo, hi = int(lo), int(hi)
         if n * max(abs(lo), abs(hi)) < 2**63:
             total = int(a.sum(dtype="int64"))
         else:
@@ -598,7 +618,8 @@ def _agg_cache_key(p, want):
     return (p, st.st_ino, st.st_mtime_ns, st.st_size, tuple(want))
 
 
-def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
+def kore_query(path, columns, filter=None, allow_rows=False, limit=20,
+               trust_header_stats=False):
     if (not isinstance(columns, (list, tuple)) or not columns
             or not all(isinstance(c, str) and c for c in columns)):
         raise ValueError("columns must be a non-empty list of column names (token saver)")
@@ -616,6 +637,29 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
         if filter["column"] not in read_cols:
             read_cols.append(filter["column"])
     sha = _ShaAsync(p)  # proof hash overlaps decode + aggregates
+    if trust_header_stats and not filter and not allow_rows:
+        # Explicit opt-in only: answer count/nulls/distinct from the
+        # writer's header stats without decoding. Default is False —
+        # header stats are declared, not proven, and a lying header must
+        # never silently become an answer. Proof says exactly that.
+        header = parse_header(p)
+        stats = header.get("column_stats") if header else None
+        if stats and all(c in stats for c in want):
+            aggregates = {c: {"count": header["rows"],
+                              "nulls": stats[c]["nulls"],
+                              "distinct": stats[c]["distinct"]} for c in want}
+            result = {"file": os.path.basename(p), "rows_scanned": header["rows"],
+                      "rows_matched": header["rows"], "columns_read": [],
+                      "aggregates": aggregates, "rows_returned": 0,
+                      "aggregates_source": "header-declared (trust_header_stats=true); "
+                                           "payload not decoded, kore_verify proves it"}
+            result["proof"] = {
+                "file_sha256": sha.result(),
+                "result_sha256": canonical_hash({k: result[k] for k in
+                                                 ("rows_scanned", "rows_matched", "aggregates")}),
+                "columns_not_read": "all (header stats trusted by caller)"}
+            audit("kore_query", p, 0)
+            return result
     agg_key = _agg_cache_key(p, want) if not filter and not allow_rows else None
     if agg_key is not None and agg_key in _AGG_CACHE:
         n, aggregates = _AGG_CACHE[agg_key]
@@ -718,27 +762,31 @@ def kore_verify(path):
     for name, values in data.items():
         if len(values) != block.num_rows:
             errors.append(f"column {name} length {len(values)} != rows {block.num_rows}")
-    def _col_info(item):
-        name, values = item
-        return name, {
-            "type": getattr(next(c.dtype for c in block.columns
-                                 if c.name == name), "name", "unknown"),
-            "sha256": column_hash(values),
-            # array columns cannot hold None; list.count is C-speed
-            "nulls": 0 if isinstance(values, array.array)
-            else values.count(None) if isinstance(values, list)
-            else sum(1 for v in values if v is None)}
+    def _nulls(values):
+        # array columns cannot hold None; list.count is C-speed but still
+        # ~14 ms/1M, so it runs as its own task beside the column hash
+        # instead of serially after it in the same thread.
+        return 0 if isinstance(values, array.array) \
+            else values.count(None) if isinstance(values, list) \
+            else sum(1 for v in values if v is None)
 
     items = list(data.items())
-    if len(items) > 1 and block.num_rows >= 8192:
-        # Per-column hashes are independent and hashlib releases the GIL
-        # on large buffers; order of the result dict is preserved.
+    types = {c.name: getattr(c.dtype, "name", "unknown") for c in block.columns}
+    if block.num_rows >= 8192:
+        # Per-column hashes/null-counts are independent and hashlib
+        # releases the GIL on large buffers; result order is preserved.
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(len(items),
+        with ThreadPoolExecutor(max_workers=min(2 * len(items),
                                                 os.cpu_count() or 2)) as ex:
-            columns_info = dict(ex.map(_col_info, items))
+            hash_f = {name: ex.submit(column_hash, v) for name, v in items}
+            null_f = {name: ex.submit(_nulls, v) for name, v in items}
+            columns_info = {name: {"type": types[name],
+                                   "sha256": hash_f[name].result(),
+                                   "nulls": null_f[name].result()}
+                            for name, _ in items}
     else:
-        columns_info = dict(map(_col_info, items))
+        columns_info = {name: {"type": types[name], "sha256": column_hash(v),
+                               "nulls": _nulls(v)} for name, v in items}
     result = {
         "file": os.path.basename(p), "ok": not errors, "errors": errors,
         "rows": block.num_rows,
@@ -1000,6 +1048,7 @@ TOOLS = [
              "op": {"type": "string", "enum": sorted(_OPS)},
              "value": {}}, "required": ["column", "op"]},
          "allow_rows": {"type": "boolean", "default": False},
+         "trust_header_stats": {"type": "boolean", "default": False},
          "limit": {"type": "integer", "default": 20}},
          "required": ["path", "columns"]}},
     {"name": "kore_verify",
@@ -1029,7 +1078,8 @@ TOOLS = [
 _DISPATCH = {
     "kore_inspect": lambda a: kore_inspect(a["path"]),
     "kore_query": lambda a: kore_query(a["path"], a["columns"], a.get("filter"),
-                                       a.get("allow_rows", False), a.get("limit", 20)),
+                                       a.get("allow_rows", False), a.get("limit", 20),
+                                       a.get("trust_header_stats", False)),
     "kore_verify": lambda a: kore_verify(a["path"]),
     "kore_convert": lambda a: kore_convert(a["src"], a["dst"]),
     "kore_migrate": lambda a: kore_migrate(a["path"], a["dst"]),

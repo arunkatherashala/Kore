@@ -1958,6 +1958,21 @@ def _k3_unpack_blocks(d, pos: int, count: int):
     return out, pos
 
 
+def _k3_materialize(words, codes):
+    """[words[c] for c in codes] — dictionary expansion. For large columns
+    numpy object-array take is ~2x the Python map loop and preserves object
+    identity (shared dictionary strings, None for code 0), so downstream
+    pickle/memo behaviour is unchanged. Falls back when numpy is absent."""
+    if len(codes) >= 8192:
+        try:
+            import numpy as _np
+            dt = {'B': 'uint8', 'H': 'uint16', 'I': 'uint32', 'q': 'int64'}[codes.typecode]
+            return _np.asarray(words, dtype=object)[_np.frombuffer(codes, dtype=dt)].tolist()
+        except Exception:
+            pass
+    return list(map(words.__getitem__, codes))
+
+
 def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool = False):
     """(DataType, values) of one column. With fast_only, raises _K3Slow instead of decoding in a
     Python loop what the native library does faster (delta/varint integers, multi-byte lengths, hex)."""
@@ -2068,7 +2083,7 @@ def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool =
             raise ValueError('trailing bytes in column payload')
         if codes and (min(codes) < 0 or max(codes) > cnt):
             raise ValueError('dictionary code out of range')
-        return DataType.STR, list(map(words.__getitem__, codes))
+        return DataType.STR, _k3_materialize(words, codes)
     if dtype == 4 and t == 3:
         cnt, pos = _k3_get_varint(d, pos)
         if cnt > len(d):
@@ -2094,7 +2109,7 @@ def _k3_decode_transform(d: bytes, dtype: int, t: int, n: int, fast_only: bool =
         codes = _k3_from({1: 'B', 2: 'H', 4: 'I'}[width], d[pos:])
         if codes and max(codes) > cnt:
             raise ValueError('dictionary code out of range')
-        return DataType.STR, list(map(words.__getitem__, codes))
+        return DataType.STR, _k3_materialize(words, codes)
     if dtype == 4 and t == 4:
         if fast_only:
             raise _K3Slow()

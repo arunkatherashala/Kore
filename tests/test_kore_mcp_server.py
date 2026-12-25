@@ -367,3 +367,40 @@ def test_header_stats_opt_in_counts_only(tmp_path):
     assert "column_stats" not in mcp.kore_inspect(plain)
     with pytest.raises(ValueError):
         kore.write_file(str(tmp_path / "x.kore"), block, layout="python-1", header_stats=True)
+
+
+def test_sorted_aggregate_distinct_exact():
+    # Monotonic fast path must equal the generic aggregate exactly:
+    # ascending, descending, duplicates, -0.0/0.0, NaN (fallback), random.
+    from array import array as _array
+    cases = [
+        _array("d", [float(i // 3) for i in range(30000)]),
+        _array("d", [float(30000 - i // 3) for i in range(30000)]),
+        _array("q", [i // 7 for i in range(30000)]),
+        _array("d", [-0.0, 0.0] * 10000),
+        _array("d", [float(i) for i in range(20000)] + [float("nan")]),
+        _array("d", [float((i * 7919) % 20011) for i in range(30000)]),
+    ]
+    for vals in cases:
+        agg = mcp._aggregate(vals)
+        assert agg["distinct"] == len({("NaN" if v != v else v) for v in vals})
+        assert agg["count"] == len(vals) and agg["nulls"] == 0
+        if agg["sum"] == agg["sum"]:  # no NaN: endpoints are min/max
+            assert agg["min"] == min(vals) and agg["max"] == max(vals)
+
+
+def test_trust_header_stats_opt_in_only(tmp_path):
+    block = kore.create_data_block()
+    block.add_column("name", kore.DataType.STR, ["a", "b", None, "b"] * 3000)
+    path = str(tmp_path / "stats.kore")
+    kore.write_file(path, block, preview_rows=0, header_stats=True)
+    trusted = mcp.kore_query(path, ["name"], trust_header_stats=True)
+    assert trusted["aggregates"]["name"] == {"count": 12000, "nulls": 3000, "distinct": 2}
+    assert trusted["columns_read"] == []
+    assert "header-declared" in trusted["aggregates_source"]
+    # default: payload is decoded and proven, stats never silently trusted
+    mcp._AGG_CACHE.clear()
+    proven = mcp.kore_query(path, ["name"])
+    assert proven["aggregates"]["name"] == trusted["aggregates"]["name"]
+    assert proven["columns_read"] == ["name"]
+    assert "aggregates_source" not in proven
