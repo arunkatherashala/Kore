@@ -5958,10 +5958,16 @@ pub(crate) fn fold_date_casts(e: &Expr) -> Expr {
         if !name.eq_ignore_ascii_case("CAST") || args.len() != 2 || !matches!(args[0], Expr::Str(_)) { return None; }
         let is_date = matches!(&args[1], Expr::Col(t) | Expr::Str(t) if t.eq_ignore_ascii_case("date"));
         if !is_date { return None; }
-        match eval_expr(x, &DataBlock::empty(), 0) {
+        // A literal that does not fold (e.g. CAST('bogus' AS DATE)) is left for ordinary evaluation;
+        // the probe's strict-CAST error must not leak into the query result.
+        let prior = crate::scalar::take_error();
+        let folded = match eval_expr(x, &DataBlock::empty(), 0) {
             ExprVal::Str(s) if s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' => Some(Expr::Str(s)),
             _ => None,
-        }
+        };
+        crate::scalar::take_error();
+        if let Some(m) = prior { crate::scalar::set_error(m); }
+        folded
     })
 }
 
@@ -6394,7 +6400,7 @@ fn eval_func(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> ExprVa
                 _ => return val,
             };
             let lit = |i: usize| match args.get(i) { Some(Expr::Int(n)) => Some(*n), _ => None };
-            crate::scalar::cast(val, &ty, lit(2), lit(3))
+            if name == "TRY_CAST" { crate::scalar::cast(val, &ty, lit(2), lit(3)) } else { crate::scalar::cast_strict(val, &ty, lit(2), lit(3)) }
         }
         // typeof(CAST(x AS DECIMAL(p,s))) reports the declared decimal type (values themselves are doubles)
         "TYPEOF" if args.len() == 1 && decimal_scale_of(&args[0]).is_some() => {
@@ -7798,18 +7804,22 @@ fn integral_result(func: &AggFunc, input: Option<&Column>) -> bool {
     }
 }
 
-/// Exact SUM (wrapping, like Spark without ANSI mode) / MIN / MAX over BIGINT values; None when there are no values.
-fn int_reduce(func: &AggFunc, vals: impl Iterator<Item = Option<i64>>) -> Option<i64> {
-    let mut acc: Option<i64> = None;
+/// Exact SUM / MIN / MAX over BIGINT values; None when there are no values. SUM overflow is a loud error,
+/// never a silent wrap.
+fn int_reduce(func: &AggFunc, vals: impl Iterator<Item = Option<i64>>) -> Result<Option<i64>, KoreError> {
+    let mut acc: Option<i128> = None;
     for x in vals.flatten() {
         acc = Some(match (acc, func) {
-            (None, _) => x,
-            (Some(a), AggFunc::Min) => a.min(x),
-            (Some(a), AggFunc::Max) => a.max(x),
-            (Some(a), _) => a.wrapping_add(x),
+            (None, _) => x as i128,
+            (Some(a), AggFunc::Min) => a.min(x as i128),
+            (Some(a), AggFunc::Max) => a.max(x as i128),
+            (Some(a), _) => a + x as i128,
         });
     }
-    acc
+    match acc {
+        None => Ok(None),
+        Some(v) => i64::try_from(v).map(Some).map_err(|_| KoreError::InvalidArgument(format!("SUM overflow: integer sum {v} exceeds BIGINT range"))),
+    }
 }
 
 fn agg_column_data(vals: Vec<Option<f64>>, integral: bool) -> ColumnData {
@@ -7908,7 +7918,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
             if matches!(func, AggFunc::Sum | AggFunc::Min | AggFunc::Max) {
                 if let Some(ColumnData::Int64(iv)) = agg_col.map(|c| &c.data) {
                     let name = alias.clone().unwrap_or_else(|| format!("{:?}({})", func, col_name));
-                    new_cols.push(Column { name, data: ColumnData::Int64(vec![int_reduce(func, iv.iter().copied())]) });
+                    new_cols.push(Column { name, data: ColumnData::Int64(vec![int_reduce(func, iv.iter().copied())?]) });
                     continue;
                 }
             }
@@ -8217,7 +8227,7 @@ pub(crate) fn group_by_agg_ex(
                             if let Some(ColumnData::Int64(iv)) = agg_col.map(|c| &c.data) {
                                 let out: Vec<Option<i64>> = groups.iter()
                                     .map(|(_, idxs)| int_reduce(func, idxs.iter().map(|&r| iv.get(r).copied().flatten())))
-                                    .collect();
+                                    .collect::<Result<Vec<_>, _>>()?;
                                 let name = alias.clone().unwrap_or_else(|| format!("{:?}({})", func, col_name));
                                 new_cols.push(Column { name, data: ColumnData::Int64(out) });
                                 continue;
@@ -8624,6 +8634,32 @@ mod tests {
             "SELECT cust_id, SUM(score) AS total FROM orders GROUP BY cust_id HAVING total > 100"
         ).unwrap();
         assert_eq!(r.num_rows, 1);
+    }
+
+    #[test]
+    fn test_sum_overflow_is_loud_not_wrapping() {
+        let ctx = KqlContext::new();
+        // global aggregate path
+        let e = ctx.query("SELECT SUM(a) AS s FROM (SELECT 9223372036854775807 AS a UNION ALL SELECT 1) t").unwrap_err();
+        assert!(e.to_string().contains("SUM overflow"), "{e}");
+        // grouped path
+        let e = ctx.query("SELECT g, SUM(a) AS s FROM (SELECT 1 AS g, 9223372036854775807 AS a UNION ALL SELECT 1, 1) t GROUP BY g").unwrap_err();
+        assert!(e.to_string().contains("SUM overflow"), "{e}");
+        // in-range sums still exact, including negatives cancelling the maximum
+        let r = ctx.query("SELECT SUM(a) AS s FROM (SELECT 9223372036854775807 AS a UNION ALL SELECT -9223372036854775807) t").unwrap();
+        assert_eq!(r.num_rows, 1);
+    }
+
+    #[test]
+    fn test_cast_failure_is_loud_try_cast_is_null() {
+        let ctx = KqlContext::new();
+        let e = ctx.query("SELECT CAST('abc' AS INTEGER) AS x").unwrap_err();
+        assert!(e.to_string().contains("CAST failed"), "{e}");
+        // TRY_CAST keeps NULL-on-failure; CAST of NULL stays NULL; good casts unchanged
+        let r = ctx.query("SELECT TRY_CAST('abc' AS INTEGER) AS x, CAST(NULL AS INTEGER) AS y, CAST('42' AS INTEGER) AS z").unwrap();
+        assert_eq!(r.num_rows, 1);
+        let e = ctx.query("SELECT CAST(300 AS TINYINT) AS x").unwrap_err();
+        assert!(e.to_string().contains("CAST failed"), "{e}");
     }
 
     #[test]

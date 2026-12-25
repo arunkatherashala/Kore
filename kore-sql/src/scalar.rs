@@ -118,24 +118,35 @@ pub fn eq_vals(a: &V, b: &V) -> Option<bool> {
 
 // ─── CAST ─────────────────────────────────────────────────────────────────────
 
-/// `CAST(v AS ty)`; `try_` only matters for ANSI semantics, so both return NULL on failure.
-pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V {
+/// `CAST(v AS ty)` lenient form (TRY_CAST / internal conversions): NULL on failure.
+pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V { cast_mode(v, ty, p, s, false) }
+
+/// Strict CAST: a value that cannot be converted is a loud error (recorded via `set_error`),
+/// never a silent NULL. NULL input stays NULL. TRY_CAST keeps the lenient NULL-on-failure form.
+pub fn cast_strict(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V { cast_mode(v, ty, p, s, true) }
+
+fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V {
+    let orig = v.clone();
+    let fail = |strict: bool, orig: &V, ty: &str| -> V {
+        if strict { set_error(format!("CAST failed: cannot cast '{}' to {}", to_str(orig).unwrap_or_default(), ty)); }
+        V::Null
+    };
     if matches!(v, V::Null) { return V::Null; }
     let ty = ty.to_ascii_uppercase();
     match ty.as_str() {
         "INT" | "INTEGER" | "SMALLINT" | "SHORT" | "TINYINT" | "BYTE" | "BIGINT" | "LONG" => {
             let bits = match ty.as_str() { "INT" | "INTEGER" => 32, "SMALLINT" | "SHORT" => 16, "TINYINT" | "BYTE" => 8, _ => 64 };
             match v {
-                V::Int(i) => if bits == 64 { V::Int(i) } else { V::Int(wrap(i, bits)) },
-                V::Float(f) => if f.is_nan() { V::Int(0) } else if bits == 64 { V::Int(f as i64) } else { V::Int(sat(f, bits)) },
+                V::Int(i) => if bits == 64 { V::Int(i) } else if strict && i != wrap(i, bits) { fail(strict, &orig, &ty) } else { V::Int(wrap(i, bits)) },
+                V::Float(f) => if f.is_nan() || f.is_infinite() { if strict { fail(strict, &orig, &ty) } else { V::Int(0) } } else if bits == 64 { V::Int(f as i64) } else if strict && f.trunc() != sat(f, bits) as f64 { fail(strict, &orig, &ty) } else { V::Int(sat(f, bits)) },
                 V::Bool(b) => V::Int(b as i64),
-                V::Str(s) => str_to_int(&s, bits).map(V::Int).unwrap_or(V::Null),
+                V::Str(s) => str_to_int(&s, bits).map(V::Int).unwrap_or_else(|| fail(strict, &orig, &ty)),
                 V::Null => V::Null,
             }
         }
         "FLOAT" | "DOUBLE" | "REAL" => match v {
-            V::Str(s) => parse_f64(&s).map(V::Float).unwrap_or(V::Null),
-            other => num(&other).map(V::Float).unwrap_or(V::Null),
+            V::Str(s) => parse_f64(&s).map(V::Float).unwrap_or_else(|| fail(strict, &orig, &ty)),
+            other => num(&other).map(V::Float).unwrap_or_else(|| fail(strict, &orig, &ty)),
         },
         "DECIMAL" | "NUMERIC" | "DEC" => {
             let scale = s.unwrap_or(0);
@@ -145,9 +156,9 @@ pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V {
                     let r = round_half_up(x, scale);
                     // overflow of the declared precision gives NULL
                     let max = 10f64.powi((p.unwrap_or(10) - scale).max(0) as i32);
-                    if r.abs() >= max { V::Null } else { V::Float(r) }
+                    if r.abs() >= max { fail(strict, &orig, &ty) } else { V::Float(r) }
                 }
-                _ => V::Null,
+                _ => fail(strict, &orig, &ty),
             }
         }
         "STRING" | "VARCHAR" | "CHAR" | "TEXT" | "CHARACTER" => {
@@ -164,12 +175,12 @@ pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V {
             V::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
                 "t" | "true" | "y" | "yes" | "1" => V::Bool(true),
                 "f" | "false" | "n" | "no" | "0" => V::Bool(false),
-                _ => V::Null,
+                _ => fail(strict, &orig, &ty),
             },
             V::Null => V::Null,
         },
-        "DATE" => to_dt(&v).map(|d| V::Str(dt::fmt_date(d.days))).unwrap_or(V::Null),
-        "TIMESTAMP" | "TIMESTAMP_NTZ" | "DATETIME" => to_dt(&v).map(|d| V::Str(dt::fmt_ts(d.days, d.secs, d.nanos))).unwrap_or(V::Null),
+        "DATE" => to_dt(&v).map(|d| V::Str(dt::fmt_date(d.days))).unwrap_or_else(|| fail(strict, &orig, &ty)),
+        "TIMESTAMP" | "TIMESTAMP_NTZ" | "DATETIME" => to_dt(&v).map(|d| V::Str(dt::fmt_ts(d.days, d.secs, d.nanos))).unwrap_or_else(|| fail(strict, &orig, &ty)),
         other => {
             set_error(format!("unsupported CAST target type '{}'", other.to_ascii_lowercase()));
             V::Null

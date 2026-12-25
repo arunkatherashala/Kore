@@ -99,7 +99,7 @@ fn workload_paths_equal_the_old_paths() {
         // parallel row evaluation of projections
         "SELECT acct, COALESCE(code, 'none') AS c, CASE WHEN amt >= 500 THEN 'H' WHEN amt >= 0 THEN 'M' ELSE 'L' END AS b, CAST(kind AS STRING) AS ks, \
          CAST(COALESCE(amt, 0) * 2 AS DOUBLE) AS a2, d BETWEEN DATE '2024-01-01' AND DATE '2024-12-31' AS in24 FROM fact",
-        "SELECT COALESCE(code, d) AS x, kind IN (1, 2, 3) AS k3, CAST(code AS INT) AS ci, NOT (amt > 0) AS neg FROM fact",
+        "SELECT COALESCE(code, d) AS x, kind IN (1, 2, 3) AS k3, TRY_CAST(code AS INT) AS ci, NOT (amt > 0) AS neg FROM fact",
         "SELECT COALESCE(code, 'z') FROM fact",
         // LN / EXP in the vectorised numeric evaluator (LN of x <= 0 is NULL)
         "SELECT acct, EXP(SUM(LN(1 + amt / 1000))) - 1 AS r, SUM(LN(amt)) AS l, EXP(SUM(CASE WHEN d > DATE '2025-01-01' THEN LN(1 + amt / 1000) END)) AS r2 FROM fact GROUP BY acct ORDER BY acct",

@@ -176,11 +176,11 @@ fn dq4_statement_cache_does_not_mix_modes() {
     let std_ctx = ctx();
     let spark = ctx();
     spark.set_dquote_strings(true);
-    // (sql, first row in standard mode, first row in Spark mode); CAST('d' AS DECIMAL) is NULL
+    // (sql, first row in standard mode, first row in Spark mode); CAST('d' AS DECIMAL) is a loud error (strict CAST, TRY_CAST gives NULL)
     for (sql, want_std, want_spark) in [
         (r#"SELECT "d" FROM t ORDER BY id"#, "10", "d"),
         (r#"WITH q AS (SELECT id, "d" AS v FROM t) SELECT v FROM q ORDER BY id"#, "10", "d"),
-        (r#"SELECT CAST("d" AS DECIMAL(10,0)) FROM t ORDER BY id"#, "10", "NULL"),
+        (r#"SELECT CAST("d" AS DECIMAL(10,0)) FROM t ORDER BY id"#, "10", "ERR"),
     ] {
         for _ in 0..3 {
             let a = std_ctx.query(sql).map(|b| rows(&b));

@@ -152,7 +152,11 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         "SUM" => {
             if live.is_empty() { return Ok(V::Null); }
             if live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) {
-                V::Int(live.iter().fold(0i64, |a, &r| if let V::Int(i) = arg(0, r) { a.wrapping_add(*i) } else { a }))
+                let total: i128 = live.iter().map(|&r| if let V::Int(i) = arg(0, r) { *i as i128 } else { 0 }).sum();
+                match i64::try_from(total) {
+                    Ok(v) => V::Int(v),
+                    Err(_) => return Err(KoreError::InvalidArgument(format!("SUM overflow: integer sum {total} exceeds BIGINT range"))),
+                }
             } else {
                 let xs = floats(&live);
                 if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum()) }

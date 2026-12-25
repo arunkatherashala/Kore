@@ -907,7 +907,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 TArg::Own(j) => Some(&arg_cols[*j].data),
             } }).collect();
             // the old code this replaces: typed_groups (no merge step) when every key is a plain column, else rollup
-            let mut vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none());
+            let mut vals = crate::typedagg::aggregate(&aggs, &gid, ng, typed_keys.is_none())?;
             let mut rep = crate::typedagg::first_rows(&gid, ng);
             // a lifted `HAVING agg <op> k` (outer WHERE of this statement, executor::having_hint_of): drop the groups that
             // certainly fail it before their keys and output rows are built. The outer WHERE still runs. Only when the
@@ -1332,11 +1332,15 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     }
     gprof!("sorted");
     if stmt.distinct {
-        let out_vals: Vec<Vec<V>> = out_cols.iter().map(column_values).collect();
-        let mut seen = HashSet::new();
+        // Typed codes per output column (same equality as the old text row key), combined into one id per row;
+        // keep the first row of each id. No per-row String key or value clones.
+        let n_out = out_cols.first().map_or(0, |c| c.data.len());
+        let keys: Vec<&ColumnData> = out_cols.iter().map(|c| &c.data).collect();
+        let (ids, cnt) = crate::typedagg::group_ids(&keys, n_out);
+        let mut seen = vec![false; cnt];
         order.retain(|&r| {
-            let row: Vec<V> = out_vals.iter().map(|c| c[r].clone()).collect();
-            seen.insert(row_key(&row))
+            let id = ids[r] as usize;
+            if seen[id] { false } else { seen[id] = true; true }
         });
     }
     let start = stmt.offset.unwrap_or(0) as usize;
