@@ -245,10 +245,7 @@ class DeleteVectorTest extends TestCase
 
 class WriteFileTest extends TestCase
 {
-    /**
-     * @runInSeparateProcess
-     */
-    public function testWriteFileJsonFallback(): void
+    public function testWriteFileProducesBinaryKoreNotJson(): void
     {
         $block = new DataBlock();
         $block->addColumn('numbers', DataType::I64, [1, 2, 3]);
@@ -258,12 +255,9 @@ class WriteFileTest extends TestCase
             FileFormat::writeFile($tmpFile, $block);
 
             $this->assertFileExists($tmpFile);
-            $content = file_get_contents($tmpFile);
-            $data = json_decode($content, true);
-
-            $this->assertEquals(3, $data['num_rows']);
-            $this->assertEquals(1, $data['num_columns']);
-            $this->assertEquals('numbers', $data['columns'][0]['name']);
+            $this->assertSame('KORE', substr(file_get_contents($tmpFile), 0, 4));
+            $back = FileFormat::readFile($tmpFile);
+            $this->assertSame([1, 2, 3], $back->getColumn('numbers')->data);
         } finally {
             if (file_exists($tmpFile)) {
                 unlink($tmpFile);
@@ -321,8 +315,6 @@ class LoudFailureTest extends TestCase
     public static function unsupportedTypes(): array
     {
         return [
-            'str' => [DataType::STR, 'STR', ['a', 'b']],
-            'bool' => [DataType::BOOL, 'BOOL', [true, false]],
             'array' => [DataType::ARRAY, 'ARRAY', [[1], [2]]],
             'struct' => [DataType::STRUCT, 'STRUCT', [[], []]],
             'dict' => [DataType::STR_DICT, 'STR_DICT', ['a', 'a']],
@@ -345,5 +337,83 @@ class LoudFailureTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("'c'");
         FileFormat::writeFile(sys_get_temp_dir() . '/kore_php_nonnum.kore', $block);
+    }
+}
+
+/**
+ * Typed-column tests T1-T4 (docs/reviews/PR_SDK_CI.md), mirroring kore-ruby R1-R4.
+ * UNVERIFIED until the SDK CI job has run them.
+ */
+class TypedColumnsTest extends TestCase
+{
+    private function tmp(): string
+    {
+        return sys_get_temp_dir() . '/kore_php_typed_' . uniqid() . '.kore';
+    }
+
+    public function testT1RoundTripAllTypesWithNulls(): void
+    {
+        $b = new DataBlock();
+        $b->addColumn('i', DataType::I64, [1, null, 3]);
+        $b->addColumn('f', DataType::F64, [1.5, 2.5, null]);
+        $b->addColumn('b', DataType::BOOL, [true, false, null]);
+        $b->addColumn('s', DataType::STR, ['a', null, "h\u{e9}llo"]);
+        $p = $this->tmp();
+        FileFormat::writeFile($p, $b);
+        $r = FileFormat::readFile($p);
+        $this->assertSame(['i', 'f', 'b', 's'], array_map(fn ($c) => $c->name, $r->columns));
+        $this->assertSame([DataType::I64, DataType::F64, DataType::BOOL, DataType::STR],
+            array_map(fn ($c) => $c->dtype, $r->columns));
+        $this->assertSame([1, null, 3], $r->getColumn('i')->data);
+        $this->assertSame([1.5, 2.5, null], $r->getColumn('f')->data);
+        $this->assertSame([true, false, null], $r->getColumn('b')->data);
+        $this->assertSame(['a', null, "h\u{e9}llo"], $r->getColumn('s')->data);
+        unlink($p);
+    }
+
+    public function testT2Int64BeyondTwoPow53IsExact(): void
+    {
+        $vals = [9007199254740993, PHP_INT_MAX, PHP_INT_MIN, 0];
+        $b = new DataBlock();
+        $b->addColumn('big', DataType::I64, $vals);
+        $p = $this->tmp();
+        FileFormat::writeFile($p, $b);
+        $this->assertSame($vals, FileFormat::readFile($p)->getColumn('big')->data);
+        unlink($p);
+    }
+
+    public function testT3UnsupportedTypesThrowNamingColumnAndType(): void
+    {
+        foreach ([DataType::ARRAY => 'ARRAY', DataType::STRUCT => 'STRUCT', DataType::STR_DICT => 'STR_DICT'] as $t => $tn) {
+            $b = new DataBlock();
+            $b->addColumn('good', DataType::I64, [1, 2]);
+            $b->addColumn('weird_col', $t, [1, 2]);
+            $p = $this->tmp();
+            try {
+                FileFormat::writeFile($p, $b);
+                $this->fail("expected an error for $tn");
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('weird_col', $e->getMessage());
+                $this->assertStringContainsString($tn, $e->getMessage());
+            }
+            $this->assertFileDoesNotExist($p);
+        }
+    }
+
+    public function testT4UnknownDtypeAndMismatchedDataThrow(): void
+    {
+        $cases = [['c1', 99, [1]], ['c2', DataType::I64, ['x']], ['c3', DataType::I64, [2 ** 64]]];
+        foreach ($cases as [$name, $t, $data]) {
+            $b = new DataBlock();
+            $b->addColumn($name, $t, $data);
+            $p = $this->tmp();
+            try {
+                FileFormat::writeFile($p, $b);
+                $this->fail("expected an error for $name");
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString($name, $e->getMessage());
+            }
+            $this->assertFileDoesNotExist($p);
+        }
     }
 }

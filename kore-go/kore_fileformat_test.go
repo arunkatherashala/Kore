@@ -247,8 +247,9 @@ func TestWriteUnsupportedColumnErrorsAndWritesNothing(t *testing.T) {
 		dt   DataType
 		data interface{}
 	}{
-		{"STR", STR, []string{"a", "b"}},
-		{"BOOL", BOOL, []bool{true, false}},
+		{"ARRAY", ARRAY, []int64{1, 2}},
+		{"STRUCT", STRUCT, []int64{1, 2}},
+		{"STR_DICT", STR_DICT, []string{"a", "a"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -313,5 +314,74 @@ func TestPhase3APIsSayNotSupported(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(strings.ToLower(err.Error()), "pending") {
 			t.Errorf("bad error: %v", err)
 		}
+	}
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TYPED COLUMNS T1-T4 (docs/reviews/PR_SDK_CI.md), mirroring kore-ruby R1-R4.
+// UNVERIFIED until the SDK CI job has run them.
+// ─────────────────────────────────────────────────────────────────────────────
+
+func strp(s string) *string { return &s }
+func boolp(b bool) *bool    { return &b }
+
+func TestT1TypedRoundTripWithNulls(t *testing.T) {
+	db := NewDataBlock()
+	_ = db.AddColumn("i", I64, []int64{1, 2, 3})
+	_ = db.AddColumn("f", F64, []float64{1.5, 2.5, 3.5})
+	_ = db.AddColumn("b", BOOL, []*bool{boolp(true), boolp(false), nil})
+	_ = db.AddColumn("s", STR, []*string{strp("a"), nil, strp("h\u00e9llo")})
+	path := filepath.Join(t.TempDir(), "x.kore")
+	if err := WriteFile(path, db); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTypes := []DataType{I64, F64, BOOL, STR}
+	for i, c := range r.Columns {
+		if c.Type != wantTypes[i] {
+			t.Errorf("column %s: type %s want %s", c.Name, c.Type, wantTypes[i])
+		}
+	}
+	if got := r.GetColumn("i").Data.([]int64); got[0] != 1 || got[2] != 3 {
+		t.Errorf("i: %v", got)
+	}
+	if got := r.GetColumn("f").Data.([]float64); got[0] != 1.5 || got[2] != 3.5 {
+		t.Errorf("f: %v", got)
+	}
+	b := r.GetColumn("b").Data.([]*bool)
+	if b[0] == nil || !*b[0] || b[1] == nil || *b[1] || b[2] != nil {
+		t.Errorf("b: %v", b)
+	}
+	s := r.GetColumn("s").Data.([]*string)
+	if s[0] == nil || *s[0] != "a" || s[1] != nil || s[2] == nil || *s[2] != "h\u00e9llo" {
+		t.Errorf("s: %v", s)
+	}
+}
+
+func TestT2Int64BeyondTwoPow53Exact(t *testing.T) {
+	TestInt64RoundTripExact(t)
+}
+
+func TestT3UnsupportedTypesNameColumnAndType(t *testing.T) {
+	TestWriteUnsupportedColumnErrorsAndWritesNothing(t)
+}
+
+func TestT4UnknownDtypeAndMismatchedDataError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.kore")
+	db := NewDataBlock()
+	_ = db.AddColumn("c1", DataType(99), []int64{1})
+	if err := WriteFile(path, db); err == nil || !strings.Contains(err.Error(), "c1") {
+		t.Errorf("unknown dtype: expected error naming c1, got %v", err)
+	}
+	db = NewDataBlock()
+	_ = db.AddColumn("c2", I64, []string{"x"})
+	if err := WriteFile(path, db); err == nil || !strings.Contains(err.Error(), "c2") {
+		t.Errorf("mismatched data: expected error naming c2, got %v", err)
+	}
+	if _, statErr := os.Stat(path); statErr == nil {
+		t.Error("no file may be created")
 	}
 }

@@ -310,6 +310,10 @@ class FileFormat
             $here . '/../target/release/libkore_ffi.so',    // Linux
             $here . '/../target/release/libkore_ffi.dylib', // macOS
         ];
+        $env = getenv('KORE_FFI_PATH');
+        if ($env !== false && $env !== '') {
+            array_unshift($candidates, $env);
+        }
         $dll = null;
         foreach ($candidates as $c) {
             if (file_exists($c)) { $dll = realpath($c); break; }
@@ -336,6 +340,16 @@ class FileFormat
             int        kore_block_col_type(const KoreBlock* block, size_t idx);
             int64_t    kore_block_get_i64(const KoreBlock* block, const char* col, int64_t* out, uint64_t maxlen);
             void       kore_free_string(char* s);
+            const char* kore_last_error(void);
+            int        kore_block_add_f64_v(KoreBlock* block, const char* name, const double* data, const uint8_t* validity, uint64_t len);
+            int        kore_block_add_i64_v(KoreBlock* block, const char* name, const int64_t* data, const uint8_t* validity, uint64_t len);
+            int        kore_block_add_bool_v(KoreBlock* block, const char* name, const uint8_t* data, const uint8_t* validity, uint64_t len);
+            int        kore_block_add_str_v(KoreBlock* block, const char* name, const uint32_t* offsets, const uint8_t* bytes, uint64_t bytes_len, const uint8_t* validity, uint64_t len);
+            int64_t    kore_block_get_f64_v(const KoreBlock* block, size_t idx, double* out, uint8_t* validity_out, uint64_t maxlen);
+            int64_t    kore_block_get_i64_v(const KoreBlock* block, size_t idx, int64_t* out, uint8_t* validity_out, uint64_t maxlen);
+            int64_t    kore_block_get_bool_v(const KoreBlock* block, size_t idx, uint8_t* out, uint8_t* validity_out, uint64_t maxlen);
+            int64_t    kore_block_str_bytes(const KoreBlock* block, size_t idx);
+            int64_t    kore_block_get_str_v(const KoreBlock* block, size_t idx, uint32_t* offsets_out, uint8_t* bytes_out, uint64_t bytes_cap, uint8_t* validity_out);
 EOH, $dll);
         return self::$ffi;
     }
@@ -358,28 +372,50 @@ EOH, $dll);
         return $names[$dtype] ?? "unknown($dtype)";
     }
 
+    private static function lastError(): string
+    {
+        $p = self::getFfi()->kore_last_error();
+        return $p === null ? 'unknown error' : \FFI::string($p);
+    }
+
     /**
      * Validate one column before anything is written. Throws (naming column and
      * type) on anything that cannot be stored exactly; never drops or coerces.
+     * Null values are kept as null rows.
      */
     private static function checkWritable(Column $col): void
     {
         $tn = self::typeName($col->dtype);
-        if ($col->dtype !== DataType::F64 && $col->dtype !== DataType::I64) {
+        $supported = [DataType::I64, DataType::F64, DataType::BOOL, DataType::STR];
+        if (!in_array($col->dtype, $supported, true)) {
             throw new \RuntimeException(
                 "column '{$col->name}' has type $tn, which the PHP SDK cannot store "
-                . "(supported: I64, F64); refusing to drop it"
+                . "(supported: I64, F64, BOOL, STR); refusing to drop it"
             );
         }
         if (count($col->data) === 0) {
             throw new \RuntimeException("column '{$col->name}' ($tn): empty columns are not supported");
         }
         foreach ($col->data as $i => $v) {
+            if ($v === null) {
+                continue;
+            }
             if ($col->dtype === DataType::I64 && !is_int($v)) {
                 throw new \RuntimeException("column '{$col->name}' (I64) row $i: expected int, got " . gettype($v));
             }
             if ($col->dtype === DataType::F64 && !is_int($v) && !is_float($v)) {
                 throw new \RuntimeException("column '{$col->name}' (F64) row $i: expected number, got " . gettype($v));
+            }
+            if ($col->dtype === DataType::BOOL && !is_bool($v)) {
+                throw new \RuntimeException("column '{$col->name}' (BOOL) row $i: expected true/false, got " . gettype($v));
+            }
+            if ($col->dtype === DataType::STR) {
+                if (!is_string($v)) {
+                    throw new \RuntimeException("column '{$col->name}' (STR) row $i: expected string, got " . gettype($v));
+                }
+                if (preg_match('//u', $v) !== 1) {
+                    throw new \RuntimeException("column '{$col->name}' (STR) row $i: invalid UTF-8");
+                }
             }
         }
     }
@@ -391,43 +427,77 @@ EOH, $dll);
         }
         $ffi    = self::getFfi();
         $handle = $ffi->kore_block_new();
-        if (\FFI::isNull($handle)) throw new \RuntimeException('kore_block_new failed');
+        if (\FFI::isNull($handle)) throw new \RuntimeException('kore_block_new failed: ' . self::lastError());
         try {
             foreach ($dataBlock->columns as $col) {
-                $n = count($col->data);
+                $vals = array_values($col->data);
+                $n = count($vals);
+                $validity = null;
+                foreach ($vals as $i => $v) {
+                    if ($v === null) {
+                        if ($validity === null) {
+                            $validity = \FFI::new("uint8_t[$n]");
+                            for ($k = 0; $k < $n; $k++) $validity[$k] = 1;
+                        }
+                        $validity[$i] = 0;
+                    }
+                }
                 if ($col->dtype === DataType::F64) {
                     $arr = \FFI::new("double[$n]");
-                    foreach (array_values($col->data) as $i => $v) $arr[$i] = (float)$v;
-                    $rc = $ffi->kore_block_add_f64($handle, $col->name, $arr, $n);
-                } else {
+                    foreach ($vals as $i => $v) $arr[$i] = $v === null ? 0.0 : (float)$v;
+                    $rc = $ffi->kore_block_add_f64_v($handle, $col->name, $arr, $validity, $n);
+                } elseif ($col->dtype === DataType::I64) {
                     $arr = \FFI::new("int64_t[$n]");
-                    foreach (array_values($col->data) as $i => $v) $arr[$i] = $v;
-                    $rc = $ffi->kore_block_add_i64($handle, $col->name, $arr, $n);
+                    foreach ($vals as $i => $v) $arr[$i] = $v === null ? 0 : $v;
+                    $rc = $ffi->kore_block_add_i64_v($handle, $col->name, $arr, $validity, $n);
+                } elseif ($col->dtype === DataType::BOOL) {
+                    $arr = \FFI::new("uint8_t[$n]");
+                    foreach ($vals as $i => $v) $arr[$i] = $v === true ? 1 : 0;
+                    $rc = $ffi->kore_block_add_bool_v($handle, $col->name, $arr, $validity, $n);
+                } else {
+                    $offsets = \FFI::new("uint32_t[" . ($n + 1) . "]");
+                    $offsets[0] = 0;
+                    $all = '';
+                    foreach ($vals as $i => $v) {
+                        if ($v !== null) $all .= $v;
+                        if (strlen($all) > 0xFFFFFFFF) {
+                            throw new \RuntimeException("column '{$col->name}' (STR): exceeds 4 GiB");
+                        }
+                        $offsets[$i + 1] = strlen($all);
+                    }
+                    $total = strlen($all);
+                    $bytes = null;
+                    if ($total > 0) {
+                        $bytes = \FFI::new("uint8_t[$total]");
+                        \FFI::memcpy($bytes, $all, $total);
+                    }
+                    $rc = $ffi->kore_block_add_str_v($handle, $col->name, $offsets, $bytes, $total, $validity, $n);
                 }
                 if ($rc !== 0) {
-                    throw new \RuntimeException("adding column '{$col->name}' (" . self::typeName($col->dtype) . ") failed (rc=$rc)");
+                    throw new \RuntimeException("adding column '{$col->name}' (" . self::typeName($col->dtype) . ") failed (rc=$rc): " . self::lastError());
                 }
             }
             $rc = $ffi->kore_write_file($path, $handle);
-            if ($rc !== 0) throw new \RuntimeException("kore_write_file failed (rc=$rc)");
+            if ($rc !== 0) throw new \RuntimeException("kore_write_file failed (rc=$rc): " . self::lastError());
         } finally {
             $ffi->kore_block_free($handle);
         }
     }
 
     /**
-     * Read a KORE file. Only int64 and float64 columns are readable; any other
-     * column type throws instead of being skipped or converted lossily.
+     * Read a KORE file. I64, F64, BOOL and STR columns are readable, null rows come back as null;
+     * any other column type throws instead of being skipped or converted lossily.
      */
     public static function readFile(string $path): DataBlock
     {
         $ffi    = self::getFfi();
         $handle = $ffi->kore_read_file($path);
-        if (\FFI::isNull($handle)) throw new \RuntimeException("kore_read_file failed: $path");
+        if (\FFI::isNull($handle)) throw new \RuntimeException("kore_read_file failed: $path: " . self::lastError());
         try {
-            $nrows = $ffi->kore_block_num_rows($handle);
-            $ncols = $ffi->kore_block_num_cols($handle);
+            $nrows = (int)$ffi->kore_block_num_rows($handle);
+            $ncols = (int)$ffi->kore_block_num_cols($handle);
             $block = new DataBlock();
+            $cap = max($nrows, 1);
 
             for ($ci = 0; $ci < $ncols; $ci++) {
                 $rawName = $ffi->kore_block_col_name($handle, $ci);
@@ -436,31 +506,47 @@ EOH, $dll);
                 $ffi->kore_free_string($rawName);
 
                 $ty = $ffi->kore_block_col_type($handle, $ci); // 0 i64, 1 f64, 2 bool, 3 str, 4 str-dict
-                if ($ty !== 0 && $ty !== 1) {
-                    $names = ['I64', 'F64', 'BOOL', 'STR', 'STR_DICT'];
-                    $tn = $names[$ty] ?? "unknown($ty)";
+                $valid = \FFI::new("uint8_t[$cap]");
+                $data = [];
+                if ($ty === 0) {
+                    $buf = \FFI::new("int64_t[$cap]");
+                    $n = $ffi->kore_block_get_i64_v($handle, $ci, $buf, $valid, $nrows);
+                    $dtype = DataType::I64;
+                    for ($i = 0; $i < $n; $i++) $data[] = $buf[$i];
+                } elseif ($ty === 1) {
+                    $buf = \FFI::new("double[$cap]");
+                    $n = $ffi->kore_block_get_f64_v($handle, $ci, $buf, $valid, $nrows);
+                    $dtype = DataType::F64;
+                    for ($i = 0; $i < $n; $i++) $data[] = $buf[$i];
+                } elseif ($ty === 2) {
+                    $buf = \FFI::new("uint8_t[$cap]");
+                    $n = $ffi->kore_block_get_bool_v($handle, $ci, $buf, $valid, $nrows);
+                    $dtype = DataType::BOOL;
+                    for ($i = 0; $i < $n; $i++) $data[] = $buf[$i] !== 0;
+                } elseif ($ty === 3 || $ty === 4) {
+                    $total = $ffi->kore_block_str_bytes($handle, $ci);
+                    if ($total < 0) throw new \RuntimeException("reading column '$colName' failed: " . self::lastError());
+                    $offs = \FFI::new("uint32_t[" . ($nrows + 1) . "]");
+                    $bytes = \FFI::new("uint8_t[" . max($total, 1) . "]");
+                    $n = $ffi->kore_block_get_str_v($handle, $ci, $offs, $bytes, $total, $valid);
+                    $dtype = DataType::STR;
+                    $all = $total > 0 ? \FFI::string($bytes, $total) : '';
+                    for ($i = 0; $i < $n; $i++) {
+                        $data[] = substr($all, $offs[$i], $offs[$i + 1] - $offs[$i]);
+                    }
+                } else {
                     throw new \RuntimeException(
-                        "column '$colName' has type $tn, which the PHP SDK cannot read "
-                        . "(supported: I64, F64); refusing to return lossy data"
+                        "column '$colName' has unknown native type code $ty; refusing to return lossy data"
                     );
                 }
-                if ($nrows === 0) {
-                    $block->addColumn($colName, $ty === 0 ? DataType::I64 : DataType::F64, []);
-                    continue;
+                if ($n < 0) {
+                    throw new \RuntimeException("reading column '$colName' failed: " . self::lastError());
                 }
-                if ($ty === 1) {
-                    $buf = \FFI::new("double[$nrows]");
-                    $n   = $ffi->kore_block_get_f64($handle, $colName, $buf, $nrows);
-                } else {
-                    $buf = \FFI::new("int64_t[$nrows]");
-                    $n   = $ffi->kore_block_get_i64($handle, $colName, $buf, $nrows);
+                for ($i = 0; $i < $n; $i++) {
+                    if ($valid[$i] === 0) $data[$i] = null;
                 }
-                if ($n !== $nrows) {
-                    throw new \RuntimeException("column '$colName': read $n of $nrows rows");
-                }
-                $data = [];
-                for ($i = 0; $i < $n; $i++) $data[] = $buf[$i];
-                $block->addColumn($colName, $ty === 0 ? DataType::I64 : DataType::F64, $data);
+                $block->columns[] = new Column($colName, $dtype, $data);
+                $block->numRows = $nrows;
             }
             return $block;
         } finally {

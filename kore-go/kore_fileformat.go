@@ -41,6 +41,7 @@
 package kore
 
 /*
+#cgo LDFLAGS: -lkore_ffi
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -60,12 +61,23 @@ extern int64_t  kore_block_get_f64(KoreBlock block, const char* col, double* out
 extern int      kore_block_col_type(KoreBlock block, size_t idx);
 extern int64_t  kore_block_get_i64(KoreBlock block, const char* col, int64_t* out, uint64_t maxlen);
 extern void     kore_free_string(char* s);
+extern const char* kore_last_error(void);
+extern int      kore_block_add_f64_v(KoreBlock block, const char* name, const double* data, const uint8_t* validity, uint64_t len);
+extern int      kore_block_add_i64_v(KoreBlock block, const char* name, const int64_t* data, const uint8_t* validity, uint64_t len);
+extern int      kore_block_add_bool_v(KoreBlock block, const char* name, const uint8_t* data, const uint8_t* validity, uint64_t len);
+extern int      kore_block_add_str_v(KoreBlock block, const char* name, const uint32_t* offsets, const uint8_t* bytes, uint64_t bytes_len, const uint8_t* validity, uint64_t len);
+extern int64_t  kore_block_get_f64_v(KoreBlock block, size_t idx, double* out, uint8_t* validity_out, uint64_t maxlen);
+extern int64_t  kore_block_get_i64_v(KoreBlock block, size_t idx, int64_t* out, uint8_t* validity_out, uint64_t maxlen);
+extern int64_t  kore_block_get_bool_v(KoreBlock block, size_t idx, uint8_t* out, uint8_t* validity_out, uint64_t maxlen);
+extern int64_t  kore_block_str_bytes(KoreBlock block, size_t idx);
+extern int64_t  kore_block_get_str_v(KoreBlock block, size_t idx, uint32_t* offsets_out, uint8_t* bytes_out, uint64_t bytes_cap, uint8_t* validity_out);
 */
 import "C"
 
 import (
 	"errors"
 	"fmt"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -190,6 +202,10 @@ func (db *DataBlock) AddColumn(name string, dtype DataType, data interface{}) er
 		rowCount = int64(len(d))
 	case []string:
 		rowCount = int64(len(d))
+	case []*bool:
+		rowCount = int64(len(d))
+	case []*string:
+		rowCount = int64(len(d))
 	default:
 		return fmt.Errorf("unsupported data type: %T", data)
 	}
@@ -267,16 +283,180 @@ func CRC32(data []byte) uint32 {
 	return uint32(result)
 }
 
+// lastError returns the native library's last error text.
+func lastError() string {
+	p := C.kore_last_error()
+	if p == nil {
+		return "unknown error"
+	}
+	return C.GoString(p)
+}
+
+// packed is one validated column in the layout the native library takes.
+type packed struct {
+	kind     string // "i64", "f64", "bool", "str"
+	i64      []int64
+	f64      []float64
+	bools    []byte
+	offsets  []uint32
+	bytes    []byte
+	validity []byte // nil when no value is null
+	n        int
+}
+
+func validityOf(nulls []bool) []byte {
+	any := false
+	for _, isNull := range nulls {
+		if isNull {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return nil
+	}
+	v := make([]byte, len(nulls))
+	for i, isNull := range nulls {
+		if !isNull {
+			v[i] = 1
+		}
+	}
+	return v
+}
+
+// pack validates one column and converts it. It returns an error naming the column and its
+// type for anything that cannot be stored exactly; nothing is dropped or coerced.
+func pack(col *Column) (*packed, error) {
+	var want DataType
+	switch col.Type {
+	case I64, F64, BOOL, STR:
+		want = col.Type
+	default:
+		return nil, fmt.Errorf("column %q has type %s, which the Go SDK cannot store (supported: I64, F64, BOOL, STR); refusing to drop it",
+			col.Name, col.Type)
+	}
+	mismatch := func() error {
+		return fmt.Errorf("column %q declared %s but holds %T", col.Name, col.Type, col.Data)
+	}
+	empty := func() error {
+		return fmt.Errorf("column %q (%s): empty columns are not supported", col.Name, col.Type)
+	}
+	switch d := col.Data.(type) {
+	case []int64:
+		if want != I64 {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		return &packed{kind: "i64", i64: d, n: len(d)}, nil
+	case []float64:
+		if want != F64 {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		return &packed{kind: "f64", f64: d, n: len(d)}, nil
+	case []bool:
+		if want != BOOL {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		b := make([]byte, len(d))
+		for i, v := range d {
+			if v {
+				b[i] = 1
+			}
+		}
+		return &packed{kind: "bool", bools: b, n: len(d)}, nil
+	case []*bool:
+		if want != BOOL {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		b := make([]byte, len(d))
+		nulls := make([]bool, len(d))
+		for i, v := range d {
+			if v == nil {
+				nulls[i] = true
+			} else if *v {
+				b[i] = 1
+			}
+		}
+		return &packed{kind: "bool", bools: b, validity: validityOf(nulls), n: len(d)}, nil
+	case []string:
+		if want != STR {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		ptrs := make([]*string, len(d))
+		for i := range d {
+			ptrs[i] = &d[i]
+		}
+		return packStr(col, ptrs)
+	case []*string:
+		if want != STR {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		return packStr(col, d)
+	default:
+		return nil, fmt.Errorf("column %q has type %s (%T), which the Go SDK cannot store (supported: []int64, []float64, []bool, []*bool, []string, []*string); refusing to drop it",
+			col.Name, col.Type, col.Data)
+	}
+}
+
+func packStr(col *Column, d []*string) (*packed, error) {
+	offsets := make([]uint32, len(d)+1)
+	nulls := make([]bool, len(d))
+	var bytes []byte
+	for i, v := range d {
+		if v == nil {
+			nulls[i] = true
+		} else {
+			if !utf8.ValidString(*v) {
+				return nil, fmt.Errorf("column %q (STR) row %d: invalid UTF-8", col.Name, i)
+			}
+			bytes = append(bytes, *v...)
+		}
+		if uint64(len(bytes)) > 0xFFFFFFFF {
+			return nil, fmt.Errorf("column %q (STR): exceeds 4 GiB", col.Name)
+		}
+		offsets[i+1] = uint32(len(bytes))
+	}
+	return &packed{kind: "str", offsets: offsets, bytes: bytes, validity: validityOf(nulls), n: len(d)}, nil
+}
+
+func validityPtr(v []byte) *C.uint8_t {
+	if v == nil {
+		return nil
+	}
+	return (*C.uint8_t)(unsafe.Pointer(&v[0]))
+}
+
 // WriteFile writes a DataBlock to KORE binary file via CGo kore-ffi.
 //
-// It never drops data: a column the SDK cannot store (anything but []float64 or
-// []int64, or an empty column) makes WriteFile return an error naming the column
-// and its type, before any file is written.
+// Storable columns: []int64 (I64), []float64 (F64), []bool or []*bool (BOOL), []string or
+// []*string (STR); a nil pointer is a null row. It never drops data: any other column, or an
+// empty column, makes WriteFile return an error naming the column and its type, before any
+// file is written. UNVERIFIED until the SDK CI job has run it.
 func WriteFile(path string, db *DataBlock) error {
-	for _, col := range db.Columns {
-		if err := checkWritable(col); err != nil {
+	cols := make([]*packed, len(db.Columns))
+	for i, col := range db.Columns {
+		pk, err := pack(col)
+		if err != nil {
 			return err
 		}
+		cols[i] = pk
 	}
 
 	cPath := C.CString(path)
@@ -284,67 +464,55 @@ func WriteFile(path string, db *DataBlock) error {
 
 	handle := C.kore_block_new()
 	if handle == nil {
-		return errors.New("kore_block_new returned null")
+		return fmt.Errorf("kore_block_new returned null: %s", lastError())
 	}
 	defer C.kore_block_free(handle)
 
-	for _, col := range db.Columns {
+	for i, col := range db.Columns {
+		pk := cols[i]
 		cName := C.CString(col.Name)
 		var rc C.int
-		switch d := col.Data.(type) {
-		case []float64:
-			rc = C.kore_block_add_f64(handle, cName, (*C.double)(&d[0]), C.size_t(len(d)))
-		case []int64:
-			rc = C.kore_block_add_i64(handle, cName, (*C.int64_t)(&d[0]), C.size_t(len(d)))
+		n := C.uint64_t(pk.n)
+		switch pk.kind {
+		case "f64":
+			rc = C.kore_block_add_f64_v(handle, cName, (*C.double)(&pk.f64[0]), validityPtr(pk.validity), n)
+		case "i64":
+			rc = C.kore_block_add_i64_v(handle, cName, (*C.int64_t)(&pk.i64[0]), validityPtr(pk.validity), n)
+		case "bool":
+			rc = C.kore_block_add_bool_v(handle, cName, (*C.uint8_t)(&pk.bools[0]), validityPtr(pk.validity), n)
+		case "str":
+			var bp *C.uint8_t
+			if len(pk.bytes) > 0 {
+				bp = (*C.uint8_t)(unsafe.Pointer(&pk.bytes[0]))
+			}
+			rc = C.kore_block_add_str_v(handle, cName, (*C.uint32_t)(&pk.offsets[0]), bp,
+				C.uint64_t(len(pk.bytes)), validityPtr(pk.validity), n)
 		}
 		C.free(unsafe.Pointer(cName))
 		if rc != 0 {
-			return fmt.Errorf("adding column %q (%s) failed (rc=%d)", col.Name, col.Type, int(rc))
+			return fmt.Errorf("adding column %q (%s) failed (rc=%d): %s", col.Name, col.Type, int(rc), lastError())
 		}
 	}
 
 	rc := C.kore_write_file(cPath, handle)
 	if rc != 0 {
-		return fmt.Errorf("kore_write_file failed (rc=%d)", int(rc))
-	}
-	return nil
-}
-
-// checkWritable returns an error unless the column can be stored exactly.
-func checkWritable(col *Column) error {
-	switch d := col.Data.(type) {
-	case []float64:
-		if col.Type != F64 {
-			return fmt.Errorf("column %q declared %s but holds []float64", col.Name, col.Type)
-		}
-		if len(d) == 0 {
-			return fmt.Errorf("column %q (%s): empty columns are not supported", col.Name, col.Type)
-		}
-	case []int64:
-		if col.Type != I64 {
-			return fmt.Errorf("column %q declared %s but holds []int64", col.Name, col.Type)
-		}
-		if len(d) == 0 {
-			return fmt.Errorf("column %q (%s): empty columns are not supported", col.Name, col.Type)
-		}
-	default:
-		return fmt.Errorf("column %q has type %s (%T), which the Go SDK cannot store (supported: I64, F64); refusing to drop it",
-			col.Name, col.Type, col.Data)
+		return fmt.Errorf("kore_write_file failed (rc=%d): %s", int(rc), lastError())
 	}
 	return nil
 }
 
 // ReadFile reads KORE binary file into DataBlock via CGo kore-ffi.
 //
-// It returns an error for any column that cannot be read exactly (anything but
-// int64 or float64); it never returns lossy data.
+// I64 -> []int64, F64 -> []float64, BOOL -> []*bool, STR -> []*string (nil = null row).
+// A numeric column that contains nulls is an error (the Go numeric types cannot hold a null);
+// an unknown column type is an error. It never returns lossy data.
 func ReadFile(path string) (*DataBlock, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
 
 	handle := C.kore_read_file(cPath)
 	if handle == nil {
-		return nil, fmt.Errorf("kore_read_file failed: %s", path)
+		return nil, fmt.Errorf("kore_read_file failed: %s: %s", path, lastError())
 	}
 	defer C.kore_block_free(handle)
 
@@ -352,6 +520,10 @@ func ReadFile(path string) (*DataBlock, error) {
 	ncols := int(C.kore_block_num_cols(handle))
 	db := NewDataBlock()
 	db.NumRows = nrows
+	capRows := nrows
+	if capRows < 1 {
+		capRows = 1
+	}
 
 	for ci := 0; ci < ncols; ci++ {
 		cName := C.kore_block_col_name(handle, C.size_t(ci))
@@ -362,45 +534,82 @@ func ReadFile(path string) (*DataBlock, error) {
 		C.kore_free_string(cName)
 
 		ty := int(C.kore_block_col_type(handle, C.size_t(ci))) // 0 i64, 1 f64, 2 bool, 3 str, 4 str-dict
-		cCol := C.CString(colName)
+		valid := make([]byte, capRows)
+		vp := (*C.uint8_t)(unsafe.Pointer(&valid[0]))
+		idx := C.size_t(ci)
 		var err error
 		switch ty {
 		case 1:
-			vals := make([]float64, nrows)
-			var n int64
-			if nrows > 0 {
-				n = int64(C.kore_block_get_f64(handle, cCol, (*C.double)(&vals[0]), C.uint64_t(nrows)))
-			}
-			if n != nrows {
-				err = fmt.Errorf("column %q (F64): read %d of %d rows", colName, n, nrows)
-			} else {
-				err = db.AddColumn(colName, F64, vals)
+			vals := make([]float64, capRows)
+			n := int64(C.kore_block_get_f64_v(handle, idx, (*C.double)(&vals[0]), vp, C.uint64_t(nrows)))
+			if n < 0 {
+				err = fmt.Errorf("reading column %q (F64) failed: %s", colName, lastError())
+			} else if err = noNulls(colName, "F64", valid, n); err == nil {
+				err = db.AddColumn(colName, F64, vals[:n])
 			}
 		case 0:
-			vals := make([]int64, nrows)
-			var n int64
-			if nrows > 0 {
-				n = int64(C.kore_block_get_i64(handle, cCol, (*C.int64_t)(&vals[0]), C.uint64_t(nrows)))
+			vals := make([]int64, capRows)
+			n := int64(C.kore_block_get_i64_v(handle, idx, (*C.int64_t)(&vals[0]), vp, C.uint64_t(nrows)))
+			if n < 0 {
+				err = fmt.Errorf("reading column %q (I64) failed: %s", colName, lastError())
+			} else if err = noNulls(colName, "I64", valid, n); err == nil {
+				err = db.AddColumn(colName, I64, vals[:n])
 			}
-			if n != nrows {
-				err = fmt.Errorf("column %q (I64): read %d of %d rows", colName, n, nrows)
+		case 2:
+			raw := make([]byte, capRows)
+			n := int64(C.kore_block_get_bool_v(handle, idx, (*C.uint8_t)(&raw[0]), vp, C.uint64_t(nrows)))
+			if n < 0 {
+				err = fmt.Errorf("reading column %q (BOOL) failed: %s", colName, lastError())
 			} else {
-				err = db.AddColumn(colName, I64, vals)
+				out := make([]*bool, n)
+				for i := int64(0); i < n; i++ {
+					if valid[i] != 0 {
+						b := raw[i] != 0
+						out[i] = &b
+					}
+				}
+				err = db.AddColumn(colName, BOOL, out)
+			}
+		case 3, 4:
+			total := int64(C.kore_block_str_bytes(handle, idx))
+			if total < 0 {
+				err = fmt.Errorf("reading column %q (STR) failed: %s", colName, lastError())
+				break
+			}
+			offs := make([]uint32, nrows+1)
+			bytes := make([]byte, total+1)
+			n := int64(C.kore_block_get_str_v(handle, idx, (*C.uint32_t)(&offs[0]),
+				(*C.uint8_t)(unsafe.Pointer(&bytes[0])), C.uint64_t(total), vp))
+			if n < 0 {
+				err = fmt.Errorf("reading column %q (STR) failed: %s", colName, lastError())
+			} else {
+				out := make([]*string, n)
+				for i := int64(0); i < n; i++ {
+					if valid[i] != 0 {
+						str := string(bytes[offs[i]:offs[i+1]])
+						out[i] = &str
+					}
+				}
+				err = db.AddColumn(colName, STR, out)
 			}
 		default:
-			names := []string{"I64", "F64", "BOOL", "STR", "STR_DICT"}
-			tn := fmt.Sprintf("unknown(%d)", ty)
-			if ty >= 0 && ty < len(names) {
-				tn = names[ty]
-			}
-			err = fmt.Errorf("column %q has type %s, which the Go SDK cannot read (supported: I64, F64); refusing to return lossy data", colName, tn)
+			err = fmt.Errorf("column %q has unknown native type code %d; refusing to return lossy data", colName, ty)
 		}
-		C.free(unsafe.Pointer(cCol))
 		if err != nil {
 			return nil, err
 		}
 	}
 	return db, nil
+}
+
+// noNulls errors if any of the first n rows is null.
+func noNulls(col, tn string, valid []byte, n int64) error {
+	for i := int64(0); i < n; i++ {
+		if valid[i] == 0 {
+			return fmt.Errorf("column %q (%s) row %d is null; the Go SDK cannot return a null in a numeric column", col, tn, i)
+		}
+	}
+	return nil
 }
 
 // errUnsupported is returned by APIs that are not bound to the native library.

@@ -313,28 +313,6 @@ namespace Kore.Tests
             System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kore_cs_" + Guid.NewGuid().ToString("N") + ".kore");
 
         [Fact]
-        public void StringColumnThrowsNamingColumnAndType()
-        {
-            var block = new KoreFileFormat.DataBlock();
-            block.AddColumn("my_col", KoreFileFormat.DataType.STR, new List<string> { "a", "b" });
-            var path = TmpPath();
-            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(path, block));
-            Assert.Contains("my_col", ex.Message);
-            Assert.Contains("STR", ex.Message);
-            Assert.False(System.IO.File.Exists(path));
-        }
-
-        [Fact]
-        public void BoolColumnThrowsNamingColumnAndType()
-        {
-            var block = new KoreFileFormat.DataBlock();
-            block.AddColumn("flag", KoreFileFormat.DataType.BOOL, new List<bool> { true, false });
-            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(TmpPath(), block));
-            Assert.Contains("flag", ex.Message);
-            Assert.Contains("BOOL", ex.Message);
-        }
-
-        [Fact]
         public void EmptyNumericColumnThrows()
         {
             var block = new KoreFileFormat.DataBlock();
@@ -379,6 +357,82 @@ namespace Kore.Tests
                 Assert.Contains("not supported", ex.Message);
                 Assert.DoesNotContain("pending", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
+        }
+    }
+
+    // Typed-column tests T1-T4 (docs/reviews/PR_SDK_CI.md), mirroring kore-ruby R1-R4.
+    // UNVERIFIED until the SDK CI job has run them.
+    public class TypedColumnTests
+    {
+        private static string TmpPath() =>
+            System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kore_cs_typed_" + Guid.NewGuid().ToString("N") + ".kore");
+
+        [Fact]
+        public void T1_RoundTripAllTypesWithNulls()
+        {
+            var b = new KoreFileFormat.DataBlock();
+            b.AddColumn("i", KoreFileFormat.DataType.I64, new List<long> { 1, 2, 3 });
+            b.AddColumn("f", KoreFileFormat.DataType.F64, new List<double> { 1.5, 2.5, 3.5 });
+            b.AddColumn("b", KoreFileFormat.DataType.BOOL, new List<bool?> { true, false, null });
+            b.AddColumn("s", KoreFileFormat.DataType.STR, new List<string?> { "a", null, "h\u00e9llo" });
+            var p = TmpPath();
+            try
+            {
+                KoreFileFormat.WriteFile(p, b);
+                var r = KoreFileFormat.ReadFile(p);
+                Assert.Equal(new[] { "i", "f", "b", "s" }, r.Columns.ConvertAll(c => c.Name));
+                Assert.Equal(new[] { KoreFileFormat.DataType.I64, KoreFileFormat.DataType.F64,
+                    KoreFileFormat.DataType.BOOL, KoreFileFormat.DataType.STR }, r.Columns.ConvertAll(c => c.Type));
+                Assert.Equal(new long[] { 1, 2, 3 }, (long[])r.GetColumn("i").Data);
+                Assert.Equal(new double[] { 1.5, 2.5, 3.5 }, (double[])r.GetColumn("f").Data);
+                Assert.Equal(new bool?[] { true, false, null }, (bool?[])r.GetColumn("b").Data);
+                Assert.Equal(new string?[] { "a", null, "h\u00e9llo" }, (string?[])r.GetColumn("s").Data);
+            }
+            finally { if (System.IO.File.Exists(p)) System.IO.File.Delete(p); }
+        }
+
+        [Fact]
+        public void T2_Int64BeyondTwoPow53IsExact()
+        {
+            var vals = new List<long> { (1L << 53) + 1, long.MaxValue, long.MinValue, 0 };
+            var b = new KoreFileFormat.DataBlock();
+            b.AddColumn("big", KoreFileFormat.DataType.I64, vals);
+            var p = TmpPath();
+            try
+            {
+                KoreFileFormat.WriteFile(p, b);
+                Assert.Equal(vals.ToArray(), (long[])KoreFileFormat.ReadFile(p).GetColumn("big").Data);
+            }
+            finally { if (System.IO.File.Exists(p)) System.IO.File.Delete(p); }
+        }
+
+        [Theory]
+        [InlineData(KoreFileFormat.DataType.ARRAY, "ARRAY")]
+        [InlineData(KoreFileFormat.DataType.STRUCT, "STRUCT")]
+        [InlineData(KoreFileFormat.DataType.STR_DICT, "STR_DICT")]
+        public void T3_UnsupportedTypesThrowNamingColumnAndTypeAndWriteNothing(KoreFileFormat.DataType t, string tn)
+        {
+            var b = new KoreFileFormat.DataBlock();
+            b.AddColumn("good", KoreFileFormat.DataType.I64, new List<long> { 1, 2 });
+            b.AddColumn("weird_col", t, new List<long> { 1, 2 });
+            var p = TmpPath();
+            var ex = Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(p, b));
+            Assert.Contains("weird_col", ex.Message);
+            Assert.Contains(tn, ex.Message);
+            Assert.False(System.IO.File.Exists(p));
+        }
+
+        [Fact]
+        public void T4_UnknownDtypeAndMismatchedDataThrow()
+        {
+            var p = TmpPath();
+            var b1 = new KoreFileFormat.DataBlock();
+            b1.AddColumn("c1", (KoreFileFormat.DataType)99, new List<long> { 1 });
+            Assert.Contains("c1", Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(p, b1)).Message);
+            var b2 = new KoreFileFormat.DataBlock();
+            b2.AddColumn("c2", KoreFileFormat.DataType.I64, new List<string> { "x" });
+            Assert.Contains("c2", Assert.Throws<NotSupportedException>(() => KoreFileFormat.WriteFile(p, b2)).Message);
+            Assert.False(System.IO.File.Exists(p));
         }
     }
 }

@@ -78,7 +78,7 @@ export class Column {
   constructor(
     public name: string,
     public dtype: DataType,
-    public data: number[] | boolean[] | string[],
+    public data: ColumnValues,
     public stats?: ColumnStats
   ) {}
 
@@ -105,7 +105,7 @@ export class DataBlock {
   addColumn(
     name: string,
     dtype: DataType,
-    data: number[] | boolean[] | string[]
+    data: ColumnValues
   ): void {
     if (this.numRows === 0) {
       this.numRows = data.length;
