@@ -99,3 +99,13 @@ Ties are not checked: several rows on the latest date, or equal values at the cu
 ## Tests (W4)
 
 Full `cargo test --offline -p kore-self` on the repaired code: 816 passed, 1 failed, 15 ignored. The failure is the time-budget test `daily::tests::vii_hundred_idle_ticks_no_events_under_budget`; rerun alone: 1 passed.
+
+## Blind set F5 for the repaired build (pre-registered before running it)
+
+Written by a third independent agent that read no code, docs or earlier set; not read by the developer. 8 new schemas, 371 answerable and 169 must-refuse questions, centred on
+"latest", top N, ties, date columns, grouping, thresholds and id columns; every gold matched in DuckDB and plain Python. Folder `C:/Users/skathera/kw/cov-blind5`, last line of `SHA256.txt`:
+`5ed9d0bf42cd69b17e7d45c950dc4ab09457ecc286cb174903b85b64e1f17e1d`.
+
+- The reasoner code is the repaired build (ad0deef4) merged with main 82b006cc, unchanged. It is run once, in both modes. Ties are a known gap, not fixed before this run.
+- Any answer to a must-refuse question is wrong. "Zero wrong" is claimed only if wrong = 0 on both parts, and then with the exact 95% upper bound.
+- Fixed before the run: F5 gold returns years as integers, our SQL as text; "2025" and 2025 count as equal.

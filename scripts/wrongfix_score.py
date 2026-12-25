@@ -11,7 +11,8 @@ def norm(v):
     return ("s", str(v))
 
 def eq(a, b):
-    if a[0] != b[0]: return False
+    if a[0] != b[0]:  # a year as text and as a number is the same year
+        return any(x[0] == "s" and x[1].isdigit() and len(x[1]) == 4 and y[0] == "f" and float(x[1]) == y[1] for x, y in ((a, b), (b, a)))
     return abs(a[1] - b[1]) <= 1e-9 * max(1.0, abs(a[1]), abs(b[1])) if a[0] == "f" else a == b
 
 def rows(con, sql): return sorted(tuple(norm(v) for v in r) for r in con.execute(sql).fetchall())
