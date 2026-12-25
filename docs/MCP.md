@@ -65,8 +65,14 @@ Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
   hashed from codes + sorted dictionary (same values, same hash,
   regardless of writer dictionary order). A repeat verify of an
   unchanged file returns the cached proof.
-- **kore_convert** `{src, dst}` — CSV/TSV/JSONL/Parquet → `.kore`/`.hkore`
-  (or back to CSV/Parquet), size comparison, round-trip verified by hash.
+- **kore_convert** `{src, dst}` — any format to any format:
+  csv/tsv/json/jsonl/parquet/feather/orc/avro/xlsx/`.kore`/`.hkore` in both
+  directions (also `kore convert <src> <dst>` / `kore-mcp convert <src> <dst>`),
+  size comparison, destination re-read and verified by hash; known format
+  losses (CSV empty-vs-null, XLSX float64 integers) come back in `warnings`
+  with `roundtrip_verified: false`, never silent. Parquet/Feather/ORC need
+  `pyarrow`, Avro needs `fastavro`, XLSX needs `openpyxl` — missing optional
+  packages are a loud error naming the install command.
 - **kore_migrate** `{path, dst}` — rewrite as canonical kore-3, preview off,
   proves data identical. Never overwrites in place.
 - **kore_benchmark** `{path, reps?}` — genuine same-data vs Parquet-zstd:

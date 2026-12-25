@@ -344,15 +344,16 @@ without it writes only the stages it has (so the bytes of the `auto` writer depe
 compressors) and MUST refuse a stage-3 column with a message that names the missing capability
 ("install the zstd extra" / "build with the zstd feature"); it must never skip or zero-fill it.
 
-### 8.4 `.hkore` payload profiles (`K2RW`, `K2RZ`)
+### 8.4 `.hkore` payload profiles (`K2RW`, `K2RN`, `K2RZ`)
 
 A `.hkore` file is the envelope of section 2 (offset line, human-readable text header, marker
 `00 4B 4F 52 45 5F 52 41 57 5F 56 32 00`, i.e. `"\0KORE_RAW_V2\0"`) followed by a payload that starts with a 4-byte magic:
 
 | Magic | Payload | Status |
 |---|---|---|
-| `K2RW` | u32 rows, u16 cols, per column (u8 dtype, u16 name length, name), then raw column data | the original profile; written when no compression is requested |
-| `K2RZ` | u8 codec, u64 LE `raw_len`, u32 LE `crc32(raw)`, then the compressed bytes of the complete `K2RW` payload `raw` | compressed profile |
+| `K2RW` | u32 rows, u16 cols, per column (u8 dtype, u16 name length, name), then raw column data | the original profile; no nulls, no BOOL |
+| `K2RN` | same meta (dtype 6 = BOOL, 1 byte/row), then per column a validity bitmap (`ceil(rows/8)` bytes, bit 1 = present) followed by column data; STR/LIST null is a `0xFFFFFFFF` length/count, distinct from empty | written when the block has any null or any BOOL column |
+| `K2RZ` | u8 codec, u64 LE `raw_len`, u32 LE `crc32(raw)`, then the compressed bytes of the complete `K2RW`/`K2RN` payload `raw` | compressed profile |
 
 Codec ids: `1` = zlib (RFC 1950 stream; stdlib everywhere), `2` = Zstandard frame (optional capability,
 same rule as the optional zstd above: never a default dependency; a reader without it MUST refuse
@@ -363,10 +364,13 @@ Rules: the text header of a compressed file is the same as for an uncompressed o
 opt-in preview remain readable in any editor. A reader MUST check, in this order: magic known,
 `raw_len` plausible (the Python reader refuses above 2^36), codec known, decompressed length equals
 `raw_len` (decompression is bounded by it), CRC-32 equals the stored value; any failure is a refusal. Writers
-choose the profile explicitly (Python: `write_hybrid(path, block, compress=None|'zlib'|'zstd')`; default
-`None`, bytes unchanged). **Forward compatibility:** every released reader verifies the `K2RW` magic
-and therefore refuses a `K2RZ` file loudly instead of misreading it (Python <= 1.8.21 raises "not an
-.hkore (K2RW) payload"). Reader status: Python reads and writes both profiles. The Rust FFI writer
+choose compression explicitly (Python: `write_hybrid(path, block, compress=None|'zlib'|'zstd')`; default
+`None`). A block with no nulls and no BOOL column is written as byte-identical legacy `K2RW`; any null
+or BOOL column switches the payload to `K2RN` (before this, null numerics crashed the writer, null
+strings silently became the text `"None"`, and BOOL degraded to I64 1/0 — all three are now exact).
+**Forward compatibility:** every released reader verifies the payload magic and therefore refuses a
+`K2RZ` or `K2RN` file loudly instead of misreading it. Reader status: Python reads and writes all
+three profiles; old `K2RW` files read unchanged. The Rust FFI writer
 (`kore-py` `write_hkore`) writes `K2RW` only; there is no Rust or Java `.hkore` reader (nothing to
 update); a Rust or Java reader added later MUST implement this section. Conformance:
 `tests/fixtures/hkore/` (section 12).

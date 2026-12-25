@@ -3898,7 +3898,8 @@ def _cli_main() -> None:
         print("\nUsage:")
         print("  kore inspect <file>          � show schema + preview (fast, no full read)")
         print("  kore stats   <file>          � show file size breakdown")
-        print("  kore convert <src> <dst>     � convert .kore ? .hkore")
+        print("  kore convert <src> <dst>     - any format to any format (csv/tsv/json/jsonl/")
+        print("                                 parquet/feather/orc/avro/xlsx/.kore/.hkore)")
         print("  kore bench                   � quick write/read benchmark")
         print("  kore mcp                     � MCP server for AI tools (same as kore-mcp)")
         print("  kore version                 � show version")
@@ -3944,14 +3945,18 @@ def _cli_main() -> None:
 
     elif cmd == 'convert':
         if len(args) < 3:
-            print("Usage: kore convert <src> <dst>"); return
-        src, dst = args[1], args[2]
-        block = read_file(src) if src.endswith('.kore') else read_hybrid(src)
-        if dst.endswith('.hkore'):
-            write_hybrid(dst, block)
-        else:
-            write_file(dst, block)
-        print(f"  Converted: {src} ? {dst}")
+            print("Usage: kore convert <src> <dst>  (csv/tsv/json/jsonl/parquet/"
+                  "feather/orc/avro/xlsx/.kore/.hkore, both directions)"); return
+        import kore_mcp_server
+        try:
+            out = kore_mcp_server.kore_convert(args[1], args[2])
+        except Exception as e:
+            print(f"Error: {e}"); raise SystemExit(1)
+        print(f"  Converted: {args[1]} -> {args[2]}  "
+              f"({out['rows']:,} rows, {out['src_bytes']:,} -> {out['dst_bytes']:,} bytes, "
+              f"roundtrip_verified={out['roundtrip_verified']})")
+        for w in out.get('warnings', []):
+            print(f"  warning: {w}")
 
     elif cmd == 'bench':
         import time, array as _arr
@@ -6314,8 +6319,17 @@ _HKORE_RAW_MARKER    = b'\x00KORE_RAW_V2\x00'          # v2 raw IEEE-754
 
 # Binary section layout after _HKORE_RAW_MARKER:
 #   4B magic 'K2RW' | 4B nrows uint32LE | 2B ncols uint16LE
-#   for each col: 1B dtype(0=F64,1=I64) | 2B name_len | name_len B UTF-8
-#   for each col: nrows*8 B raw IEEE-754 (contiguous column store)
+#   for each col: 1B dtype(0=F64,1=I64,2=STR,3/4/5=LIST) | 2B name_len | name
+#   for each col: column data (numeric nrows*8 B raw, STR/LIST length-prefixed)
+# K2RW has no nulls and no BOOL (bool used to degrade to I64 1/0, null strings
+# silently became the text "None", null numerics crashed the writer). When a
+# block has any null or any BOOL column the writer emits magic 'K2RN' instead:
+# same meta (plus dtype 6=BOOL, 1 B/row), then per column a validity bitmap
+# (ceil(nrows/8) B, bit=1 means present) followed by the column data with
+# placeholders at null slots (STR/LIST null = 0xFFFFFFFF length/count, so
+# empty string/list stays distinct from null). Old readers check the magic
+# and refuse K2RN loudly; this reader reads both. No-null/no-bool blocks
+# stay byte-identical K2RW.
 #
 # First 24 bytes of file: "KORE2 offset=NNNNNNNNNN\n" � exact binary start offset.
 # Reader seeks directly to binary section: open ? read(24) ? seek(N) ? read ? done.
@@ -6382,45 +6396,77 @@ def write_hybrid(path, block, preview_rows=0, compress=None):
     cols = block.columns
     nrows, ncols = block.num_rows, block.num_columns
 
-    # Pre-build column byte buffers (done before text header � known size needed for offset)
-    def _col_bytes(col):
-        dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
+    def _dn(col):
+        return col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
+
+    def _tag(dn):
+        return (3 if dn in ('LIST_I64', '4') else 4 if dn in ('LIST_F64', '5')
+                else 5 if dn in ('LIST_STR', '6') else 6 if dn in ('BOOL', 'BOOLEAN')
+                else 2 if dn in ('STR', 'STRING', 'STR_DICT')
+                else 0 if dn in ('F64', 'FLOAT64', '2') else 1)
+
+    # K2RN (nulls/bool) only when needed; otherwise byte-identical legacy K2RW.
+    # Note: legacy numeric '3' meant STR in old writers; DataType.BOOL name is
+    # 'BOOL', so bool is detected by name, never by the ambiguous numeric code.
+    def _has_null(col):
         d = col.data
+        return not isinstance(d, _arr.array) and any(v is None for v in d)
+    use_k2rn = any(_dn(c) in ('BOOL', 'BOOLEAN') or _has_null(c) for c in cols)
+
+    # Pre-build column byte buffers (done before text header: known size needed for offset)
+    def _col_bytes(col):
+        dn = _dn(col)
+        d = list(col.data)
+        out = bytearray()
+        if use_k2rn:
+            bitmap = bytearray((nrows + 7) // 8)
+            for i, v in enumerate(d):
+                if v is not None:
+                    bitmap[i >> 3] |= 1 << (i & 7)
+            out += bitmap
         if dn in ('LIST_I64', '4', 'LIST_F64', '5', 'LIST_STR', '6'):
-            # Nested list: write count + elements per row
-            buf = bytearray()
             for row in d:
-                items = row if row is not None else []
-                buf += struct.pack('<I', len(items))
-                for item in items:
+                if row is None:
+                    out += struct.pack('<I', 0xFFFFFFFF)
+                    continue
+                out += struct.pack('<I', len(row))
+                for item in row:
+                    if item is None:
+                        raise ValueError(f"column {col.name!r}: null inside a list "
+                                         "cannot be stored in .hkore; refusing")
                     if dn in ('LIST_STR', '6'):
                         sb = str(item).encode('utf-8')
-                        buf += struct.pack('<I', len(sb)) + sb
+                        out += struct.pack('<I', len(sb)) + sb
                     elif dn in ('LIST_F64', '5'):
-                        buf += struct.pack('<d', float(item))
+                        out += struct.pack('<d', float(item))
                     else:
-                        buf += struct.pack('<q', int(item))
-            return bytes(buf)
-        if dn in ('STR', 'STRING', '3'):
-            # length-prefixed UTF-8 strings
-            buf = bytearray()
-            for s in d:
-                sb = str(s).encode('utf-8')
-                buf += struct.pack('<I', len(sb)) + sb
-            return bytes(buf)
-        if isinstance(d, _arr.array):
-            return d.tobytes()
-        return _arr.array('d' if dn in ('F64','FLOAT64','2') else 'q', d).tobytes()
+                        out += struct.pack('<q', int(item))
+            return bytes(out)
+        if dn in ('STR', 'STRING', 'STR_DICT'):
+            for v in d:
+                if v is None:
+                    out += struct.pack('<I', 0xFFFFFFFF)  # null, distinct from ""
+                else:
+                    sb = str(v).encode('utf-8')
+                    out += struct.pack('<I', len(sb)) + sb
+            return bytes(out)
+        if dn in ('BOOL', 'BOOLEAN'):
+            out += bytes(1 if v else 0 for v in d)  # null slot = 0, bitmap decides
+            return bytes(out)
+        if isinstance(col.data, _arr.array) and not use_k2rn:
+            return col.data.tobytes()
+        if dn in ('F64', 'FLOAT64', '2'):
+            out += _arr.array('d', [0.0 if v is None else float(v) for v in d]).tobytes()
+        else:
+            out += _arr.array('q', [0 if v is None else int(v) for v in d]).tobytes()
+        return bytes(out)
 
     col_bufs = [_col_bytes(col) for col in cols]
 
-    # K2RW binary header
-    bin_hdr = struct.pack('<4sIH', b'K2RW', nrows, ncols)
+    bin_hdr = struct.pack('<4sIH', b'K2RN' if use_k2rn else b'K2RW', nrows, ncols)
     for col in cols:
-        dn = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
         nb = col.name.encode('utf-8')
-        dtype_tag = 3 if dn in ('LIST_I64','4') else (4 if dn in ('LIST_F64','5') else (5 if dn in ('LIST_STR','6') else (2 if dn in ('STR','STRING','3') else (0 if dn in ('F64','FLOAT64','2') else 1))))
-        bin_hdr += struct.pack('<BH', dtype_tag, len(nb)) + nb
+        bin_hdr += struct.pack('<BH', _tag(_dn(col)), len(nb)) + nb
 
     # Text body (everything after the 24-byte offset line)
     n_prev = _preview_count(preview_rows, nrows)  # None/0 = none, capped
@@ -6497,11 +6543,12 @@ def read_hybrid(path, columns=None):
                 if len(k2rw) < 10:
                     raise ValueError("truncated .hkore file (payload header)")
             _magic, nrows, ncols = struct.unpack('<4sIH', k2rw)
-            if _magic != b'K2RW':
+            if _magic not in (b'K2RW', b'K2RN'):
                 raise ValueError(
-                    f"not an .hkore (K2RW) payload (magic {_magic!r}): this looks like a .kore v3 file "
+                    f"not an .hkore (K2RW/K2RN) payload (magic {_magic!r}): this looks like a .kore v3 file "
                     "(native-1 / python-1 / legacy layout) or a newer .hkore profile; read it with "
                     "read_file or upgrade kore-fileformat")
+            k2rn = _magic == b'K2RN'  # validity bitmaps + BOOL tag 6
             cols_meta = []
             for _ in range(ncols):
                 dtype_byte, name_len = struct.unpack('<BH', f.read(3))
@@ -6510,11 +6557,18 @@ def read_hybrid(path, columns=None):
             block = DataBlock()
             for name, dtype_tag in cols_meta:
                 skip = want is not None and name not in want
+                bitmap = f.read((nrows + 7) // 8) if k2rn else None
+                if k2rn and len(bitmap) != (nrows + 7) // 8:
+                    raise ValueError("truncated .hkore file (validity bitmap)")
+                present = (lambda i: bitmap is None or (bitmap[i >> 3] >> (i & 7)) & 1)
                 if dtype_tag in (3, 4, 5):
-                    # LIST: read count + elements per row
                     lists = []
-                    for _ in range(nrows):
+                    for i in range(nrows):
                         count = struct.unpack('<I', f.read(4))[0]
+                        if count == 0xFFFFFFFF:  # null list, distinct from []
+                            if not skip:
+                                lists.append(None)
+                            continue
                         if skip:
                             if dtype_tag == 5:
                                 for __ in range(count):
@@ -6532,21 +6586,33 @@ def read_hybrid(path, columns=None):
                                     items.append(struct.unpack('<d', f.read(8))[0])
                                 else:
                                     items.append(struct.unpack('<q', f.read(8))[0])
-                            lists.append(items)
+                            lists.append(items if present(i) else None)
                     if not skip:
-                        dt = DataType.I64  # LIST stored as nested
-                        block.add_column(name, dt, lists)
+                        block.add_column(name, DataType.I64, lists)  # LIST nested
                 elif dtype_tag == 2:
                     strings = []
-                    for _ in range(nrows):
+                    for i in range(nrows):
                         slen = struct.unpack('<I', f.read(4))[0]
+                        if slen == 0xFFFFFFFF:  # null, distinct from ""
+                            if not skip:
+                                strings.append(None)
+                            continue
                         if skip:
                             f.seek(slen, 1)
                         else:
-                            strings.append(f.read(slen).decode('utf-8'))
+                            v = f.read(slen).decode('utf-8')
+                            strings.append(v if present(i) else None)
                     if not skip:
                         block.add_column(name, DataType.STR, strings)
-                else:
+                elif dtype_tag == 6:  # BOOL, 1 byte/row (K2RN only)
+                    data = f.read(nrows)
+                    if len(data) != nrows:
+                        raise ValueError("truncated .hkore file (bool column)")
+                    if not skip:
+                        block.add_column(name, DataType.BOOL,
+                                         [bool(data[i]) if present(i) else None
+                                          for i in range(nrows)])
+                elif dtype_tag in (0, 1):
                     nbytes = nrows * 8
                     if skip:
                         f.seek(nbytes, 1)
@@ -6557,7 +6623,14 @@ def read_hybrid(path, columns=None):
                         if len(data) != nbytes:
                             raise ValueError("truncated .hkore file (column data)")
                         a.frombytes(data)
-                        block.add_column(name, DataType.F64 if is_f64 else DataType.I64, a)
+                        if bitmap is not None and not all(present(i) for i in range(nrows)):
+                            vals = [a[i] if present(i) else None for i in range(nrows)]
+                            block.add_column(name, DataType.F64 if is_f64 else DataType.I64, vals)
+                        else:
+                            block.add_column(name, DataType.F64 if is_f64 else DataType.I64, a)
+                else:
+                    raise ValueError(f"unknown .hkore dtype tag {dtype_tag} for column "
+                                     f"{name!r}; upgrade kore-fileformat")
             block.num_rows = nrows
             return block
 

@@ -1254,93 +1254,225 @@ def _typed_column(name, vals):
     raise ValueError(f"column {name!r}: {bad} values cannot be stored exactly; refusing to stringify")
 
 
-def kore_convert(src, dst):
-    s = safe_path(src)
-    d = safe_path(dst, must_exist=False)
-    if os.path.realpath(s) == os.path.realpath(d):
-        raise ValueError("dst must differ from src (never overwrite in place)")
-    src_size = os.path.getsize(s)
-    if s.endswith((".csv", ".tsv")):
+_CONVERT_EXTS = (".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".parquet",
+                 ".feather", ".arrow", ".ipc", ".orc", ".avro", ".xlsx",
+                 ".kore", ".hkore")
+
+
+def _ext(p):
+    return os.path.splitext(p)[1].lower()
+
+
+def _need(mod, fmt):
+    try:
+        import importlib
+        return importlib.import_module(mod)
+    except ImportError:
+        raise ValueError(f"{fmt} needs the optional {mod} package: pip install {mod}")
+
+
+def _rows_to_block(rows, fmt):
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        raise ValueError(f"{fmt} must contain one object per row; refusing")
+    names = list(dict.fromkeys(k for r in rows for k in r))  # union, no silent drop
+    cols = {n: _typed_column(n, [r.get(n) for r in rows]) for n in names}
+    return _block_from_columns(cols)
+
+
+def _arrow_table_to_block(table, fmt):
+    cols = {}
+    for field in table.schema:
+        t = str(field.type)
+        base = t.split("[")[0].removeprefix("dictionary<values=").split(",")[0]
+        if base not in ("bool", "int8", "int16", "int32", "int64", "uint8", "uint16",
+                        "uint32", "uint64", "float", "double", "string", "large_string"):
+            raise ValueError(
+                f"column {field.name!r}: {fmt} type {t} cannot be stored exactly; "
+                "refusing to stringify")
+        cols[field.name] = _typed_column(field.name,
+                                         table.column(field.name).to_pylist())
+    return _block_from_columns(cols)
+
+
+def _read_any(s):
+    """Read any supported format into a block. Returns (block, warnings)."""
+    ext, warnings = _ext(s), []
+    if ext in (".csv", ".tsv"):
         with open(s, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f, delimiter="\t" if s.endswith(".tsv") else ",")
-            names = reader.fieldnames
-            rows = list(reader)
+            reader = csv.DictReader(f, delimiter="\t" if ext == ".tsv" else ",")
+            names, rows = reader.fieldnames, list(reader)
         if not names or not any(names):
             raise ValueError("CSV has no header row; refusing to guess a schema")
         if len(set(names)) != len(names) or not all(names):
             raise ValueError(f"CSV header has duplicate/empty column names: {names}")
         if any(None in r or any(v is None for v in r.values()) for r in rows):
             raise ValueError("CSV has ragged rows (field count != header); refusing")
-        cols = {n: _infer([r[n] for r in rows]) for n in names}
-        block = _block_from_columns(cols)
-    elif s.endswith(".jsonl"):
+        if any(r[n] == "" for r in rows for n in names):
+            warnings.append("csv/tsv: empty cells read as null "
+                            "(the format cannot distinguish empty string from null)")
+        return _block_from_columns(
+            {n: _infer([r[n] for r in rows]) for n in names}), warnings
+    if ext == ".json":
+        with open(s, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            data = data["rows"]
+        return _rows_to_block(data if isinstance(data, list) else [], "JSON"), warnings
+    if ext in (".jsonl", ".ndjson"):
         rows = [json.loads(l) for l in open(s, encoding="utf-8") if l.strip()]
-        if not rows or not all(isinstance(r, dict) for r in rows):
-            raise ValueError("JSONL must contain one JSON object per line; refusing")
-        names = list(dict.fromkeys(k for r in rows for k in r))  # union, no silent drop
-        cols = {n: _typed_column(n, [r.get(n) for r in rows]) for n in names}
-        block = _block_from_columns(cols)
-    elif s.endswith(".parquet"):
-        try:
-            import pyarrow.parquet as pq
-        except ImportError:
-            raise ValueError("parquet input needs pyarrow: pip install pyarrow")
-        table = pq.read_table(s)
+        return _rows_to_block(rows, "JSONL"), warnings
+    if ext == ".parquet":
+        pq = _need("pyarrow.parquet", "parquet")
+        return _arrow_table_to_block(pq.read_table(s), "Parquet"), warnings
+    if ext in (".feather", ".arrow", ".ipc"):
+        pa = _need("pyarrow", "feather/arrow")
+        with pa.memory_map(s, "r") as src:
+            try:
+                table = pa.ipc.open_file(src).read_all()
+            except pa.ArrowInvalid:
+                src.seek(0)
+                table = pa.ipc.open_stream(src).read_all()
+        return _arrow_table_to_block(table, "Feather/Arrow"), warnings
+    if ext == ".orc":
+        orc = _need("pyarrow.orc", "orc")
+        return _arrow_table_to_block(orc.read_table(s), "ORC"), warnings
+    if ext == ".avro":
+        fastavro = _need("fastavro", "avro")
+        with open(s, "rb") as f:
+            rows = list(fastavro.reader(f))
+        return _rows_to_block(rows, "Avro"), warnings
+    if ext == ".xlsx":
+        openpyxl = _need("openpyxl", "xlsx")
+        ws = openpyxl.load_workbook(s, read_only=True, data_only=True).active
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows or not any(v is not None for v in rows[0]):
+            raise ValueError("XLSX has no header row; refusing to guess a schema")
+        names = [str(v) for v in rows[0]]
+        if len(set(names)) != len(names):
+            raise ValueError(f"XLSX header has duplicate column names: {names}")
+        warnings.append("xlsx: Excel stores numbers as float64, so integers above "
+                        "2^53 may already be rounded in the source file, and empty "
+                        "cells read as null")
         cols = {}
-        for field in table.schema:
-            t = str(field.type)
-            base = t.split("[")[0].removeprefix("dictionary<values=").split(",")[0]
-            if base not in ("bool", "int8", "int16", "int32", "int64", "uint8", "uint16",
-                            "uint32", "uint64", "float", "double", "string", "large_string"):
-                raise ValueError(
-                    f"column {field.name!r}: Parquet type {t} cannot be stored exactly; "
-                    "refusing to stringify")
-            cols[field.name] = _typed_column(field.name, table.column(field.name).to_pylist())
-        block = _block_from_columns(cols)
-    elif s.endswith((".kore", ".hkore")):
-        block = read_block(s)
-    else:
-        raise ValueError(f"unsupported source type: {src} (csv/tsv/jsonl/parquet/kore/hkore)")
+        for i, n in enumerate(names):
+            vals = [(r[i] if i < len(r) else None) for r in rows[1:]]
+            # Excel dates/bools: bool exact, dates loud via _typed_column
+            cols[n] = _typed_column(n, vals)
+        return _block_from_columns(cols), warnings
+    if ext in (".kore", ".hkore"):
+        return read_block(s), warnings
+    raise ValueError(f"unsupported source type: {s} "
+                     f"({'/'.join(e[1:] for e in _CONVERT_EXTS)})")
 
-    if d.endswith(".hkore"):
+
+def _write_any(block, d):
+    """Write block to any supported format. Returns warnings (known losses)."""
+    ext, warnings = _ext(d), []
+    data = block_columns(block)
+    names = list(data)
+    if ext == ".hkore":
         kore.write_hybrid(d, block, preview_rows=0)
-    elif d.endswith(".kore"):
+    elif ext == ".kore":
         kore.write_file(d, block, preview_rows=0)
-    elif d.endswith(".csv"):
-        data = block_columns(block)
+    elif ext in (".csv", ".tsv"):
+        if any(v == "" for c in names for v in data[c]):
+            warnings.append("csv/tsv: empty strings and nulls both write as empty "
+                            "cells; reading back gives null (format limit)")
+        warnings.append("csv/tsv: all values write as text; types are re-inferred "
+                        "on read")
         with open(d, "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(list(data))
+            w = csv.writer(f, delimiter="\t" if ext == ".tsv" else ",")
+            w.writerow(names)
             for i in range(block.num_rows):
-                w.writerow([data[c][i] for c in data])
-    elif d.endswith(".parquet"):
-        try:
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-        except ImportError:
-            raise ValueError("parquet output needs pyarrow: pip install pyarrow")
-        pq.write_table(pa.table(block_columns(block)), d, compression="zstd")
+                w.writerow([data[c][i] for c in names])
+    elif ext in (".json", ".jsonl", ".ndjson"):
+        rows = [{c: data[c][i] for c in names} for i in range(block.num_rows)]
+        with open(d, "w", encoding="utf-8") as f:
+            if ext == ".json":
+                json.dump(rows, f, ensure_ascii=False)
+            else:
+                for r in rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    elif ext in (".parquet", ".feather", ".arrow", ".ipc", ".orc"):
+        pa = _need("pyarrow", ext[1:])
+        types = {c.name: getattr(c.dtype, "name", "") for c in block.columns}
+        table = pa.table({c: pa.array(list(data[c]),
+                                       type={"I64": pa.int64(), "F64": pa.float64(),
+                                             "BOOL": pa.bool_()}.get(types[c],
+                                                                     pa.string()))
+                          for c in names})
+        if ext == ".parquet":
+            _need("pyarrow.parquet", "parquet").write_table(
+                table, d, compression="zstd")
+        elif ext == ".orc":
+            _need("pyarrow.orc", "orc").write_table(table, d)
+        else:
+            with pa.OSFile(d, "wb") as sink:
+                with pa.ipc.new_file(sink, table.schema) as writer:
+                    writer.write_table(table)
+    elif ext == ".avro":
+        fastavro = _need("fastavro", "avro")
+        avro_type = {"I64": "long", "F64": "double", "BOOL": "boolean"}
+        schema = {"type": "record", "name": "kore", "fields": [
+            {"name": c.name,
+             "type": ["null", avro_type.get(getattr(c.dtype, "name", ""), "string")],
+             "default": None} for c in block.columns]}
+        rows = [{c: data[c][i] for c in names} for i in range(block.num_rows)]
+        with open(d, "wb") as f:
+            fastavro.writer(f, schema, rows)
+    elif ext == ".xlsx":
+        openpyxl = _need("openpyxl", "xlsx")
+        if any(isinstance(v, int) and not isinstance(v, bool) and abs(v) > 2**53
+               for c in names for v in data[c] if v is not None):
+            warnings.append("xlsx: integers above 2^53 lose precision in Excel "
+                            "(float64 cells)")
+        if any(v == "" for c in names for v in data[c]):
+            warnings.append("xlsx: empty strings read back as null (empty cells)")
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(names)
+        for i in range(block.num_rows):
+            ws.append([data[c][i] for c in names])
+        wb.save(d)
     else:
-        raise ValueError(f"unsupported destination type: {dst} (kore/hkore/csv/parquet)")
+        raise ValueError(f"unsupported destination type: {d} "
+                         f"({'/'.join(e[1:] for e in _CONVERT_EXTS)})")
+    return warnings
 
+
+def kore_convert(src, dst):
+    s = safe_path(src)
+    d = safe_path(dst, must_exist=False)
+    if os.path.realpath(s) == os.path.realpath(d):
+        raise ValueError("dst must differ from src (never overwrite in place)")
+    src_size = os.path.getsize(s)
+    block, warnings = _read_any(s)
+    warnings += _write_any(block, d)
     dst_size = os.path.getsize(d)
-    # proof: re-read destination, row count + column hashes must match source block
+    # proof: re-read destination; values must match the source block exactly.
+    # Known format losses (csv/xlsx) show up here as verified=False + warnings,
+    # never as a silent pass.
     src_data = block_columns(block)
-    if d.endswith((".kore", ".hkore")):
-        back = block_columns(read_block(d))
-        verified = all(column_hash(back[c]) == column_hash(src_data[c]) for c in src_data)
-    else:
-        verified = None
+    try:
+        back_block, _ = _read_any(d)
+        back = block_columns(back_block)
+        verified = (list(back) == list(src_data) and all(
+            column_hash(back[c]) == column_hash(src_data[c]) for c in src_data))
+    except Exception as e:
+        verified = False
+        warnings.append(f"destination re-read failed: {type(e).__name__}: {e}")
     result = {
         "src": os.path.basename(s), "dst": os.path.basename(d),
         "rows": block.num_rows, "columns": list(src_data),
         "src_bytes": src_size, "dst_bytes": dst_size,
         "size_ratio_dst_over_src": round(dst_size / src_size, 4) if src_size else None,
         "roundtrip_verified": verified,
+        "warnings": warnings,
         "proof": {"dst_sha256": sha256_file(d)},
     }
     audit("kore_convert", s, 0)
     return result
+
 
 
 def kore_migrate(path, dst):
@@ -1444,8 +1576,9 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string"}}, "required": ["path"]}},
     {"name": "kore_convert",
-     "description": "Convert CSV/TSV/JSONL/Parquet to .kore/.hkore (or back to CSV/Parquet) "
-                    "with size comparison and round-trip verification.",
+     "description": "Convert any format to any format: csv/tsv/json/jsonl/parquet/"
+                    "feather/orc/avro/xlsx/.kore/.hkore in both directions, with "
+                    "size comparison, round-trip verification and loss warnings.",
      "inputSchema": {"type": "object", "properties": {
          "src": {"type": "string"}, "dst": {"type": "string"}},
          "required": ["src", "dst"]}},
@@ -1535,6 +1668,8 @@ Add to your AI tool (one line):
   Claude Desktop:  claude_desktop_config.json, same mcpServers shape as Cursor.
 
 Print a ready config:  kore-mcp --config claude|cursor|vscode
+Convert one file:      kore-mcp convert <src> <dst>   (csv/tsv/json/jsonl/parquet/
+                       feather/orc/avro/xlsx/.kore/.hkore, both directions)
 Optional env: KORE_MCP_ROOT=/dir (sandbox), KORE_MCP_AUDIT=/path/audit.jsonl
 Tools: kore_inspect kore_query kore_verify kore_convert kore_migrate kore_benchmark
 """
@@ -1560,6 +1695,16 @@ def main(argv=None):
             print(f"unknown config: {name} (use claude|cursor|vscode)", file=sys.stderr)
             return 2
         print(json.dumps(CONFIGS[name], indent=2))
+        return 0
+    if args and args[0] == "convert":
+        if len(args) != 3:
+            print("usage: kore-mcp convert <src> <dst>", file=sys.stderr)
+            return 2
+        try:
+            print(json.dumps(kore_convert(args[1], args[2]), indent=2))
+        except Exception as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
         return 0
     if args:
         print(f"unknown argument: {args[0]}\n\n{USAGE}", file=sys.stderr)

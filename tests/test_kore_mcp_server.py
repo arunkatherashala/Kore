@@ -516,3 +516,55 @@ def test_dict_column_hash_large_dictionary_order_stable():
         remap = {old + 1: len(w) - old for old in range(len(w))}
         c2 = _array.array("H", [0 if x == 0 else remap[x] for x in c])
         assert mcp._dict_column_hash(c2, [None] + w2)[0] == d1
+
+
+# --- convert: all formats, both directions (2026-12-25 unlock) ---
+def _tricky_block():
+    block = kore.create_data_block()
+    block.add_column("id", kore.DataType.I64, [1, -2, 9007199254740993, None])
+    block.add_column("amt", kore.DataType.F64, [1.5, None, 1e20, 3.0])
+    block.add_column("flag", kore.DataType.BOOL, [True, False, None, True])
+    block.add_column("name", kore.DataType.STR, ["Arun ☃", "", 'a,b"c', None])
+    return block
+
+
+@pytest.mark.parametrize("ext", ["json", "jsonl", "ndjson", "parquet", "feather",
+                                 "arrow", "orc", "avro", "kore", "hkore"])
+def test_convert_kore_to_format_exact(tmp_path, ext):
+    if ext in ("parquet", "feather", "arrow", "orc"):
+        pytest.importorskip("pyarrow")
+    if ext == "avro":
+        pytest.importorskip("fastavro")
+    src = str(tmp_path / "in.kore")
+    kore.write_file(src, _tricky_block(), preview_rows=0)
+    dst = str(tmp_path / f"out.{ext}")
+    out = mcp.kore_convert(src, dst)
+    assert out["roundtrip_verified"] is True, out
+    back = str(tmp_path / "back.hkore")
+    out2 = mcp.kore_convert(dst, back)  # format -> .hkore, nulls/bool exact
+    assert out2["roundtrip_verified"] is True, out2
+
+
+@pytest.mark.parametrize("ext", ["csv", "tsv", "xlsx"])
+def test_convert_lossy_formats_warn_not_silent(tmp_path, ext):
+    if ext == "xlsx":
+        pytest.importorskip("openpyxl")
+    src = str(tmp_path / "in.kore")
+    kore.write_file(src, _tricky_block(), preview_rows=0)
+    out = mcp.kore_convert(src, str(tmp_path / f"out.{ext}"))
+    assert out["warnings"], out  # known loss named, never silent
+    assert out["roundtrip_verified"] is False  # empty/big-int loss is honest
+
+
+def test_convert_json_in_and_tsv_jsonl_out(tmp_path):
+    src = tmp_path / "in.json"
+    src.write_text('[{"id": 1, "flag": true, "name": null},'
+                   ' {"id": 2, "flag": false, "name": "x"}]')
+    out = mcp.kore_convert(str(src), str(tmp_path / "o.hkore"))
+    assert out["roundtrip_verified"] is True
+    for ext in ("tsv", "jsonl", "json"):
+        out = mcp.kore_convert(str(tmp_path / "o.hkore"),
+                               str(tmp_path / f"o.{ext}"))
+        assert out["rows"] == 2
+    with pytest.raises(ValueError):  # unsupported still loud
+        mcp.kore_convert(str(src), str(tmp_path / "o.xyz"))
