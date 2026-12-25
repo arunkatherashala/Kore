@@ -1931,7 +1931,9 @@ def _k3_unpack_blocks(d, pos: int, count: int):
         us = _k3_unpack_w(body, ln, w)
         if w == 0:
             vals = [mn] * ln
-        elif mn + max(us) > _K3_I64_MAX:
+        elif mn + (1 << w) - 1 > _K3_I64_MAX and mn + max(us) > _K3_I64_MAX:
+            # Only a block whose width bound can reach past i64 max needs
+            # the max() scan to decide wrapping; the common case skips it.
             vals = _k3_wrap64([mn + u for u in us])
         elif mn:
             vals = list(map(mn.__add__, us))
@@ -2164,8 +2166,22 @@ def kore3_decode(payload: bytes, columns: Optional[List[str]] = None) -> 'DataBl
         keep = list(dict.fromkeys(columns))
         entries = [next(e for e in entries if e[0] == c) for c in keep]
     block = DataBlock(num_rows=nrows)
-    for entry in entries:
-        block.columns.append(_k3_decode_column(payload, entry, nrows))
+    # Columns are independent byte ranges and the stage codecs (lz4/zlib/
+    # zstd) release the GIL, so a wide/large cold decode overlaps them.
+    # Order and the first error (in column order) are preserved exactly;
+    # KORE_K3_PARALLEL=0 forces the sequential path.
+    total = sum(e[6] - e[5] for e in entries)
+    if (len(entries) > 1 and total >= 262144
+            and os.environ.get('KORE_K3_PARALLEL') != '0'):
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(len(entries), os.cpu_count() or 2)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = [ex.submit(_k3_decode_column, payload, e, nrows)
+                       for e in entries]
+            block.columns = [f.result() for f in futures]
+    else:
+        for entry in entries:
+            block.columns.append(_k3_decode_column(payload, entry, nrows))
     return block
 
 

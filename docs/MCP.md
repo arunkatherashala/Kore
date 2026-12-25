@@ -68,6 +68,10 @@ Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
 - `KORE_MCP_CACHE_MB=512` — decoded-column cache cap (repeat questions
   about an unchanged file skip re-decoding; `0` disables). If numpy is
   installed, numeric aggregates/filters are vectorized automatically.
+  Cold calls overlap the proof SHA-256 with decoding, decode large
+  multi-column files in parallel (`KORE_K3_PARALLEL=0` disables), and
+  hash verify columns in parallel. No format change: older readers read
+  the same files.
 
 ## Tests
 

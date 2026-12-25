@@ -287,3 +287,46 @@ def test_numpy_aggregate_and_filter_exact():
     ints = array("q", [2**62] * 20000)  # total overflows int64: exact Python sum
     agg = mcp._aggregate(ints)
     assert agg["sum"] == 20000 * 2**62 and agg["distinct"] == 1
+
+
+def test_parallel_decode_matches_sequential(tmp_path, monkeypatch):
+    # Wide enough to cross the parallel threshold; results and column
+    # order must be identical, and a corrupt column must still fail loud.
+    n = 60000
+    block = kore.create_data_block()
+    block.add_column("id", kore.DataType.I64, list(range(n)))
+    block.add_column("amt", kore.DataType.F64, [i * 0.25 for i in range(n)])
+    block.add_column("name", kore.DataType.STR, [f"n{i % 5000}" for i in range(n)])
+    block.add_column("grp", kore.DataType.I64, [i % 97 for i in range(n)])
+    path = str(tmp_path / "wide.kore")
+    kore.write_file(path, block, preview_rows=0)
+    monkeypatch.setenv("KORE_K3_PARALLEL", "0")
+    seq = kore.read_file(path)
+    monkeypatch.delenv("KORE_K3_PARALLEL")
+    par = kore.read_file(path)
+    assert [c.name for c in par.columns] == [c.name for c in seq.columns]
+    for a, b in zip(seq.columns, par.columns):
+        assert list(a.data) == list(b.data)
+    raw = bytearray(open(path, "rb").read())
+    raw[-10] ^= 0xFF
+    bad = str(tmp_path / "bad.kore")
+    open(bad, "wb").write(raw)
+    with pytest.raises(Exception):
+        kore.read_file(bad)
+
+
+def test_float_sum_cancellation_exact():
+    # Pairwise f64 would lose the 1.0s against 1e16; the aggregate must not.
+    pytest.importorskip("numpy")
+    from array import array
+    vals = array("d", [1e16] + [1.0] * 20000 + [-1e16])
+    agg = mcp._aggregate(vals)
+    assert agg["sum"] == 20000.0
+
+
+def test_proof_sha_matches_file(sample):
+    out = mcp.kore_query(sample, ["amt"])
+    assert out["proof"]["file_sha256"] == mcp.sha256_file(sample)
+    out = mcp.kore_verify(sample)
+    assert out["ok"] is True
+    assert out["proof"]["file_sha256"] == mcp.sha256_file(sample)

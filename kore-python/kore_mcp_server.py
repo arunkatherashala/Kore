@@ -86,6 +86,32 @@ def sha256_file(p):
     return digest
 
 
+class _ShaAsync:
+    """Whole-file proof SHA-256 on a side thread (hashlib releases the
+    GIL), started before decode so a cold call overlaps hashing with
+    decoding instead of paying both in series. result() re-raises any
+    hashing error in the calling thread — proof stays loud, never faked."""
+
+    def __init__(self, p):
+        import threading
+        self._box = {}
+
+        def run():
+            try:
+                self._box["digest"] = sha256_file(p)
+            except BaseException as e:  # re-raised by result()
+                self._box["error"] = e
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+
+    def result(self):
+        self._thread.join()
+        if "error" in self._box:
+            raise self._box["error"]
+        return self._box["digest"]
+
+
 def canonical_hash(obj):
     return hashlib.sha256(
         json.dumps(obj, sort_keys=True, default=str, separators=(",", ":")).encode()
@@ -356,17 +382,23 @@ def _np_view(values):
 
 
 def _aggregate_np(a, values):
-    """Vectorized aggregates. Exactness guards: float sum stays Python's
-    compensated sum (numpy pairwise loses cancellation cases); int sum
-    uses numpy only when the total provably fits int64; NaN min/max fall
-    back to Python order semantics. Distinct: np.unique counts NaN once
-    and -0.0 == 0.0, matching the set path."""
+    """Vectorized aggregates. Exactness guards: float sum accumulates in
+    numpy longdouble (80-bit, 64-bit mantissa) where the platform has it
+    — pairwise f64 loses cancellation cases, longdouble does not at any
+    realistic row count — else Python's compensated sum; int sum uses
+    numpy only when the total provably fits int64; NaN min/max fall back
+    to Python order semantics. Distinct: np.unique counts NaN once and
+    -0.0 == 0.0, matching the set path."""
+    np = _numpy()
     n = len(a)
-    agg = {"count": n, "nulls": 0, "distinct": int(len(_numpy().unique(a)))}
+    agg = {"count": n, "nulls": 0, "distinct": int(len(np.unique(a)))}
     if not n:
         return agg
     if a.dtype.kind == "f":
-        total = float(sum(values))
+        if np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant:
+            total = float(a.sum(dtype=np.longdouble))
+        else:
+            total = float(sum(values))
         if _numpy().isnan(a).any():
             lo, hi = float(min(values)), float(max(values))
         else:
@@ -485,6 +517,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
             raise ValueError(f"unknown filter op {filter.get('op')!r}; allowed: {sorted(_OPS)}")
         if filter["column"] not in read_cols:
             read_cols.append(filter["column"])
+    sha = _ShaAsync(p)  # proof hash overlaps decode + aggregates
     block = read_block_cached(p, columns=read_cols)
     data = block_columns(block)
     missing = [c for c in read_cols if c not in data]
@@ -527,7 +560,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
         if matched > cap:
             result["rows_truncated_to"] = cap
     result["proof"] = {
-        "file_sha256": sha256_file(p),
+        "file_sha256": sha.result(),
         "result_sha256": canonical_hash({k: result[k] for k in
                                          ("rows_scanned", "rows_matched", "aggregates")}),
         "columns_not_read": "all others (projection)",
@@ -540,6 +573,7 @@ def kore_query(path, columns, filter=None, allow_rows=False, limit=20):
 def kore_verify(path):
     p = safe_path(path)
     header = parse_header(p)
+    sha = _ShaAsync(p)  # proof hash overlaps decode + column hashes
     errors = []
     try:
         block = read_block_cached(p)
@@ -547,24 +581,40 @@ def kore_verify(path):
     except Exception as e:  # loud, never silent
         return {"file": os.path.basename(p), "ok": False,
                 "errors": [f"{type(e).__name__}: {e}"],
-                "proof": {"file_sha256": sha256_file(p)}}
+                "proof": {"file_sha256": sha.result()}}
     if header and header["rows"] is not None and header["rows"] != block.num_rows:
         errors.append(f"header rows {header['rows']} != payload rows {block.num_rows}")
     for name, values in data.items():
         if len(values) != block.num_rows:
             errors.append(f"column {name} length {len(values)} != rows {block.num_rows}")
+    def _col_info(item):
+        name, values = item
+        return name, {
+            "type": getattr(next(c.dtype for c in block.columns
+                                 if c.name == name), "name", "unknown"),
+            "sha256": column_hash(values),
+            # array columns cannot hold None; list.count is C-speed
+            "nulls": 0 if isinstance(values, array.array)
+            else values.count(None) if isinstance(values, list)
+            else sum(1 for v in values if v is None)}
+
+    items = list(data.items())
+    if len(items) > 1 and block.num_rows >= 8192:
+        # Per-column hashes are independent and hashlib releases the GIL
+        # on large buffers; order of the result dict is preserved.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(len(items),
+                                                os.cpu_count() or 2)) as ex:
+            columns_info = dict(ex.map(_col_info, items))
+    else:
+        columns_info = dict(map(_col_info, items))
     result = {
         "file": os.path.basename(p), "ok": not errors, "errors": errors,
         "rows": block.num_rows,
-        "columns": {name: {"type": getattr(next(c.dtype for c in block.columns if c.name == name), "name", "unknown"),
-                           "sha256": column_hash(values),
-                           # array columns cannot hold None; list.count is C-speed
-                           "nulls": 0 if isinstance(values, array.array)
-                           else values.count(None) if isinstance(values, list)
-                           else sum(1 for v in values if v is None)}
-                    for name, values in data.items()},
+        "columns": columns_info,
         "preview_leak": bool(header and header["preview_rows"] != 0),
-        "proof": {"file_sha256": sha256_file(p), "method": "full decode + per-column hash"},
+        "proof": {"file_sha256": sha.result(),
+                  "method": "full decode + per-column hash"},
     }
     audit("kore_verify", p, 0)
     return result
