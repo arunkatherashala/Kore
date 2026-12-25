@@ -32,7 +32,7 @@ fn canonical_kore3_fixtures_read_exactly() {
 #[test]
 fn canonical_packed_ids_7_to_9_read() {
     let b = read_kore_any(&canon("packed_table.kore")).unwrap();
-    assert!(b.num_rows() > 0);
+    assert!(b.num_rows > 0);
     // the same logical table as the plain fixture
     let plain = read_kore_any(&canon("table_auto.kore")).unwrap();
     assert_eq!(digest::text(&b), digest::text(&plain));
@@ -48,7 +48,7 @@ fn old_format_memory_file_reads_identically() {
         let old = kore_store::KoreReader::from_bytes(&bytes).unwrap();
         let new = read_kore_any(&bytes).unwrap();
         assert_eq!(digest::text(&old), digest::text(&new), "{rel}");
-        assert_eq!(old.num_rows(), new.num_rows(), "{rel}");
+        assert_eq!(old.num_rows, new.num_rows, "{rel}");
     }
 }
 

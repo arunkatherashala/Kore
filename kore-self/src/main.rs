@@ -72,6 +72,9 @@ mod reasoner_exit_tests;
 #[cfg(test)]
 #[path = "ask_exit_tests.rs"]
 mod ask_exit_tests;
+#[cfg(test)]
+#[path = "sync_canonical_tests.rs"]
+mod sync_canonical_tests;
 mod round_ledger;
 mod planrank;
 #[cfg(test)]
