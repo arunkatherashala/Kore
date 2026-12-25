@@ -1,0 +1,11 @@
+customer_id,segment,signup_date
+C01,retail,2025-11-02
+C02,retail,2025-11-15
+C03,business,2025-12-01
+C04,business,2025-12-09
+C05,retail,2025-12-20
+C06,business,2026-01-03
+C07,retail,2026-01-11
+C08,retail,2026-01-19
+C09,business,2026-01-27
+C10,retail,2026-02-08

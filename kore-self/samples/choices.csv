@@ -1,0 +1,11 @@
+occurred_at,text,kind,tags
+2026-03-02,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-03,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-04,chose coffee only on a morning,action,ctx:morning;act:coffee
+2026-03-05,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-06,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-09,chose coffee only on a morning,action,ctx:morning;act:coffee
+2026-03-10,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-11,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-12,chose walk on a morning,action,ctx:morning;act:walk
+2026-03-13,chose coffee only on a morning,action,ctx:morning;act:coffee
