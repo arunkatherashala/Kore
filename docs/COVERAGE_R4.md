@@ -85,3 +85,18 @@ by DuckDB both before and after; see Deviations.
 3. Confirmation set F3, fixed before running the repaired code: new seeds on the F1 schemas (F3a, 480), on the blind schemas (F3b, 960), the 60
    must-refuse questions again (F3R, already seen as counts), and the lexicon-clash schema with built-in (F3c, 240) and blind (F3d, 240) wordings. Rule: 0 wrong
    on all. It repeats known schemas, so it is weaker evidence than F2.
+4. The confirmation set of deviation 3 was written by the developer after the failure. It is dropped, never run, and replaced by the one below.
+
+## Post-hoc repair (separate from the round; written before the repaired build is measured on anything below)
+
+The round stays FAILED. The repair (deviation 1) was made knowing the frozen failure, so neither the frozen sets nor any set edited by
+the developer can confirm it. It is judged only on a new blind set F3 in `kore-self/src/coverage_blind3.rs` (sha256 c9dd75f55e2ab5f0a74b5f847e2b69f3ebcae815bfa25fa07888e56ee58191dc),
+written by a second independent author who saw no code or earlier set, and not read by the developer:
+
+- F3gen: 4 new schemas, most with a column named like an operation or quantity word; new wordings; 240 generated questions each, seeds 0xC0F4_0600 + i (960).
+- F3hand: 160 hand-written questions with gold SQL, centred on sum / count / "amount of" style wordings.
+- F3refuse: 100 must-refuse questions; any answer is wrong.
+
+Rule: F3 is run once. Wrong must be 0 on all F3 parts and on the F1, F2 and F2-R reruns (regression checks, not held out). "Zero wrong" is
+claimed for the repaired build only if F3 has 0 wrong, and then with the exact 95% upper bound on the wrong share among answers.
+A wrong answer is counted even if the gold looks debatable.

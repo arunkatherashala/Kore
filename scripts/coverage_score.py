@@ -52,4 +52,6 @@ for f in sorted(ROOT.glob("*.tsv")):
 for s, v in res.items():
     c = lambda k, w: sum(1 for o in v if o[k] == w)
     m, lo, hi = boot([(o[1] != "refused") - (o[0] != "refused") for o in v])
-    print(f"{s} n={len(v)} before c/w/r={c(0,'correct')}/{c(0,'wrong')}/{c(0,'refused')} after={c(1,'correct')}/{c(1,'wrong')}/{c(1,'refused')} answered diff={m:+.1f} CI95=[{lo:.1f},{hi:.1f}]")
+    print(f"{s} n={len(v)} before c/w/r={c(0,'correct')}/{c(0,'wrong')}/{c(0,'refused')} after={c(1,'correct')}/{c(1,'wrong')}/{c(1,'refused')} answered diff={m:+.1f} CI95=[{lo:.1f},{hi:.1f}]", end="")
+    k, w = len(v) - c(1, "refused"), c(1, "wrong")
+    print(f" | after: wrong among {k} answered, CI95 upper={(1 - 0.025 ** (1 / k)) * 100:.2f}%" if k and not w else f" | after: wrong {w} of {k} answered")

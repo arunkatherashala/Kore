@@ -266,3 +266,21 @@ fn coverage_schema_name_wins_over_the_lexicon() {
         assert!(s.contains("GROUP BY") && s.split("GROUP BY").nth(1).unwrap().contains(g), "{q}: {s}");
     }
 }
+
+/// F3: blind held-out set for the post-hoc repair (docs/COVERAGE_R4.md, section "Post-hoc repair").
+#[test]
+#[ignore]
+fn coverage_f3() {
+    use crate::coverage_blind3::{BLIND3, HAND3, KEY3, PHR3, REFUSE3};
+    static B: [data::Schema; 4] = BLIND3;
+    static P: data::Phrasing = PHR3;
+    static K: [&[&str]; 4] = KEY3;
+    let mut m = models();
+    for i in 0..4 {
+        run_set("F3gen", B[i].name, tabs(&B[i]), &pairs(data::questions_of(&B[i], 300 + i, 240, 0xC0F4_0600 + i as u64, false, Some(&P), K[i])), &mut m, false);
+        let h: Vec<(String, String)> = HAND3[i].iter().map(|(q, g)| (q.to_string(), g.to_string())).collect();
+        run_set("F3hand", B[i].name, tabs(&B[i]), &h, &mut m, false);
+        let r: Vec<(String, String)> = REFUSE3[i].iter().map(|q| (q.to_string(), "REFUSE".to_string())).collect();
+        run_set("F3refuse", B[i].name, tabs(&B[i]), &r, &mut m, false);
+    }
+}

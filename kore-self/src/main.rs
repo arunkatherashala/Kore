@@ -73,6 +73,8 @@ mod coverage;
 #[cfg(test)]
 mod coverage_blind;
 #[cfg(test)]
+mod coverage_blind3;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 #[path = "ask_exit_tests.rs"]
