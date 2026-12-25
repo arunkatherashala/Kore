@@ -1,0 +1,164 @@
+name: SDK CI (language bindings)
+
+# Builds kore-ffi once, then runs each SDK's own tests against that library.
+# Every job is a hard gate: failures are never tolerated or ignored.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+env:
+  CARGO_TERM_COLOR: always
+  KORE_FFI_DIR: ${{ github.workspace }}/target/release
+
+jobs:
+  build-ffi:
+    name: "Build kore-ffi (release)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-sdkci-ffi-${{ hashFiles('**/Cargo.lock') }}
+      - name: Build
+        run: cargo build --release -p kore-ffi
+      - name: Library present
+        run: ls -l target/release/libkore_ffi.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release/libkore_ffi.so
+          if-no-files-found: error
+          retention-days: 3
+
+  node:
+    name: "Node SDK (jest)"
+    needs: build-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        working-directory: kore-node
+        run: npm install --no-audit --no-fund
+      - name: Test
+        working-directory: kore-node
+        env:
+          KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
+        run: npm test
+
+  go:
+    name: "Go SDK (go test, cgo)"
+    needs: build-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Test
+        working-directory: kore-go
+        env:
+          CGO_ENABLED: "1"
+          CGO_LDFLAGS: -L${{ env.KORE_FFI_DIR }}
+          LD_LIBRARY_PATH: ${{ env.KORE_FFI_DIR }}
+        run: go test -v ./...
+
+  php:
+    name: "PHP SDK (phpunit, ext-ffi)"
+    needs: build-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: ffi
+          ini-values: ffi.enable=true
+          tools: composer:v2
+      - name: Install
+        working-directory: kore-php
+        run: composer install --no-interaction --no-progress
+      - name: Test
+        working-directory: kore-php
+        env:
+          KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
+        run: vendor/bin/phpunit --configuration phpunit.xml.dist
+
+  csharp:
+    name: "C# SDK (dotnet test)"
+    needs: build-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Test
+        working-directory: csharp/Kore.FileFormat
+        env:
+          KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
+          LD_LIBRARY_PATH: ${{ env.KORE_FFI_DIR }}
+        run: dotnet test Kore.FileFormat.csproj -f net8.0 --verbosity normal
+
+  ruby:
+    name: "Ruby SDK (minitest)"
+    needs: build-ffi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-ffi-linux
+          path: target/release
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - name: Install minitest
+        run: gem install minitest --no-document
+      - name: Test
+        working-directory: kore-ruby
+        env:
+          KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
+        run: |
+          ruby test_kore_fileformat.rb
+          ruby test_loud_failure.rb
+
+  java:
+    name: "Java SDK (maven test)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: maven/pom.xml
+      - name: Test
+        run: mvn -B -f maven/pom.xml test
