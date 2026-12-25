@@ -906,6 +906,23 @@ def _bind_native(lib):
         lib.kore_block_add_strdict32_v.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.c_uint64, ct.c_void_p,
                                                    ct.c_char_p, ct.c_uint64, ct.c_uint64]
         lib.kore_block_add_strdict32_v.restype = ct.c_int
+    if hasattr(lib, 'kore_block_add_str_nul'):  # Arrow-layout bulk export / import (round 3)
+        lib.kore_block_export_fixed.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_uint64, ct.c_void_p,
+                                                ct.c_uint64, p(ct.c_uint64)]
+        lib.kore_block_export_fixed.restype = ct.c_int64
+        lib.kore_block_export_str.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_void_p, ct.c_uint64,
+                                              ct.c_void_p, ct.c_uint64, p(ct.c_uint64)]
+        lib.kore_block_export_str.restype = ct.c_int64
+        lib.kore_block_add_fixed_arrow.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_uint32, ct.c_void_p, ct.c_void_p,
+                                                   ct.c_uint64, ct.c_uint64]
+        lib.kore_block_add_fixed_arrow.restype = ct.c_int
+        lib.kore_block_add_str_arrow.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.c_void_p, ct.c_uint64,
+                                                 ct.c_void_p, ct.c_uint64, ct.c_uint64]
+        lib.kore_block_add_str_arrow.restype = ct.c_int
+        lib.kore_block_add_str_nul.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_void_p, ct.c_uint64, ct.c_uint64]
+        lib.kore_block_add_str_nul.restype = ct.c_int
+        lib.kore_block_append_columns.argtypes = [ct.c_void_p, ct.c_void_p]
+        lib.kore_block_append_columns.restype = ct.c_int
     lib._kore_native_bound = True
 
 
@@ -1514,7 +1531,9 @@ def kore3_payload(block: 'DataBlock', stage: str = 'auto') -> bytes:
     return bytes(out)
 
 
-def _k3_columns(block: 'DataBlock'):
+def _k3_columns(block: 'DataBlock', buffers: bool = False):
+    """(name, dtype name, data) per column; with `buffers` numpy / pyarrow data is kept as it is (the
+    native writer takes it zero-copy), otherwise it becomes a list."""
     cols = []
     for col in block.columns:
         dn = _dtype_name(col)
@@ -1522,7 +1541,11 @@ def _k3_columns(block: 'DataBlock'):
             raise ValueError(f"column '{col.name}' has type {dn}, which the kore-3 layout does not store")
         data = col.data
         if not isinstance(data, (list, _array_mod.array)):
-            data = list(data)
+            data = _r3_keep(data, dn) if buffers else None
+            if data is None:
+                data = col.data
+                data = data.to_pylist() if hasattr(data, 'to_pylist') else (
+                    data.tolist() if hasattr(data, 'tolist') else list(data))
         if len(data) != block.num_rows:
             raise ValueError(f"column '{col.name}' has {len(data)} values, block has {block.num_rows} rows")
         cols.append((col.name if type(col.name) is str else str(col.name), 'STR' if dn == 'STR_DICT' else dn, data))
@@ -2433,12 +2456,57 @@ def _table_lib():
 def _native_fill(lib, handle, cols) -> bool:
     """Add the columns of `_k3_columns` to a native block, one buffer per column. False when a column
     cannot be handed over (the pure-Python writer then runs and raises the usual errors).
-    The no-null case is tried first (the conversion itself raises on a None), which skips a scan."""
+    Round 3: large tables build each column in its own block on a thread (the Rust halves of the
+    string columns run without the GIL while Python converts the number columns), then merge them in order."""
+    r3 = _r3_lib() is not None
+    if not (r3 and len(cols) > 1 and len(cols[0][2]) * len(cols) >= _R3_THREAD_MIN):
+        return _native_fill_cols(lib, handle, cols, r3)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def build(col):
+        h = lib.kore_block_new()
+        try:
+            return h, _native_fill_cols(lib, h, [col], True)
+        except BaseException:
+            lib.kore_block_free(h)
+            raise
+
+    blocks = []
+    try:
+        with ThreadPoolExecutor(max_workers=min(len(cols), os.cpu_count() or 2)) as pool:
+            futures = [pool.submit(build, c) for c in cols]
+            error = None
+            for f in futures:  # wait for all, so every block can be freed even when one column raised
+                try:
+                    blocks.append(f.result())
+                except BaseException as e:
+                    error = error or e
+            if error is not None:
+                raise error
+        if not all(ok for _h, ok in blocks):
+            return False
+        return all(lib.kore_block_append_columns(handle, h) == 0 for h, _ok in blocks)
+    finally:
+        for h, _ok in blocks:
+            lib.kore_block_free(h)
+
+
+def _native_fill_cols(lib, handle, cols, r3) -> bool:
+    """Serial body of `_native_fill`. The no-null case is tried first (the conversion itself raises on a
+    None), which skips a scan."""
     import ctypes as ct
     for name, dn, d in cols:
         n = len(d)
         nb = name.encode('utf-8')
         valid = None
+        if r3:
+            rc = _r3_fill_col(lib, handle, nb, dn, d, n)
+            if rc is not None:
+                if rc != 0:
+                    return False
+                continue
+            if not isinstance(d, (list, _array_mod.array)):  # buffer-like data the native fill declined
+                d = d.to_pylist() if hasattr(d, 'to_pylist') else d.tolist()
         if dn in ('I64', 'F64'):
             tc, cty, add = ('q', ct.c_longlong, lib.kore_block_add_i64_v) if dn == 'I64' else \
                            ('d', ct.c_double, lib.kore_block_add_f64_v)
@@ -2515,7 +2583,7 @@ def _native_table_file(block: 'DataBlock', compat: bool = False):
     if lib is None:
         return None
     try:
-        cols = _k3_columns(block)
+        cols = _k3_columns(block, buffers=_r3_lib() is not None)
         handle = lib.kore_block_new()
     except Exception:
         return None
@@ -2557,9 +2625,21 @@ def _table_read_cols(lib, payload, columns, dictify: bool):
     cols = []
     try:
         n = int(lib.kore_block_num_rows(handle))
+        fixed = hasattr(lib, 'kore_block_export_fixed') and os.environ.get('KORE_PY_R3') != '0'
         for ci in range(int(lib.kore_block_num_cols(handle))):
             name = lib.kore_block_col_name(handle, ci).decode('utf-8')
             ctype = lib.kore_block_col_type(handle, ci)
+            if fixed and ctype in (0, 1) and n:
+                # no validity byte per row: the export reports the null count, and a column with nulls takes
+                # the byte-validity route below
+                tc = 'q' if ctype == 0 else 'd'
+                arr = _empty_buf(tc, n)
+                nulls = ct.c_uint64(0)
+                if lib.kore_block_export_fixed(handle, ci, arr.buffer_info()[0], 8 * n, None, 0, ct.byref(nulls)) < 0:
+                    return None
+                if nulls.value == 0:
+                    cols.append((name, 'i64' if ctype == 0 else 'f64', arr, None, None))
+                    continue
             vbuf = bytearray(max(n, 1))
             vptr = (ct.c_ubyte * max(n, 1)).from_buffer(vbuf)
             if ctype in (0, 1):
@@ -2646,6 +2726,256 @@ def _k3_table_arrow(payload: bytes, columns=None):
     if r is None:
         return None
     return _arrow_from_cols(*r)
+
+
+# -----------------------------------------------------------------------------
+# Round 3: Arrow-layout buffers between Rust and Python, memory-mapped reads, zero-copy writes.
+# Everything here is optional speed: KORE_PY_R3=0 (or a library without the kore_block_export_* /
+# kore_block_add_*_arrow exports) selects the round 2 paths, and every function returns None when it
+# cannot handle an input so the older code runs and raises the usual errors.
+# -----------------------------------------------------------------------------
+_R3_THREAD_MIN = 200_000  # values (rows x columns) before columns are exported in threads
+
+
+def _r3_lib():
+    """The native library when it has the Arrow-layout exports and round 3 is not switched off, else None."""
+    if os.environ.get('KORE_PY_R3') == '0':
+        return None
+    lib = _table_lib()
+    if lib is None or not hasattr(lib, 'kore_block_add_str_nul'):
+        return None
+    return lib
+
+
+def _r3_keep(d, dn):
+    """`d` itself when it is a numpy array or pyarrow array the native writer can take zero-copy for column
+    type `dn` (cast to int64 / float64 / string where that is exact), else None (the caller makes a list)."""
+    if hasattr(d, '__array_interface__'):
+        try:
+            code = {'I64': '<i8', 'F64': '<f8'}.get(dn)
+            if code and d.ndim == 1 and d.flags.c_contiguous and d.dtype.str == code:
+                return d
+        except Exception:
+            pass
+        return None
+    pa = _sys.modules.get('pyarrow')
+    if pa is None or not hasattr(d, 'buffers') and not hasattr(d, 'combine_chunks'):
+        return None
+    try:
+        if hasattr(d, 'combine_chunks'):
+            d = d.combine_chunks()
+        if not isinstance(d, pa.Array):
+            return None
+        t = d.type
+        if dn == 'I64' and pa.types.is_integer(t):
+            return d if t == pa.int64() else d.cast(pa.int64())
+        if dn == 'F64' and pa.types.is_floating(t):
+            return d if t == pa.float64() else d.cast(pa.float64())
+        if dn == 'BOOL' and pa.types.is_boolean(t):
+            return d
+        if dn in ('STR', 'STR_DICT') and (pa.types.is_string(t) or pa.types.is_large_string(t)):
+            return d if pa.types.is_string(t) else d.cast(pa.string())
+    except Exception:
+        pass
+    return None
+
+
+def _r3_add_pa(lib, handle, nb, dn, d, n):
+    """Hand a pyarrow array (already cast by _r3_keep or built here) to the native block."""
+    bufs = d.buffers()
+    bm = bufs[0].address if bufs[0] is not None else None
+    if dn in ('STR', 'STR_DICT'):
+        data = bufs[2]
+        return lib.kore_block_add_str_arrow(handle, nb, bufs[1].address, data.address if data is not None else None,
+                                            data.size if data is not None else 0, bm, d.offset, n)
+    kind = {'I64': 0, 'F64': 1, 'BOOL': 2}[dn]
+    return lib.kore_block_add_fixed_arrow(handle, nb, kind, bufs[1].address, bm, d.offset, n)
+
+
+def _r3_fill_col(lib, handle, nb, dn, d, n):
+    """Add one column through the Arrow-layout imports: the FFI return code, or None when this column goes
+    the round 2 way (empty columns, array.array, bools, nulls in strings, anything unusual)."""
+    if n == 0 or isinstance(d, _array_mod.array):
+        return None
+    try:
+        if hasattr(d, '__array_interface__'):  # numpy, checked by _r3_keep
+            return lib.kore_block_add_fixed_arrow(handle, nb, 0 if dn == 'I64' else 1, d.ctypes.data, None, 0, n)
+        if not isinstance(d, list):  # pyarrow array
+            return _r3_add_pa(lib, handle, nb, dn, d, n)
+        if dn in ('I64', 'F64'):
+            tc = 'q' if dn == 'I64' else 'd'
+            try:
+                a = _array_mod.array(tc, d)
+            except TypeError:  # None among the values: pyarrow builds values + validity in C
+                pa = _r3_pyarrow()
+                if pa is None:
+                    return None
+                return _r3_add_pa(lib, handle, nb, dn, pa.array(d, type=pa.int64() if dn == 'I64' else pa.float64()), n)
+            return lib.kore_block_add_fixed_arrow(handle, nb, 0 if dn == 'I64' else 1, a.buffer_info()[0], None, 0, n)
+        if dn in ('STR', 'STR_DICT'):
+            try:
+                joined = '\x00'.join(d)  # also proves every value is a str
+            except TypeError:
+                return None
+            try:
+                data = joined.encode('utf-8')
+            except UnicodeEncodeError:  # lone surrogates: the older path reports them
+                return None
+            if len(data) > 0xFFFFFFFF:
+                return None
+            rc = lib.kore_block_add_str_nul(handle, nb, data, len(data), n)
+            return 0 if rc == 0 else None  # a NUL inside a value (separator count off): the older path
+    except (OverflowError, TypeError, ValueError, ImportError, OSError, AttributeError):
+        return None
+    except Exception as e:  # pyarrow's ArrowInvalid / ArrowTypeError / ArrowNotImplementedError
+        if type(e).__module__.startswith('pyarrow'):
+            return None
+        raise
+    return None
+
+
+def _r3_pyarrow():
+    try:
+        import pyarrow as pa
+        return pa
+    except ImportError:
+        return None
+
+
+def _r3_open_map(path):
+    """(mmap, ctypes char array over the whole file) when `path` is a kore-3 file (same test as _k3_open),
+    else None. The mapping is copy-on-write so ctypes can take its address; nothing is ever written."""
+    import ctypes as ct
+    import mmap
+    try:
+        with open(str(path), 'rb') as f:
+            head = f.read(_HKORE_OFFSET_LINE)
+            size = os.fstat(f.fileno()).st_size
+            if head[:4] == b'KORE' and head[4:6] == b'\x03\x00':
+                pass
+            elif (len(head) == _HKORE_OFFSET_LINE and head[:13] == b'KORE2 offset=' and head[13:23].isdigit()):
+                off = int(head[13:23])
+                text = f.read(max(0, off - _HKORE_OFFSET_LINE))
+                if b'\n# Layout: kore-3\n' not in b'\n' + text:
+                    return None
+            else:
+                return None
+            if size == 0:
+                return None
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
+    except (OSError, ValueError):
+        return None
+    try:
+        return mm, (ct.c_char * size).from_buffer(mm)
+    except Exception:
+        mm.close()
+        return None
+
+
+def _r3_read(path, columns, mode, dictionary=False):
+    """DataBlock ('block') or Arrow table ('arrow') of a kore-3 file decoded in place from a memory map by
+    the Rust table reader; None when anything is unusual (not kore-3, no pyarrow, the native read failed):
+    the caller then runs the older path, which raises the precise errors."""
+    if os.environ.get('KORE_K3_READER') == 'python':
+        return None
+    lib = _r3_lib()
+    if lib is None:
+        return None
+    opened = _r3_open_map(path)
+    if opened is None:
+        return None
+    mm, buf = opened
+    del opened
+    try:
+        if mode == 'block':
+            r = _table_read_cols(lib, buf, columns, True)
+            return None if r is None else _block_from_cols(*r)
+        if _r3_pyarrow() is None:
+            return None
+        return _r3_arrow(lib, buf, columns, dictionary)
+    finally:
+        del buf
+        try:
+            mm.close()
+        except BufferError:
+            pass
+
+
+def _r3_arrow(lib, buf, columns, dictionary):
+    """Arrow table straight from the native block: per column one export call into Arrow-owned buffers
+    (values / offsets+data / bit-packed validity), no Python objects per row. Columns are exported in
+    threads (ctypes drops the GIL). None when a column is unsupported or too large for 32-bit offsets."""
+    import ctypes as ct
+    import pyarrow as pa
+    if columns is None:
+        handle = lib.kore_read_table(buf, len(buf), None, 0)
+    else:
+        enc = [c.encode('utf-8') for c in columns]
+        handle = lib.kore_read_table(buf, len(buf), (ct.c_char_p * len(enc))(*enc), len(enc))
+    if not handle:
+        return None
+    try:
+        n = int(lib.kore_block_num_rows(handle))
+        meta = [(ci, lib.kore_block_col_name(handle, ci).decode('utf-8'), lib.kore_block_col_type(handle, ci))
+                for ci in range(int(lib.kore_block_num_cols(handle)))]
+        dicts = set()
+        if dictionary and n:
+            for ci, _name, ctype in meta:  # mutates the block: serial, before the threads read it
+                if ctype in (3, 4) and lib.kore_block_dictify(handle, ci, max(n // 2, 1)) > 0:
+                    dicts.add(ci)
+
+        def buffer(nbytes):
+            return pa.allocate_buffer(max(nbytes, 8))
+
+        def one(m):
+            ci, name, ctype = m
+            if n == 0:
+                return {0: pa.array([], pa.int64()), 1: pa.array([], pa.float64()), 2: pa.array([], pa.bool_())}.get(
+                    ctype, pa.array([], pa.string()) if ctype in (3, 4) else None)
+            nulls = ct.c_uint64(0)
+            bm = buffer((n + 7) // 8)
+            if ctype in (0, 1, 2):
+                vb = buffer(n * 8 if ctype < 2 else (n + 7) // 8)
+                if lib.kore_block_export_fixed(handle, ci, vb.address, vb.size, bm.address, bm.size, ct.byref(nulls)) < 0:
+                    return None
+                t = (pa.int64(), pa.float64(), pa.bool_())[ctype]
+                return pa.Array.from_buffers(t, n, [bm if nulls.value else None, vb], null_count=nulls.value)
+            if ctype not in (3, 4):
+                return None
+            if ci in dicts:
+                dl, db = ct.c_uint64(0), ct.c_uint64(0)
+                if lib.kore_block_strdict32_info(handle, ci, ct.byref(dl), ct.byref(db)) != 1 or db.value >= 2 ** 31:
+                    return None
+                codes, offs, dbytes = buffer(4 * n), buffer(4 * (dl.value + 1)), buffer(db.value)
+                if lib.kore_block_get_strdict32_v(handle, ci, codes.address, offs.address, dbytes.address) < 0:
+                    return None
+                import pyarrow.compute as pc
+                words = pa.Array.from_buffers(pa.string(), dl.value, [None, offs, dbytes])
+                c = pa.Array.from_buffers(pa.uint32(), n, [None, codes])
+                idx = pc.cast(pc.subtract(c, pa.scalar(1, pa.uint32())), pa.int32(), safe=False)
+                idx = pc.if_else(pc.equal(c, 0), pa.scalar(None, pa.int32()), idx)
+                return pa.DictionaryArray.from_arrays(idx, words)
+            total = lib.kore_block_str_bytes(handle, ci)
+            if total < 0 or total >= 2 ** 31:
+                return None
+            offs, data = buffer(4 * (n + 1)), buffer(total)
+            if lib.kore_block_export_str(handle, ci, offs.address, data.address, total, bm.address, bm.size,
+                                         ct.byref(nulls)) < 0:
+                return None
+            return pa.Array.from_buffers(pa.string(), n, [bm if nulls.value else None, offs, data],
+                                         null_count=nulls.value)
+
+        if len(meta) > 1 and n * len(meta) >= _R3_THREAD_MIN:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(len(meta), os.cpu_count() or 2)) as pool:
+                arrays = list(pool.map(one, meta))
+        else:
+            arrays = [one(m) for m in meta]
+        if any(a is None for a in arrays):
+            return None
+        return pa.table({m[1]: a for m, a in zip(meta, arrays)})
+    finally:
+        lib.kore_block_free(handle)
 
 
 def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 'auto') -> None:
@@ -2902,6 +3232,10 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
     Files in the pure-Python "python-1" layout (written when the native
     library was unavailable) are decoded without the native library; native
     files raise KoreNativeUnavailable with instructions when it is missing."""
+    if where is None and _r3_lib() is not None:
+        block = _r3_read(path, columns, 'block')
+        if block is not None:
+            return block
     k3 = _k3_open(path)
     if k3 is not None:
         block = kore3_read_bytes(k3, columns)
@@ -2977,10 +3311,16 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
     return result if result.num_columns > 0 else raw_block
 
 
-def read_arrays(path: Union[str, Path], columns: Optional[List[str]] = None) -> dict:
+def read_arrays(path: Union[str, Path], columns: Optional[List[str]] = None, buffers: bool = False) -> dict:
     """Columns of a .kore file as {name: values}: `array.array` ('q' / 'd', usable zero-copy with
     numpy.frombuffer or memoryview) for I64 / F64 columns without nulls, a list otherwise (nulls,
-    strings, bools). Same decoding as read_file; this only skips building a DataBlock."""
+    strings, bools). Same decoding as read_file; this only skips building a DataBlock.
+
+    `buffers=True` (needs pyarrow) returns pyarrow arrays instead, filled straight from the native buffers with
+    no Python object per value; `.to_numpy()` of a numeric one without nulls is zero-copy."""
+    if buffers:
+        table = to_arrow(path, columns)
+        return {name: table.column(name).combine_chunks() for name in table.column_names}
     return {c.name: c.data for c in read_file(path, columns).columns}
 
 
@@ -3867,7 +4207,11 @@ def _read_arrow_all(path):
     return pa.table(arrays)
 
 
-def _read_arrow(path, columns=None, where=None):
+def _read_arrow(path, columns=None, where=None, dictionary=False):
+    if where is None and _r3_lib() is not None:
+        table = _r3_read(path, columns, 'arrow', dictionary)
+        if table is not None:
+            return table
     k3 = _k3_open(path)
     if k3 is not None:
         if where is None:
@@ -3887,7 +4231,8 @@ def _read_arrow(path, columns=None, where=None):
     return _read_arrow_all(path).select(list(dict.fromkeys(columns)))
 
 
-def to_arrow(path_or_block: Union[str, 'Path', 'DataBlock'], columns: Optional[List[str]] = None, where=None):
+def to_arrow(path_or_block: Union[str, 'Path', 'DataBlock'], columns: Optional[List[str]] = None, where=None,
+             dictionary: bool = False):
     """Convert .kore file or DataBlock to PyArrow Table.
 
     Requires: pip install pyarrow
@@ -3895,6 +4240,9 @@ def to_arrow(path_or_block: Union[str, 'Path', 'DataBlock'], columns: Optional[L
         table = kore.to_arrow("data.kore")
         # Works with: Spark, DuckDB, Polars, Dask, pandas, etc.
         spark_df = spark.createDataFrame(table.to_pandas())
+
+    `dictionary=True` returns string columns of a kore-3 file as Arrow dictionary arrays (codes + distinct
+    values, no per-row strings) when the native library is available; the default is plain strings.
     """
     try:
         import pyarrow as pa
@@ -3903,7 +4251,7 @@ def to_arrow(path_or_block: Union[str, 'Path', 'DataBlock'], columns: Optional[L
 
     import array as _array
     if isinstance(path_or_block, (str, Path)):
-        return _read_arrow(path_or_block, columns, where)
+        return _read_arrow(path_or_block, columns, where, dictionary)
     block = path_or_block
     arrays = {}
     for col in block.columns:
@@ -3937,17 +4285,24 @@ def from_arrow(path: Union[str, 'Path'], table) -> None:
         raise ImportError("pyarrow required: pip install pyarrow")
 
     block = DataBlock()
+    zero_copy = _r3_lib() is not None  # the native writer reads Arrow buffers directly (no Python objects)
     for name in table.schema.names:
         col = table.column(name)
         t = col.type
+        kept = None
         if pa.types.is_floating(t):
-            block.add_column(name, DataType.F64, col.to_pylist())
+            dt, kept = DataType.F64, zero_copy and _r3_keep(col, 'F64')
+            block.add_column(name, dt, kept if kept is not None and kept is not False else col.to_pylist())
         elif pa.types.is_integer(t):
-            block.add_column(name, DataType.I64, col.to_pylist())
+            dt, kept = DataType.I64, zero_copy and _r3_keep(col, 'I64')
+            block.add_column(name, dt, kept if kept is not None and kept is not False else col.to_pylist())
         elif pa.types.is_boolean(t):
             block.add_column(name, DataType.BOOL, col.to_pylist())
         else:
-            block.add_column(name, DataType.STR, [str(v) for v in col.to_pylist()])
+            # (null strings keep the old str(None) text, so only null-free string columns go zero-copy)
+            kept = zero_copy and col.null_count == 0 and (pa.types.is_string(t) or pa.types.is_large_string(t)) and _r3_keep(col, 'STR')
+            block.add_column(name, DataType.STR, kept if kept is not None and kept is not False
+                             else [str(v) for v in col.to_pylist()])
     write_file(path, block)
 
 

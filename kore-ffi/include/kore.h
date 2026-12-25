@@ -223,6 +223,36 @@ int64_t kore_block_str_bytes(const KoreBlock* ptr, size_t idx);
 /* (size it with kore_block_str_bytes), `validity_out` one byte per row. Returns row count or -1. */
 int64_t kore_block_get_str_v(const KoreBlock* ptr, size_t idx, uint32_t* offsets_out, uint8_t* bytes_out, uint64_t bytes_cap, uint8_t* validity_out);
 
+/* Export a fixed-width column in Arrow layout: i64 and f64 as one 8-byte value per row (null slots hold 0 / NaN), */
+/* bool as bit-packed values. `values_cap` / `bitmap_cap` are byte capacities (8 x rows, 8 x rows, (rows + 7) / 8 for */
+/* the values; (rows + 7) / 8 for the bitmap). `bitmap_out` may be NULL; `nulls_out` receives the null count. */
+/* Returns the row count or -1. */
+int64_t kore_block_export_fixed(const KoreBlock* ptr, size_t idx, uint8_t* values_out, uint64_t values_cap, uint8_t* bitmap_out, uint64_t bitmap_cap, uint64_t* nulls_out);
+
+/* Export a string (or string-dictionary) column in Arrow layout in one pass: `offsets_out` rows + 1 u32 entries, */
+/* `bytes_out` the concatenated UTF-8 (size it with kore_block_str_bytes), `bitmap_out` an optional validity bitmap */
+/* (see above), `nulls_out` the null count. Returns the row count, or -1 (also when the bytes exceed 4 GiB). */
+int64_t kore_block_export_str(const KoreBlock* ptr, size_t idx, uint32_t* offsets_out, uint8_t* bytes_out, uint64_t bytes_cap, uint8_t* bitmap_out, uint64_t bitmap_cap, uint64_t* nulls_out);
+
+/* Add a fixed-width column from Arrow-layout buffers: `kind` 0 = i64, 1 = f64 (8-byte values), 2 = bool (bit-packed */
+/* values). `offset` is the array offset in rows (applies to values and bitmap); `bitmap` may be NULL (all valid). */
+int kore_block_add_fixed_arrow(KoreBlock* ptr, const char* name, uint32_t kind, const uint8_t* values, const uint8_t* bitmap, uint64_t offset, uint64_t len);
+
+/* Add a string column from Arrow-layout buffers: u32 `offsets` (rows + offset + 1 entries) into `bytes`, */
+/* optional validity bitmap, `offset` = array offset in rows. UTF-8 is validated; large columns are */
+/* materialised in parallel. Null rows ignore their bytes. */
+int kore_block_add_str_arrow(KoreBlock* ptr, const char* name, const uint32_t* offsets, const uint8_t* bytes, uint64_t bytes_len, const uint8_t* bitmap, uint64_t offset, uint64_t len);
+
+/* Move every column of `src` to the end of `dst` (`src` is left empty and stays valid; free it as usual). Lets the */
+/* caller build the columns of one table in separate blocks on separate threads. A column whose row count differs from */
+/* the columns already in `dst` is refused (nothing is moved). Returns 0 or -1. */
+int kore_block_append_columns(KoreBlock* dst, KoreBlock* src);
+
+/* Add a string column given as ONE buffer of the `len` values joined by NUL bytes (the caller checked that no value */
+/* contains NUL, so the buffer holds exactly `len - 1` separators): no offsets array to build on the caller's side. */
+/* UTF-8 is validated; large columns are materialised in parallel. No nulls (use the offsets form for those). */
+int kore_block_add_str_nul(KoreBlock* ptr, const char* name, const uint8_t* bytes, uint64_t bytes_len, uint64_t len);
+
 /* Add a dictionary-encoded string column: one `codes` byte per row (255 = null) indexing into a */
 /* dictionary of at most 254 strings given as `dict_len + 1` offsets into `dict_bytes` (UTF-8). */
 int kore_block_add_strdict_v(KoreBlock* ptr, const char* name, const uint8_t* codes, uint64_t len, const uint32_t* dict_offsets, const uint8_t* dict_bytes, uint64_t dict_bytes_len, uint64_t dict_len);
