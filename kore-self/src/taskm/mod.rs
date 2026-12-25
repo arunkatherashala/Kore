@@ -339,6 +339,12 @@ impl Models {
             let pick = cands[idx[0]].clone();
             let unseen = self.alias.get(&w, &pick).1 == 0.0;
             let ev = evidence(&w, &pick);
+            if r.verify {
+                let (n, all) = self.alias.get(&w, &pick);
+                if !crate::grounding::model_pick_ok(&w, &raw, &pick, &cands, matches!(e, Refuse::Tie(..)), n > 0.0 && n == all, world) {
+                    return Err(Refuse::Other(format!("models: nothing proves that '{w}' means {}", pick.enc())));
+                }
+            }
             if self.r2 {
                 // out-of-vocabulary guard: an unseen word with weak lexical evidence needs a wide margin
                 if unseen && ev < self.g.e_min && top - second < self.g.m_oov {
@@ -580,7 +586,8 @@ pub fn judge(r: &Reasoner, m: Option<&mut Models>, s: &Loaded, world: &World, q:
 /// The full pre-registered training on the train schemas: cross-fitted B3 and theta, final B1/B2.
 pub fn train(today: i64) -> Models {
     let sets: Vec<Loaded> = data::TRAIN.iter().map(|&i| load_schema(i)).collect();
-    let r = Reasoner::new(today);
+    let mut r = Reasoner::new(today);
+    r.verify = false; // the models are fitted on what the grammar proposes, wrong readings included
     let mut x3: Vec<(Vec<f64>, usize)> = Vec::new();
     for k in 0..sets.len() {
         let others: Vec<&Loaded> = sets.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, s)| s).collect();
@@ -634,7 +641,8 @@ pub fn pre_r2() -> Pre {
 
 /// Round 2 training for one guard setting: cross-fitted B3 and theta (smallest theta with 0 cross-fitted wrong).
 pub fn train_r2(today: i64, g: Guard, pre: &Pre) -> Models {
-    let r = Reasoner::new(today);
+    let mut r = Reasoner::new(today);
+    r.verify = false; // the models are fitted on what the grammar proposes, wrong readings included
     let mut x3: Vec<(Vec<f64>, usize)> = Vec::new();
     for (k, s) in pre.sets.iter().enumerate() {
         let mut m = pre.folds[k].dup();

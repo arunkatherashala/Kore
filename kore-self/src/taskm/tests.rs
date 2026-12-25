@@ -109,8 +109,8 @@ fn taskm_preregistered_experiment() {
     for l in log.iter().take(40) { eprintln!("TASKM {l}"); }
     // the pre-registered win rule held (docs/TASK_MODELS.md); the integration depends on it
     assert!(win, "win rule failed");
-    // the rule-only Reasoner is unchanged by this work
-    assert_eq!(cnt(&res[3].1), (55, 0, 5));
+    // 55 before docs/WRONGFIX_R6.md; the verifier refuses "total ammount by chanel" (`account` is nearly as close)
+    assert_eq!(cnt(&res[3].1), (54, 0, 6));
 }
 
 fn set_ctl(owner: &str, text: &str) {
@@ -220,7 +220,7 @@ fn taskm_r2_preregistered_experiment() {
     let (w2, w60) = (cnt(c).1, cnt(&res[6].3).1);
     let win = w60 == 0 && cnt(&res[6].3).0 >= 55 && w2 == 0 && cnt(c).0 >= cnt(b).0 && lo > 0.0;
     eprintln!("R2 theta={:.2} S7-8 r2-vs-rule {mean:.1}pp CI95=[{lo:.1},{hi:.1}] r2 correct={} r1 correct={} wrong r2={w2} sixty wrong={w60} WIN={win}", m2.theta, cnt(c).0, cnt(b).0);
-    assert_eq!(cnt(&res[6].1), (55, 0, 5));
+    assert_eq!(cnt(&res[6].1), (54, 0, 6));
 }
 
 fn bootstrap_seed(a: &[u8], b: &[u8], seed: u64) -> (f64, f64, f64) {

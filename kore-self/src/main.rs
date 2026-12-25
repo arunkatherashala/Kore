@@ -65,6 +65,9 @@ mod recall_v3;
 mod recall_v3_exit_tests;
 mod ask;
 mod reasoner;
+mod grounding;
+#[cfg(test)]
+mod grounding_tests;
 mod taskm;
 mod llmbridge;
 mod aliaslearn;

@@ -173,6 +173,9 @@ pub struct Reasoner {
     pub today: i64,
     pub aliases: Vec<(String, Ln, i64)>,
     pub plans: Vec<(String, String, i64)>,
+    /// refuse readings whose grounding is not proven (docs/WRONGFIX_R6.md). Always on for answers; off only
+    /// while fitting the task models. Learning from an example does not use it: the example checks the reading.
+    pub verify: bool,
 }
 
 /// Everything the grammar sees about the tables.
@@ -180,16 +183,25 @@ pub struct World<'a> {
     pub tables: Vec<&'a TableSchema>,
     /// (table, column, lowercase value, value as stored)
     pub values: Vec<(String, String, String, String)>,
+    /// (table, column) with no repeated and no empty cell in the scanned rows
+    pub unique: BTreeSet<(String, String)>,
 }
 
 impl<'a> World<'a> {
     pub fn new(tables: &'a [TableSchema], blocks: &[DataBlock]) -> World<'a> {
         let ok: Vec<&TableSchema> = tables.iter().filter(|t| ident_ok(&t.name)).collect();
         let mut values = Vec::new();
+        let mut unique = BTreeSet::new();
         for (t, b) in tables.iter().zip(blocks) {
             if !ident_ok(&t.name) { continue; }
             let mut rows = crate::kore_query::block_to_rows(b);
             rows.truncate(VALUE_SCAN_ROWS);
+            for (ci, (c, _)) in t.columns.iter().enumerate() {
+                let mut seen: BTreeSet<&str> = BTreeSet::new();
+                if rows.len() > 1 && rows.iter().all(|r| r.get(ci).map_or(false, |v| !v.is_empty() && v != "NULL" && seen.insert(v.as_str()))) {
+                    unique.insert((t.name.clone(), c.clone()));
+                }
+            }
             for (ci, (c, numeric)) in t.columns.iter().enumerate() {
                 if *numeric || !ident_ok(c) || is_time_col(c, false) { continue; }
                 let set: BTreeSet<&str> = rows.iter().filter_map(|r| r.get(ci).map(String::as_str)).filter(|v| !v.is_empty() && *v != "NULL").collect();
@@ -202,7 +214,7 @@ impl<'a> World<'a> {
                 }
             }
         }
-        World { tables: ok, values }
+        World { tables: ok, values, unique }
     }
     fn table(&self, n: &str) -> Option<&&'a TableSchema> { self.tables.iter().find(|t| t.name == n) }
     pub(crate) fn numeric(&self, t: &str, c: &str) -> bool {
@@ -227,14 +239,14 @@ impl<'a> World<'a> {
 }
 
 #[derive(Debug, Clone)]
-enum It {
+pub(crate) enum It {
     K(String),
     N(String),
     W(String, Vec<Ln>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Role {
+pub(crate) enum Role {
     Plain,
     Group,
     Num(Vec<String>),
@@ -292,7 +304,7 @@ pub fn plan_key(q: &str) -> String {
 
 impl Reasoner {
     pub fn new(today: i64) -> Reasoner {
-        Reasoner { today, aliases: Vec::new(), plans: Vec::new() }
+        Reasoner { today, aliases: Vec::new(), plans: Vec::new(), verify: true }
     }
 
     pub(crate) fn link(&self, w: &str, world: &World, ov: &BTreeMap<String, Ln>, used: &mut Vec<(String, Ln)>) -> Vec<Ln> {
@@ -357,16 +369,24 @@ impl Reasoner {
 
     /// Question -> plan -> SQL, or a refusal with the reason.
     pub fn reason(&self, q: &str, world: &World, ov: &BTreeMap<String, Ln>) -> Result<Out, Refuse> {
+        self.read(q, world, ov, self.verify)
+    }
+
+    /// `verify` false = the grammar's reading without the grounding check.
+    fn read(&self, q: &str, world: &World, ov: &BTreeMap<String, Ln>, verify: bool) -> Result<Out, Refuse> {
         if world.tables.is_empty() { return Err(Refuse::Other("no usable table".into())); }
         let raw = raw_tokens(q);
         let today = self.today;
         // 1) dates
         let mut ranges: Vec<(i64, i64)> = Vec::new();
         let mut rest: Vec<String> = Vec::new();
+        // positions in `rest` right before which a date phrase was taken out
+        let mut date_at: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
         let at = |k: usize| raw.get(k).map(String::as_str).unwrap_or("");
         while i < raw.len() {
             let w = at(i);
+            if ranges.len() > date_at.len() { date_at.push((rest.len(), ranges.len())); }
             let d = |k: usize| parse_date(at(k));
             if (w == "between" || w == "from") && d(i + 1).is_some() && (at(i + 2) == "and" || at(i + 2) == "to") && d(i + 3).is_some() {
                 let (a, b) = (d(i + 1).unwrap(), d(i + 3).unwrap());
@@ -425,18 +445,23 @@ impl Reasoner {
             rest.push(w.to_string());
             i += 1;
         }
-        // 2) keywords
+        if ranges.len() > date_at.len() { date_at.push((rest.len(), ranges.len())); }
+        // 2) keywords; `kgap` = the dropped words before each of them, `kword` = the words it was read from
         let mut kw: Vec<String> = Vec::new();
+        let mut kgap: Vec<Vec<String>> = Vec::new();
+        let mut kword: Vec<String> = Vec::new();
+        let mut gap: Vec<String> = Vec::new();
         let mut i = 0;
         while i < rest.len() {
             let a = rest[i].as_str();
             let b = rest.get(i + 1).map(String::as_str).unwrap_or("");
             let c = rest.get(i + 2).map(String::as_str).unwrap_or("");
+            if date_at.iter().any(|d| d.0 == i) { gap.push("#date".into()); }
             let three = match (a, b, c) {
                 ("at", "that" | "the", "time") => Some("asof"),
                 _ => None,
             };
-            if let Some(k) = three { kw.push(format!("#{k}")); i += 3; continue; }
+            if let Some(k) = three { kw.push(format!("#{k}")); kgap.push(std::mem::take(&mut gap)); kword.push(format!("{a} {b} {c}")); i += 3; continue; }
             let two = match (a, b) {
                 ("how", "many") | ("number", "of") | ("count", "of") => Some("count"),
                 ("most", "recent") | ("most", "recently") => Some("latest"),
@@ -449,7 +474,7 @@ impl Reasoner {
                 ("equal", "to") => Some("eq"),
                 _ => None,
             };
-            if let Some(k) = two { kw.push(format!("#{k}")); i += 2; continue; }
+            if let Some(k) = two { kw.push(format!("#{k}")); kgap.push(std::mem::take(&mut gap)); kword.push(format!("{a} {b}")); i += 2; continue; }
             let one = match a {
                 "total" | "sum" => Some("sum"),
                 "average" | "avg" | "mean" => Some("avg"),
@@ -470,28 +495,47 @@ impl Reasoner {
                 "=" | "equals" => Some("eq"),
                 _ => None,
             };
-            if let Some(k) = one { kw.push(format!("#{k}")); } else if !STOP.contains(&a) { kw.push(a.to_string()); }
+            if one.is_some() || !STOP.contains(&a) {
+                kw.push(one.map_or(a.to_string(), |k| format!("#{k}")));
+                kgap.push(std::mem::take(&mut gap));
+                kword.push(a.to_string());
+            } else {
+                gap.push(a.to_string());
+            }
             i += 1;
         }
+        if date_at.iter().any(|d| d.0 == rest.len()) { gap.push("#date".into()); }
         // 3) link
         let mut used = Vec::new();
         let mut matches: Vec<Value> = Vec::new();
         let mut items: Vec<It> = Vec::new();
-        for w in &kw {
-            if let Some(k) = w.strip_prefix('#') { items.push(It::K(k.into())); continue; }
-            if is_num(w) { items.push(It::N(w.clone())); continue; }
+        let mut gaps: Vec<Vec<String>> = Vec::new();
+        let mut iwords: Vec<String> = Vec::new();
+        let mut held: Vec<String> = Vec::new();
+        for (w, (g, src)) in kw.iter().zip(kgap.into_iter().zip(kword)) {
+            held.extend(g);
+            if gaps.len() == items.len() { gaps.push(Vec::new()); iwords.push(String::new()); }
+            *gaps.last_mut().unwrap() = held.clone();
+            *iwords.last_mut().unwrap() = src;
+            if let Some(k) = w.strip_prefix('#') { items.push(It::K(k.into())); held.clear(); continue; }
+            if is_num(w) { items.push(It::N(w.clone())); held.clear(); continue; }
             let links = self.link(w, world, ov, &mut used);
             if links.is_empty() { return Err(Refuse::Unknown(w.clone())); }
             if links.len() == 1 {
                 match &links[0] {
-                    Ln::Kw(k) => { matches.push(json!({"token": w, "matched": links[0].enc()})); items.push(It::K(k.clone())); continue; }
-                    Ln::Ignore => continue,
+                    Ln::Kw(k) => { matches.push(json!({"token": w, "matched": links[0].enc()})); items.push(It::K(k.clone())); held.clear(); continue; }
+                    Ln::Ignore => { held.push(w.clone()); continue; }
                     _ => {}
                 }
             }
             matches.push(json!({"token": w, "matched": links.iter().map(Ln::enc).collect::<Vec<_>>()}));
             items.push(It::W(w.clone(), links));
+            held.clear();
         }
+        gaps.truncate(items.len());
+        iwords.truncate(items.len());
+        held.extend(gap);
+        gaps.push(held);
         // 4) grammar
         let has = |k: &str| items.iter().any(|x| matches!(x, It::K(y) if y == k));
         let asof = has("asof");
@@ -911,6 +955,33 @@ impl Reasoner {
         } else {
             return Err(Refuse::Other("no rule fits the question".into()));
         };
+        if verify {
+            let measure: Option<(String, String)> = if matches!(shape, "top_n" | "aggregate" | "aggregate_by") { measures.first().map(|m| (*m).clone()) } else { None };
+            let trusted: BTreeSet<String> = ov.keys().cloned().chain(self.aliases.iter().filter(|a| a.2 > 0).map(|a| a.0.clone())).collect();
+            crate::grounding::check(&crate::grounding::Reading {
+                q,
+                raw: &raw,
+                items: &items,
+                words: &iwords,
+                gaps: &gaps,
+                consumed: &consumed,
+                resolved: &resolved,
+                vals: &vals,
+                tnames: &tnames,
+                tabs: &tabs,
+                join_key: join_key.as_ref(),
+                ranges: &ranges,
+                agg: agg.as_deref(),
+                measure: measure.as_ref(),
+                plain: &plain,
+                distinct: distinct_col.as_ref(),
+                used_cols: &used_cols,
+                shape,
+                trusted: &trusted,
+                ov,
+                world,
+            })?;
+        }
         let plan = json!({
             "shape": shape,
             "tables": tnames,
@@ -945,7 +1016,8 @@ impl Reasoner {
             nodes += 1;
             if nodes > 5000 { break; }
             if !seen.insert(ov.clone().into_iter().collect()) { continue; }
-            match self.reason(q, world, &ov) {
+            // the example's own result checks each reading here
+            match self.read(q, world, &ov, false) {
                 Ok(out) => {
                     let names_ok = out.tables.iter().chain(out.cols.iter()).all(|n| words.contains(&n.to_lowercase()));
                     if names_ok && run(&out.sql).map_or(false, |rows| rows_equal(&rows, target)) {
@@ -1037,7 +1109,7 @@ impl SqlProposer for ReasonerProposer {
         self.propose_data(question, tables, &[])
     }
     fn propose_data(&self, question: &str, tables: &[TableSchema], blocks: &[DataBlock]) -> Option<String> {
-        let world = if blocks.len() == tables.len() { World::new(tables, blocks) } else { World { tables: tables.iter().filter(|t| ident_ok(&t.name)).collect(), values: vec![] } };
+        let world = if blocks.len() == tables.len() { World::new(tables, blocks) } else { World { tables: tables.iter().filter(|t| ident_ok(&t.name)).collect(), values: vec![], unique: BTreeSet::new() } };
         let got = match self.models.borrow_mut().as_mut() {
             Some(m) => m.answer(&self.r, question, &world),
             None => self.r.answer(question, &world),
@@ -1116,7 +1188,7 @@ pub fn confirm(owner: &str, question: &str, tables: &[(String, String)], correct
     let mut p = ReasonerProposer::load(owner, today);
     let world = World::new(&schemas, &blocks);
     let key = plan_key(question);
-    let used = p.r.reason(question, &world, &BTreeMap::new()).map(|o| o.used).unwrap_or_default();
+    let used = p.r.read(question, &world, &BTreeMap::new(), false).map(|o| o.used).unwrap_or_default();
     let d = if correct { 1 } else { -1 };
     let mut changed = Vec::new();
     for (tok, l) in &used {
