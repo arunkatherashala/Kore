@@ -1023,16 +1023,9 @@ pub unsafe extern "C" fn kore_crc32(data: *const u8, len: usize) -> u32 {
     ffi_guard("kore_crc32", 0, || {
     if data.is_null() { return 0; }
     let slice = std::slice::from_raw_parts(data, len);
-    // Simple CRC32 using the standard polynomial
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in slice {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            if crc & 1 != 0 { crc = (crc >> 1) ^ 0xEDB8_8320; }
-            else             { crc >>= 1; }
-        }
-    }
-    !crc
+    // Slice-by-16 table CRC (kore-store), same ISO-HDLC checksum as
+    // zlib.crc32. The old bit-at-a-time loop was ~50x slower.
+    kore_store::compress::crc32(slice)
     })
 }
 
@@ -1808,7 +1801,11 @@ fn block_to_json_stripped(block: &DataBlock) -> String {
 fn distinct_u64<T: Copy>(vals: &[T], norm: impl Fn(T) -> u64) -> u64 {
     // Open-addressing hash set over the normalized bit patterns: no
     // sorted copy of the column (that lost to numpy's unique). Load
-    // factor <= 1/2, splitmix64 finalizer as the hash.
+    // factor <= 1/2. Hash is one multiply + xor-shift (fx-style):
+    // measured 14.6 -> 12.1 ms on 1M random f64 bits and 8.0 -> 4.4 ms
+    // low-cardinality vs the splitmix64 finalizer, with no blow-up on
+    // sequential/strided patterns. Parallel hash partitioning was
+    // measured and rejected: under a ~1.5-CPU quota it was 2x slower.
     let cap = (vals.len() * 2).next_power_of_two().max(16);
     let mask = cap - 1;
     let mut table = vec![0u64; cap];
@@ -1816,10 +1813,8 @@ fn distinct_u64<T: Copy>(vals: &[T], norm: impl Fn(T) -> u64) -> u64 {
     let mut count = 0u64;
     for &v in vals {
         let b = norm(v);
-        let mut h = b.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        let mut i = ((h ^ (h >> 31)) as usize) & mask;
+        let h = (b ^ 0x9E37_79B9_7F4A_7C15).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut i = ((h ^ (h >> 29)) as usize) & mask;
         loop {
             if !occupied[i] {
                 occupied[i] = true;

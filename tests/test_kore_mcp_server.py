@@ -389,6 +389,27 @@ def test_sorted_aggregate_distinct_exact():
             assert agg["min"] == min(vals) and agg["max"] == max(vals)
 
 
+def test_large_unsorted_aggregate_exact():
+    # >=262144 unsorted values take the native hash distinct when the
+    # library is present (np.unique otherwise); either way exact,
+    # including NaN once and -0.0 == 0.0.
+    from array import array as _array
+    vals = _array("d", [float((i * 2654435761) % 1000003) / 7.0
+                        for i in range(300000)])
+    vals[0] = float("nan")
+    vals[1] = -0.0
+    vals[2] = 0.0
+    agg = mcp._aggregate(vals)
+    expect = len({("NaN" if v != v else v) for v in vals})
+    assert agg["distinct"] == expect and agg["count"] == 300000
+    ints = _array("q", [(i * 2654435761) % 1000003 - 500000
+                        for i in range(300000)])
+    agg = mcp._aggregate(ints)
+    assert agg["distinct"] == len(set(ints))
+    assert agg["min"] == min(ints) and agg["max"] == max(ints)
+    assert agg["sum"] == sum(ints)
+
+
 def test_trust_header_stats_opt_in_only(tmp_path):
     block = kore.create_data_block()
     block.add_column("name", kore.DataType.STR, ["a", "b", None, "b"] * 3000)
