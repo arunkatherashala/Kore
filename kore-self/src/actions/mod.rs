@@ -366,6 +366,20 @@ fn propose_next(owner: &str, goal: &str) -> Result<Value, String> {
 
 /// Record a proposed action of `kind` (used by the self-train stage): the round prediction is written
 /// FIRST, then the `proposed` state event. Caller holds `LOG_LOCK`. Never auto-approves train_model.
+/// Gate helper: the action `id` must exist and its kind must be listed (any tier) in the policy as `action_<kind>`.
+pub fn kind_listed_in_policy(owner: &str, id: &str) -> Result<(), String> {
+    let events = {
+        let _g = LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        open_events(owner)?
+    };
+    let a = replay(&events).remove(id).ok_or_else(|| format!("no action '{id}'"))?;
+    match authorize::load_policy(owner) {
+        PolicyState::Ok(m) if m.contains_key(&policy_tool(&a.kind)) => Ok(()),
+        PolicyState::Ok(_) => Err(format!("action kind '{}' is not listed in the policy as {}", a.kind, policy_tool(&a.kind))),
+        _ => Err("policy missing or invalid".into()),
+    }
+}
+
 pub(crate) fn propose_raw(owner: &str, kind: &str, raw: &BTreeMap<String, String>, rationale: &str, cites: Vec<String>, seed: &str, expected: &str) -> Result<(Action, Value), String> {
     let params = validate(owner, kind, raw)?;
     let events = open_events(owner)?;

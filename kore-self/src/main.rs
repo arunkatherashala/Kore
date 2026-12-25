@@ -36,6 +36,8 @@ mod planning;
 mod machine_protocol;
 mod aru_store;
 mod crypt;
+#[cfg(test)]
+mod gate_tests;
 mod life_state;
 mod rlm;
 mod world_model;
@@ -2045,6 +2047,8 @@ impl KoreSelf {
 /// docs/MEMORY_SAFETY.md: while `memories.kore` is in read-only recovery mode, a tool call that
 /// changes the memory rows is undone and returns an error (`self_memory_rebuild` is the recovery step).
 fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
+    // docs/HARDENING.md (c): every MCP tool with effects passes the one authorize() choke point first
+    if let Some(denied) = authorize::gate_mcp(&me.owner, name, args) { return denied; }
     if name == "self_memory_rebuild" { return memory_rebuild(args, me); }
     let mem_path = persistence::data_path(&me.owner);
     let Some(reason) = memory_safety::read_only_reason(&mem_path) else { return handle_tool_inner(name, args, me) };
@@ -6699,7 +6703,9 @@ fn run_arun_mode(owner: String) {
                         .cloned()
                         .unwrap_or_else(|| json!({}));
                     // Log tools only need the owner: run them without the global state lock.
-                    let result = if let Some(r) = log_tools::handle(tool_name, &tool_args, &owner) {
+                    let result = if let Some(denied) = authorize::gate_mcp(&owner, tool_name, &tool_args) {
+                        denied
+                    } else if let Some(r) = log_tools::handle(tool_name, &tool_args, &owner) {
                         r
                     } else if let Ok(mut me) = shared.lock() {
                         handle_tool(tool_name, &tool_args, &mut me)
