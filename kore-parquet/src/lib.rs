@@ -22,8 +22,12 @@ use arrow_array::{
     BooleanArray, PrimitiveArray, ArrowPrimitiveType,
 };
 use arrow_array::types::{
-    Int8Type, Int16Type, UInt8Type, UInt16Type, UInt32Type,
+    Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    Float32Type, Float64Type,
     Date32Type, Date64Type,
+    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
+    DurationSecondType, DurationMillisecondType, DurationMicrosecondType, DurationNanosecondType,
+    Decimal128Type, Decimal256Type,
     TimestampSecondType, TimestampMillisecondType, TimestampMicrosecondType, TimestampNanosecondType,
 };
 
@@ -231,8 +235,8 @@ fn cell_cmp(data: &ColumnData, row: usize, val: &ParquetValue, cmp: fn(&ParquetV
     cell.map(|cv| cmp(&cv, val)).unwrap_or(false)
 }
 
-fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, total: usize) -> ColumnData {
-    match dtype {
+fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, total: usize) -> Result<ColumnData, ParquetError> {
+    Ok(match dtype {
         ArrowType::Int64   => { let mut out: Vec<Option<i64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Int64Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Int64(out) }
         ArrowType::Int32   => { let mut out: Vec<Option<i64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Int32Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i) as i64) }); } } ColumnData::Int64(out) }
         ArrowType::Float64 => { let mut out: Vec<Option<f64>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<Float64Array>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Float64(out) }
@@ -250,7 +254,7 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
                 }
             }
             let max = kore_core::dict::dict_max_distinct(refs.len());
-            if let Some(d) = kore_core::dict::dict_encode(refs.len(), max, |i| refs[i]) { return d; }
+            if let Some(d) = kore_core::dict::dict_encode(refs.len(), max, |i| refs[i]) { return Ok(d); }
             ColumnData::Str(refs.iter().map(|x| x.map(|s| s.to_string())).collect())
         }
         ArrowType::Boolean => { let mut out: Vec<Option<bool>> = Vec::with_capacity(total); for b in batches { let a = b.column(ci).as_any().downcast_ref::<BooleanArray>().unwrap(); for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i)) }); } } ColumnData::Bool(out) }
@@ -277,8 +281,214 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
                 TimeUnit::Nanosecond  => time_text(prim_values::<TimestampNanosecondType, _>(batches, ci, total, |v| v), |v| format_timestamp(v, 1_000_000_000, 9)),
             }
         }
-        _ => ColumnData::Str(vec![None; total]),
+        // Dictionary-encoded columns (e.g. a DATE column written from a dictionary array, as
+        // some Spark/pyarrow writers produce): unwrap to the value type. Before this arm they
+        // fell into the catch-all and read back as all-NULL, silently.
+        ArrowType::Dictionary(_, value_type) => {
+            let taken = dict_take_batches(batches, ci)?;
+            return build_kore_column(&taken, ci, value_type, total);
+        }
+        ArrowType::UInt64 => {
+            let vals = prim_values::<UInt64Type, _>(batches, ci, total, |v| v);
+            let mut out = Vec::with_capacity(total);
+            for v in vals {
+                out.push(match v {
+                    None => None,
+                    Some(x) => Some(i64::try_from(x).map_err(|_| range_err(format!("parquet UInt64 value {x} exceeds BIGINT")))?),
+                });
+            }
+            ColumnData::Int64(out)
+        }
+        // Exact decimal text (scale applied), never a rounded float or silent NULL.
+        ArrowType::Decimal128(_, scale) => ColumnData::Str(
+            prim_values::<Decimal128Type, _>(batches, ci, total, |v| v)
+                .into_iter().map(|v| v.map(|x| format_decimal(x, *scale as i32))).collect()),
+        ArrowType::Decimal256(_, scale) => ColumnData::Str(
+            prim_values::<Decimal256Type, _>(batches, ci, total, |v| v)
+                .into_iter().map(|v| v.map(|x| format_decimal256(x, *scale as i32))).collect()),
+        ArrowType::Time32(unit) => {
+            use arrow_schema::TimeUnit;
+            let (vals, per_sec, frac) = match unit {
+                TimeUnit::Second => (prim_values::<Time32SecondType, _>(batches, ci, total, |v| v as i64), 1, 0),
+                TimeUnit::Millisecond => (prim_values::<Time32MillisecondType, _>(batches, ci, total, |v| v as i64), 1_000, 3),
+                u => return Err(range_err(format!("parquet Time32 unit {u:?} is not supported"))),
+            };
+            ColumnData::Str(vals.into_iter().map(|v| v.map(|x| format_time_of_day(x, per_sec, frac))).collect())
+        }
+        ArrowType::Time64(unit) => {
+            use arrow_schema::TimeUnit;
+            let (vals, per_sec, frac) = match unit {
+                TimeUnit::Microsecond => (prim_values::<Time64MicrosecondType, _>(batches, ci, total, |v| v), 1_000_000, 6),
+                TimeUnit::Nanosecond => (prim_values::<Time64NanosecondType, _>(batches, ci, total, |v| v), 1_000_000_000, 9),
+                u => return Err(range_err(format!("parquet Time64 unit {u:?} is not supported"))),
+            };
+            ColumnData::Str(vals.into_iter().map(|v| v.map(|x| format_time_of_day(x, per_sec, frac))).collect())
+        }
+        ArrowType::Duration(unit) => {
+            use arrow_schema::TimeUnit;
+            ColumnData::Int64(match unit {
+                TimeUnit::Second => prim_values::<DurationSecondType, _>(batches, ci, total, |v| v),
+                TimeUnit::Millisecond => prim_values::<DurationMillisecondType, _>(batches, ci, total, |v| v),
+                TimeUnit::Microsecond => prim_values::<DurationMicrosecondType, _>(batches, ci, total, |v| v),
+                TimeUnit::Nanosecond => prim_values::<DurationNanosecondType, _>(batches, ci, total, |v| v),
+            })
+        }
+        ArrowType::Binary | ArrowType::LargeBinary | ArrowType::FixedSizeBinary(_) | ArrowType::BinaryView => {
+            let mut out: Vec<Option<String>> = Vec::with_capacity(total);
+            for b in batches {
+                let arr = b.column(ci);
+                macro_rules! hexes { ($t:ty) => {
+                    if let Some(a) = arr.as_any().downcast_ref::<$t>() {
+                        for i in 0..a.len() {
+                            out.push(if a.is_null(i) { None } else {
+                                Some(a.value(i).iter().map(|x| format!("{x:02x}")).collect())
+                            });
+                        }
+                        continue;
+                    }
+                } }
+                hexes!(arrow_array::BinaryArray);
+                hexes!(arrow_array::LargeBinaryArray);
+                hexes!(arrow_array::FixedSizeBinaryArray);
+                hexes!(arrow_array::BinaryViewArray);
+                return Err(range_err(format!("parquet binary column has an unexpected array type {:?}", arr.data_type())));
+            }
+            ColumnData::Str(out)
+        }
+        ArrowType::Utf8View => {
+            let mut out: Vec<Option<String>> = Vec::with_capacity(total);
+            for b in batches {
+                let a = b.column(ci).as_any().downcast_ref::<arrow_array::StringViewArray>()
+                    .ok_or_else(|| range_err("parquet Utf8View column has an unexpected array type"))?;
+                for i in 0..a.len() { out.push(if a.is_null(i) { None } else { Some(a.value(i).to_string()) }); }
+            }
+            ColumnData::Str(out)
+        }
+        ArrowType::Null => ColumnData::Str(vec![None; total]),
+        // Never silently NULL: an unsupported type is a loud error naming the type.
+        other => return Err(range_err(format!("parquet column type {other:?} is not supported"))),
+    })
+}
+
+/// Exact decimal text for an unscaled i128 with `scale` fractional digits.
+fn format_decimal(v: i128, scale: i32) -> String {
+    if scale <= 0 {
+        return format!("{}{}", v, "0".repeat((-scale) as usize));
     }
+    let scale = scale as usize;
+    let sign = if v < 0 { "-" } else { "" };
+    let digits = format!("{:0>width$}", v.unsigned_abs(), width = scale + 1);
+    let (int, frac) = digits.split_at(digits.len() - scale);
+    format!("{sign}{int}.{frac}")
+}
+
+fn format_decimal256(v: <Decimal256Type as ArrowPrimitiveType>::Native, scale: i32) -> String {
+    // i256 has no Display in arrow; go through its decimal string via to_string on the wrapper
+    let s = v.to_string();
+    let Ok(x) = s.parse::<i128>() else {
+        // beyond i128: place the point in the digit string directly
+        if scale <= 0 { return format!("{}{}", s, "0".repeat((-scale) as usize)); }
+        let scale = scale as usize;
+        let (sign, digits) = match s.strip_prefix('-') { Some(d) => ("-", d), None => ("", s.as_str()) };
+        let digits = format!("{:0>width$}", digits, width = scale + 1);
+        let (int, frac) = digits.split_at(digits.len() - scale);
+        return format!("{sign}{int}.{frac}");
+    };
+    format_decimal(x, scale)
+}
+
+/// `HH:MM:SS[.frac]` for a time-of-day value in units of 1/`per_sec` seconds.
+fn format_time_of_day(v: i64, per_sec: i64, frac_digits: usize) -> String {
+    let secs = v.div_euclid(per_sec);
+    let frac = v.rem_euclid(per_sec);
+    let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+    if frac_digits == 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{h:02}:{m:02}:{s:02}.{frac:0>frac_digits$}")
+    }
+}
+
+/// Replace column `ci` of each batch by the values its dictionary keys point at, so the
+/// ordinary value-type arms can decode it. Index and value types are matched explicitly;
+/// anything else is a loud error, never silent NULLs.
+fn dict_take_batches(batches: &[RecordBatch], ci: usize) -> Result<Vec<RecordBatch>, ParquetError> {
+    fn take_prim<K, T>(arr: &arrow_array::ArrayRef) -> Option<arrow_array::ArrayRef>
+    where
+        K: arrow_array::types::ArrowDictionaryKeyType,
+        T: ArrowPrimitiveType,
+        K::Native: TryInto<i64>,
+    {
+        let d = arr.as_any().downcast_ref::<arrow_array::DictionaryArray<K>>()?;
+        let vals = d.values().as_any().downcast_ref::<PrimitiveArray<T>>()?;
+        let keys = d.keys();
+        let out: Vec<Option<T::Native>> = (0..d.len()).map(|i| {
+            if d.is_null(i) || keys.is_null(i) { return None; }
+            let k: i64 = keys.value(i).try_into().ok()?;
+            if k < 0 || vals.is_null(k as usize) { None } else { Some(vals.value(k as usize)) }
+        }).collect();
+        Some(std::sync::Arc::new(PrimitiveArray::<T>::from_iter(out)))
+    }
+    fn take_with<K>(arr: &arrow_array::ArrayRef) -> Option<arrow_array::ArrayRef>
+    where K: arrow_array::types::ArrowDictionaryKeyType, K::Native: TryInto<i64> {
+        macro_rules! prim { ($t:ty) => { if let Some(a) = take_prim::<K, $t>(arr) { return Some(a); } } }
+        prim!(Int64Type); prim!(Int32Type); prim!(Int16Type); prim!(Int8Type);
+        prim!(UInt64Type); prim!(UInt32Type); prim!(UInt16Type); prim!(UInt8Type);
+        prim!(Float64Type); prim!(Float32Type);
+        prim!(Date32Type); prim!(Date64Type);
+        prim!(TimestampSecondType); prim!(TimestampMillisecondType);
+        prim!(TimestampMicrosecondType); prim!(TimestampNanosecondType);
+        prim!(Time32SecondType); prim!(Time32MillisecondType);
+        prim!(Time64MicrosecondType); prim!(Time64NanosecondType);
+        prim!(DurationSecondType); prim!(DurationMillisecondType);
+        prim!(DurationMicrosecondType); prim!(DurationNanosecondType);
+        prim!(Decimal128Type); prim!(Decimal256Type);
+        let d = arr.as_any().downcast_ref::<arrow_array::DictionaryArray<K>>()?;
+        let keys = d.keys();
+        let key = |i: usize| -> Option<usize> {
+            if d.is_null(i) || keys.is_null(i) { return None; }
+            let k: i64 = keys.value(i).try_into().ok()?;
+            if k < 0 { None } else { Some(k as usize) }
+        };
+        let vals = d.values();
+        if let Some(v) = vals.as_any().downcast_ref::<StringArray>() {
+            let out: Vec<Option<String>> = (0..d.len()).map(|i| key(i).and_then(|k| if v.is_null(k) { None } else { Some(v.value(k).to_string()) })).collect();
+            return Some(std::sync::Arc::new(StringArray::from(out)));
+        }
+        if let Some(v) = vals.as_any().downcast_ref::<LargeStringArray>() {
+            let out: Vec<Option<String>> = (0..d.len()).map(|i| key(i).and_then(|k| if v.is_null(k) { None } else { Some(v.value(k).to_string()) })).collect();
+            return Some(std::sync::Arc::new(LargeStringArray::from(out)));
+        }
+        if let Some(v) = vals.as_any().downcast_ref::<BooleanArray>() {
+            let out: Vec<Option<bool>> = (0..d.len()).map(|i| key(i).and_then(|k| if v.is_null(k) { None } else { Some(v.value(k)) })).collect();
+            return Some(std::sync::Arc::new(BooleanArray::from(out)));
+        }
+        if let Some(v) = vals.as_any().downcast_ref::<arrow_array::BinaryArray>() {
+            let out: Vec<Option<Vec<u8>>> = (0..d.len()).map(|i| key(i).and_then(|k| if v.is_null(k) { None } else { Some(v.value(k).to_vec()) })).collect();
+            return Some(std::sync::Arc::new(arrow_array::BinaryArray::from_iter(out.iter().map(|x| x.as_deref()))));
+        }
+        None
+    }
+    let mut out = Vec::with_capacity(batches.len());
+    for b in batches {
+        let arr = b.column(ci);
+        let taken = take_with::<Int32Type>(arr)
+            .or_else(|| take_with::<Int64Type>(arr))
+            .or_else(|| take_with::<Int16Type>(arr))
+            .or_else(|| take_with::<Int8Type>(arr))
+            .or_else(|| take_with::<UInt32Type>(arr))
+            .or_else(|| take_with::<UInt64Type>(arr))
+            .or_else(|| take_with::<UInt16Type>(arr))
+            .or_else(|| take_with::<UInt8Type>(arr))
+            .ok_or_else(|| range_err(format!("parquet dictionary column type {:?} is not supported", arr.data_type())))?;
+        let mut cols: Vec<arrow_array::ArrayRef> = b.columns().to_vec();
+        let taken_type = taken.data_type().clone();
+        cols[ci] = taken;
+        let mut fields: Vec<arrow_schema::Field> = b.schema().fields().iter().map(|f| (**f).clone()).collect();
+        fields[ci] = arrow_schema::Field::new(fields[ci].name(), taken_type, fields[ci].is_nullable());
+        out.push(RecordBatch::try_new(std::sync::Arc::new(arrow_schema::Schema::new(fields)), cols)?);
+    }
+    Ok(out)
 }
 
 /// Text column of date/timestamp values `v` (`fmt` gives the text of one value). Same rule as text columns:
@@ -373,7 +583,7 @@ fn read_all<T: parquet::file::reader::ChunkReader + 'static>(input: T) -> Result
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut columns: Vec<Column> = Vec::with_capacity(schema.fields().len());
     for (ci, field) in schema.fields().iter().enumerate() {
-        let data = build_kore_column(&batches, ci, field.data_type(), total);
+        let data = build_kore_column(&batches, ci, field.data_type(), total)?;
         columns.push(Column { name: field.name().clone(), data });
     }
     Ok(DataBlock { columns, num_rows: total })
@@ -636,22 +846,22 @@ where
     let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
     stats.row_groups_read = rgs.len();
     stats.columns_read = roots.len();
-    Ok((batches_to_block(&batches, &arrow_schema, &roots), stats))
+    Ok((batches_to_block(&batches, &arrow_schema, &roots)?, stats))
 }
 
-fn batches_to_block(batches: &[RecordBatch], arrow_schema: &arrow_schema::Schema, roots: &[usize]) -> DataBlock {
+fn batches_to_block(batches: &[RecordBatch], arrow_schema: &arrow_schema::Schema, roots: &[usize]) -> Result<DataBlock, ParquetError> {
     let total: usize = batches.iter().map(|b| b.num_rows()).sum();
     let mut out: Vec<Column> = Vec::with_capacity(roots.len());
     for (ci, &root) in roots.iter().enumerate() {
         let field = arrow_schema.field(root);
         let data = if batches.is_empty() {
-            build_kore_column(&[], ci, field.data_type(), 0)
+            build_kore_column(&[], ci, field.data_type(), 0)?
         } else {
-            build_kore_column(batches, ci, field.data_type(), total)
+            build_kore_column(batches, ci, field.data_type(), total)?
         };
         out.push(Column { name: field.name().clone(), data });
     }
-    DataBlock { columns: out, num_rows: total }
+    Ok(DataBlock { columns: out, num_rows: total })
 }
 
 /// The page-wise part of [`read_ranged_rows_paged`]: `rows` are already validated against `rgs`.
@@ -771,7 +981,7 @@ fn read_pages(
     stats.row_groups_read = rgs2.len();
     stats.columns_read = roots.len();
     stats.pages_fetched = pages;
-    Ok(batches_to_block(&batches, &arrow_schema, roots))
+    batches_to_block(&batches, &arrow_schema, roots)
 }
 
 // ── Capped, batch-wise reading (brain: World M3 / live tables; additive, `read` is unchanged) ──
@@ -835,7 +1045,7 @@ pub fn read_batches(path: impl AsRef<Path>, max_rows: usize, batch: usize, mut f
                     }
                     ColumnData::Str(out)
                 }
-                ArrowType::Int64 | ArrowType::Int32 | ArrowType::Float64 | ArrowType::Float32 => build_kore_column(std::slice::from_ref(&b), ci, field.data_type(), n),
+                ArrowType::Int64 | ArrowType::Int32 | ArrowType::Float64 | ArrowType::Float32 => build_kore_column(std::slice::from_ref(&b), ci, field.data_type(), n).map_err(|e| e.to_string())?,
                 t => return Err(format!("column {} has an unsupported type {t:?}", field.name())),
             };
             columns.push(Column { name: field.name().clone(), data });
@@ -1385,6 +1595,56 @@ mod tests {
         let (part, _) = read_ranged(bytes.len() as u64, fetch, Some(&["ts_ms", "flag"]), Some(&[1])).unwrap();
         assert_eq!(part.columns[0].data, ColumnData::Bool(vec![Some(false), Some(true)]));
         assert_eq!(part.columns[1].data, ColumnData::Str(vec![None, s("1969-12-31 23:59:59.500")]));
+    }
+
+    /// Dictionary-encoded DATE (as some Spark/pyarrow writers emit) and the other Arrow types
+    /// that used to fall into the catch-all and read back as all-NULL: decimal, time, uint64,
+    /// binary and duration must keep their values; a genuinely unsupported type (list) is a
+    /// loud error, never silent NULLs. (2026-12-25 photo report: DATE read as NULL, count 0.)
+    #[test]
+    fn test_dictionary_date_and_other_types_not_silent_null() {
+        use arrow_array::types::Int32Type;
+        use arrow_array::{ArrayRef, BinaryArray, Date32Array, Decimal128Array, DictionaryArray,
+            DurationMicrosecondArray, Time64MicrosecondArray, UInt64Array};
+        use parquet::arrow::ArrowWriter;
+        let dates = Date32Array::from(vec![Some(19_723), Some(19_724), Some(19_725)]); // 2024-01-01..03
+        let dd = DictionaryArray::<Int32Type>::try_new(
+            arrow_array::Int32Array::from(vec![Some(0), Some(1), Some(2), None, None]),
+            Arc::new(dates),
+        ).unwrap();
+        let batch = RecordBatch::try_from_iter(vec![
+            ("a", Arc::new(arrow_array::Int64Array::from(vec![Some(1), Some(2), Some(3), Some(4), Some(5)])) as ArrayRef),
+            ("d", Arc::new(dd) as ArrayRef),
+            ("dec", Arc::new(Decimal128Array::from(vec![Some(150), Some(250), Some(-350), None, None])
+                .with_precision_and_scale(10, 2).unwrap()) as ArrayRef),
+            ("tm", Arc::new(Time64MicrosecondArray::from(vec![
+                Some(3_723_000_000), Some(0), Some(86_399_000_000), None, None])) as ArrayRef),
+            ("u64", Arc::new(UInt64Array::from(vec![Some(1), Some(2), Some(3), None, None])) as ArrayRef),
+            ("bin", Arc::new(BinaryArray::from_opt_vec(vec![Some(b"a".as_slice()), Some(b"b".as_slice()), Some(b"c".as_slice()), None, None])) as ArrayRef),
+            ("dur", Arc::new(DurationMicrosecondArray::from(vec![Some(86_400_000_000), Some(1), Some(2), None, None])) as ArrayRef),
+        ]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let b = ParquetReader::from_bytes(buf).read().unwrap();
+        let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
+        assert_eq!(col("d"), &ColumnData::Str(vec![s("2024-01-01"), s("2024-01-02"), s("2024-01-03"), None, None]));
+        assert_eq!(col("dec"), &ColumnData::Str(vec![s("1.50"), s("2.50"), s("-3.50"), None, None]));
+        assert_eq!(col("tm"), &ColumnData::Str(vec![s("01:02:03.000000"), s("00:00:00.000000"), s("23:59:59.000000"), None, None]));
+        assert_eq!(col("u64"), &ColumnData::Int64(vec![Some(1), Some(2), Some(3), None, None]));
+        assert_eq!(col("bin"), &ColumnData::Str(vec![s("61"), s("62"), s("63"), None, None]));
+        assert_eq!(col("dur"), &ColumnData::Int64(vec![Some(86_400_000_000), Some(1), Some(2), None, None]));
+        // unsupported nested type: loud error naming the type, not all-NULL
+        let list = arrow_array::ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>(
+            vec![Some(vec![Some(1)]), None]);
+        let batch = RecordBatch::try_from_iter(vec![("xs", Arc::new(list) as ArrayRef)]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let err = ParquetReader::from_bytes(buf).read().unwrap_err().to_string();
+        assert!(err.contains("not supported"), "{err}");
     }
 
     /// Dates and timestamps follow the text dictionary rule (docs/TEXT_STORAGE.md): a column of at least
