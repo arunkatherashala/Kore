@@ -1851,7 +1851,20 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     }
 
     // Single-table filter + aggregate: aggregate straight off the borrowed table (fusedagg.rs).
-    let fused: Option<DataBlock> = if planned && stmt.joins.is_empty() && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
+    // ORDER BY a GROUP BY key that is not projected: the fused paths drop it, the
+    // group_by_agg path below carries it as a hidden column instead
+    let order_unprojected_group_key = stmt.order_by.iter().any(|o| {
+        !o.col.is_empty()
+            && stmt.group_by.iter().any(|g| g.rsplit('.').next().unwrap_or(g).eq_ignore_ascii_case(o.col.rsplit('.').next().unwrap_or(&o.col)))
+            && !stmt.projections.iter().any(|p| match p {
+                Projection::Expr { expr: Expr::Col(c), alias } =>
+                    c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(o.col.rsplit('.').next().unwrap_or(&o.col))
+                    || alias.as_deref().map_or(false, |a| a.eq_ignore_ascii_case(&o.col)),
+                Projection::Expr { alias: Some(a), .. } => a.eq_ignore_ascii_case(&o.col),
+                _ => false,
+            })
+    });
+    let fused: Option<DataBlock> = if planned && !order_unprojected_group_key && stmt.joins.is_empty() && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
         // SELECT DISTINCT over plain columns is a general-tail shape, but distinctfast covers it
         // on the borrowed table; it guards force_general itself
         // distinctfast first: its shapes are narrow, and for high-cardinality text GROUP BY
@@ -2494,10 +2507,21 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         // Materialize any GROUP BY columns that are SELECT expression aliases
         // e.g. GROUP BY l_year where l_year is alias for CASE WHEN ... END
         result = materialize_groupby_aliases(result, &stmt.group_by, &stmt.projections);
+        // carry ORDER BY group keys that are not projected (hidden, dropped after sort)
+        let mut gb_projs = stmt.projections.clone();
+        for o in &stmt.order_by {
+            if o.col.is_empty() { continue; }
+            let bare = o.col.rsplit('.').next().unwrap_or(&o.col);
+            if stmt.group_by.iter().any(|g| g.rsplit('.').next().unwrap_or(g).eq_ignore_ascii_case(bare))
+                && !gb_projs.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Col(c), .. }
+                    if c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(bare))) {
+                gb_projs.push(Projection::Expr { expr: Expr::Col(bare.to_string()), alias: None });
+            }
+        }
         result = match ctx.memory_limit {
             Some(lim) if result.num_rows > 0 && estimate_bytes(&result) > lim =>
-                spill_ops::partitioned_group_by(result, &stmt.group_by, &stmt.projections, &ctx.spill_ctx(lim))?,
-            _ => group_by_agg(result, &stmt.group_by, &stmt.projections)?,
+                spill_ops::partitioned_group_by(result, &stmt.group_by, &gb_projs, &ctx.spill_ctx(lim))?,
+            _ => group_by_agg(result, &stmt.group_by, &gb_projs)?,
         };
     } else if has_agg {
         result = global_agg(result, &stmt.projections)?;
@@ -2520,8 +2544,24 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             && find_col_in_block(&o.col, &result).is_none()
     });
     let project_first = !has_order || !stmt.group_by.is_empty() || order_needs_projection;
+    // ORDER BY a column that is not projected (e.g. a GROUP BY key): carry it through
+    // projection as a hidden column, drop it after sorting/limit below
+    let mut hidden_order_cols: Vec<String> = Vec::new();
     if project_first {
+        let pre = result.clone();
         result = project(result, &stmt.projections)?;
+        for o in &stmt.order_by {
+            if o.col.is_empty() { continue; }
+            let col_raw = resolve_col_name(&o.col, "");
+            if find_order_col_in_result(&col_raw, &result, &stmt.projections).is_some() { continue; }
+            if let Some(name) = find_col_in_block(&o.col, &pre).or_else(|| find_col_in_block(&col_raw, &pre)) {
+                if result.columns.iter().any(|x| x.name == name) { continue; }
+                if let Some(c) = pre.columns.iter().find(|x| x.name == name) {
+                    hidden_order_cols.push(name);
+                    result.columns.push(c.clone());
+                }
+            }
+        }
     }
 
     // 6. ORDER BY — resolve column names, also checking SELECT aliases
@@ -2649,6 +2689,9 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // 9. DISTINCT — deduplicate rows by row key
     if stmt.distinct && result.num_rows > 1 {
         result = deduplicate(result);
+    }
+    if !hidden_order_cols.is_empty() {
+        result.columns.retain(|c| !hidden_order_cols.contains(&c.name));
     }
 
     Ok(result)
@@ -6659,13 +6702,20 @@ fn eval_binop(op: &BinOpKind, l: ExprVal, r: ExprVal) -> ExprVal {
     // arithmetic
     if let (ExprVal::Int(a), ExprVal::Int(b)) = (&l, &r) {
         let (a, b) = (*a, *b);
-        return match op {
-            BinOpKind::Add => ExprVal::Int(a.wrapping_add(b)),
-            BinOpKind::Sub => ExprVal::Int(a.wrapping_sub(b)),
-            BinOpKind::Mul => ExprVal::Int(a.wrapping_mul(b)),
-            BinOpKind::Div => if b == 0 { ExprVal::Null } else { ExprVal::Float(a as f64 / b as f64) },
-            BinOpKind::Mod => if b == 0 { ExprVal::Null } else { ExprVal::Int(a.wrapping_rem(b)) },
-            _ => ExprVal::Null,
+        let checked = match op {
+            BinOpKind::Add => a.checked_add(b),
+            BinOpKind::Sub => a.checked_sub(b),
+            BinOpKind::Mul => a.checked_mul(b),
+            BinOpKind::Div => return if b == 0 { ExprVal::Null } else { ExprVal::Float(a as f64 / b as f64) },
+            BinOpKind::Mod => return if b == 0 { ExprVal::Null } else { ExprVal::Int(a.wrapping_rem(b)) },
+            _ => return ExprVal::Null,
+        };
+        return match checked {
+            Some(v) => ExprVal::Int(v),
+            None => {
+                crate::scalar::set_error(format!("integer overflow: {a} {op:?} {b} exceeds BIGINT range"));
+                ExprVal::Null
+            }
         };
     }
     let (lf, rf) = (crate::scalar::num(&l), crate::scalar::num(&r));
@@ -7938,16 +7988,17 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                 AggFunc::Count => Some(count_non_null(inner, &block, agg_col, 0..block.num_rows)),
                 AggFunc::CountDistinct => {
                     use std::collections::HashSet;
-                    let seen: HashSet<u64> = agg_col.map(|col| match &col.data {
-                        ColumnData::Float64(v) => v.iter().filter_map(|x| *x).map(float_key).collect(),
-                        ColumnData::Int64(v)   => v.iter().filter_map(|x| *x).map(|i| i as u64).collect(),
-                        ColumnData::Str(v)     => v.iter().filter_map(|x| x.as_deref()).map(|s| {
-                            let mut h = 14695981039346656037u64;
-                            for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-                            h
+                    // direct numeric/text column: hash the borrowed values; anything else
+                    // (expression, BOOL, dictionary) evaluates per row — never silently 0
+                    let seen: HashSet<String> = match agg_col.map(|c| &c.data) {
+                        Some(ColumnData::Float64(v)) => v.iter().filter_map(|x| *x).map(|f| float_key(f).to_string()).collect(),
+                        Some(ColumnData::Int64(v))   => v.iter().filter_map(|x| *x).map(|i| i.to_string()).collect(),
+                        Some(ColumnData::Str(v))     => v.iter().filter_map(|x| x.clone()).collect(),
+                        _ => (0..block.num_rows).filter_map(|r| match eval_expr(inner, &block, r) {
+                            ExprVal::Null => None,
+                            v => Some(crate::aggs::row_key(&[v])),
                         }).collect(),
-                        _ => HashSet::new(),
-                    }).unwrap_or_default();
+                    };
                     Some(seen.len() as f64)
                 }
                 AggFunc::Sum => if vals.is_empty() { None } else { Some(vals.iter().sum()) },
@@ -8263,14 +8314,14 @@ pub(crate) fn group_by_agg_ex(
                                 AggFunc::Count => Some(count_non_null(inner, &block, agg_col, idxs.iter().copied())),
                                 AggFunc::CountDistinct => {
                                     use std::collections::HashSet;
-                                    let seen: HashSet<u64> = if is_direct {
-                                        agg_col.map(|col| match &col.data {
-                                            ColumnData::Float64(v) => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(float_key).collect(),
-                                            ColumnData::Int64(v)   => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|i| i as u64).collect(),
-                                            _ => HashSet::new(),
-                                        }).unwrap_or_default()
-                                    } else {
-                                        vals.iter().map(|&f| float_key(f)).collect()
+                                    let seen: HashSet<String> = match agg_col.map(|c| &c.data) {
+                                        Some(ColumnData::Float64(v)) => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|f| float_key(f).to_string()).collect(),
+                                        Some(ColumnData::Int64(v))   => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|i| i.to_string()).collect(),
+                                        Some(ColumnData::Str(v))     => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| x.clone())).collect(),
+                                        _ => idxs.iter().filter_map(|&r| match eval_expr(inner, &block, r) {
+                                            ExprVal::Null => None,
+                                            v => Some(crate::aggs::row_key(&[v])),
+                                        }).collect(),
                                     };
                                     Some(seen.len() as f64)
                                 }

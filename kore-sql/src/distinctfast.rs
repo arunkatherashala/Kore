@@ -405,7 +405,7 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
     if !is_star(inner) { return None; }
     let join = &stmt.joins[0];
     if !matches!(join.join_type, JoinKind::Inner | JoinKind::Implicit) || !join.using.is_empty() || join.natural
-        || join.push_filter.is_some() || join.on.expr.is_some()
+        || join.push_filter.is_some()
         || join.table.subquery.is_some() || join.table.values.is_some() {
         return None;
     }
@@ -416,7 +416,24 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
     // explicit JOIN .. ON a.k = b.k, or the implicit form where desugaring moved the
     // equality into WHERE (FROM a, b WHERE a.k = b.k AND ...)
     let mut key_conjunct: Option<usize> = None;
-    let (lname, rname) = if !join.on.left_col.is_empty() {
+    // ON a.k = b.k may arrive as a general expression instead of left/right columns
+    let on_pair = match &join.on.expr {
+        None => None,
+        Some(Expr::BinOp { op: BinOpKind::Eq, left, right: rhs }) => match (left.as_ref(), rhs.as_ref()) {
+            (Expr::QualCol(t1, c1), Expr::QualCol(t2, c2))
+                if t1.eq_ignore_ascii_case(alias) && t2.eq_ignore_ascii_case(right_alias) =>
+                Some((c1.clone(), c2.clone())),
+            (Expr::QualCol(t1, c1), Expr::QualCol(t2, c2))
+                if t2.eq_ignore_ascii_case(alias) && t1.eq_ignore_ascii_case(right_alias) =>
+                Some((c2.clone(), c1.clone())),
+            (Expr::Col(c1), Expr::Col(c2)) => Some((c1.clone(), c2.clone())),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    let (lname, rname) = if let Some(pair) = on_pair {
+        pair
+    } else if !join.on.left_col.is_empty() {
         (strip(&join.on.left_col, alias), strip(&join.on.right_col, right_alias))
     } else {
         let mut found = None;

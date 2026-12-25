@@ -672,7 +672,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
         "REGEXP_COUNT" => { nn!(0, 1); V::Int(get!(regex_of(&get!(s(1)))).find_iter(&get!(s(0))).count() as i64) }
         "REGEXP_INSTR" => { nn!(0, 1); let st = get!(s(0)); V::Int(get!(regex_of(&get!(s(1)))).find(&st).map(|m| st[..m.start()].chars().count() as i64 + 1).unwrap_or(0)) }
         // ── math ──
-        "ABS" => match arg(0) { V::Int(i) => V::Int(i.wrapping_abs()), V::Null => V::Null, o => V::Float(get!(num(o)).abs()) },
+        "ABS" => match arg(0) { V::Int(i) => match i.checked_abs() { Some(v) => V::Int(v), None => { set_error("integer overflow: ABS(BIGINT_MIN) exceeds BIGINT range"); V::Null } }, V::Null => V::Null, o => V::Float(get!(num(o)).abs()) },
         "SIGN" | "SIGNUM" => { nn!(0); let x = get!(f(0)); V::Float(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x }) }
         "ROUND" | "BROUND" => {
             nn!(0);
@@ -773,7 +773,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             }
             V::Str(String::from_utf8_lossy(&out).to_string())
         }
-        "NEGATIVE" => { nn!(0); match arg(0) { V::Int(i) => V::Int(i.wrapping_neg()), o => V::Float(-get!(num(o))) } }
+        "NEGATIVE" => { nn!(0); match arg(0) { V::Int(i) => match i.checked_neg() { Some(v) => V::Int(v), None => { set_error("integer overflow: -BIGINT_MIN exceeds BIGINT range"); V::Null } }, o => V::Float(-get!(num(o))) } }
         "POSITIVE" => arg(0).clone(),
         "RINT" => math1!(|x: f64| round_half_even(x, 0)),
         "TIMESTAMP_SECONDS" => { nn!(0); let d = Dt::from_epoch_secs(get!(k(0))); ts_v(d) }

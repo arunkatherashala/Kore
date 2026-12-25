@@ -1202,7 +1202,9 @@ fn unsupported_syntax_is_rejected_and_edge_arithmetic() {
         (r#"select cast('2024-03-05 10:20:30' as date), cast(date '2024-03-05' as timestamp), cast('1e3' as double), try_cast('0x1F' as int) from t where id = 1"#, r#"2024-03-05,2024-03-05 00:00:00,1000,NULL"#),
         (r#"select try_cast(2147483648 as int), try_cast(-129 as tinyint), cast(300 as smallint) from t where id = 1"#, r#"-2147483648,127,300"#),
         (r#"select 5 / 0, 5 % 0, 0 / 0, -5 / 0 from t where id = 1"#, r#"NULL,NULL,NULL,NULL"#),
-        (r#"select pow(2, 62), pow(2, 64), 9223372036854775807 + 1 from t where id = 1"#, r#"4611686018427387904,18446744073709551616,-9223372036854775808"#),
+        (r#"select pow(2, 62), pow(2, 64) from t where id = 1"#, r#"4611686018427387904,18446744073709551616"#),
+        // integer overflow is a loud error, never a silent wrap (2026-12-25 deep hunt)
+        (r#"select 9223372036854775807 + 1 from t where id = 1"#, r#"ERR"#),
         (r#"select round(123.456, -1), round(-123.456, 1), ceil(-0.5), floor(0.5) from t where id = 1"#, r#"120,-123.5,0,0"#),
         (r#"select 10 % 3, -10 % 3, 10 % -3, 5.5 % 2 from t where id = 1"#, r#"1,-1,1,1.5"#),
         (r#"select 1 = 1.0, '1' = 1, 'a' = 'a ', true = 1 from t where id = 1"#, r#"true,true,false,true"#),
