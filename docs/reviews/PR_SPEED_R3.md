@@ -72,5 +72,5 @@ Runs 1 and 3 (round 3): write 392 / 278, to_arrow 93 / 76, 1 column 18.8 / 13.3,
   is untouched).
 
 ## Notes
-- from_arrow keeps the old text "None" for null strings (str(None)); only null-free string columns go zero-copy.
+- from_arrow null strings: pre-existing bug on origin/fileformat (str(None) written as text "None"); fixed, nulls stay null.
 - New: to_arrow(..., dictionary=True), read_arrays(..., buffers=True), KORE_PY_R3=0 switch.

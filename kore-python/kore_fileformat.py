@@ -4299,10 +4299,9 @@ def from_arrow(path: Union[str, 'Path'], table) -> None:
         elif pa.types.is_boolean(t):
             block.add_column(name, DataType.BOOL, col.to_pylist())
         else:
-            # (null strings keep the old str(None) text, so only null-free string columns go zero-copy)
-            kept = zero_copy and col.null_count == 0 and (pa.types.is_string(t) or pa.types.is_large_string(t)) and _r3_keep(col, 'STR')
+            kept = zero_copy and (pa.types.is_string(t) or pa.types.is_large_string(t)) and _r3_keep(col, 'STR')
             block.add_column(name, DataType.STR, kept if kept is not None and kept is not False
-                             else [str(v) for v in col.to_pylist()])
+                             else [None if v is None else str(v) for v in col.to_pylist()])
     write_file(path, block)
 
 

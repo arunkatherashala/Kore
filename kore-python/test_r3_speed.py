@@ -203,3 +203,17 @@ def test_from_arrow_zero_copy_matches_lists(tmp_path, r2):
     r2.off(); kf.from_arrow(str(tmp_path / 'a.kore'), t); r2.on()
     kf.from_arrow(str(tmp_path / 'b.kore'), t)
     assert (tmp_path / 'a.kore').read_bytes() == (tmp_path / 'b.kore').read_bytes()
+
+
+@pytest.mark.parametrize('r3', ['0', None])
+def test_from_arrow_null_strings_stay_null(tmp_path, monkeypatch, r3):
+    """Was silent corruption on origin/fileformat: null strings were written as the text 'None'."""
+    if r3: monkeypatch.setenv('KORE_PY_R3', r3)
+    else: monkeypatch.delenv('KORE_PY_R3', raising=False)
+    t = pa.table({'s': pa.array(['a', None, 'c', None, '\u00e9']), 'i': pa.array([1, None, 3, 4, 5])})
+    p = tmp_path / 'n.kore'
+    kf.from_arrow(str(p), t)
+    got = kf.read_file(str(p))
+    assert list(got.get_column('s').data) == ['a', None, 'c', None, '\u00e9']
+    assert list(got.get_column('i').data) == [1, None, 3, 4, 5]
+    assert kf.to_arrow(str(p)).column('s').to_pylist() == ['a', None, 'c', None, '\u00e9']
