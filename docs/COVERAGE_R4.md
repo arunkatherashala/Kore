@@ -100,3 +100,24 @@ written by a second independent author who saw no code or earlier set, and not r
 Rule: F3 is run once. Wrong must be 0 on all F3 parts and on the F1, F2 and F2-R reruns (regression checks, not held out). "Zero wrong" is
 claimed for the repaired build only if F3 has 0 wrong, and then with the exact 95% upper bound on the wrong share among answers.
 A wrong answer is counted even if the gold looks debatable.
+
+### Results of the repaired build (code 1aad4e65 + harness a7b98d73, F3 run once)
+
+| set | n | before (`cov` off) | after (`cov` on) | answered diff |
+|---|---|---|---|---|
+| F3gen | 960 | 263/0/697 | 480/2/478 | +22.8 [20.1, 25.4] |
+| F3hand | 160 | 87/3/70 | 93/1/66 | +2.5 [-1.9, 6.9] |
+| F3refuse | 100 | 0/0/100 | 0/0/100 | 0 |
+| F1 rerun | 480 | 202/0/278 | 297/0/183 | +19.8 [16.2, 23.5] |
+| F2 rerun | 480 | 143/0/337 | 278/0/202 | +28.1 [24.2, 32.3] |
+| F2-R rerun | 60 | 0/0/60 | 0/0/60 | 0 |
+
+**F3 FAIL: 3 wrong of 576 answered (0.5%). Zero wrong is NOT claimed for the repaired build.** `reasoner_coverage` stays off.
+
+Causes, read after the run and not fixed here (F3 is now used up; any fix needs a new blind set):
+1. Two: "latest value for each fund" where "value" is an author's synonym of the measure. "value" is a stopword, so it is dropped
+   silently and the whole row is returned instead of the measure.
+2. One: "total bags across pickups with ..." - "across <table>" means one total, the lexicon reads "across" as "per".
+
+The unchanged system (`cov` off) also has 3 wrong on F3hand (of 90 answered): "fewer than 10 bags" becomes `pickup_id < 10`, the same with
+"less than 15 crates", and "across pickups" groups by date. Its earlier "0 wrong" holds for the earlier sets, not in general.
