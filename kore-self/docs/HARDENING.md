@@ -60,3 +60,35 @@ Not covered: the versioned event log segments. Migration: `kore-self --enc-migra
 `self_action_approve`/`reject`/`propose_next`, `self_aru_write`, `self_train_propose`, `self_model_rollback`, `self_patch_propose` and `self_patch_approve` were callable by any MCP client with no
 policy check, no audit row, no cap and no kill switch. Fixed with `authorize::gate_mcp` at both MCP dispatch points. Limit that remains: MCP has no caller
 authentication, so "who approves" cannot be proven there; `by` stays a label, L3 means never over MCP, and the human approval path is chat_approve or editing the policy by hand.
+
+## Switching a live home to the gate: policy impact (review, 2026-12-25)
+
+What the live loop does is not gated: the daemon's loop thread calls `daily::scheduler_tick -> run_tick` (authorize_locked, actor
+`being`, tool `self_loop_tick`), the autonomy pass (`autonomy::tick_pre`, outcome sweep, source refresh) and, for `write_aru_cases`,
+`aru_writer::write` directly. None of these calls `handle_tool`, `log_tools::handle` or `gate_mcp`; `gate_mcp` sits only at the two
+MCP dispatch points (`handle_tool` for the TCP daemon, the stdio `tools/call`). So `loop_tick`, `autonomy = on` and `aru_writer = on`
+behave as before. `brain.py` calls only ungated tools (`self_recall_v2`, `self_ask_data`, `self_plan_next`, `self_round_score`, generic `tool`).
+
+Denied over MCP with the real-home policy ([L2] self_loop_tick, action_run_tests, action_write_aru_cases, action_open_work_item,
+action_ingest_source): `self_action_propose_next`, `self_action_approve`, `self_action_reject`, `self_action_run`, `self_aru_write`,
+`self_train_propose`, `self_model_rollback` (not listed: default deny). Read tools, `self_action_list` and `self_model_list` stay open.
+`self_action_run/approve/reject` also need the action kind listed (`action_<kind>`); kinds `run_benchmark` and `train_model` are not
+listed, so those stay denied even with the tool listed.
+
+Minimal policy edit if the owner wants the helper to drive the action cycle and the ARU writer over MCP (text diff, apply by hand):
+
+```diff
+ [L2]
+ self_loop_tick
+ action_run_tests
+ action_write_aru_cases
+ action_open_work_item
+ action_ingest_source
++self_action_propose_next
++self_action_approve
++self_action_reject
++self_action_run
++self_aru_write
+```
+
+`self_train_propose` and `self_model_rollback` stay denied on purpose. Calls allowed per hour over MCP are capped at 20 (controller `mcp_action_per_hour`).
