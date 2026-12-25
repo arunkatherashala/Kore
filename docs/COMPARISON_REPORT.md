@@ -10,7 +10,7 @@ Date: 2026-12-23. Written for: the owner, as an internal comparison; shareable a
 - **[N]** not measured / unknown
 
 **Conflict note.** This report was written by Claude. Statements about Claude and OpenAI are [P], [K] or [N]; read them as
-qualitative. No head-to-head benchmark has been run yet (section 7 proposes one).
+qualitative. The T1 head-to-head has been run (section 3b); the remaining comparisons in section 7 are still proposed.
 
 ## 1. What is being compared
 
@@ -79,7 +79,7 @@ developed against it, so it is not blind for the brain).
 | S7-S8 (240) | Claude one-shot | **210** | 30 | 0 |
 | 60-set | Brain | **60** (55 answers + 5 correct refusals) | **0** | 0 |
 | 60-set | Claude one-shot | 52 (incl. 2 correct refusals) | 8 | 0 |
-| All 300 | Brain | 157 (52%) | **0** (CI 0-1.3%) | 143 |
+| All 300 | Brain | 157 correct outcomes (52%; 152 answers + 5 correct refusals) | **0** (CI 0-1.3%) | 143 |
 | All 300 | Claude one-shot | **262 (87%)** | 38 (12.7%, CI 9.4-16.9%) | 0 |
 
 Reading:
