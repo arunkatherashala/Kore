@@ -624,6 +624,16 @@ impl Parser {
             args.push(Expr::Col("*".into()));
         } else if self.peek() != &Token::RParen {
             args.push(self.parse_expr(0)?);
+            // signal aggregates: `FFT_MAG(x ORDER BY t [, k])` -> args [x, t, k]
+            if is_signal_agg(name) {
+                if !(self.peek() == &Token::Order && self.peek2() == &Token::By) {
+                    return Err(KoreError::InvalidArgument(format!("{}(x ORDER BY t ...) requires an ORDER BY clause", name.to_ascii_lowercase())));
+                }
+                self.pos += 2;
+                args.push(self.parse_expr(0)?);
+                if self.peek() == &Token::Desc { return Err(KoreError::InvalidArgument(format!("{}: ORDER BY must be ascending", name.to_ascii_lowercase()))); }
+                self.consume_if(&Token::Asc);
+            }
             while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
         }
         self.expect(&Token::RParen)?;
@@ -2052,9 +2062,11 @@ fn non_reserved_word(t: &Token) -> Option<&'static str> {
     })
 }
 
+fn is_signal_agg(up: &str) -> bool { matches!(up, "FFT_MAG" | "DOMINANT_FREQ" | "SPECTRAL_ENERGY") }
+
 /// Aggregate functions that are not spelled with a dedicated keyword.
 fn is_agg_name(up: &str) -> bool {
-    matches!(up,
+    is_signal_agg(up) || matches!(up,
         "STDDEV" | "STDDEV_SAMP" | "STDDEV_POP" | "STD" | "VARIANCE" | "VAR_SAMP" | "VAR_POP" | "MEDIAN"
         | "PERCENTILE" | "PERCENTILE_APPROX" | "APPROX_PERCENTILE" | "PERCENTILE_CONT" | "PERCENTILE_DISC"
         | "STRING_AGG" | "LISTAGG" | "GROUP_CONCAT" | "COLLECT_LIST" | "COLLECT_SET" | "ARRAY_AGG"
