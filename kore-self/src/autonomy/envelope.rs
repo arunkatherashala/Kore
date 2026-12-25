@@ -38,7 +38,7 @@ pub fn detectors_on(owner: &str) -> bool {
     load(owner).on == Some(true)
 }
 
-fn epoch(iso: &str) -> Option<i64> {
+pub(crate) fn epoch(iso: &str) -> Option<i64> {
     let t = crate::versioned::normalize_ts(iso).ok()?;
     let n = |r: std::ops::Range<usize>| t[r].parse::<i64>().ok();
     Some(crate::learn::dates::days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?) * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)

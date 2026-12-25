@@ -22,6 +22,7 @@ serde            = { workspace = true }
 serde_json       = { workspace = true }
 rayon            = { workspace = true }
 sha2             = "0.10"
+chacha20poly1305 = "0.10"
 kore-tinylm      = { path = "../kore-tinylm" }
 
 [features]

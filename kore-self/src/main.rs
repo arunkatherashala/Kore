@@ -35,6 +35,9 @@ mod research;
 mod planning;
 mod machine_protocol;
 mod aru_store;
+mod crypt;
+#[cfg(test)]
+mod gate_tests;
 mod life_state;
 mod rlm;
 mod world_model;
@@ -2049,6 +2052,8 @@ impl KoreSelf {
 /// docs/MEMORY_SAFETY.md: while `memories.kore` is in read-only recovery mode, a tool call that
 /// changes the memory rows is undone and returns an error (`self_memory_rebuild` is the recovery step).
 fn handle_tool(name: &str, args: &Value, me: &mut KoreSelf) -> Value {
+    // docs/HARDENING.md (c): every MCP tool with effects passes the one authorize() choke point first
+    if let Some(denied) = authorize::gate_mcp(&me.owner, name, args) { return denied; }
     if name == "self_memory_rebuild" { return memory_rebuild(args, me); }
     let mem_path = persistence::data_path(&me.owner);
     let Some(reason) = memory_safety::read_only_reason(&mem_path) else { return handle_tool_inner(name, args, me) };
@@ -5194,6 +5199,19 @@ fn main() {
     // kore-self <owner> status     → print lifecycle status and exit
     // kore-self <owner> sched [seed] [budget] → unattended World T scheduler (controller: sched_run = on)
     // K1: kore-self --kore-dump <file.kore> [max_rows] (any plain KORE table as tab-separated text)
+    // kore-self --enc-migrate <encrypt|decrypt> <owner>: convert memories.kore and becoming.kore (docs/HARDENING.md); backup first
+    if cli_args.get(1).map(|a| a == "--enc-migrate").unwrap_or(false) {
+        let (Some(dir), Some(owner)) = (cli_args.get(2), cli_args.get(3)) else { eprintln!("usage: kore-self --enc-migrate <encrypt|decrypt> <owner>"); std::process::exit(2); };
+        if dir != "encrypt" && dir != "decrypt" { eprintln!("usage: kore-self --enc-migrate <encrypt|decrypt> <owner>"); std::process::exit(2); }
+        if let Err(e) = safety::validate_owner(owner) { eprintln!("{e}"); std::process::exit(2); }
+        let base = persistence::data_path(owner);
+        let mut bad = false;
+        for p in [base.clone(), base.with_file_name("becoming.kore")] {
+            if !p.exists() { continue; }
+            match crypt::migrate_file(&p, dir == "encrypt") { Ok(m) => println!("{m}"), Err(e) => { eprintln!("{e}"); bad = true; } }
+        }
+        std::process::exit(if bad { 1 } else { 0 });
+    }
     // kore-self --watchbee [--port 7981] [--owner <name>] → the brain's own supervisor (docs/WATCHBEE.md); `--supervise` is an alias
     if cli_args.get(1).map(|a| a == "--watchbee" || a == "--supervise").unwrap_or(false) {
         let flag = |name: &str| cli_args.iter().position(|a| a == name).and_then(|i| cli_args.get(i + 1)).cloned();
@@ -6690,7 +6708,9 @@ fn run_arun_mode(owner: String) {
                         .cloned()
                         .unwrap_or_else(|| json!({}));
                     // Log tools only need the owner: run them without the global state lock.
-                    let result = if let Some(r) = log_tools::handle(tool_name, &tool_args, &owner) {
+                    let result = if let Some(denied) = authorize::gate_mcp(&owner, tool_name, &tool_args) {
+                        denied
+                    } else if let Some(r) = log_tools::handle(tool_name, &tool_args, &owner) {
                         r
                     } else if let Ok(mut me) = shared.lock() {
                         handle_tool(tool_name, &tool_args, &mut me)

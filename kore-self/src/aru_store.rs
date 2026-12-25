@@ -16,6 +16,20 @@ pub fn artifact_path(owner: &str, artifact: &str) -> PathBuf {
 
 pub fn write_payload(path: &Path, payload: &str) -> io::Result<()> {
     crate::memory_safety::check_writable(path)?;
+    // optional encryption at rest (docs/HARDENING.md): refuses before anything is created or touched
+    let stored = crate::crypt::prepare_write(path, payload).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+    write_stored(path, &stored)?;
+    crate::crypt::wrote(path, &stored);
+    Ok(())
+}
+
+/// Write a payload string exactly as given (no encryption decision). Used by `crypt::migrate_file`.
+pub fn write_raw_payload(path: &Path, stored: &str) -> io::Result<()> {
+    crate::memory_safety::check_writable(path)?;
+    write_stored(path, stored)
+}
+
+fn write_stored(path: &Path, payload: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         crate::safety::create_private_dir(parent)?;
     }
@@ -29,13 +43,22 @@ pub fn write_payload(path: &Path, payload: &str) -> io::Result<()> {
     crate::memory_safety::commit_tmp(&tmp, path)
 }
 
-pub fn read_payload(path: &Path) -> io::Result<Option<String>> {
+/// The stored payload string, without decryption.
+pub fn read_raw_payload(path: &Path) -> io::Result<Option<String>> {
     let block = KoreReader::read_file(path)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     Ok(block.columns.iter()
         .find(|column| column.name == "payload")
         .and_then(|column| column.data.get_str(0))
         .map(str::to_string))
+}
+
+/// The payload; an encrypted one is decrypted (a missing or wrong key is an `ENCRYPTION:` error).
+pub fn read_payload(path: &Path) -> io::Result<Option<String>> {
+    match read_raw_payload(path)? {
+        None => Ok(None),
+        Some(s) => crate::crypt::finish_read(path, s).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
 }
 
 pub fn write_plan(path: &Path, plan: &LifePlan) -> io::Result<()> {

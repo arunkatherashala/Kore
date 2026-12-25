@@ -54,6 +54,14 @@ pub const CHAT_TOOLS: [(&str, u8); 5] = [("self_sql", 1), ("self_belief_history"
 /// `action_<kind>` (docs/ACTIONS.md): listed under [L2], proposals of that kind auto-approve; run_benchmark is L3 (never automatic).
 pub const INTERNAL_TOOLS: [(&str, u8); 13] = [("advisor_query", 1), ("world_v2_run", 2), ("world_t_run", 2), ("world_m3_run", 2), ("live_watch", 2), ("talk_voice", 2), ("self_loop_tick", 2),
     ("action_run_tests", 2), ("action_write_aru_cases", 2), ("action_ingest_source", 2), ("action_open_work_item", 2), ("action_run_benchmark", 3), ("action_train_model", 3)];
+/// The actor of a call that arrives over MCP (stdio or TCP): whoever drives the MCP client. There is no way to
+/// authenticate a human on that channel, so these tools are L2 at most and never "ask the human" (docs/HARDENING.md).
+pub const MCP_ACTOR: &str = "mcp";
+/// MCP-reachable tools with effects beyond a read (a proposal, an approval, a process run, a file write, a model change).
+/// They are listed in the policy like any other tool, pass `gate_mcp` and cannot be used by any other actor.
+pub const MCP_TOOLS: [(&str, u8); 9] = [("self_action_propose_next", 2), ("self_action_reject", 2), ("self_action_approve", 2), ("self_action_run", 2),
+    ("self_aru_write", 2), ("self_train_propose", 2), ("self_model_rollback", 2),
+    ("self_patch_propose", 2), ("self_patch_approve", 2)];
 /// The actor name the being loop uses for its own requests.
 pub const BEING_ACTOR: &str = "being";
 /// Tools only the human actor may use.
@@ -100,7 +108,7 @@ pub enum PolicyState {
 }
 
 fn builtin_tier(tool: &str) -> Option<u8> {
-    CHAT_TOOLS.iter().chain(INTERNAL_TOOLS.iter()).find(|(n, _)| *n == tool).map(|(_, t)| *t)
+    CHAT_TOOLS.iter().chain(INTERNAL_TOOLS.iter()).chain(MCP_TOOLS.iter()).find(|(n, _)| *n == tool).map(|(_, t)| *t)
 }
 
 /// Parse the policy text. Any problem is an error (the caller then denies everything).
@@ -206,11 +214,16 @@ fn decide(owner: &str, actor: &str, tool: &str, args: &serde_json::Value, approv
     if INTERNAL_TOOLS.iter().any(|(n, _)| *n == tool) && actor != BEING_ACTOR {
         return decision(Outcome::Deny, format!("{tool} is requested by the being loop only; actor '{actor}' may not use it"));
     }
+    let mcp_tool = MCP_TOOLS.iter().any(|(n, _)| *n == tool);
+    if mcp_tool && actor != MCP_ACTOR {
+        return decision(Outcome::Deny, format!("{tool} is an MCP tool; actor '{actor}' may not use it"));
+    }
     match load_policy(owner) {
         PolicyState::Missing => decision(Outcome::Deny, format!("no {POLICY_FILE}: default deny")),
         PolicyState::Invalid(e) => decision(Outcome::Deny, format!("policy error, everything denied: {e}")),
         PolicyState::Ok(m) => match m.get(tool) {
             None => decision(Outcome::Deny, format!("{tool} is not listed in {POLICY_FILE}")),
+            Some(3) if mcp_tool => decision(Outcome::Deny, format!("{tool} is listed under L3, which over MCP means never: the human cannot be authenticated there (use L2 to allow it, or do it by hand)")),
             Some(3) if approved => decision(Outcome::Allow, "listed under L3 and approved by the human"),
             Some(3) => decision(Outcome::NeedsApproval, "listed under L3: needs the human's approval (chat_approve)"),
             Some(t) => decision(Outcome::Allow, format!("listed under L{t}")),
@@ -314,6 +327,56 @@ pub fn authorize_locked(owner: &str, actor: &str, tool: &str, args: &serde_json:
 pub fn authorize_approved(owner: &str, actor: &str, tool: &str, args: &serde_json::Value) -> Decision {
     let d = decide(owner, actor, tool, args, true);
     finish(owner, actor, tool, args, d, false)
+}
+
+/// Calls per hour a MCP actor may have allowed (controller `mcp_action_per_hour`, default 20; an invalid controller = 0).
+pub fn mcp_cap(owner: &str) -> u32 {
+    use crate::being::loop_ctl::{DEFAULT_MCP_CAP, KEY_MCP_CAP};
+    let Some(t) = crate::being_v2_tools::load_controller_text(owner) else { return DEFAULT_MCP_CAP };
+    if crate::being::controller::Controller::parse(&t).is_err() {
+        return 0;
+    }
+    t.lines().filter_map(|l| l.split('#').next()).filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == KEY_MCP_CAP).and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(DEFAULT_MCP_CAP)
+}
+
+/// MCP calls allowed in the last hour, from the audit rows.
+fn mcp_allowed_last_hour(owner: &str) -> usize {
+    let _g = crate::log_tools::LOG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(events) = crate::actions::open_events(owner) else { return usize::MAX };
+    let now = crate::autonomy::envelope::epoch(&vl::now_iso()).unwrap_or(0);
+    let has = |tags: &str, t: &str| tags.split(',').any(|x| x.trim() == t);
+    events.values()
+        .filter(|e| e.source == SOURCE && has(&e.tags, "decision:allow") && has(&e.tags, &format!("actor:{MCP_ACTOR}")))
+        .filter(|e| crate::autonomy::envelope::epoch(&e.occurred_at).map_or(false, |t| now - t < 3600))
+        .count()
+}
+
+/// The one choke point of the MCP entry points (stdio and TCP): for a tool in `MCP_TOOLS`, decide, apply the
+/// per-hour cap and the action checks, write the audit row, and return `Some(error result)` when denied.
+/// `None` = not a gated tool, or allowed: the caller runs it.
+pub fn gate_mcp(owner: &str, tool: &str, args: &serde_json::Value) -> Option<serde_json::Value> {
+    if !MCP_TOOLS.iter().any(|(n, _)| *n == tool) {
+        return None;
+    }
+    let mut d = decide(owner, MCP_ACTOR, tool, args, false);
+    if d.outcome == Outcome::Allow {
+        let cap = mcp_cap(owner) as usize;
+        let used = mcp_allowed_last_hour(owner);
+        if used >= cap {
+            d = decision(Outcome::Deny, format!("per-hour cap: {used} MCP calls were allowed in the last hour, the cap is {cap} (controller mcp_action_per_hour)"));
+        }
+    }
+    if d.outcome == Outcome::Allow && matches!(tool, "self_action_run" | "self_action_approve" | "self_action_reject") {
+        if let Err(why) = crate::actions::kind_listed_in_policy(owner, args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim()) {
+            d = decision(Outcome::Deny, why);
+        }
+    }
+    let d = finish(owner, MCP_ACTOR, tool, args, d, false);
+    if d.outcome == Outcome::Allow {
+        None
+    } else {
+        Some(crate::log_tools::err(format!("denied by authorize: {}", d.reason)))
+    }
 }
 
 #[cfg(test)]
