@@ -78,7 +78,19 @@ kore stats   data.kore            # file size breakdown
 kore convert src.kore dst.hkore   # convert formats
 kore bench                        # write/read speed benchmark
 kore version                      # version string
+kore mcp                          # MCP server for AI tools (same as kore-mcp)
 ```
+
+## MCP for AI tools — 30 seconds
+
+```bash
+pip install kore-fileformat
+claude mcp add kore -- kore-mcp   # Claude Code; Cursor/VS Code: see docs/MCP.md
+```
+
+Your AI agent can then inspect/query/verify/convert `.kore` files
+header-first — zero row leak, proof hash on every answer.
+`kore-mcp --config cursor` prints a ready config for any tool.
 
 ## Benchmark
 

@@ -3710,6 +3710,7 @@ def _cli_main() -> None:
         print("  kore stats   <file>          � show file size breakdown")
         print("  kore convert <src> <dst>     � convert .kore ? .hkore")
         print("  kore bench                   � quick write/read benchmark")
+        print("  kore mcp                     � MCP server for AI tools (same as kore-mcp)")
         print("  kore version                 � show version")
 
     args = sys.argv[1:]
@@ -3718,7 +3719,11 @@ def _cli_main() -> None:
 
     cmd = args[0]
 
-    if cmd == 'version':
+    if cmd == 'mcp':
+        import kore_mcp_server
+        raise SystemExit(kore_mcp_server.main(args[1:]))
+
+    elif cmd == 'version':
         print(f"kore-fileformat {__version__}")
 
     elif cmd == 'inspect':

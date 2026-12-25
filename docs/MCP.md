@@ -1,20 +1,33 @@
 # KORE MCP — the file format AI agents can use without leaking data
 
 KORE (Killer Optimized Record Exchange) by Sai Arun Kumar Katherashala.
-`pip install kore-fileformat`, then point any MCP client at the server:
 
-```json
-{
-  "mcpServers": {
-    "kore-fileformat": {
-      "command": "python",
-      "args": ["/path/to/kore_mcp_server.py"],
-      "env": { "KORE_MCP_AUDIT": "/path/to/kore-mcp-audit.jsonl" }
-    }
-  }
-}
+## 30-second setup (one command)
+
+```bash
+pip install kore-fileformat
+kore-mcp --help     # server ships in the package; your AI tool launches `kore-mcp`
 ```
 
+Then add **one line** to your AI tool:
+
+```bash
+# Claude Code
+claude mcp add kore -- kore-mcp
+```
+
+```jsonc
+// Cursor — .cursor/mcp.json        // Claude Desktop — claude_desktop_config.json
+{"mcpServers": {"kore": {"command": "kore-mcp"}}}
+```
+
+```jsonc
+// VS Code — .vscode/mcp.json
+{"servers": {"kore": {"type": "stdio", "command": "kore-mcp"}}}
+```
+
+Print a ready-made config any time: `kore-mcp --config claude|cursor|vscode`.
+`kore mcp` and `python -m kore_mcp_server` do the same thing.
 Zero dependencies beyond `kore-fileformat` itself (pyarrow only for
 Parquet convert/benchmark). Stdio JSON-RPC MCP protocol.
 

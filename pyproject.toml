@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["kore_fileformat"]
+py-modules = ["kore_fileformat", "kore_mcp_server"]
 packages = ["_kore_native"]
 package-dir = {"" = "kore-python"}
 
@@ -46,3 +46,4 @@ Issues = "https://github.com/arunkatherashala/Kore/issues"
 
 [project.scripts]
 kore = "kore_fileformat:_cli_main"
+kore-mcp = "kore_mcp_server:main"

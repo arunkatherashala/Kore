@@ -9,6 +9,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "kore-python"))
 import kore_fileformat as kore
 import kore_mcp_server as mcp
 
@@ -216,3 +217,16 @@ def test_nan_output_is_strict_json(tmp_path):
                                   "arguments": {"path": path, "columns": ["x"],
                                                 "allow_rows": True}}})
     json.dumps(resp, allow_nan=False)  # must not raise
+
+
+def test_one_command_surface(capsys):
+    assert mcp.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "pip install kore-fileformat" in out and "kore-mcp" in out
+    assert mcp.main(["--config", "cursor"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "mcpServers": {"kore": {"command": "kore-mcp"}}}
+    assert mcp.main(["--config", "vscode"]) == 0
+    assert json.loads(capsys.readouterr().out)["servers"]["kore"]["command"] == "kore-mcp"
+    assert mcp.main(["--config", "nope"]) == 2
+    capsys.readouterr()
