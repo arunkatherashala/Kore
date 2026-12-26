@@ -109,17 +109,77 @@ fn count_distinct(col: &Column) -> i64 {
         for &c in codes { if c != u32::MAX { if let Some(p) = present.get_mut(c as usize) { *p = true; } } }
         return present.iter().filter(|&&p| p).count() as i64;
     }
+    // Hash every row (NULL = 0, real hashes shifted by one), radix-scatter by the top
+    // byte into 256 buckets, then count distinct per bucket with a small open-addressing
+    // set in parallel. Sorting 1M hashes (half duplicates) plus a serial extend of the
+    // per-chunk vectors was the COUNT(DISTINCT text) hole vs Polars.
     let n = col.data.len();
-    let mut hashes: Vec<u64> = Vec::with_capacity(n);
-    // parallel hash into per-chunk vectors, then one parallel sort; equal hashes are one value
-    let chunks: Vec<Vec<u64>> = (0..n).into_par_iter().fold(Vec::new, |mut acc: Vec<u64>, r| {
-        if let Some(h) = cell_hash(&col.data, r) { acc.push(h); }
-        acc
+    const BUCKETS: usize = 256;
+    let span = (n / (rayon::current_num_threads().max(1) * 4)).max(1 << 14);
+    let keys: Vec<u64> = (0..n).into_par_iter().map(|r| match cell_hash(&col.data, r) {
+        None => 0,
+        Some(h) => h.wrapping_add(1).max(1),
     }).collect();
-    for c in chunks { hashes.extend(c); }
-    hashes.par_sort_unstable();
-    hashes.dedup();
-    hashes.len() as i64
+    let counts: Vec<[u32; BUCKETS]> = keys.par_chunks(span).map(|ch| {
+        let mut c = [0u32; BUCKETS];
+        for &k in ch { if k != 0 { c[(k >> 56) as usize] += 1; } }
+        c
+    }).collect();
+    let nch = counts.len();
+    let mut seg = vec![0usize; BUCKETS * nch + 1];
+    {
+        let mut at = 0usize;
+        for b in 0..BUCKETS {
+            for c in 0..nch {
+                seg[b * nch + c] = at;
+                at += counts[c][b] as usize;
+            }
+        }
+        seg[BUCKETS * nch] = at;
+    }
+    let total = seg[BUCKETS * nch];
+    let mut flat: Vec<u64> = Vec::with_capacity(total);
+    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
+    // come from the counts of the same keys), before flat is read.
+    unsafe { flat.set_len(total); }
+    struct Scatter(*mut u64);
+    // SAFETY: chunks write disjoint segment ranges (see seg construction).
+    unsafe impl Sync for Scatter {}
+    impl Scatter {
+        // SAFETY: caller guarantees the index is in bounds and written by one thread only.
+        unsafe fn write(&self, at: usize, v: u64) { unsafe { *self.0.add(at) = v; } }
+    }
+    let scatter = Scatter(flat.as_mut_ptr());
+    keys.par_chunks(span).enumerate().for_each(|(c, ch)| {
+        let mut cur: [usize; BUCKETS] = std::array::from_fn(|b| seg[b * nch + c]);
+        for &k in ch {
+            if k == 0 { continue; }
+            let b = (k >> 56) as usize;
+            // SAFETY: cur[b] stays inside chunk c's segment of bucket b.
+            unsafe { scatter.write(cur[b], k); }
+            cur[b] += 1;
+        }
+    });
+    drop(keys);
+    drop(counts);
+    (0..BUCKETS).into_par_iter().map(|b| {
+        let rows = &flat[seg[b * nch]..seg[(b + 1) * nch]];
+        if rows.is_empty() { return 0i64; }
+        let cap = (rows.len() * 2 + 16).next_power_of_two();
+        let mask = cap - 1;
+        let mut table = vec![0u64; cap];
+        let mut distinct = 0i64;
+        for &k in rows {
+            let mut at = ((k >> 32) as usize) & mask;
+            loop {
+                let t = table[at];
+                if t == 0 { table[at] = k; distinct += 1; break; }
+                if t == k { break; }
+                at = (at + 1) & mask;
+            }
+        }
+        distinct
+    }).sum()
 }
 
 fn min_max(col: &Column, is_min: bool) -> Option<ColumnData> {
@@ -1373,12 +1433,62 @@ fn kind_of(data: &ColumnData) -> u8 {
     }
 }
 
-/// SELECT COUNT(*), SUM(a.x) FROM a JOIN b ON a.k = b.k [WHERE <comparisons on a>]: aggregate
-/// matches from key frequencies instead of materialising the joined rows (a skewed join can
-/// be 10M rows whose only use is being counted/summed; SUM(a.x) = sum over a of x * freq(k)).
-pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
-    if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general() { return None; }
-    if stmt.joins.len() != 1 || stmt.distinct || !stmt.group_by.is_empty() || stmt.having.is_some()
+/// A comparison literal, kept exact for integer columns (f64 loses int64 > 2^53).
+#[derive(Clone, Copy)]
+enum Lit { I(i64), F(f64) }
+
+fn pred_ok(col: &Column, r: usize, op: &BinOpKind, lit: Lit) -> bool {
+    let ord = match (&col.data, lit) {
+        (ColumnData::Int64(v), Lit::I(i)) => match v[r] { Some(x) => x.cmp(&i), None => return false },
+        (ColumnData::Int64(v), Lit::F(f)) => match v[r] { Some(x) => match (x as f64).partial_cmp(&f) { Some(o) => o, None => return false }, None => return false },
+        (ColumnData::Float64(v), Lit::I(i)) => match v[r] { Some(x) => match x.partial_cmp(&(i as f64)) { Some(o) => o, None => return false }, None => return false },
+        (ColumnData::Float64(v), Lit::F(f)) => match v[r] { Some(x) => match x.partial_cmp(&f) { Some(o) => o, None => return false }, None => return false },
+        _ => return false,
+    };
+    use std::cmp::Ordering::*;
+    match op {
+        BinOpKind::Eq => ord == Equal,
+        BinOpKind::Ne => ord != Equal,
+        BinOpKind::Lt => ord == Less,
+        BinOpKind::Le => ord != Greater,
+        BinOpKind::Gt => ord == Greater,
+        BinOpKind::Ge => ord != Less,
+        _ => false,
+    }
+}
+
+/// Right-key frequencies for the join pushdowns: a plain array when both keys are
+/// narrow-range integers, else a hash map from key hash to match count.
+enum Freq { Array(i64, Vec<i64>), Map(HashMap<u64, i64, BuildHasherDefault<FxHasher>>) }
+
+impl Freq {
+    fn of(&self, lcol: &Column, r: usize) -> i64 {
+        match self {
+            Freq::Array(lo, f) => match &lcol.data {
+                ColumnData::Int64(v) => v[r].and_then(|x| f.get(x.wrapping_sub(*lo) as usize).copied()).unwrap_or(0),
+                _ => 0,
+            },
+            Freq::Map(m) => join_key_hash(lcol, r).and_then(|h| m.get(&h).copied()).unwrap_or(0),
+        }
+    }
+}
+
+/// The parsed shape shared by the join aggregate pushdowns: one inner equi-join of the
+/// borrowed left table against a registered right table, WHERE split into the key
+/// equality plus plain-column-vs-literal comparisons on either side.
+struct JoinShape<'a> {
+    right: &'a DataBlock,
+    right_alias: &'a str,
+    lcol: &'a Column,
+    rcol: &'a Column,
+    lname: String,
+    rname: String,
+    left_preds: Vec<(&'a Column, BinOpKind, Lit)>,
+    right_preds: Vec<(&'a Column, BinOpKind, Lit)>,
+}
+
+fn parse_join_shape<'a>(stmt: &'a SelectStmt, src: &'a DataBlock, alias: &'a str, ctx: &'a crate::executor::KqlContext) -> Option<JoinShape<'a>> {
+    if stmt.joins.len() != 1 || stmt.distinct || stmt.having.is_some()
         || stmt.qualify.is_some() || !stmt.windows.is_empty() || !stmt.order_by.is_empty()
         || stmt.limit.is_some() || stmt.offset.is_some() || stmt.pivot.is_some() || stmt.unpivot.is_some()
         || !stmt.lateral_views.is_empty() || !stmt.set_ops.is_empty() || stmt.grouping != Grouping::Plain
@@ -1393,35 +1503,10 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
     }
     let right_alias = join.table.alias.as_deref().unwrap_or(join.table.name.as_str());
     let right = ctx.get(&join.table.name)?;
-    // projections: COUNT(*) and/or SUM(<plain left integer column>)
-    enum Agg<'a> { Count(String), Sum(&'a [Option<i64>], String) }
-    let mut aggs: Vec<Agg> = Vec::with_capacity(stmt.projections.len());
-    for p in &stmt.projections {
-        let Projection::Expr { expr, alias: pa } = p else { return None };
-        match expr {
-            Expr::Agg { func: AggFunc::Count, expr: inner } if is_star(inner) => {
-                aggs.push(Agg::Count(pa.clone().unwrap_or_else(|| "Count(*)".to_string())));
-            }
-            Expr::Agg { func: AggFunc::Sum, expr: inner } => {
-                // an unqualified name that also exists on the right could bind there
-                if let Expr::Col(c) = inner.as_ref() {
-                    if right.columns.iter().any(|rc| rc.name.rsplit('.').next().unwrap_or(&rc.name).eq_ignore_ascii_case(c)) {
-                        return None;
-                    }
-                }
-                let (_, col) = plain_col(inner, src, alias)?;
-                let ColumnData::Int64(v) = &col.data else { return None };
-                let bare = col.name.rsplit('.').next().unwrap_or(&col.name);
-                aggs.push(Agg::Sum(v, pa.clone().unwrap_or_else(|| format!("Sum({bare})"))));
-            }
-            _ => return None,
-        }
-    }
     let strip = |name: &str, a: &str| name.strip_prefix(&format!("{a}.")).unwrap_or(name).to_string();
     // explicit JOIN .. ON a.k = b.k, or the implicit form where desugaring moved the
     // equality into WHERE (FROM a, b WHERE a.k = b.k AND ...)
     let mut key_conjunct: Option<usize> = None;
-    // ON a.k = b.k may arrive as a general expression instead of left/right columns
     let on_pair = match &join.on.expr {
         None => None,
         Some(Expr::BinOp { op: BinOpKind::Eq, left, right: rhs }) => match (left.as_ref(), rhs.as_ref()) {
@@ -1465,8 +1550,16 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
     let lcol = find_col(src, &lname)?;
     let rcol = find_col(right, &rname)?;
     if kind_of(&lcol.data) != kind_of(&rcol.data) { return None; }
-    // WHERE: comparisons of a plain left numeric column against a numeric literal, ANDed
-    let mut preds: Vec<(&Column, BinOpKind, f64)> = Vec::new();
+    // WHERE: comparisons of a plain numeric column (either side) against a numeric
+    // literal, ANDed. An unqualified name present on both sides is ambiguous: bail.
+    let side = |e: &Expr, mine: &DataBlock, my_alias: &str, other: &DataBlock| -> bool {
+        match e {
+            Expr::QualCol(t, c) => t.eq_ignore_ascii_case(my_alias) && find_col(mine, c).is_some(),
+            Expr::Col(c) => find_col(mine, c).is_some() && find_col(other, c).is_none(),
+            _ => false,
+        }
+    };
+    let (mut left_preds, mut right_preds) = (Vec::new(), Vec::new());
     if let Some(w) = &stmt.where_clause {
         let mut conj = Vec::new();
         crate::rewrite::split_conjuncts(w, &mut conj);
@@ -1474,13 +1567,18 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
             if Some(ci) == key_conjunct { continue; }
             let Expr::BinOp { op, left, right: rhs } = c else { return None };
             if !matches!(op, BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge) { return None; }
-            let (_, col) = plain_col(left, src, alias)?;
-            if !matches!(col.data, ColumnData::Int64(_) | ColumnData::Float64(_)) { return None; }
             let lit = match rhs.as_ref() {
-                Expr::Int(i) => *i as f64,
-                Expr::Float(f) => *f,
+                Expr::Int(i) => Lit::I(*i),
+                Expr::Float(f) => Lit::F(*f),
                 _ => return None,
             };
+            let (is_left, is_right) = (side(left, src, alias, right), side(left, right, right_alias, src));
+            let (col, preds) = match (is_left, is_right) {
+                (true, false) => (plain_col(left, src, alias)?.1, &mut left_preds),
+                (false, true) => (plain_col(left, right, right_alias)?.1, &mut right_preds),
+                _ => return None,
+            };
+            if !matches!(col.data, ColumnData::Int64(_) | ColumnData::Float64(_)) { return None; }
             preds.push((col, op.clone(), lit));
         }
     }
@@ -1495,25 +1593,36 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
         }
         if seen.len() * 2 > sample { return None; }
     }
-    // right key frequencies: a plain array when both keys are narrow-range integers
-    enum Freq { Array(i64, Vec<i64>), Map(HashMap<u64, i64, BuildHasherDefault<FxHasher>>) }
-    let freq = match (&lcol.data, &rcol.data) {
+    Some(JoinShape { right, right_alias, lcol, rcol, lname, rname, left_preds, right_preds })
+}
+
+/// Key frequencies of the right rows that pass the right-side predicates.
+fn join_freq(shape: &JoinShape) -> Freq {
+    let (lcol, rcol, right) = (shape.lcol, shape.rcol, shape.right);
+    let right_ok = |r: usize| shape.right_preds.iter().all(|(col, op, lit)| pred_ok(col, r, op, *lit));
+    match (&lcol.data, &rcol.data) {
         (ColumnData::Int64(_), ColumnData::Int64(rv)) => {
-            let (lo, hi) = rv.iter().filter_map(|x| *x).fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            let (lo, hi) = rv.iter().enumerate().filter(|(r, _)| right_ok(*r)).filter_map(|(_, x)| *x)
+                .fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             if lo <= hi && (hi as i128 - lo as i128) < (1 << 20) {
                 let mut f = vec![0i64; (hi - lo + 1) as usize];
-                for x in rv.iter().flatten() { f[(x - lo) as usize] += 1; }
+                for (r, x) in rv.iter().enumerate() {
+                    if let Some(x) = x { if right_ok(r) { f[(x - lo) as usize] += 1; } }
+                }
                 Freq::Array(lo, f)
             } else if lo > hi {
-                Freq::Array(0, vec![]) // right all-NULL keys: nothing matches
+                Freq::Array(0, vec![]) // no right row passes / all-NULL keys: nothing matches
             } else {
                 let mut freq: HashMap<u64, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
-                for x in rv.iter().flatten() { *freq.entry(*x as u64).or_insert(0) += 1; }
+                for (r, x) in rv.iter().enumerate() {
+                    if let Some(x) = x { if right_ok(r) { *freq.entry(*x as u64).or_insert(0) += 1; } }
+                }
                 Freq::Map(freq)
             }
         }
         _ => {
             let mut rhashes: Vec<u64> = (0..right.num_rows).into_par_iter()
+                .filter(|&r| right_ok(r))
                 .filter_map(|r| join_key_hash(rcol, r)).collect();
             rhashes.par_sort_unstable();
             let mut freq: HashMap<u64, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
@@ -1526,51 +1635,70 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
             }
             Freq::Map(freq)
         }
-    };
-    let freq_of = |r: usize| -> i64 {
-        match &freq {
-            Freq::Array(lo, f) => match &lcol.data {
-                ColumnData::Int64(v) => v[r].and_then(|x| f.get(x.wrapping_sub(*lo) as usize).copied()).unwrap_or(0),
-                _ => 0,
-            },
-            Freq::Map(m) => join_key_hash(lcol, r).and_then(|h| m.get(&h).copied()).unwrap_or(0),
+    }
+}
+
+/// SELECT COUNT(*), SUM(a.x) FROM a JOIN b ON a.k = b.k [WHERE <comparisons on a>]: aggregate
+/// matches from key frequencies instead of materialising the joined rows (a skewed join can
+/// be 10M rows whose only use is being counted/summed; SUM(a.x) = sum over a of x * freq(k)).
+pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
+    if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general() { return None; }
+    if !stmt.group_by.is_empty() { return None; }
+    let shape = parse_join_shape(stmt, src, alias, ctx)?;
+    let right = shape.right;
+    // projections: COUNT(*) and/or SUM(<plain left integer column>)
+    enum Agg<'a> { Count(String), Sum(&'a [Option<i64>], String) }
+    let mut aggs: Vec<Agg> = Vec::with_capacity(stmt.projections.len());
+    for p in &stmt.projections {
+        let Projection::Expr { expr, alias: pa } = p else { return None };
+        match expr {
+            Expr::Agg { func: AggFunc::Count, expr: inner } if is_star(inner) => {
+                aggs.push(Agg::Count(pa.clone().unwrap_or_else(|| "Count(*)".to_string())));
+            }
+            Expr::Agg { func: AggFunc::Sum, expr: inner } => {
+                // an unqualified name that also exists on the right could bind there
+                if let Expr::Col(c) = inner.as_ref() {
+                    if right.columns.iter().any(|rc| rc.name.rsplit('.').next().unwrap_or(&rc.name).eq_ignore_ascii_case(c)) {
+                        return None;
+                    }
+                }
+                let (_, col) = plain_col(inner, src, alias)?;
+                let ColumnData::Int64(v) = &col.data else { return None };
+                let bare = col.name.rsplit('.').next().unwrap_or(&col.name);
+                aggs.push(Agg::Sum(v, pa.clone().unwrap_or_else(|| format!("Sum({bare})"))));
+            }
+            _ => return None,
         }
-    };
+    }
+    let freq = join_freq(&shape);
+    let (lcol, preds) = (shape.lcol, &shape.left_preds);
     // (count, per-SUM (i128 total, non-NULL matched rows)) reduced over row chunks
     let nsum = aggs.iter().filter(|a| matches!(a, Agg::Sum(..))).count();
     let sum_cols: Vec<&[Option<i64>]> = aggs.iter().filter_map(|a| match a { Agg::Sum(v, _) => Some(*v), _ => None }).collect();
-    let (total, sums) = (0..src.num_rows).into_par_iter()
-        .fold(|| (0i64, vec![(0i128, 0i64); nsum]), |(mut cnt, mut sums), r| {
-            for (col, op, lit) in &preds {
-                let v = match &col.data {
-                    ColumnData::Int64(v) => v[r].map(|x| x as f64),
-                    ColumnData::Float64(v) => v[r],
-                    _ => None,
-                };
-                let Some(v) = v else { return (cnt, sums) };
-                let ok = match op {
-                    BinOpKind::Eq => v == *lit,
-                    BinOpKind::Ne => v != *lit,
-                    BinOpKind::Lt => v < *lit,
-                    BinOpKind::Le => v <= *lit,
-                    BinOpKind::Gt => v > *lit,
-                    BinOpKind::Ge => v >= *lit,
-                    _ => unreachable!(),
-                };
-                if !ok { return (cnt, sums) };
-            }
-            let f = freq_of(r);
+    let n = src.num_rows;
+    let nch = (rayon::current_num_threads().max(1) * 2).min(n.div_ceil(1 << 16).max(1));
+    let span = n.div_ceil(nch).max(1);
+    let parts: Vec<(i64, Vec<(i128, i64)>)> = (0..nch).into_par_iter().map(|c| {
+        let (lo, hi) = ((c * span).min(n), ((c + 1) * span).min(n));
+        let (mut cnt, mut sums) = (0i64, vec![(0i128, 0i64); nsum]);
+        for r in lo..hi {
+            if !preds.iter().all(|(col, op, lit)| pred_ok(col, r, op, *lit)) { continue; }
+            let f = freq.of(lcol, r);
             if f != 0 {
                 cnt += f;
                 for (si, v) in sum_cols.iter().enumerate() {
                     if let Some(x) = v[r] { sums[si].0 += x as i128 * f as i128; sums[si].1 += f; }
                 }
             }
-            (cnt, sums)
-        })
-        .reduce(|| (0i64, vec![(0i128, 0i64); nsum]), |(c1, s1), (c2, s2)| {
-            (c1 + c2, s1.iter().zip(&s2).map(|(a, b)| (a.0 + b.0, a.1 + b.1)).collect())
-        });
+        }
+        (cnt, sums)
+    }).collect();
+    let mut total = 0i64;
+    let mut sums = vec![(0i128, 0i64); nsum];
+    for (c, s) in parts {
+        total += c;
+        for (a, b) in sums.iter_mut().zip(s) { a.0 += b.0; a.1 += b.1; }
+    }
     let mut si = 0;
     let mut columns = Vec::with_capacity(aggs.len());
     for a in &aggs {
@@ -1587,4 +1715,150 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
         }
     }
     Some(DataBlock { columns, num_rows: 1 })
+}
+
+/// `SELECT <join key>, COUNT(*) / COUNT(a.x) / SUM(a.x) FROM a JOIN b ON a.k = b.k
+/// [WHERE <comparisons either side>] GROUP BY <join key>` with integer keys: per-key
+/// partials over the borrowed left table, scaled by the right key frequencies, instead
+/// of materialising the joined rows and grouping them. Groups are emitted in
+/// first-appearance order of the joined rows (first matched left row per key).
+pub(crate) fn try_group_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
+    if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general() { return None; }
+    if stmt.group_by.len() != 1 { return None; }
+    let shape = parse_join_shape(stmt, src, alias, ctx)?;
+    let (right, right_alias) = (shape.right, shape.right_alias);
+    let ColumnData::Int64(lkeys) = &shape.lcol.data else { return None };
+    if !matches!(shape.rcol.data, ColumnData::Int64(_)) { return None; }
+    // GROUP BY must name the join key (either side's spelling)
+    let gname = stmt.group_by[0].rsplit('.').next().unwrap_or(&stmt.group_by[0]);
+    let gqual = stmt.group_by[0].rsplit_once('.').map(|(t, _)| t);
+    let key_ok = (gname.eq_ignore_ascii_case(&shape.lname) && gqual.map_or(true, |t| t.eq_ignore_ascii_case(alias)))
+        || (gname.eq_ignore_ascii_case(&shape.rname) && gqual.map_or(true, |t| t.eq_ignore_ascii_case(right_alias)));
+    if !key_ok { return None; }
+    // projections: the key once, plus COUNT(*) / COUNT(left int) / SUM(left int)
+    enum Agg<'a> { Key(String), CountStar(String), CountCol(&'a [Option<i64>], String), Sum(&'a [Option<i64>], String) }
+    let mut aggs: Vec<Agg> = Vec::with_capacity(stmt.projections.len());
+    let mut nkey = 0;
+    for p in &stmt.projections {
+        let Projection::Expr { expr, alias: pa } = p else { return None };
+        match expr {
+            Expr::Col(_) | Expr::QualCol(..) => {
+                let (written, col) = plain_col(expr, src, alias)
+                    .or_else(|| plain_col(expr, right, right_alias))?;
+                let bare = written.rsplit('.').next().unwrap_or(&written);
+                let is_key = (bare.eq_ignore_ascii_case(&shape.lname) && std::ptr::eq(col, shape.lcol))
+                    || (bare.eq_ignore_ascii_case(&shape.rname) && std::ptr::eq(col, shape.rcol));
+                if !is_key { return None; }
+                nkey += 1;
+                aggs.push(Agg::Key(pa.clone().unwrap_or(written)));
+            }
+            Expr::Agg { func: AggFunc::Count, expr: inner } if is_star(inner) => {
+                aggs.push(Agg::CountStar(pa.clone().unwrap_or_else(|| "Count(*)".to_string())));
+            }
+            Expr::Agg { func, expr: inner } if matches!(func, AggFunc::Count | AggFunc::Sum) => {
+                if let Expr::Col(c) = inner.as_ref() {
+                    if right.columns.iter().any(|rc| rc.name.rsplit('.').next().unwrap_or(&rc.name).eq_ignore_ascii_case(c)) {
+                        return None;
+                    }
+                }
+                let (_, col) = plain_col(inner, src, alias)?;
+                let ColumnData::Int64(v) = &col.data else { return None };
+                let bare = col.name.rsplit('.').next().unwrap_or(&col.name);
+                aggs.push(match func {
+                    AggFunc::Count => Agg::CountCol(v, pa.clone().unwrap_or_else(|| format!("Count({bare})"))),
+                    _ => Agg::Sum(v, pa.clone().unwrap_or_else(|| format!("Sum({bare})"))),
+                });
+            }
+            _ => return None,
+        }
+    }
+    if nkey != 1 || aggs.len() < 2 { return None; }
+    let freq = join_freq(&shape);
+    // dense per-key partials when the matched key range is narrow (the dimension case);
+    // a wide/sparse range belongs to the ordinary hash join + grouping
+    let Freq::Array(lo, f) = &freq else { return None };
+    if f.len() > (1 << 18) { return None; }
+    let (lo, range) = (*lo, f.len());
+    let nagg = aggs.iter().filter(|a| !matches!(a, Agg::Key(_))).count();
+    let agg_cols: Vec<Option<&[Option<i64>]>> = aggs.iter().filter_map(|a| match a {
+        Agg::Key(_) => None,
+        Agg::CountStar(_) => Some(None),
+        Agg::CountCol(v, _) | Agg::Sum(v, _) => Some(Some(*v)),
+    }).collect();
+    // per chunk: first matched row, joined count, per-agg (i128 sum, non-NULL matched rows)
+    struct Part { first: Vec<u32>, cnt: Vec<i64>, sums: Vec<Vec<(i128, i64)>> }
+    let n = src.num_rows;
+    let nch = (rayon::current_num_threads().max(1) * 2).min(n.div_ceil(1 << 16).max(1));
+    let span = n.div_ceil(nch).max(1);
+    let preds = &shape.left_preds;
+    let parts: Vec<Part> = (0..nch).into_par_iter().map(|c| {
+        let mut part = Part { first: vec![u32::MAX; range], cnt: vec![0; range], sums: vec![vec![(0, 0); range]; nagg] };
+        for r in (c * span).min(n)..((c + 1) * span).min(n) {
+            let Some(k) = lkeys[r] else { continue };
+            let Some(&fr) = k.wrapping_sub(lo).try_into().ok().and_then(|i: usize| f.get(i)) else { continue };
+            if fr == 0 { continue; }
+            if !preds.iter().all(|(col, op, lit)| pred_ok(col, r, op, *lit)) { continue; }
+            let i = (k - lo) as usize;
+            if part.first[i] == u32::MAX { part.first[i] = r as u32; }
+            part.cnt[i] += fr;
+            for (ai, col) in agg_cols.iter().enumerate() {
+                match col {
+                    None => {}
+                    Some(v) => if let Some(x) = v[r] {
+                        part.sums[ai][i].0 += x as i128 * fr as i128;
+                        part.sums[ai][i].1 += fr;
+                    },
+                }
+            }
+        }
+        part
+    }).collect();
+    // merge chunks; groups in first-appearance order
+    let mut groups: Vec<usize> = Vec::new();
+    let mut first = vec![u32::MAX; range];
+    let mut cnt = vec![0i64; range];
+    let mut sums: Vec<Vec<(i128, i64)>> = vec![vec![(0, 0); range]; nagg];
+    for part in &parts {
+        for i in 0..range {
+            if part.cnt[i] == 0 { continue; }
+            if cnt[i] == 0 { groups.push(i); }
+            first[i] = first[i].min(part.first[i]);
+            cnt[i] += part.cnt[i];
+            for ai in 0..nagg {
+                sums[ai][i].0 += part.sums[ai][i].0;
+                sums[ai][i].1 += part.sums[ai][i].1;
+            }
+        }
+    }
+    groups.sort_by_key(|&i| first[i]);
+    let mut columns = Vec::with_capacity(aggs.len());
+    let mut ai = 0;
+    for a in &aggs {
+        match a {
+            Agg::Key(name) => columns.push(Column { name: name.clone(),
+                data: ColumnData::Int64(groups.iter().map(|&i| Some(lo + i as i64)).collect()) }),
+            Agg::CountStar(name) => {
+                columns.push(Column { name: name.clone(),
+                    data: ColumnData::Int64(groups.iter().map(|&i| Some(cnt[i])).collect()) });
+                ai += 1;
+            }
+            Agg::CountCol(_, name) => {
+                columns.push(Column { name: name.clone(),
+                    data: ColumnData::Int64(groups.iter().map(|&i| Some(sums[ai][i].1)).collect()) });
+                ai += 1;
+            }
+            Agg::Sum(_, name) => {
+                let mut vals = Vec::with_capacity(groups.len());
+                for &i in &groups {
+                    let (s, c) = sums[ai][i];
+                    // SUM overflow semantics belong to the ordinary path
+                    if c > 0 && (s < i64::MIN as i128 || s > i64::MAX as i128) { return None; }
+                    vals.push(if c == 0 { None } else { Some(s as i64) });
+                }
+                columns.push(Column { name: name.clone(), data: ColumnData::Int64(vals) });
+                ai += 1;
+            }
+        }
+    }
+    Some(DataBlock { num_rows: groups.len(), columns })
 }

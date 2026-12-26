@@ -1867,9 +1867,11 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         }
     }
 
-    // COUNT(*) over one inner equi-join: count from key frequencies, never materialise the join
+    // COUNT(*) over one inner equi-join: count from key frequencies, never materialise the join;
+    // GROUP BY the join key likewise (per-key partials scaled by the key frequencies)
     if ctx.memory_limit.is_none() {
-        if let Some(done) = crate::distinctfast::try_count_join(stmt, base_ref, base_alias, ctx) {
+        if let Some(done) = crate::distinctfast::try_count_join(stmt, base_ref, base_alias, ctx)
+            .or_else(|| crate::distinctfast::try_group_join(stmt, base_ref, base_alias, ctx)) {
             return Ok(done);
         }
     }
@@ -6918,6 +6920,60 @@ fn top_n_indices(block: &DataBlock, keys: &[(usize, bool)], k: usize) -> Option<
 fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: usize, allow_nulls: bool) -> Option<Vec<usize>> {
     use rayon::prelude::*;
     use std::cmp::Ordering;
+    // Small-k integer keys: a per-chunk bounded heap over packed orderable ranks scanned
+    // sequentially, instead of partial-selecting 262K index vectors through a generic
+    // comparator that random-accesses every key column. NULL keys fall through to the
+    // generic path below (their placement semantics live there).
+    if !crate::testing::no_topn_ext() && (1..=2).contains(&keys.len()) && k > 0 && k <= 1024 && k < block.num_rows {
+        let mut ikeys: Vec<(&[Option<i64>], bool)> = Vec::with_capacity(keys.len());
+        let mut all_int = true;
+        for &(ci, desc, _) in keys {
+            match &block.columns[ci].data {
+                ColumnData::Int64(v) => ikeys.push((v, desc)),
+                _ => { all_int = false; break; }
+            }
+        }
+        if all_int {
+            let rank = |x: i64, desc: bool| {
+                let r = (x as u64) ^ (1u64 << 63);
+                if desc { !r } else { r }
+            };
+            let n = block.num_rows;
+            const CHUNK: usize = 1 << 18;
+            let per_chunk: Vec<Option<Vec<(u64, u64, u32)>>> = (0..n.div_ceil(CHUNK)).into_par_iter().map(|ci| {
+                let (lo, hi) = (ci * CHUNK, ((ci + 1) * CHUNK).min(n));
+                let mut heap: std::collections::BinaryHeap<(u64, u64, u32)> = std::collections::BinaryHeap::with_capacity(k + 1);
+                for r in lo..hi {
+                    let a = ikeys[0].0[r]?;
+                    let r1 = rank(a, ikeys[0].1);
+                    // threshold reject on the first key alone before touching the second
+                    if heap.len() == k {
+                        let worst = heap.peek().unwrap();
+                        if r1 > worst.0 { continue; }
+                        if r1 == worst.0 {
+                            let r2 = if ikeys.len() > 1 { rank(ikeys[1].0[r]?, ikeys[1].1) } else { 0 };
+                            if (r2, r as u32) >= (worst.1, worst.2) { continue; }
+                            heap.pop();
+                            heap.push((r1, r2, r as u32));
+                            continue;
+                        }
+                    }
+                    let r2 = if ikeys.len() > 1 { rank(ikeys[1].0[r]?, ikeys[1].1) } else { 0 };
+                    heap.push((r1, r2, r as u32));
+                    if heap.len() > k { heap.pop(); }
+                }
+                Some(heap.into_vec())
+            }).collect();
+            if per_chunk.iter().all(|c| c.is_some()) {
+                let mut cand: Vec<(u64, u64, u32)> = per_chunk.into_iter().flatten().flatten().collect();
+                cand.sort_unstable();
+                cand.truncate(k);
+                return Some(cand.into_iter().map(|(_, _, r)| r as usize).collect());
+            }
+            // a NULL key was seen: generic path below
+            if !allow_nulls { return None; }
+        }
+    }
     enum K<'a> { I(&'a [Option<i64>]), F(&'a [Option<f64>], bool), S(&'a [Option<String>]), B(&'a [Option<bool>]), D(&'a [u32], &'a [String]) }
     // (key, descending, nulls first, column has NULLs)
     let mut cols: Vec<(K, bool, bool, bool)> = Vec::new();

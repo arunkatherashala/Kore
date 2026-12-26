@@ -1203,6 +1203,19 @@ pub fn distinct_count_hits() -> usize { DISTINCT_COUNT_HITS.load(Ordering::Relax
 /// Wide-range integer GROUP BYs answered by direct counting arrays so far.
 pub fn wide_group_hits() -> usize { WIDE_GROUP_HITS.load(Ordering::Relaxed) }
 
+pub(crate) static NO_DENSE_AGG: Switch = Switch::new(105);
+pub(crate) static DENSE_AGG_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Do not use the dense fused-agg specialisations (small-distinct string interning, direct-table
+/// group ids for interned/dense-integer keys, global aggregates without a gid vector); A/B oracle.
+pub fn set_no_dense_agg(on: bool) { NO_DENSE_AGG.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_dense_agg() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_DENSE_AGG.load(Ordering::Relaxed) || env_on("KORE_NO_DENSE_AGG", &ENV)
+}
+/// Dense fused-agg specialisations taken so far.
+pub fn dense_agg_hits() -> usize { DENSE_AGG_HITS.load(Ordering::Relaxed) }
+
 pub(crate) static BREAK_FAST_PATH: AtomicBool = AtomicBool::new(false);
 /// TEST ONLY: deliberately corrupt the result of one fast path (the fused filter + aggregate, fusedagg.rs
 /// `try_fused`: the first numeric cell is changed), so the self-checking mode (`SET verify`, selfcheck.rs) can be
@@ -1250,7 +1263,7 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
     ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
     ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
     ("no_asof", set_no_asof), ("no_distinct_fast", set_no_distinct_fast), ("no_window_topk", set_no_window_topk),
-    ("no_distinct_count", set_no_distinct_count),
+    ("no_distinct_count", set_no_distinct_count), ("no_dense_agg", set_no_dense_agg),
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
@@ -1393,6 +1406,7 @@ pub const ALL_SWITCHES: &[(&str, fn() -> bool)] = &[
     ("no_distinct_fast", || NO_DISTINCT_FAST.load(Ordering::Relaxed)),
     ("no_window_topk", || NO_WINDOW_TOPK.load(Ordering::Relaxed)),
     ("no_distinct_count", || NO_DISTINCT_COUNT.load(Ordering::Relaxed)),
+    ("no_dense_agg", || NO_DENSE_AGG.load(Ordering::Relaxed)),
     ("break_fast_path", || BREAK_FAST_PATH.load(Ordering::Relaxed)),
 ];
 

@@ -722,3 +722,145 @@ fn group_wide_int_matches_old_path() {
     assert_eq!(a.is_err(), b.is_err(), "{q}");
     if let (Ok(a), Ok(b)) = (a, b) { assert_eq!(a, b, "{q}"); }
 }
+
+/// Round 4: join frequency pushdowns (right-side predicates, GROUP BY the join key),
+/// radix-bucket COUNT(DISTINCT), dense fused aggregates, bounded-heap top-k.
+fn join_ctx(n: usize) -> KqlContext {
+    let (mut g, mut v, mut vn, mut big) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 101 == 7 { None } else { Some((i % 50) as i64 - 5) });
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) });
+        vn.push(None);
+        big.push(Some(i64::MAX / 2));
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("v", v), Column::int64("vn", vn), Column::int64("big", big),
+    ]).unwrap());
+    // duplicate keys, a NULL key, keys with no left match, w for right-side predicates
+    let (mut dg, mut dw, mut dv) = (vec![], vec![], vec![]);
+    for k in -5..55i64 {
+        dg.push(Some(k)); dw.push(Some(k * 10)); dv.push(Some(k));
+        if k % 3 == 0 { dg.push(Some(k)); dw.push(Some(k * 10 + 1)); dv.push(Some(-k)); }
+    }
+    dg.push(None); dw.push(Some(999)); dv.push(Some(1));
+    dg.push(Some(10_000)); dw.push(Some(999)); dv.push(Some(1));
+    c.register("dim", DataBlock::new(vec![
+        Column::int64("g", dg), Column::int64("w", dw), Column::int64("v", dv),
+    ]).unwrap());
+    c
+}
+
+#[test]
+fn join_frequency_pushdown_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let c = join_ctx(20_000);
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        // join_agg: right-side predicate (the round-4 shape), left+right, comma join
+        "SELECT COUNT(*) AS c, SUM(t.v) AS s FROM t JOIN dim d ON t.g = d.g WHERE d.w > 200",
+        "SELECT COUNT(*) AS c, SUM(t.v) AS s FROM t JOIN dim d ON t.g = d.g WHERE d.w > 200 AND t.v > 0",
+        "SELECT COUNT(*) AS c, SUM(t.v) AS s FROM t, dim d WHERE t.g = d.g AND d.w <= 0",
+        "SELECT SUM(t.vn) AS s, COUNT(*) AS c FROM t JOIN dim d ON t.g = d.g WHERE d.w > 200",
+        "SELECT COUNT(*) AS c FROM t JOIN dim d ON t.g = d.g WHERE d.w > 100000",
+        // unqualified SUM column exists on both sides: must not guess
+        "SELECT COUNT(*) AS c, SUM(v) AS s FROM t JOIN dim d ON t.g = d.g WHERE d.w > 200",
+        // join_group: key either side, aliased and not, COUNT(col), predicates
+        "SELECT d.g AS g, SUM(t.v) AS s FROM t JOIN dim d ON t.g = d.g GROUP BY d.g",
+        "SELECT t.g, COUNT(*) AS c, COUNT(t.v) AS cv, SUM(t.v) AS s FROM t JOIN dim d ON t.g = d.g GROUP BY t.g",
+        "SELECT d.g, SUM(t.v) AS s FROM t JOIN dim d ON t.g = d.g WHERE d.w > 200 AND t.id > 100 GROUP BY d.g",
+        "SELECT SUM(t.vn) AS s, d.g AS g FROM t JOIN dim d ON t.g = d.g GROUP BY d.g",
+        "SELECT d.g AS g, COUNT(*) AS c FROM t, dim d WHERE t.g = d.g AND d.w < 0 GROUP BY d.g",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    // SUM overflow: pushdown must fall back to the ordinary answer/error
+    for q in [
+        "SELECT COUNT(*) AS c, SUM(t.big) AS s FROM t JOIN dim d ON t.g = d.g",
+        "SELECT d.g AS g, SUM(t.big) AS s FROM t JOIN dim d ON t.g = d.g GROUP BY d.g",
+    ] {
+        off(false);
+        let a = c.query(q).map(|b| rows(&b));
+        off(true);
+        let b = c.query(q).map(|b| rows(&b));
+        off(false);
+        assert_eq!(a.is_err(), b.is_err(), "{q}");
+        if let (Ok(a), Ok(b)) = (a, b) { assert_eq!(a, b, "{q}"); }
+    }
+}
+
+#[test]
+fn count_distinct_radix_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 60_000usize;
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::str_col("s", (0..n).map(|i| if i % 17 == 3 { None } else { Some(format!("user_{}", i % 30_000)) }).collect()),
+        Column::float64("x", (0..n).map(|i| if i % 11 == 2 { None } else { Some((i % 1000) as f64 / 7.0) }).collect()),
+        Column::int64("g", (0..n).map(|i| Some((i % 100) as i64)).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT COUNT(DISTINCT s) AS c FROM t",
+        "SELECT COUNT(DISTINCT x) AS c FROM t",
+        "SELECT COUNT(DISTINCT s) AS c, COUNT(*) AS n FROM t WHERE g < 10",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+}
+
+#[test]
+fn dense_agg_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 20_000usize;
+    let cats = ["alpha", "beta", "gamma", "delta", "a-very-long-category-name"];
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", (0..n).map(|i| if i % 101 == 7 { None } else { Some((i % 100) as i64 - 50) }).collect()),
+        Column::int64("v", (0..n).map(|i| if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) }).collect()),
+        Column::int64("vn", (0..n).map(|i| if i % 7 == 0 { None } else { Some(i as i64 % 500) }).collect()),
+        Column::float64("x", (0..n).map(|i| Some(((i * 97) % 10000) as f64 / 100.0)).collect()),
+        Column::str_col("cat", (0..n).map(|i| if i % 103 == 9 { None } else { Some(cats[i % cats.len()].to_string()) }).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_dense_agg(on);
+    let hits = kore_sql::testing::dense_agg_hits();
+    for q in [
+        "SELECT COUNT(*) AS c, SUM(v) AS s, AVG(x) AS a, MIN(v) AS mn, MAX(v) AS mx, COUNT(vn) AS cv FROM t",
+        "SELECT SUM(v) AS s FROM t WHERE g < 10 AND x > 50.0",
+        "SELECT cat, AVG(x) AS a, COUNT(*) AS c FROM t GROUP BY cat",
+        "SELECT g, COUNT(*) AS c FROM t GROUP BY g HAVING COUNT(*) > 150",
+        "SELECT g, SUM(v) AS s, AVG(x) AS a FROM t GROUP BY g",
+        "SELECT cat, SUM(v) AS s FROM t WHERE v > 0 GROUP BY cat",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    assert!(kore_sql::testing::dense_agg_hits() > hits, "dense agg path not taken");
+}
+
+#[test]
+fn topk_heap_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 120_000usize;
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("v", (0..n).map(|i| Some(((i * 2654435761) % 2000) as i64 - 1000)).collect()),
+        Column::int64("vn", (0..n).map(|i| if i % 7 == 0 { None } else { Some((i % 2000) as i64) }).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_topn_ext(on);
+    for q in [
+        "SELECT id, v FROM t ORDER BY v DESC, id ASC LIMIT 100",
+        "SELECT id, v FROM t ORDER BY v ASC, id DESC LIMIT 10",
+        "SELECT id FROM t ORDER BY v DESC LIMIT 1000",
+        "SELECT id, vn FROM t ORDER BY vn DESC, id ASC LIMIT 100",
+        "SELECT id, vn FROM t ORDER BY vn ASC NULLS FIRST, id ASC LIMIT 100",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+}
