@@ -772,6 +772,43 @@
   ],
   "warnings": []
  },
+ "tests/fixtures/canonical/sdk/py_written.kore": {
+  "columns": 4,
+  "created": null,
+  "error": null,
+  "escapeVersion": "1",
+  "fileSize": 377,
+  "kind": "envelope",
+  "layout": "kore-3",
+  "ok": true,
+  "payloadCodec": null,
+  "payloadLine": null,
+  "payloadMagic": "KORE",
+  "payloadOffset": 160,
+  "preview": [],
+  "previewDeclared": null,
+  "previewExact": true,
+  "rows": 7,
+  "schema": [
+   [
+    "i",
+    "I64"
+   ],
+   [
+    "f",
+    "F64"
+   ],
+   [
+    "b",
+    "BOOL"
+   ],
+   [
+    "s",
+    "STR"
+   ]
+  ],
+  "warnings": []
+ },
  "tests/fixtures/canonical/table_auto.kore": {
   "columns": 5,
   "created": null,
