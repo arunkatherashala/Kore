@@ -25,6 +25,11 @@ on:
 permissions:
   contents: read
 
+# a newer push to the same pull request supersedes the old run; branches, tags and dispatches are never cancelled (unique group per run, so no queued run is dropped either)
+concurrency:
+  group: build-wheels-${{ inputs.platforms || 'all' }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   plan:
     name: Select platforms
@@ -92,7 +97,7 @@ jobs:
         run: |
           set -eu
           ls wheelhouse
-          n=$(ls wheelhouse/*.whl | wc -l)
+          n=$(ls wheelhouse/*.whl | wc -l | tr -d '[:space:]')   # macOS wc pads the number with spaces
           if [ "$n" != "1" ]; then echo "::error::expected exactly one wheel, found $n"; exit 1; fi
           w=$(ls wheelhouse/*.whl)
           case "$w" in *none-any*) echo "::error::pure wheel built, native library missing: $w"; exit 1;; esac
