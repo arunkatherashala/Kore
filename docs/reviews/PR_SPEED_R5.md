@@ -48,3 +48,33 @@ Where the time goes:
 
 Not targeted, expected to stay slower than Parquet: 1 column of finance (`price` would need a dictionary encoding for
 f64, i.e. a new encoding id) and 1 column of nulls as a Python list (a million Python objects against an Arrow buffer).
+
+## Results (two runs, medians of 5, ms: baseline -> round 5, Parquet zstd; run 1 / run 2)
+| dataset | write (lists) | write (Arrow) | to_arrow | read_arrays | 1 col (list) | 1 col (Arrow) |
+|---|---|---|---|---|---|---|
+| strings | 1534 -> 612, 837 / 1615 -> 611, 686 | 1479 -> 520 / 1475 -> 526 | 144 -> 134, 148 / 141 -> 108, 151 | 1.2 -> 1.1, 2.4 / 1.0 -> 0.9, 2.1 | 27 -> 18, 28 / 21 -> 17, 22 | 8.1 -> 6.4 / 7.9 -> 6.6 |
+| nulls | 227 -> 145, 243 / 215 -> 113, 259 | 455 -> 58 / 456 -> 52 | 17 -> 15, 32 / 14 -> 12, 26 | 7.6 -> 7.5, 21 / 7.9 -> 8.2, 19 | 90 -> 37, 17 / 88 -> 51, 15 | 8.9 -> 7.1 / 9.8 -> 7.8 |
+| finance | 262 -> 160, 235 / 231 -> 145, 213 | 844 -> 67 / 872 -> 57 | 21 -> 21, 33 / 19 -> 17, 29 | 33 -> 26.9, 26.4 / 35 -> 22.3, 22.6 | 17 -> 17, 8 / 16 -> 15, 7 | 15 -> 14 / 14 -> 16 |
+| classic | 252 -> 138, 252 / 199 -> 107, 237 | 140 -> 63 / 108 -> 49 | 13 -> 13, 43 / 13 -> 12, 38 | 25 -> 20, 30 / 19 -> 19, 27 | 8.4 -> 8.1, 25 / 7.0 -> 7.6, 26 | 5.1 -> 3.6 / 4.2 -> 3.9 |
+
+Parquet has one write figure (from Arrow) and one 1-column figure; they apply to both columns. Sizes unchanged (KB,
+KORE / Parquet): strings 37,748 / 36,863, nulls 4,110 / 5,982, finance 4,883 / 6,855, classic 6,650 / 8,963.
+The machine was about 1.5x faster in these runs than for the baseline table above; compare within a run only.
+
+- S1 met (0.90x / 0.71x). S2 met (lists 0.73x / 0.89x, Arrow 0.62x / 0.77x). S3 met (list 0.64x / 0.77x, Arrow 0.23x / 0.31x).
+- F1 MISSED: default read_arrays 1.02x / 0.99x, a tie; buffers=True 0.73x / 0.86x. `price` is most of it.
+- F2 met (0.64x / 0.59x). N1 met (0.43x / 0.35x). N2 met (0.41x / 0.57x baseline; Arrow 0.41x / 0.52x Parquet).
+- A1 met (worst 0.77x).
+- R1 MISSED: met in run 1; in run 2 three short reads were over the limit: nulls read_arrays(buffers) 5.5 -> 7.0,
+  finance 1 column as Arrow 13.7 -> 16.1, classic 1 column 7.0 -> 7.6. None was over it in run 1 (0.98x, 0.90x,
+  0.96x), so this looks like noise, but it is not shown to be.
+- B1 met: same SHA-256 on the four datasets and 19 edge tables against the baseline build, both run.
+- T1 met: kore-store 147 (43 without zstd), kore-ffi 14, kore-python 409 passed / 2 skipped (384 with KORE_PY_R5=0),
+  conformance-v2 exit 0, validate_kore 15/15, header check (81 exports).
+
+Tried and dropped: preparing only the array of the slowest column (no measurable gain).
+
+Still slower than Parquet: 1 column of finance (about 2x) and of nulls as a list (2.2x-3.4x); whole tables as
+Python lists (strings 3x, nulls 5x, finance 1.4x-1.7x) against Arrow output of Parquet; size of strings (+2.4 %).
+Beating Parquet on `price` needs a dictionary encoding for f64 (new encoding id, refused by v1.9.0 readers).
+The verify-race reproducer (kore-sql/tests/verify_race.rs) is not on this branch and was not run; no engine crate changed.
