@@ -27,7 +27,18 @@ pub fn is_v3(data: &[u8]) -> bool {
     data.len() >= 6 && &data[..4] == MAGIC && u16::from_le_bytes([data[4], data[5]]) == VERSION_V3
 }
 
-pub fn write(block: &DataBlock, opts: &WriteOptions) -> Result<Vec<u8>, KoreError> {
+/// One encoded column: its directory entry and payload.
+pub struct Part { pub name: String, pub dtype: DType, pub transform: u8, pub stage: u8, pub crc: u32, pub payload: Vec<u8> }
+
+impl Part {
+    pub fn new(name: &str, dtype: DType, (transform, stage, payload): (u8, u8, Vec<u8>)) -> Result<Part, KoreError> {
+        if name.len() > u16::MAX as usize { return Err(bad("column name too long")); }
+        Ok(Part { name: name.to_string(), dtype, transform, stage, crc: compress::crc32(&payload), payload })
+    }
+}
+
+/// Encode every column of `block` (in parallel).
+pub fn encode_parts(block: &DataBlock, opts: &WriteOptions) -> Result<Vec<Part>, KoreError> {
     use rayon::prelude::*;
     let storable = crate::compress::storable(block);
     let block: &DataBlock = &storable;
@@ -40,27 +51,36 @@ pub fn write(block: &DataBlock, opts: &WriteOptions) -> Result<Vec<u8>, KoreErro
     for (name, _) in &opts.columns {
         if !block.columns.iter().any(|c| &c.name == name) { return Err(bad(format!("codec given for unknown column '{name}'"))); }
     }
-    let encoded: Result<Vec<(u8, u8, Vec<u8>)>, KoreError> = block.columns.par_iter()
-        .map(|c| codec::encode_column(&c.data, opts.codec_for(&c.name))).collect();
-    let encoded = encoded?;
+    block.columns.par_iter()
+        .map(|c| Part::new(&c.name, codec::dtype_of(&c.data), codec::encode_column(&c.data, opts.codec_for(&c.name))?)).collect()
+}
 
+/// Header and directory of the container; the payloads of `parts` follow it, in order.
+pub fn head(parts: &[&Part], num_rows: usize) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION_V3.to_le_bytes());
-    out.extend_from_slice(&(block.columns.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(block.num_rows as u64).to_le_bytes());
-    for (col, (t, s, payload)) in block.columns.iter().zip(&encoded) {
-        out.extend_from_slice(&(col.name.len() as u16).to_le_bytes());
-        out.extend_from_slice(col.name.as_bytes());
-        out.push(codec::dtype_of(&col.data) as u8);
-        out.push(*t);
-        out.push(*s);
-        out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        out.extend_from_slice(&compress::crc32(payload).to_le_bytes());
+    out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(num_rows as u64).to_le_bytes());
+    for p in parts {
+        out.extend_from_slice(&(p.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(p.name.as_bytes());
+        out.push(p.dtype as u8);
+        out.push(p.transform);
+        out.push(p.stage);
+        out.extend_from_slice(&(p.payload.len() as u64).to_le_bytes());
+        out.extend_from_slice(&p.crc.to_le_bytes());
     }
     let dir_crc = compress::crc32(&out);
     out.extend_from_slice(&dir_crc.to_le_bytes());
-    for (_, _, payload) in &encoded { out.extend_from_slice(payload); }
+    out
+}
+
+pub fn write(block: &DataBlock, opts: &WriteOptions) -> Result<Vec<u8>, KoreError> {
+    let parts = encode_parts(block, opts)?;
+    let mut out = head(&parts.iter().collect::<Vec<_>>(), block.num_rows);
+    out.reserve_exact(parts.iter().map(|p| p.payload.len()).sum());
+    for p in &parts { out.extend_from_slice(&p.payload); }
     Ok(out)
 }
 

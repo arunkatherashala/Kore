@@ -130,7 +130,7 @@ fn merge(plan: Plan, parts: &[&Part]) -> V {
             for p in parts {
                 match p {
                     Part::V(V::Int(i)) => {
-                        if let Some(f) = fl_acc.as_mut() { *f += *i as f64; } else { int_acc = Some(int_acc.unwrap_or(0).wrapping_add(*i)); }
+                        if let Some(f) = fl_acc.as_mut() { *f += *i as f64; } else { match int_acc.unwrap_or(0).checked_add(*i) { Some(v) => int_acc = Some(v), None => crate::scalar::set_error("SUM overflow: integer sum exceeds BIGINT range") } }
                     }
                     Part::V(V::Float(x)) => {
                         let base = fl_acc.unwrap_or_else(|| int_acc.take().map_or(0.0, |i| i as f64));

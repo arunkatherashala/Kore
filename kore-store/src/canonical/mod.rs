@@ -138,6 +138,33 @@ pub fn write_table_compat(block: &DataBlock) -> Result<Vec<u8>, KoreError> {
     write(block, &CanonicalOptions::default().with_codecs(WriteOptions::fast()))
 }
 
+/// The columns of `write_table` (`compat` false) or `write_table_compat` one by one: encode them with
+/// `encode_table_parts` / `encode_str_part` in any order and on any thread, then `table_head` followed by the
+/// payloads is exactly the file those functions write.
+pub fn encode_table_parts(block: &DataBlock, compat: bool) -> Result<Vec<v3::Part>, KoreError> {
+    check_rows(block)?;
+    v3::encode_parts(&canonical_block(block), &if compat { WriteOptions::fast() } else { WriteOptions::packed() })
+}
+
+/// A string column given as borrowed rows.
+pub fn encode_str_part(name: &str, rows: &crate::strrows::StrView<'_>, compat: bool) -> Result<v3::Part, KoreError> {
+    v3::Part::new(name, crate::DType::Str, crate::codec::encode_str_view(rows, !compat)?)
+}
+
+/// Everything of the file before the first payload.
+pub fn table_head(parts: &[&v3::Part], num_rows: usize) -> Result<Vec<u8>, KoreError> {
+    let columns = parts.iter().map(|p| Ok(Column { name: p.name.clone(), data: match p.dtype {
+        crate::DType::I64 => ColumnData::Int64(vec![]),
+        crate::DType::F64 => ColumnData::Float64(vec![]),
+        crate::DType::Bool => ColumnData::Bool(vec![]),
+        crate::DType::Str => ColumnData::Str(vec![]),
+        _ => return Err(bad("column type not stored by the canonical writer")),
+    } })).collect::<Result<Vec<_>, KoreError>>()?;
+    let shape = DataBlock { columns, num_rows };
+    check_rows(&shape)?;
+    envelope(&header::build(&shape, 0, None)?, &v3::head(parts, num_rows)) // no preview: the header never looks at a row
+}
+
 /// Read any supported file: all columns (`None`) or the named ones, in that order.
 pub fn read_table(data: &[u8], columns: Option<&[&str]>) -> Result<DataBlock, KoreError> { read_opt(data, columns) }
 

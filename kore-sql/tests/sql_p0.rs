@@ -315,10 +315,10 @@ fn p0_cast_text_to_number() {
     // a fractional text to BIGINT: Spark truncates to 12; NULL or an error is also not a wrong value
     if let Ok((_, v)) = one(&c, "SELECT CAST('12.7' AS BIGINT)") { assert!(v == "12" || v == "NULL", "CAST('12.7' AS BIGINT) = {v}"); }
     // columns: text that is not a number is NULL, not 0
-    assert_eq!(col(&c, "SELECT CAST(s AS DOUBLE) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
-    assert_eq!(col(&c, "SELECT CAST(code AS BIGINT) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
-    assert_eq!(col(&c, "SELECT CAST(cd AS BIGINT) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
-    assert_eq!(rows(&c, "SELECT COUNT(*) FROM t WHERE CAST(s AS DOUBLE) = 0"), strs(&["0"]));
+    assert_eq!(col(&c, "SELECT TRY_CAST(s AS DOUBLE) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
+    assert_eq!(col(&c, "SELECT TRY_CAST(code AS BIGINT) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
+    assert_eq!(col(&c, "SELECT TRY_CAST(cd AS BIGINT) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
+    assert_eq!(rows(&c, "SELECT COUNT(*) FROM t WHERE TRY_CAST(s AS DOUBLE) = 0"), strs(&["0"]));
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn p0_cast_text_dates() {
     }
     assert_eq!(rows(&c, "SELECT COUNT(*) FROM t WHERE CAST(d AS DATE) >= DATE '2021-07-01'"), strs(&["4"]));
     assert_eq!(rows(&c, "SELECT MAX(CAST(d AS DATE)) FROM t"), strs(&["2022-08-08"]));
-    assert_eq!(col(&c, "SELECT CAST(code AS DATE) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
+    assert_eq!(col(&c, "SELECT TRY_CAST(code AS DATE) FROM t ORDER BY id", 0).1, strs(&["NULL"; 10]));
 }
 
 // ─── 6. GROUP BY expression / ordinal ────────────────────────────────────────

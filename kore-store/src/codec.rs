@@ -16,6 +16,7 @@
 
 use kore_core::{ColumnData, KoreError};
 use crate::hz;
+use crate::strrows::{self, StrRows, StrView};
 
 fn bad(m: impl Into<String>) -> KoreError { KoreError::InvalidArgument(m.into()) }
 
@@ -238,10 +239,11 @@ fn valid_for(data: &ColumnData, t: Transform) -> bool {
 fn is_lower_hex(b: u8) -> bool { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) }
 
 /// `Some(width_in_chars)` if all non-null values are equal-length, even, non-empty lowercase hex.
-pub(crate) fn hex_width(v: &[Option<String>]) -> Option<usize> {
+pub(crate) fn hex_width(v: &[Option<String>]) -> Option<usize> { hex_width_rows(v) }
+
+fn hex_width_rows<R: StrRows + ?Sized>(v: &R) -> Option<usize> {
     let mut w: Option<usize> = None;
-    for s in v.iter().flatten() {
-        let b = s.as_bytes();
+    for b in (0..v.count()).filter_map(|i| v.row(i)) {
         match w { None => w = Some(b.len()), Some(x) if x != b.len() => return None, _ => {} }
         if b.is_empty() || b.len() % 2 != 0 || !b.iter().all(|&c| is_lower_hex(c)) { return None; }
     }
@@ -250,73 +252,48 @@ pub(crate) fn hex_width(v: &[Option<String>]) -> Option<usize> {
 
 fn hexval(c: u8) -> u8 { if c <= b'9' { c - b'0' } else { c - b'a' + 10 } }
 
-fn dict_build(v: &[Option<String>], max_distinct: usize) -> Option<(Vec<&str>, Vec<u32>)> {
-    let mut map: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-    let mut dict: Vec<&str> = Vec::new();
-    let mut codes = Vec::with_capacity(v.len());
-    for o in v {
-        match o {
-            None => codes.push(0),
-            Some(s) => {
-                let c = match map.get(s.as_str()) {
-                    Some(&c) => c,
-                    None => {
-                        if dict.len() >= max_distinct { return None; }
-                        dict.push(s);
-                        let c = dict.len() as u32;
-                        map.insert(s, c);
-                        c
-                    }
-                };
-                codes.push(c);
-            }
-        }
-    }
-    Some((dict, codes))
-}
-
-/// `dict_build` on chunks in parallel. Same result: chunk dictionaries are merged in row order, so the
-/// order of first appearance and the codes do not depend on the number of threads.
-fn dict_build_par(v: &[Option<String>], max_distinct: usize) -> Option<(Vec<&str>, Vec<u32>)> {
-    use rayon::prelude::*;
-    const CHUNK: usize = 1 << 16;
-    if v.len() <= CHUNK { return dict_build(v, max_distinct); }
-    let parts: Option<Vec<(Vec<&str>, Vec<u32>)>> = v.par_chunks(CHUNK).map(|c| dict_build(c, max_distinct)).collect();
-    let parts = parts?;
-    let mut map: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-    let mut dict: Vec<&str> = Vec::new();
-    let mut maps: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
-    for (d, _) in &parts {
-        let mut m = Vec::with_capacity(d.len() + 1);
-        m.push(0);
-        for &s in d {
-            let c = *map.entry(s).or_insert_with(|| { dict.push(s); dict.len() as u32 });
-            if dict.len() > max_distinct { return None; }
-            m.push(c);
-        }
-        maps.push(m);
-    }
-    let mut codes = vec![0u32; v.len()];
-    codes.par_chunks_mut(CHUNK).zip(parts.par_iter().zip(&maps))
-        .for_each(|(o, ((_, c), m))| for (o, &c) in o.iter_mut().zip(c) { *o = m[c as usize]; });
-    Some((dict, codes))
-}
-
 /// Bytes of a dictionary column: `Dict` (fixed-width codes) or `PackedDict` (bit-packed codes).
-fn dict_bytes(dict: &[&str], codes: &[u32], packed: bool) -> Vec<u8> {
+fn dict_bytes(dict: &[&[u8]], codes: &[u32], packed: bool) -> Vec<u8> {
     let mut out = Vec::new();
     put_varint(&mut out, dict.len() as u64);
     for s in dict { put_varint(&mut out, s.len() as u64); }
-    for s in dict { out.extend_from_slice(s.as_bytes()); }
+    for s in dict { out.extend_from_slice(s); }
     if packed {
-        crate::packed::pack(&mut out, &codes.iter().map(|&c| c as i64).collect::<Vec<_>>());
+        crate::packed::pack_by(&mut out, codes.len(), |i| codes[i] as i64);
         return out;
     }
     let width = if dict.len() < 256 { 1u8 } else if dict.len() < 65_536 { 2 } else { 4 };
     out.push(width);
-    out.reserve(codes.len() * width as usize);
-    for c in codes { out.extend_from_slice(&c.to_le_bytes()[..width as usize]); }
+    match width {
+        1 => out.extend(codes.iter().map(|&c| c as u8)),
+        _ => {
+            out.reserve(codes.len() * width as usize);
+            for c in codes { out.extend_from_slice(&c.to_le_bytes()[..width as usize]); }
+        }
+    }
     out
+}
+
+fn str_plain<R: StrRows + ?Sized>(v: &R) -> Vec<u8> {
+    let n = v.count();
+    let mut out = Vec::with_capacity(16 + n / 8 + n + n / 4 + strrows::text_len(v));
+    put_nulls(&mut out, n, |i| v.row(i).is_none());
+    for s in (0..n).filter_map(|i| v.row(i)) { put_varint(&mut out, s.len() as u64); }
+    strrows::append_text(v, &mut out);
+    out
+}
+
+fn str_hex<R: StrRows + ?Sized>(v: &R) -> Result<Vec<u8>, KoreError> {
+    let n = v.count();
+    let w = hex_width_rows(v).ok_or_else(|| bad("HexFixed needs equal-length even lowercase hex strings"))?;
+    if w > u16::MAX as usize { return Err(bad("HexFixed width too large")); }
+    let mut out = Vec::new();
+    put_nulls(&mut out, n, |i| v.row(i).is_none());
+    out.extend_from_slice(&(w as u16).to_le_bytes());
+    for s in (0..n).filter_map(|i| v.row(i)) {
+        for pair in s.chunks(2) { out.push(hexval(pair[0]) << 4 | hexval(pair[1])); }
+    }
+    Ok(out)
 }
 
 /// Encode `data` with a concrete (non-Auto) transform.
@@ -362,24 +339,12 @@ pub fn encode_transform(data: &ColumnData, t: Transform) -> Result<Vec<u8>, Kore
             }
             out = crate::compress::encode_strdict(codes, dict);
         }
-        (ColumnData::Str(v), Transform::Plain) => {
-            put_nulls(&mut out, v.len(), |i| v[i].is_none());
-            for s in v.iter().flatten() { put_varint(&mut out, s.len() as u64); }
-            for s in v.iter().flatten() { out.extend_from_slice(s.as_bytes()); }
-        }
+        (ColumnData::Str(v), Transform::Plain) => out = str_plain(&v[..]),
         (ColumnData::Str(v), Transform::Dict | Transform::PackedDict) => {
-            let (dict, codes) = dict_build_par(v, u32::MAX as usize - 1).ok_or_else(|| bad("dictionary too large"))?;
+            let (dict, codes) = strrows::dictionary(&v[..], u32::MAX as usize - 1).ok_or_else(|| bad("dictionary too large"))?;
             out = dict_bytes(&dict, &codes, t == Transform::PackedDict);
         }
-        (ColumnData::Str(v), Transform::HexFixed) => {
-            let w = hex_width(v).ok_or_else(|| bad("HexFixed needs equal-length even lowercase hex strings"))?;
-            if w > u16::MAX as usize { return Err(bad("HexFixed width too large")); }
-            put_nulls(&mut out, v.len(), |i| v[i].is_none());
-            out.extend_from_slice(&(w as u16).to_le_bytes());
-            for s in v.iter().flatten() {
-                for pair in s.as_bytes().chunks(2) { out.push(hexval(pair[0]) << 4 | hexval(pair[1])); }
-            }
-        }
+        (ColumnData::Str(v), Transform::HexFixed) => out = str_hex(&v[..])?,
         (ColumnData::Str(v), Transform::TsText) => {
             put_nulls(&mut out, v.len(), |i| v[i].is_none());
             let mut prev = 0i64;
@@ -894,7 +859,7 @@ pub fn encode_stage(raw: &[u8], s: Stage) -> Vec<u8> {
         Stage::None | Stage::Auto => return raw.to_vec(),
         Stage::Lz4 => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&lz4_flex::block::compress(raw)); }
         Stage::Hz => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&hz::compress_segmented(raw)); }
-        Stage::Zstd => { put_varint(&mut out, raw.len() as u64); out.extend_from_slice(&crate::zs::compress(raw, 3)); }
+        Stage::Zstd => { put_varint(&mut out, raw.len() as u64); crate::zs::compress_onto(&mut out, raw, 3); }
     }
     out
 }
@@ -927,7 +892,7 @@ fn candidate_transforms(data: &ColumnData) -> Vec<Transform> {
         ColumnData::Str(v) => {
             let mut c = vec![Transform::Plain];
             // dictionary only pays off when values repeat; probe with a cap so text columns bail out early
-            if v.len() >= 2 && dict_build(v, v.len() / 2).is_some() { c.push(Transform::Dict); }
+            if v.len() >= 2 && strrows::dictionary(&v[..], v.len() / 2).is_some() { c.push(Transform::Dict); }
             if hex_width(v).map_or(false, |w| w > 0) { c.push(Transform::HexFixed); }
             c
         }
@@ -965,28 +930,41 @@ fn fast_int_transform(v: &[Option<i64>], packed: bool, stage: Stage) -> Result<T
 
 /// `encode_column` for `AutoFast` / `AutoPacked`: samples instead of an exhaustive search, never tries hz.
 fn encode_column_fast(data: &ColumnData, packed: bool, stage: Stage) -> Result<(u8, u8, Vec<u8>), KoreError> {
-    use rayon::prelude::*;
     let raws: Vec<(Transform, Vec<u8>)> = match data {
         ColumnData::Int64(v) => {
             let t = fast_int_transform(v, packed, stage)?;
             vec![(t, encode_transform(data, t)?)]
         }
-        ColumnData::Str(v) => {
-            let mut raws = vec![];
-            let mut plain = true;
-            if let Some((dict, codes)) = dict_build_par(v, v.len() / 2).filter(|_| v.len() >= 2) {
-                // values that repeat a lot: the plain text cannot win, do not spend time compressing it
-                let (once, all) = (dict.iter().map(|s| s.len()).sum::<usize>(), v.iter().flatten().map(|s| s.len()).sum::<usize>());
-                plain = once > all / 8;
-                if packed { raws.push((Transform::PackedDict, dict_bytes(&dict, &codes, true))); }
-                raws.push((Transform::Dict, dict_bytes(&dict, &codes, false)));
-            }
-            if hex_width(v).map_or(false, |w| w > 0 && w <= u16::MAX as usize) { raws.push((Transform::HexFixed, encode_transform(data, Transform::HexFixed)?)); }
-            if plain { raws.push((Transform::Plain, encode_transform(data, Transform::Plain)?)); }
-            raws
-        }
+        ColumnData::Str(v) => return encode_str_fast(&v[..], packed, stage),
         _ => vec![(Transform::Plain, encode_transform(data, Transform::Plain)?)],
     };
+    smallest(raws, stage)
+}
+
+/// `encode_column_fast` of a string column.
+fn encode_str_fast<R: StrRows + ?Sized>(v: &R, packed: bool, stage: Stage) -> Result<(u8, u8, Vec<u8>), KoreError> {
+    let mut raws = vec![];
+    let mut plain = true;
+    if let Some((dict, codes)) = strrows::dictionary(v, v.count() / 2).filter(|_| v.count() >= 2) {
+        // values that repeat a lot: the plain text cannot win, do not spend time compressing it
+        let once = dict.iter().map(|s| s.len()).sum::<usize>();
+        plain = once > strrows::text_len(v) / 8;
+        if packed { raws.push((Transform::PackedDict, dict_bytes(&dict, &codes, true))); }
+        raws.push((Transform::Dict, dict_bytes(&dict, &codes, false)));
+    }
+    if hex_width_rows(v).map_or(false, |w| w > 0 && w <= u16::MAX as usize) { raws.push((Transform::HexFixed, str_hex(v)?)); }
+    if plain { raws.push((Transform::Plain, str_plain(v))); }
+    smallest(raws, stage)
+}
+
+/// `encode_column` of borrowed string rows with `ColumnCodec::PACKED` (`packed`) or `ColumnCodec::FAST`: the same
+/// payload as for the owned column.
+pub fn encode_str_view(v: &StrView<'_>, packed: bool) -> Result<(u8, u8, Vec<u8>), KoreError> {
+    encode_str_fast(v, packed, if packed { ColumnCodec::PACKED.stage } else { ColumnCodec::FAST.stage })
+}
+
+fn smallest(raws: Vec<(Transform, Vec<u8>)>, stage: Stage) -> Result<(u8, u8, Vec<u8>), KoreError> {
+    use rayon::prelude::*;
     let done: Vec<(u8, u8, Vec<u8>)> = raws.into_par_iter()
         .map(|(t, raw)| { let (s, p) = fast_stage(raw, stage); (t.id().unwrap(), s.id().unwrap(), p) }).collect();
     // min_by_key keeps the first of equal sizes

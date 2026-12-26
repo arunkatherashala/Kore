@@ -25,7 +25,9 @@ pub fn parse_query_opts(sql: &str, dquote_strings: bool) -> Result<Query, KoreEr
 
 /// `parse_query_opts` that also reads the Snowflake-only syntax (`x::type`) when `sf_dialect` (docs/SF_COVERAGE.md).
 pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: bool) -> Result<Query, KoreError> {
-    let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings).with_double_colon(sf_dialect);
+    // `x::type` is Postgres/DuckDB/Snowflake syntax, not Snowflake-only: lex it in every dialect
+    // (a bare ':' was a lexer error before, so no previously-valid query changes meaning).
+    let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings).with_double_colon(true);
     let tokens = lexer.tokenize()?;
     let stack_marker = 0u8;
     let mut p = Parser::new(tokens, &stack_marker as *const u8 as usize);
@@ -181,7 +183,16 @@ impl Parser {
             }
         } else { vec![] };
 
-        let distinct = self.consume_if(&Token::Distinct);
+        let mut distinct = self.consume_if(&Token::Distinct);
+        let mut distinct_on: Vec<Expr> = Vec::new();
+        if distinct && self.peek() == &Token::On && self.peek2() == &Token::LParen {
+            // SELECT DISTINCT ON (expr, ..) .. ORDER BY ..: first row per key tuple wins
+            self.pos += 2;
+            distinct_on.push(self.parse_expr(0)?);
+            while self.consume_if(&Token::Comma) { distinct_on.push(self.parse_expr(0)?); }
+            self.expect(&Token::RParen)?;
+            distinct = false;
+        }
 
         // projections
         let projections = self.parse_projections()?;
@@ -313,7 +324,7 @@ impl Parser {
 
         let (limit, offset) = self.parse_limit_offset()?;
 
-        let mut stmt = SelectStmt { distinct, projections, from, joins, where_clause,
+        let mut stmt = SelectStmt { distinct, distinct_on, projections, from, joins, where_clause,
                          group_by, grouping, group_exprs, group_sets, windows, having, qualify, order_by, limit, offset, scan_limit: None,
                          lateral_views, pivot, unpivot, hints, parenthesized: false, set_ops: Vec::new() };
         rewrite_window_refs(&mut stmt);
@@ -637,7 +648,7 @@ impl Parser {
             while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
         }
         self.expect(&Token::RParen)?;
-        if args.is_empty() {
+        if args.is_empty() && self.peek_ident_upper() != "WITHIN" {
             return Err(KoreError::InvalidArgument(format!("{}() requires at least one argument", name.to_ascii_lowercase())));
         }
 
@@ -685,6 +696,7 @@ impl Parser {
         if let Some((e, desc)) = within {
             // the percentile argument stays, the ordering expression becomes the first argument
             let mut a = vec![e];
+            if nm == "MODE" { a.push(Expr::Bool(desc)); }
             for x in args.drain(..) {
                 a.push(match (&x, desc) {
                     (Expr::Float(p), true) => Expr::Float(1.0 - p),

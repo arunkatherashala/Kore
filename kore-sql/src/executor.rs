@@ -1686,10 +1686,24 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // FROM VALUES (...) — build inline DataBlock
     let values_block: Option<DataBlock> = if stmt.from.values.is_some() { Some(values_table_block(&stmt.from)?) } else { None };
 
-    // FROM (SELECT ...) subquery — execute it first, then use as temp table
+    // FROM (SELECT ...) subquery — execute it first, then use as temp table.
+    // A ROW_NUMBER derived table bounded by an outer `rn <= k` conjunct is pruned to the
+    // k best rows per partition instead of materialising the whole window result
+    // (distinctfast::try_window_topk); the outer statement then runs unchanged on it.
     let subq_block: Option<DataBlock> = if stmt.from.values.is_none() {
         if let Some(subq) = &stmt.from.subquery {
-            Some(derived_block(subq, ctx, &stmt.from.col_aliases)?)
+            match crate::distinctfast::try_window_topk(stmt, subq, ctx) {
+                Some(mut b) => {
+                    if !stmt.from.col_aliases.is_empty() {
+                        if stmt.from.col_aliases.len() != b.columns.len() {
+                            return Err(KoreError::InvalidArgument(format!("derived table has {} columns but {} column aliases", b.columns.len(), stmt.from.col_aliases.len())));
+                        }
+                        for (c, a) in b.columns.iter_mut().zip(&stmt.from.col_aliases) { c.name = a.clone(); }
+                    }
+                    Some(b)
+                }
+                None => Some(derived_block(subq, ctx, &stmt.from.col_aliases)?),
+            }
         } else { None }
     } else { None };
 
@@ -1843,9 +1857,35 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         }
     }
 
+    // COUNT(*) over one inner equi-join: count from key frequencies, never materialise the join
+    if ctx.memory_limit.is_none() {
+        if let Some(done) = crate::distinctfast::try_count_join(stmt, base_ref, base_alias, ctx) {
+            return Ok(done);
+        }
+    }
+
     // Single-table filter + aggregate: aggregate straight off the borrowed table (fusedagg.rs).
-    let fused: Option<DataBlock> = if planned && stmt.joins.is_empty() && !use_general && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
-        crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts)
+    // ORDER BY a GROUP BY key that is not projected: the fused paths drop it, the
+    // group_by_agg path below carries it as a hidden column instead
+    let order_unprojected_group_key = stmt.order_by.iter().any(|o| {
+        !o.col.is_empty()
+            && stmt.group_by.iter().any(|g| g.rsplit('.').next().unwrap_or(g).eq_ignore_ascii_case(o.col.rsplit('.').next().unwrap_or(&o.col)))
+            && !stmt.projections.iter().any(|p| match p {
+                Projection::Expr { expr: Expr::Col(c), alias } =>
+                    c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(o.col.rsplit('.').next().unwrap_or(&o.col))
+                    || alias.as_deref().map_or(false, |a| a.eq_ignore_ascii_case(&o.col)),
+                Projection::Expr { alias: Some(a), .. } => a.eq_ignore_ascii_case(&o.col),
+                _ => false,
+            })
+    });
+    let fused: Option<DataBlock> = if planned && !order_unprojected_group_key && stmt.joins.is_empty() && ctx.memory_limit.is_none() && stmt.pivot.is_none() {
+        // SELECT DISTINCT over plain columns is a general-tail shape, but distinctfast covers it
+        // on the borrowed table; it guards force_general itself
+        // distinctfast first: its shapes are narrow, and for high-cardinality text GROUP BY
+        // COUNT(*) its sorted-hash pass beats the fused interning path several times over
+        crate::distinctfast::try_fast(stmt, base_ref, base_alias, &conjuncts)
+            .or_else(|| crate::distinctfast::try_window_borrowed(stmt, base_ref, base_alias, &conjuncts))
+            .or_else(|| if use_general { None } else { crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts) })
     } else { None };
     let agg_done = fused.is_some();
     // Comma joins: big tables are loaded last, restricted to the join keys that the already-loaded,
@@ -2482,10 +2522,21 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         // Materialize any GROUP BY columns that are SELECT expression aliases
         // e.g. GROUP BY l_year where l_year is alias for CASE WHEN ... END
         result = materialize_groupby_aliases(result, &stmt.group_by, &stmt.projections);
+        // carry ORDER BY group keys that are not projected (hidden, dropped after sort)
+        let mut gb_projs = stmt.projections.clone();
+        for o in &stmt.order_by {
+            if o.col.is_empty() { continue; }
+            let bare = o.col.rsplit('.').next().unwrap_or(&o.col);
+            if stmt.group_by.iter().any(|g| g.rsplit('.').next().unwrap_or(g).eq_ignore_ascii_case(bare))
+                && !gb_projs.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Col(c), .. }
+                    if c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(bare))) {
+                gb_projs.push(Projection::Expr { expr: Expr::Col(bare.to_string()), alias: None });
+            }
+        }
         result = match ctx.memory_limit {
             Some(lim) if result.num_rows > 0 && estimate_bytes(&result) > lim =>
-                spill_ops::partitioned_group_by(result, &stmt.group_by, &stmt.projections, &ctx.spill_ctx(lim))?,
-            _ => group_by_agg(result, &stmt.group_by, &stmt.projections)?,
+                spill_ops::partitioned_group_by(result, &stmt.group_by, &gb_projs, &ctx.spill_ctx(lim))?,
+            _ => group_by_agg(result, &stmt.group_by, &gb_projs)?,
         };
     } else if has_agg {
         result = global_agg(result, &stmt.projections)?;
@@ -2508,8 +2559,27 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             && find_col_in_block(&o.col, &result).is_none()
     });
     let project_first = !has_order || !stmt.group_by.is_empty() || order_needs_projection;
+    // ORDER BY a column that is not projected (e.g. a GROUP BY key): carry it through
+    // projection as a hidden column, drop it after sorting/limit below
+    let mut hidden_order_cols: Vec<String> = Vec::new();
     if project_first {
+        // hidden ORDER BY columns are the only use of the pre-projection block; cloning it
+        // unconditionally copies a 500k-row grouped result (every string) for nothing
+        let pre = if stmt.order_by.is_empty() { None } else { Some(result.clone()) };
         result = project(result, &stmt.projections)?;
+        for o in &stmt.order_by {
+            let Some(pre) = &pre else { break };
+            if o.col.is_empty() { continue; }
+            let col_raw = resolve_col_name(&o.col, "");
+            if find_order_col_in_result(&col_raw, &result, &stmt.projections).is_some() { continue; }
+            if let Some(name) = find_col_in_block(&o.col, &pre).or_else(|| find_col_in_block(&col_raw, &pre)) {
+                if result.columns.iter().any(|x| x.name == name) { continue; }
+                if let Some(c) = pre.columns.iter().find(|x| x.name == name) {
+                    hidden_order_cols.push(name);
+                    result.columns.push(c.clone());
+                }
+            }
+        }
     }
 
     // 6. ORDER BY — resolve column names, also checking SELECT aliases
@@ -2637,6 +2707,9 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // 9. DISTINCT — deduplicate rows by row key
     if stmt.distinct && result.num_rows > 1 {
         result = deduplicate(result);
+    }
+    if !hidden_order_cols.is_empty() {
+        result.columns.retain(|c| !hidden_order_cols.contains(&c.name));
     }
 
     Ok(result)
@@ -5169,7 +5242,7 @@ fn correlated_scalar_values(outer: &DataBlock, sq: &SelectStmt, ctx: &KqlContext
         projections.push(Projection::Expr { expr: e.clone(), alias: Some(format!("__a{j}")) });
     }
     let inner = SelectStmt {
-        distinct: false, projections,
+        distinct: false, distinct_on: Vec::new(), projections,
         from: sq.from.clone(), joins: sq.joins.clone(),
         where_clause: crate::rewrite::and_all(inner_filters),
         group_by: Vec::new(), grouping: Grouping::Plain, having: None, qualify: None, order_by: Vec::new(),
@@ -5852,7 +5925,7 @@ fn rewrite_exists_multi(sq: &SelectStmt, negated: bool, ctx: &KqlContext) -> Opt
     }
     let (inner_key, outer_expr) = corr?;
     let inner = SelectStmt {
-        distinct: false,
+        distinct: false, distinct_on: Vec::new(),
         projections: vec![Projection::Expr { expr: inner_key, alias: Some("__k".into()) }],
         from: sq.from.clone(), joins: sq.joins.clone(),
         where_clause: crate::rewrite::and_all(inner_filters),
@@ -5958,10 +6031,16 @@ pub(crate) fn fold_date_casts(e: &Expr) -> Expr {
         if !name.eq_ignore_ascii_case("CAST") || args.len() != 2 || !matches!(args[0], Expr::Str(_)) { return None; }
         let is_date = matches!(&args[1], Expr::Col(t) | Expr::Str(t) if t.eq_ignore_ascii_case("date"));
         if !is_date { return None; }
-        match eval_expr(x, &DataBlock::empty(), 0) {
+        // A literal that does not fold (e.g. CAST('bogus' AS DATE)) is left for ordinary evaluation;
+        // the probe's strict-CAST error must not leak into the query result.
+        let prior = crate::scalar::take_error();
+        let folded = match eval_expr(x, &DataBlock::empty(), 0) {
             ExprVal::Str(s) if s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' => Some(Expr::Str(s)),
             _ => None,
-        }
+        };
+        crate::scalar::take_error();
+        if let Some(m) = prior { crate::scalar::set_error(m); }
+        folded
     })
 }
 
@@ -6394,7 +6473,7 @@ fn eval_func(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> ExprVa
                 _ => return val,
             };
             let lit = |i: usize| match args.get(i) { Some(Expr::Int(n)) => Some(*n), _ => None };
-            crate::scalar::cast(val, &ty, lit(2), lit(3))
+            if name == "TRY_CAST" { crate::scalar::cast(val, &ty, lit(2), lit(3)) } else { crate::scalar::cast_strict(val, &ty, lit(2), lit(3)) }
         }
         // typeof(CAST(x AS DECIMAL(p,s))) reports the declared decimal type (values themselves are doubles)
         "TYPEOF" if args.len() == 1 && decimal_scale_of(&args[0]).is_some() => {
@@ -6641,13 +6720,20 @@ fn eval_binop(op: &BinOpKind, l: ExprVal, r: ExprVal) -> ExprVal {
     // arithmetic
     if let (ExprVal::Int(a), ExprVal::Int(b)) = (&l, &r) {
         let (a, b) = (*a, *b);
-        return match op {
-            BinOpKind::Add => ExprVal::Int(a.wrapping_add(b)),
-            BinOpKind::Sub => ExprVal::Int(a.wrapping_sub(b)),
-            BinOpKind::Mul => ExprVal::Int(a.wrapping_mul(b)),
-            BinOpKind::Div => if b == 0 { ExprVal::Null } else { ExprVal::Float(a as f64 / b as f64) },
-            BinOpKind::Mod => if b == 0 { ExprVal::Null } else { ExprVal::Int(a.wrapping_rem(b)) },
-            _ => ExprVal::Null,
+        let checked = match op {
+            BinOpKind::Add => a.checked_add(b),
+            BinOpKind::Sub => a.checked_sub(b),
+            BinOpKind::Mul => a.checked_mul(b),
+            BinOpKind::Div => return if b == 0 { ExprVal::Null } else { ExprVal::Float(a as f64 / b as f64) },
+            BinOpKind::Mod => return if b == 0 { ExprVal::Null } else { ExprVal::Int(a.wrapping_rem(b)) },
+            _ => return ExprVal::Null,
+        };
+        return match checked {
+            Some(v) => ExprVal::Int(v),
+            None => {
+                crate::scalar::set_error(format!("integer overflow: {a} {op:?} {b} exceeds BIGINT range"));
+                ExprVal::Null
+            }
         };
     }
     let (lf, rf) = (crate::scalar::num(&l), crate::scalar::num(&r));
@@ -7798,18 +7884,22 @@ fn integral_result(func: &AggFunc, input: Option<&Column>) -> bool {
     }
 }
 
-/// Exact SUM (wrapping, like Spark without ANSI mode) / MIN / MAX over BIGINT values; None when there are no values.
-fn int_reduce(func: &AggFunc, vals: impl Iterator<Item = Option<i64>>) -> Option<i64> {
-    let mut acc: Option<i64> = None;
+/// Exact SUM / MIN / MAX over BIGINT values; None when there are no values. SUM overflow is a loud error,
+/// never a silent wrap.
+fn int_reduce(func: &AggFunc, vals: impl Iterator<Item = Option<i64>>) -> Result<Option<i64>, KoreError> {
+    let mut acc: Option<i128> = None;
     for x in vals.flatten() {
         acc = Some(match (acc, func) {
-            (None, _) => x,
-            (Some(a), AggFunc::Min) => a.min(x),
-            (Some(a), AggFunc::Max) => a.max(x),
-            (Some(a), _) => a.wrapping_add(x),
+            (None, _) => x as i128,
+            (Some(a), AggFunc::Min) => a.min(x as i128),
+            (Some(a), AggFunc::Max) => a.max(x as i128),
+            (Some(a), _) => a + x as i128,
         });
     }
-    acc
+    match acc {
+        None => Ok(None),
+        Some(v) => i64::try_from(v).map(Some).map_err(|_| KoreError::InvalidArgument(format!("SUM overflow: integer sum {v} exceeds BIGINT range"))),
+    }
 }
 
 fn agg_column_data(vals: Vec<Option<f64>>, integral: bool) -> ColumnData {
@@ -7908,7 +7998,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
             if matches!(func, AggFunc::Sum | AggFunc::Min | AggFunc::Max) {
                 if let Some(ColumnData::Int64(iv)) = agg_col.map(|c| &c.data) {
                     let name = alias.clone().unwrap_or_else(|| format!("{:?}({})", func, col_name));
-                    new_cols.push(Column { name, data: ColumnData::Int64(vec![int_reduce(func, iv.iter().copied())]) });
+                    new_cols.push(Column { name, data: ColumnData::Int64(vec![int_reduce(func, iv.iter().copied())?]) });
                     continue;
                 }
             }
@@ -7916,16 +8006,17 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                 AggFunc::Count => Some(count_non_null(inner, &block, agg_col, 0..block.num_rows)),
                 AggFunc::CountDistinct => {
                     use std::collections::HashSet;
-                    let seen: HashSet<u64> = agg_col.map(|col| match &col.data {
-                        ColumnData::Float64(v) => v.iter().filter_map(|x| *x).map(float_key).collect(),
-                        ColumnData::Int64(v)   => v.iter().filter_map(|x| *x).map(|i| i as u64).collect(),
-                        ColumnData::Str(v)     => v.iter().filter_map(|x| x.as_deref()).map(|s| {
-                            let mut h = 14695981039346656037u64;
-                            for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
-                            h
+                    // direct numeric/text column: hash the borrowed values; anything else
+                    // (expression, BOOL, dictionary) evaluates per row — never silently 0
+                    let seen: HashSet<String> = match agg_col.map(|c| &c.data) {
+                        Some(ColumnData::Float64(v)) => v.iter().filter_map(|x| *x).map(|f| float_key(f).to_string()).collect(),
+                        Some(ColumnData::Int64(v))   => v.iter().filter_map(|x| *x).map(|i| i.to_string()).collect(),
+                        Some(ColumnData::Str(v))     => v.iter().filter_map(|x| x.clone()).collect(),
+                        _ => (0..block.num_rows).filter_map(|r| match eval_expr(inner, &block, r) {
+                            ExprVal::Null => None,
+                            v => Some(crate::aggs::row_key(&[v])),
                         }).collect(),
-                        _ => HashSet::new(),
-                    }).unwrap_or_default();
+                    };
                     Some(seen.len() as f64)
                 }
                 AggFunc::Sum => if vals.is_empty() { None } else { Some(vals.iter().sum()) },
@@ -8217,7 +8308,7 @@ pub(crate) fn group_by_agg_ex(
                             if let Some(ColumnData::Int64(iv)) = agg_col.map(|c| &c.data) {
                                 let out: Vec<Option<i64>> = groups.iter()
                                     .map(|(_, idxs)| int_reduce(func, idxs.iter().map(|&r| iv.get(r).copied().flatten())))
-                                    .collect();
+                                    .collect::<Result<Vec<_>, _>>()?;
                                 let name = alias.clone().unwrap_or_else(|| format!("{:?}({})", func, col_name));
                                 new_cols.push(Column { name, data: ColumnData::Int64(out) });
                                 continue;
@@ -8241,14 +8332,14 @@ pub(crate) fn group_by_agg_ex(
                                 AggFunc::Count => Some(count_non_null(inner, &block, agg_col, idxs.iter().copied())),
                                 AggFunc::CountDistinct => {
                                     use std::collections::HashSet;
-                                    let seen: HashSet<u64> = if is_direct {
-                                        agg_col.map(|col| match &col.data {
-                                            ColumnData::Float64(v) => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(float_key).collect(),
-                                            ColumnData::Int64(v)   => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|i| i as u64).collect(),
-                                            _ => HashSet::new(),
-                                        }).unwrap_or_default()
-                                    } else {
-                                        vals.iter().map(|&f| float_key(f)).collect()
+                                    let seen: HashSet<String> = match agg_col.map(|c| &c.data) {
+                                        Some(ColumnData::Float64(v)) => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|f| float_key(f).to_string()).collect(),
+                                        Some(ColumnData::Int64(v))   => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).map(|i| i.to_string()).collect(),
+                                        Some(ColumnData::Str(v))     => idxs.iter().filter_map(|&r| v.get(r).and_then(|x| x.clone())).collect(),
+                                        _ => idxs.iter().filter_map(|&r| match eval_expr(inner, &block, r) {
+                                            ExprVal::Null => None,
+                                            v => Some(crate::aggs::row_key(&[v])),
+                                        }).collect(),
                                     };
                                     Some(seen.len() as f64)
                                 }
@@ -8624,6 +8715,32 @@ mod tests {
             "SELECT cust_id, SUM(score) AS total FROM orders GROUP BY cust_id HAVING total > 100"
         ).unwrap();
         assert_eq!(r.num_rows, 1);
+    }
+
+    #[test]
+    fn test_sum_overflow_is_loud_not_wrapping() {
+        let ctx = KqlContext::new();
+        // global aggregate path
+        let e = ctx.query("SELECT SUM(a) AS s FROM (SELECT 9223372036854775807 AS a UNION ALL SELECT 1) t").unwrap_err();
+        assert!(e.to_string().contains("SUM overflow"), "{e}");
+        // grouped path
+        let e = ctx.query("SELECT g, SUM(a) AS s FROM (SELECT 1 AS g, 9223372036854775807 AS a UNION ALL SELECT 1, 1) t GROUP BY g").unwrap_err();
+        assert!(e.to_string().contains("SUM overflow"), "{e}");
+        // in-range sums still exact, including negatives cancelling the maximum
+        let r = ctx.query("SELECT SUM(a) AS s FROM (SELECT 9223372036854775807 AS a UNION ALL SELECT -9223372036854775807) t").unwrap();
+        assert_eq!(r.num_rows, 1);
+    }
+
+    #[test]
+    fn test_cast_failure_is_loud_try_cast_is_null() {
+        let ctx = KqlContext::new();
+        let e = ctx.query("SELECT CAST('abc' AS INTEGER) AS x").unwrap_err();
+        assert!(e.to_string().contains("CAST failed"), "{e}");
+        // TRY_CAST keeps NULL-on-failure; CAST of NULL stays NULL; good casts unchanged
+        let r = ctx.query("SELECT TRY_CAST('abc' AS INTEGER) AS x, CAST(NULL AS INTEGER) AS y, CAST('42' AS INTEGER) AS z").unwrap();
+        assert_eq!(r.num_rows, 1);
+        let e = ctx.query("SELECT CAST(300 AS TINYINT) AS x").unwrap_err();
+        assert!(e.to_string().contains("CAST failed"), "{e}");
     }
 
     #[test]

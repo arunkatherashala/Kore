@@ -118,36 +118,73 @@ pub fn eq_vals(a: &V, b: &V) -> Option<bool> {
 
 // ─── CAST ─────────────────────────────────────────────────────────────────────
 
-/// `CAST(v AS ty)`; `try_` only matters for ANSI semantics, so both return NULL on failure.
-pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V {
+/// `CAST(v AS ty)` lenient form (TRY_CAST / internal conversions): NULL on failure.
+pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V { cast_mode(v, ty, p, s, false) }
+
+/// Strict CAST: a value that cannot be converted is a loud error (recorded via `set_error`),
+/// never a silent NULL. NULL input stays NULL. TRY_CAST keeps the lenient NULL-on-failure form.
+pub fn cast_strict(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V { cast_mode(v, ty, p, s, true) }
+
+fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V {
+    let orig = v.clone();
+    let fail = |strict: bool, orig: &V, ty: &str| -> V {
+        if strict { set_error(format!("CAST failed: cannot cast '{}' to {}", to_str(orig).unwrap_or_default(), ty)); }
+        V::Null
+    };
     if matches!(v, V::Null) { return V::Null; }
     let ty = ty.to_ascii_uppercase();
     match ty.as_str() {
         "INT" | "INTEGER" | "SMALLINT" | "SHORT" | "TINYINT" | "BYTE" | "BIGINT" | "LONG" => {
             let bits = match ty.as_str() { "INT" | "INTEGER" => 32, "SMALLINT" | "SHORT" => 16, "TINYINT" | "BYTE" => 8, _ => 64 };
             match v {
-                V::Int(i) => if bits == 64 { V::Int(i) } else { V::Int(wrap(i, bits)) },
-                V::Float(f) => if f.is_nan() { V::Int(0) } else if bits == 64 { V::Int(f as i64) } else { V::Int(sat(f, bits)) },
+                V::Int(i) => if bits == 64 { V::Int(i) } else if strict && i != wrap(i, bits) { fail(strict, &orig, &ty) } else { V::Int(wrap(i, bits)) },
+                V::Float(f) => if f.is_nan() || f.is_infinite() { if strict { fail(strict, &orig, &ty) } else { V::Int(0) } } else if bits == 64 { V::Int(f as i64) } else if strict && f.trunc() != sat(f, bits) as f64 { fail(strict, &orig, &ty) } else { V::Int(sat(f, bits)) },
                 V::Bool(b) => V::Int(b as i64),
-                V::Str(s) => str_to_int(&s, bits).map(V::Int).unwrap_or(V::Null),
+                V::Str(s) => str_to_int(&s, bits).map(V::Int).unwrap_or_else(|| fail(strict, &orig, &ty)),
                 V::Null => V::Null,
             }
         }
         "FLOAT" | "DOUBLE" | "REAL" => match v {
-            V::Str(s) => parse_f64(&s).map(V::Float).unwrap_or(V::Null),
-            other => num(&other).map(V::Float).unwrap_or(V::Null),
+            V::Str(s) => parse_f64(&s).map(V::Float).unwrap_or_else(|| fail(strict, &orig, &ty)),
+            other => num(&other).map(V::Float).unwrap_or_else(|| fail(strict, &orig, &ty)),
         },
         "DECIMAL" | "NUMERIC" | "DEC" => {
             let scale = s.unwrap_or(0);
-            let x = match &v { V::Str(st) => parse_f64(st), other => num(other) };
-            match x {
-                Some(x) if x.is_finite() => {
-                    let r = round_half_up(x, scale);
-                    // overflow of the declared precision gives NULL
-                    let max = 10f64.powi((p.unwrap_or(10) - scale).max(0) as i32);
-                    if r.abs() >= max { V::Null } else { V::Float(r) }
+            let prec = p.unwrap_or(10);
+            // Decimals are stored as doubles, so a value whose exact rounded
+            // form does not survive the double round-trip at the declared
+            // scale (e.g. '99999999999999999999.99' as DECIMAL(38,2)) would
+            // silently change. Compute the exact rounded decimal first and
+            // refuse loudly instead of returning a quietly different number.
+            let text = match &v {
+                V::Str(st) => Some(st.trim().to_string()),
+                V::Int(i) => Some(i.to_string()),
+                V::Float(f) if f.is_finite() => Some(format!("{f}")),
+                _ => None,
+            };
+            match text.as_deref().and_then(|t| exact_decimal_cast(t, prec, scale)) {
+                Some(Ok(f)) => V::Float(f),
+                Some(Err(DecimalCastErr::Overflow)) => fail(strict, &orig, &ty),
+                Some(Err(DecimalCastErr::PrecisionLoss(exact))) => {
+                    if strict {
+                        set_error(format!(
+                            "CAST failed: {exact} cannot be represented exactly as DECIMAL({prec},{scale}) \
+                             (decimals are stored as doubles); refusing to silently round it"));
+                    }
+                    V::Null
                 }
-                _ => V::Null,
+                None => {
+                    let x = match &v { V::Str(st) => parse_f64(st), other => num(other) };
+                    match x {
+                        Some(x) if x.is_finite() => {
+                            let r = round_half_up(x, scale);
+                            // overflow of the declared precision gives NULL
+                            let max = 10f64.powi((prec - scale).max(0) as i32);
+                            if r.abs() >= max { fail(strict, &orig, &ty) } else { V::Float(r) }
+                        }
+                        _ => fail(strict, &orig, &ty),
+                    }
+                }
             }
         }
         "STRING" | "VARCHAR" | "CHAR" | "TEXT" | "CHARACTER" => {
@@ -164,17 +201,111 @@ pub fn cast(v: V, ty: &str, p: Option<i64>, s: Option<i64>) -> V {
             V::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
                 "t" | "true" | "y" | "yes" | "1" => V::Bool(true),
                 "f" | "false" | "n" | "no" | "0" => V::Bool(false),
-                _ => V::Null,
+                _ => fail(strict, &orig, &ty),
             },
             V::Null => V::Null,
         },
-        "DATE" => to_dt(&v).map(|d| V::Str(dt::fmt_date(d.days))).unwrap_or(V::Null),
-        "TIMESTAMP" | "TIMESTAMP_NTZ" | "DATETIME" => to_dt(&v).map(|d| V::Str(dt::fmt_ts(d.days, d.secs, d.nanos))).unwrap_or(V::Null),
+        "DATE" => to_dt(&v).map(|d| V::Str(dt::fmt_date(d.days))).unwrap_or_else(|| fail(strict, &orig, &ty)),
+        "TIMESTAMP" | "TIMESTAMP_NTZ" | "DATETIME" => to_dt(&v).map(|d| V::Str(dt::fmt_ts(d.days, d.secs, d.nanos))).unwrap_or_else(|| fail(strict, &orig, &ty)),
         other => {
             set_error(format!("unsupported CAST target type '{}'", other.to_ascii_lowercase()));
             V::Null
         }
     }
+}
+
+enum DecimalCastErr {
+    /// Rounded value needs more integer digits than DECIMAL(prec, scale) allows.
+    Overflow,
+    /// Exact rounded decimal text that a double cannot reproduce at `scale`.
+    PrecisionLoss(String),
+}
+
+/// Exact `CAST(text AS DECIMAL(prec, scale))`: parse the decimal text exactly,
+/// round half away from zero at `scale`, check the declared precision, then
+/// verify the nearest double formats back to the exact rounded text at that
+/// scale. `None` = not plain decimal text (caller falls back to the f64 path,
+/// which fails loudly for unparseable input).
+fn exact_decimal_cast(text: &str, prec: i64, scale: i64) -> Option<Result<f64, DecimalCastErr>> {
+    if !(-38..=38).contains(&scale) || !(1..=76).contains(&prec) { return None; }
+    let t = text.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (mant, exp10) = match t.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (t, 0),
+    };
+    if exp10.abs() > 400 { return None; }
+    let (int_part, frac_part) = match mant.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mant, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // value = digits * 10^exp, digits without leading zeros ("0" for zero)
+    let mut digits: String = format!("{int_part}{frac_part}").trim_start_matches('0').to_string();
+    if digits.is_empty() { digits = "0".into(); }
+    let exp = exp10 - frac_part.len() as i64;
+    // rounded unscaled integer R = round_half_away(digits * 10^(exp + scale))
+    let shift = exp + scale;
+    let mut r: String = if digits == "0" {
+        "0".into()
+    } else if shift >= 0 {
+        format!("{digits}{}", "0".repeat(shift as usize))
+    } else {
+        let drop = (-shift) as usize;
+        if drop > digits.len() {
+            "0".into() // magnitude below half of the last kept digit
+        } else if drop == digits.len() {
+            // 0.digits of one unit: rounds up iff first digit >= 5
+            if digits.as_bytes()[0] >= b'5' { "1".into() } else { "0".into() }
+        } else {
+            let (keep, dropped) = digits.split_at(digits.len() - drop);
+            let mut keep: Vec<u8> = keep.bytes().collect();
+            if dropped.as_bytes()[0] >= b'5' {
+                // increment digit string with carry
+                let mut carry = true;
+                for b in keep.iter_mut().rev() {
+                    if carry {
+                        if *b == b'9' { *b = b'0'; } else { *b += 1; carry = false; }
+                    }
+                }
+                if carry { keep.insert(0, b'1'); }
+            }
+            String::from_utf8(keep).unwrap_or_default()
+        }
+    };
+    r = r.trim_start_matches('0').to_string();
+    if r.is_empty() { r = "0".into(); }
+    // precision: integer digits of the rounded value must fit prec - scale
+    let int_digits = if r == "0" { 0 } else { (r.len() as i64 - scale).max(0) };
+    if int_digits > (prec - scale).max(0) {
+        return Some(Err(DecimalCastErr::Overflow));
+    }
+    // exact rounded text with exactly `scale` fractional digits
+    let exact = if scale > 0 {
+        let scale = scale as usize;
+        let padded = format!("{r:0>width$}", width = scale + 1);
+        let (i, f) = padded.split_at(padded.len() - scale);
+        format!("{i}.{f}")
+    } else if scale < 0 {
+        format!("{r}{}", "0".repeat((-scale) as usize))
+    } else {
+        r.clone()
+    };
+    let exact = if neg && r != "0" { format!("-{exact}") } else { exact };
+    let f: f64 = exact.parse().ok()?;
+    if !f.is_finite() { return Some(Err(DecimalCastErr::Overflow)); }
+    let f = if f == 0.0 { 0.0 } else { f };
+    if format!("{:.*}", scale.max(0) as usize, f) != exact {
+        return Some(Err(DecimalCastErr::PrecisionLoss(exact)));
+    }
+    Some(Ok(f))
 }
 
 fn wrap(i: i64, bits: u32) -> i64 {
@@ -661,7 +792,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
         "REGEXP_COUNT" => { nn!(0, 1); V::Int(get!(regex_of(&get!(s(1)))).find_iter(&get!(s(0))).count() as i64) }
         "REGEXP_INSTR" => { nn!(0, 1); let st = get!(s(0)); V::Int(get!(regex_of(&get!(s(1)))).find(&st).map(|m| st[..m.start()].chars().count() as i64 + 1).unwrap_or(0)) }
         // ── math ──
-        "ABS" => match arg(0) { V::Int(i) => V::Int(i.wrapping_abs()), V::Null => V::Null, o => V::Float(get!(num(o)).abs()) },
+        "ABS" => match arg(0) { V::Int(i) => match i.checked_abs() { Some(v) => V::Int(v), None => { set_error("integer overflow: ABS(BIGINT_MIN) exceeds BIGINT range"); V::Null } }, V::Null => V::Null, o => V::Float(get!(num(o)).abs()) },
         "SIGN" | "SIGNUM" => { nn!(0); let x = get!(f(0)); V::Float(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x }) }
         "ROUND" | "BROUND" => {
             nn!(0);
@@ -762,7 +893,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             }
             V::Str(String::from_utf8_lossy(&out).to_string())
         }
-        "NEGATIVE" => { nn!(0); match arg(0) { V::Int(i) => V::Int(i.wrapping_neg()), o => V::Float(-get!(num(o))) } }
+        "NEGATIVE" => { nn!(0); match arg(0) { V::Int(i) => match i.checked_neg() { Some(v) => V::Int(v), None => { set_error("integer overflow: -BIGINT_MIN exceeds BIGINT range"); V::Null } }, o => V::Float(-get!(num(o))) } }
         "POSITIVE" => arg(0).clone(),
         "RINT" => math1!(|x: f64| round_half_even(x, 0)),
         "TIMESTAMP_SECONDS" => { nn!(0); let d = Dt::from_epoch_secs(get!(k(0))); ts_v(d) }

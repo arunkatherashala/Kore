@@ -425,3 +425,217 @@ fn having_threshold_pushdown_null_nan_hand_checked() {
         }
     }
 }
+/// High-cardinality text GROUP BY (hash-partition path): same answer as the general path,
+/// including the NULL group, all-NULL SUM/MIN/MAX groups and first-appearance order.
+#[test]
+fn highcard_text_groupby_matches_general() {
+    let _g = LOCK.lock().unwrap();
+    let n = 60_000usize;
+    let (mut s, mut v) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        s.push(if i % 9973 == 0 { None } else { Some(format!("user_{}\u{1f600}", i % 30_000)) });
+        v.push(if i % 10 < 7 { None } else { Some((i % 1000) as i64 - 500) });
+    }
+    let mut c = KqlContext::new();
+    c.register("h", DataBlock::new(vec![
+        Column::str_col("s", s), Column::int64("v", v),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT s, COUNT(*) FROM h GROUP BY s",
+        "SELECT s, COUNT(*), COUNT(v), SUM(v), MIN(v), MAX(v) FROM h GROUP BY s",
+        "SELECT COUNT(*), s, SUM(v) FROM h GROUP BY s",
+        "SELECT s, SUM(v) FROM h GROUP BY s",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        // GROUP BY row order is unspecified (general path is hash order); compare as sets
+        let (mut a, mut b) = (a[1..].to_vec(), b[1..].to_vec()); // header naming differs (s vs h.s), pre-existing
+        a.sort(); b.sort();
+        if a != b {
+            let d: Vec<_> = a.iter().zip(b.iter()).filter(|(x, y)| x != y).take(5).collect();
+            panic!("{q} lens {} {} first diffs {d:?}", a.len(), b.len());
+        }
+        assert!(a.len() > 30_000, "{q}: expected high cardinality, got {}", a.len());
+    }
+    // SUM overflow stays a loud error (fast path bails to the general path)
+    let mut c2 = KqlContext::new();
+    let (mut s2, mut v2) = (Vec::new(), Vec::new());
+    for i in 0..20_000usize {
+        s2.push(Some(format!("k{}", i % 10_000)));
+        v2.push(Some(if i < 2 { i64::MAX } else { 1 }));
+    }
+    // make k0 overflow: rows 0 and 10000
+    v2[10_000] = Some(i64::MAX);
+    c2.register("o", DataBlock::new(vec![
+        Column::str_col("s", s2), Column::int64("v", v2),
+    ]).unwrap());
+    assert!(c2.query("SELECT s, SUM(v) FROM o GROUP BY s").is_err(),
+        "SUM overflow must error, not wrap");
+    // near-unique groups (per-bucket table grows) and intermediate SUM overflow that
+    // fits again after a later row (fast path bails, general i128 path answers)
+    let (mut s3, mut v3) = (Vec::new(), Vec::new());
+    for i in 0..60_000usize {
+        s3.push(Some(format!("u{i}")));
+        v3.push(Some(1i64));
+    }
+    s3.extend([Some("big".into()), Some("big".into()), Some("big".into())]);
+    v3.extend([Some(i64::MAX), Some(1), Some(-1)]);
+    let mut c3 = KqlContext::new();
+    c3.register("u", DataBlock::new(vec![
+        Column::str_col("s", s3), Column::int64("v", v3),
+    ]).unwrap());
+    let (a, b) = both(&c3, "SELECT s, COUNT(*), SUM(v) FROM u GROUP BY s", &off);
+    let (mut a, mut b) = (a[1..].to_vec(), b[1..].to_vec());
+    a.sort(); b.sort();
+    assert_eq!(a, b);
+    assert!(a.iter().any(|r| r.contains(&i64::MAX.to_string())), "big group sum must be i64::MAX");
+}
+
+#[test]
+fn int_count_distinct_and_window_counting_match_old_paths() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // narrow range (bitset), wide range (hash sets), NULLs, all-NULL, negative extremes
+    let n = 50_000usize;
+    let (mut g, mut wide, mut allnull, mut v) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 11 == 3 { None } else { Some((i % 100) as i64 - 50) });
+        wide.push(if i % 7 == 2 { None } else { Some((i as i64) * 1_000_003 - 25_000_000_000) });
+        allnull.push(None);
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) });
+    }
+    wide[0] = Some(i64::MIN);
+    wide[1] = Some(i64::MAX);
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("wide", wide),
+        Column::int64("allnull", allnull), Column::int64("v", v),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT COUNT(DISTINCT g) AS c FROM t",
+        "SELECT COUNT(DISTINCT wide) AS c FROM t",
+        "SELECT COUNT(DISTINCT allnull) AS c FROM t",
+        "SELECT COUNT(DISTINCT g) AS c, COUNT(*) AS n, COUNT(v) AS cv FROM t",
+        "SELECT COUNT(DISTINCT v) AS c, COUNT(DISTINCT g) AS d FROM t",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    // hand check: g has 100 values in -50..50, NULLs excluded
+    assert_eq!(run(&c, "SELECT COUNT(DISTINCT g) AS c FROM t")[1], "i:Some(100)");
+    assert_eq!(run(&c, "SELECT COUNT(DISTINCT allnull) AS c FROM t")[1], "i:Some(0)");
+
+    // ROW_NUMBER counting partitions (narrow int partition + order ranges, NULLs both
+    // sides, ties) and the packed-key segment sort (wide order range) vs the old path
+    let offw = |on: bool| kore_sql::testing::set_no_fast_window(on);
+    for q in [
+        "SELECT id, g, v, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC NULLS FIRST) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC NULLS LAST) AS rn FROM t",
+        "SELECT COUNT(*) AS c FROM (SELECT ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t) q WHERE rn <= 3",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t",
+        "SELECT id, RANK() OVER (PARTITION BY g ORDER BY v DESC) AS r FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) + 1 AS rn2 FROM t",
+    ] {
+        let (a, b) = both(&c, q, &offw);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+}
+
+#[test]
+fn window_topk_pushdown_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 60_000usize;
+    let (mut g, mut v, mut wide) = (vec![], vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 17 == 5 { None } else { Some((i % 50) as i64 - 25) });
+        // heavy ties + NULLs in the order key
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 40) as i64 - 20) });
+        wide.push(Some((i as i64) * 2_654_435_761 % 1_000_003));
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("v", v), Column::int64("wide", wide),
+    ]).unwrap());
+    c.register("dim", DataBlock::new(vec![
+        Column::int64("g", (-25..25).map(Some).collect()),
+        Column::int64("mult", (0..50).map(|i| Some(i + 1)).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_window_topk(on);
+    let hits = kore_sql::testing::window_topk_hits();
+    for q in [
+        "SELECT COUNT(*) AS c, SUM(wide) AS s FROM (SELECT wide, ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t) w WHERE rn <= 3",
+        "SELECT id, g, v, rn FROM (SELECT id, g, v, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t) w WHERE rn <= 3",
+        "SELECT id, rn FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC) AS rn FROM t) w WHERE rn < 4",
+        "SELECT id, rn FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC NULLS FIRST) AS rn FROM t) w WHERE rn = 2",
+        "SELECT id, rn FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC NULLS LAST) AS rn FROM t) w WHERE 3 >= rn AND id > 100",
+        "SELECT g, COUNT(*) AS c, SUM(v) AS s FROM (SELECT g, v, ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t) w WHERE rn <= 5 GROUP BY g ORDER BY g NULLS FIRST",
+        "SELECT a, b FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t) w(a, b) WHERE b <= 2",
+        "SELECT COUNT(*) AS c FROM (SELECT ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t) w WHERE rn <= 1",
+        // not pushed down (wide partition range / k too big / OR) but must stay correct
+        "SELECT COUNT(*) AS c FROM (SELECT ROW_NUMBER() OVER (PARTITION BY wide ORDER BY v DESC) AS rn FROM t) w WHERE rn <= 3",
+        "SELECT COUNT(*) AS c FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t) w WHERE rn <= 3 OR id = 1",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+    assert!(kore_sql::testing::window_topk_hits() > hits, "top-k pushdown not taken");
+    // hand check: 51 partitions (50 values + NULL) x top-3
+    assert_eq!(run(&c, "SELECT COUNT(*) AS c FROM (SELECT ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t) w WHERE rn <= 3")[1], "i:Some(153)");
+
+    // SELECT DISTINCT narrow-int bitset path and count+sum join vs the old paths
+    let offd = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT DISTINCT g FROM t",
+        "SELECT DISTINCT v FROM t",
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT wide FROM t) q",
+        "SELECT COUNT(*) AS c, SUM(t.wide) AS s FROM t JOIN dim ON t.g = dim.g",
+        "SELECT SUM(t.v) AS s, COUNT(*) AS c FROM t JOIN dim ON t.g = dim.g WHERE t.id > 1000",
+        "SELECT COUNT(*) AS c FROM t JOIN dim ON t.g = dim.g",
+    ] {
+        let (a, b) = both(&c, q, &offd);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+}
+
+#[test]
+fn group_narrow_int_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 60_000usize;
+    let (mut g, mut v) = (vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 17 == 5 { None } else { Some((i % 50) as i64 - 25) });
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) });
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("v", v),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT g, COUNT(*) AS c, SUM(v) AS s FROM t GROUP BY g",
+        "SELECT g, COUNT(v) AS c, MIN(v) AS mn, MAX(v) AS mx, SUM(id) AS s FROM t GROUP BY g",
+        "SELECT SUM(v) AS s, g, COUNT(*) AS c FROM t GROUP BY g ORDER BY g NULLS FIRST",
+        "SELECT g, COUNT(*) AS c FROM t GROUP BY g HAVING COUNT(*) > 100",
+        "WITH x AS (SELECT g, SUM(v) AS s FROM t GROUP BY g) SELECT COUNT(*) AS c, SUM(s) AS ss FROM x WHERE s > 0",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+}

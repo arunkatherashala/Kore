@@ -27,3 +27,14 @@ fn fft_and_asof_through_brain_path() {
     let b = execute("SELECT l.ts, r.v FROM l ASOF JOIN r ON l.ts >= r.ts ORDER BY l.ts", &c).unwrap();
     assert_eq!((f(&b, 1, 0), f(&b, 1, 1)), (10.0, 80.0));
 }
+
+#[test]
+fn count_is_int64_through_brain_path() {
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![Column::int64("a", vec![Some(1), None, Some(3)])]).unwrap());
+    let b = execute("SELECT COUNT(*), COUNT(a) FROM t", &c).unwrap();
+    for i in 0..2 {
+        assert!(matches!(&b.columns[i].data, ColumnData::Int64(_)), "COUNT must be Int64");
+    }
+    assert_eq!((f(&b, 0, 0), f(&b, 1, 0)), (3.0, 2.0));
+}

@@ -57,7 +57,7 @@ fn fkey<'a>(f: f64) -> K<'a> {
 /// Dense codes in order of first appearance (equal codes = equal `aggs::key_of`), and the number of codes.
 /// A dictionary column is looked up once per dictionary entry (entries may repeat a string: by text).
 pub(crate) fn codes(d: &ColumnData) -> (Vec<u32>, usize) {
-    let mut map: Map<K<'_>> = Map::default();
+    let mut map: Map<K<'_>> = Map::with_capacity_and_hasher(d.len().min(1 << 20), BuildHasherDefault::default());
     macro_rules! code { ($k:expr) => {{ let k = $k; let next = map.len() as u32; *map.entry(k).or_insert(next) }} }
     let out: Vec<u32> = match d {
         ColumnData::Int64(v) => v.iter().map(|x| code!(x.map_or(K::Null, K::I))).collect(),
@@ -150,12 +150,12 @@ fn sum_zero() -> f64 { std::iter::empty::<f64>().sum() }
 
 /// Aggregate values per group (`gid[row]` < `ng`), groups in id order. `merged`: the old path combined one partial per
 /// group with `0.0 + partial` (rollup.rs `merge`); reproduced so the results are bit-identical.
-pub(crate) fn aggregate(aggs: &[TAgg], gid: &[u32], ng: usize, merged: bool) -> Vec<Vec<V>> {
-    let job = |a: &TAgg| -> Vec<V> { one(a, gid, ng, merged) };
+pub(crate) fn aggregate(aggs: &[TAgg], gid: &[u32], ng: usize, merged: bool) -> Result<Vec<Vec<V>>, kore_core::KoreError> {
+    let job = |a: &TAgg| -> Result<Vec<V>, kore_core::KoreError> { one(a, gid, ng, merged) };
     if gid.len() >= 100_000 && aggs.len() > 1 { aggs.par_iter().map(job).collect() } else { aggs.iter().map(job).collect() }
 }
 
-fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
+fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Result<Vec<V>, kore_core::KoreError> {
     let n = gid.len();
     let null_at = |d: &ColumnData, r: usize| -> bool {
         match d {
@@ -166,7 +166,7 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
             ColumnData::StrDict { codes, dict } => codes[r] == u32::MAX || codes[r] as usize >= dict.len(),
         }
     };
-    match a.kind {
+    Ok(match a.kind {
         Kind::Count => {
             let mut c = vec![0i64; ng];
             match a.col {
@@ -182,9 +182,9 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
             if ng == 1 {
                 // one group: the distinct values are the codes, less the NULL code if there is one
                 let has_null = (0..n).any(|r| null_at(d, r));
-                return vec![V::Int((cnt - usize::from(has_null)) as i64)];
+                return Ok(vec![V::Int((cnt - usize::from(has_null)) as i64)]);
             }
-            let mut seen: HashSet<u64, BuildHasherDefault<WordHasher>> = HashSet::default();
+            let mut seen: HashSet<u64, BuildHasherDefault<WordHasher>> = HashSet::with_capacity_and_hasher(n.min(1 << 20), BuildHasherDefault::default());
             let mut c = vec![0i64; ng];
             for r in 0..n {
                 if null_at(d, r) { continue; }
@@ -194,10 +194,15 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
         }
         Kind::Sum => match a.col {
             Some(ColumnData::Int64(v)) => {
-                let mut s = vec![0i64; ng];
+                let mut s = vec![0i128; ng];
                 let mut any = vec![false; ng];
-                for r in 0..n { if let Some(x) = v[r] { let g = gid[r] as usize; s[g] = s[g].wrapping_add(x); any[g] = true; } }
-                s.into_iter().zip(any).map(|(x, a)| if a { V::Int(x) } else { V::Null }).collect()
+                for r in 0..n { if let Some(x) = v[r] { let g = gid[r] as usize; s[g] += x as i128; any[g] = true; } }
+                let mut out = Vec::with_capacity(ng);
+                for (x, a) in s.into_iter().zip(any) {
+                    if !a { out.push(V::Null); }
+                    else { out.push(V::Int(i64::try_from(x).map_err(|_| kore_core::KoreError::InvalidArgument(format!("SUM overflow: integer sum {x} exceeds BIGINT range")))?)); }
+                }
+                out
             }
             Some(ColumnData::Float64(v)) => {
                 let z = sum_zero();
@@ -269,7 +274,7 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Vec<V> {
                 _ => unreachable!("covers() checked the type"),
             }
         }
-    }
+    })
 }
 
 /// Does a value that compares `o` to the current best replace it (strictly smaller for MIN, larger for MAX)?

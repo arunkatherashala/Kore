@@ -12,6 +12,10 @@ pub async fn query_persistent_cluster(
     table_name: &str,
     data: DataBlock,
 ) -> Result<DataBlock, String> {
+    if crate::needs_local(sql) {
+        // Non-mergeable shape: exact local result instead of wrong partials.
+        return crate::local_query(sql, data);
+    }
     let p = plan(sql, table_name);
     query_persistent_cluster_planned(
         coord_addr,

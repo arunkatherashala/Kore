@@ -281,7 +281,7 @@ pub fn lift_aggregates(stmt: &SelectStmt) -> Option<SelectStmt> {
     }
 
     let inner = SelectStmt {
-        distinct: false,
+        distinct: false, distinct_on: Vec::new(),
         projections: inner_projs,
         from: stmt.from.clone(),
         joins: stmt.joins.clone(),
@@ -300,7 +300,7 @@ pub fn lift_aggregates(stmt: &SelectStmt) -> Option<SelectStmt> {
         hints: stmt.hints.clone(),
     };
     Some(SelectStmt {
-        distinct: stmt.distinct,
+        distinct: stmt.distinct, distinct_on: stmt.distinct_on.clone(),
         projections: outer_projs,
         from: TableExpr { name: "__lifted".into(), alias: Some("__lifted".into()), subquery: Some(Box::new(inner)), values: None, push_filter: None, col_aliases: vec![] },
         joins: Vec::new(),
