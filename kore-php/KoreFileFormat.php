@@ -375,6 +375,12 @@ EOH, $dll);
         return $names[$dtype] ?? "unknown($dtype)";
     }
 
+    /** PHP FFI returns a NULL pointer result as PHP null (not CData): treat both as null. */
+    private static function isNullPtr($p): bool
+    {
+        return $p === null || \FFI::isNull($p);
+    }
+
     private static function lastError(): string
     {
         $p = self::getFfi()->kore_last_error();
@@ -430,7 +436,7 @@ EOH, $dll);
         }
         $ffi    = self::getFfi();
         $handle = $ffi->kore_block_new();
-        if (\FFI::isNull($handle)) throw new \RuntimeException('kore_block_new failed: ' . self::lastError());
+        if (self::isNullPtr($handle)) throw new \RuntimeException('kore_block_new failed: ' . self::lastError());
         try {
             foreach ($dataBlock->columns as $col) {
                 $vals = array_values($col->data);
@@ -483,7 +489,7 @@ EOH, $dll);
             // canonical kore-3 file (KORE2 envelope + kore-store version-3 payload), the Python default writer
             $outLen = \FFI::new('size_t');
             $ptr = $ffi->kore_write_table($handle, 0, \FFI::addr($outLen));
-            if (\FFI::isNull($ptr)) throw new \RuntimeException('kore_write_table failed: ' . self::lastError());
+            if (self::isNullPtr($ptr)) throw new \RuntimeException('kore_write_table failed: ' . self::lastError());
             $size = (int)$outLen->cdata;
             try {
                 $bytes = \FFI::string($ptr, $size);
@@ -515,7 +521,7 @@ EOH, $dll);
         \FFI::memcpy($fileBuf, $fileBytes, $fileLen);
         unset($fileBytes);
         $handle = $ffi->kore_read_table($fileBuf, $fileLen, null, 0);
-        if (\FFI::isNull($handle)) throw new \RuntimeException("kore: cannot read $path: " . self::lastError());
+        if (self::isNullPtr($handle)) throw new \RuntimeException("kore: cannot read $path: " . self::lastError());
         try {
             $nrows = (int)$ffi->kore_block_num_rows($handle);
             $ncols = (int)$ffi->kore_block_num_cols($handle);
@@ -524,7 +530,7 @@ EOH, $dll);
 
             for ($ci = 0; $ci < $ncols; $ci++) {
                 $rawName = $ffi->kore_block_col_name($handle, $ci);
-                if (\FFI::isNull($rawName)) throw new \RuntimeException("column $ci has no readable name");
+                if (self::isNullPtr($rawName)) throw new \RuntimeException("column $ci has no readable name");
                 $colName = \FFI::string($rawName);
                 $ffi->kore_free_string($rawName);
 
