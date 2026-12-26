@@ -7,7 +7,7 @@ module Kore
   # KORE columnar format bindings for Ruby via Fiddle.
   #
   # Features:
-  #   - Read/write KORE v2 binary files
+  #   - Read/write canonical kore-3 files (older native containers are read too)
   #   - Target set of 11 ACID features (not all implemented; see README)
   #   - Native Ruby types (Arrays, Hashes)
   #   - Idiomatic Ruby API
@@ -327,7 +327,9 @@ module Kore
                       [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP,
                        u64, Fiddle::TYPE_VOIDP, u64]),
         }
-        write_fn = ffi_fn(:kore_write_file, Fiddle::TYPE_INT, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP])
+        # canonical kore-3 file (KORE2 envelope + kore-store version-3 payload), the Python default writer
+        write_table = ffi_fn(:kore_write_table, Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT, Fiddle::TYPE_VOIDP])
+        free_bytes = ffi_fn(:kore_free_bytes, Fiddle::TYPE_VOID, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
 
         handle = block_new.call
         raise "kore_block_new failed: #{last_error}" if handle.null?
@@ -350,15 +352,25 @@ module Kore
             raise "kore: adding column '#{col.name}' (#{type_name(col.dtype)}) failed: #{last_error}" unless rc == 0
           end
           raise "kore: block row count #{nrows} mismatch" if packed.any? && packed.first[0].data.length != nrows
-          rc = write_fn.call(Fiddle::Pointer[path + "\0"], handle)
-          raise "kore_write_file failed (rc=#{rc}): #{last_error}" unless rc == 0
+          len_buf = Fiddle::Pointer.malloc(8)
+          len_buf[0, 8] = [0].pack('Q')
+          out = write_table.call(handle, 0, len_buf)
+          raise "kore_write_table failed: #{last_error}" if out.null?
+          out_len = len_buf.to_str(8).unpack1('Q')
+          begin
+            bytes = out.to_str(out_len)
+          ensure
+            free_bytes.call(out, out_len)
+          end
+          File.binwrite(path, bytes)
         ensure
           block_free.call(handle)
         end
       end
 
       def read_file(path)
-        read_fn    = ffi_fn(:kore_read_file,      Fiddle::TYPE_VOIDP, [Fiddle::TYPE_VOIDP])
+        read_fn    = ffi_fn(:kore_read_table,     Fiddle::TYPE_VOIDP,
+                            [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T, Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T])
         block_free = ffi_fn(:kore_block_free,     Fiddle::TYPE_VOID,  [Fiddle::TYPE_VOIDP])
         num_rows   = ffi_fn(:kore_block_num_rows, Fiddle::TYPE_LONG_LONG, [Fiddle::TYPE_VOIDP])
         num_cols   = ffi_fn(:kore_block_num_cols, Fiddle::TYPE_INT,   [Fiddle::TYPE_VOIDP])
@@ -374,8 +386,11 @@ module Kore
                          [Fiddle::TYPE_VOIDP, Fiddle::TYPE_SIZE_T, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP,
                           u64, Fiddle::TYPE_VOIDP])
 
-        handle = read_fn.call(Fiddle::Pointer[path + "\0"])
-        raise "kore_read_file failed: #{path}: #{last_error}" if handle.null?
+        # The canonical reader decodes envelope + kore-3 (all transforms), raw kore-3 payloads and the
+        # older native containers; every damaged or foreign file is an error, never partial data.
+        file_bytes = File.binread(path)
+        handle = read_fn.call(Fiddle::Pointer[file_bytes + "\0"], file_bytes.bytesize, Fiddle::Pointer.new(0), 0)
+        raise "kore: cannot read #{path}: #{last_error}" if handle.null?
         begin
           nrows = num_rows.call(handle)
           ncols = num_cols.call(handle)
@@ -385,7 +400,7 @@ module Kore
           ncols.times do |ci|
             name_ptr = col_name.call(handle, ci)
             raise "kore: column #{ci} has no readable name" if name_ptr.null?
-            cname = name_ptr.to_s
+            cname = name_ptr.to_s.dup.force_encoding(Encoding::UTF_8)
             free_str.call(name_ptr)
 
             vbuf = Fiddle::Pointer.malloc([nrows, 1].max)

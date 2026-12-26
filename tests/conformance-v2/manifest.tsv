@@ -19,7 +19,7 @@ fixtures/r_bad_crc.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	one byte flippe
 fixtures/r_bad_magic.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	magic XORE
 fixtures/r_k2rw_wrong_magic.hkore	refuse	-	-	refuse	refuse	refuse	refuse	-	K2RW replaced by K2RX
 fixtures/r_empty.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	zero bytes
-fixtures/r_trailing_garbage.kore	refuse	-	-	refuse	refuse	refuse	refuse	rust,python	canonical file plus trailing bytes; KNOWN: v2 tolerates trailing bytes, no end-of-file check
+fixtures/r_trailing_garbage.kore	refuse	-	-	refuse	refuse	refuse	refuse	rust,python,sdk	canonical file plus trailing bytes; KNOWN: v2 tolerates trailing bytes, no end-of-file check
 fixtures/java_legacy.kore	accept	J	-	either	either	ok	either	-	Java KoreWriter output (RAW codec); canonical readers must refuse or decode exactly
 fixtures/py_native1.kore#read_hybrid	refuse	-	-	na	refuse	na	na	-	Python read_hybrid on an envelope file (K2RW never verified per review)
 fixtures/py_native1.kore#read_kore	refuse	-	-	na	refuse	na	na	-	Python read_kore on a KORE2 envelope (prefix magic match per review)

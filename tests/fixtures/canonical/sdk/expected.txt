@@ -1,0 +1,7 @@
+# Written by the Python SDK (tests/sdk_crosscheck.py write); the table is the standard 7-row SDK table.
+== py_written.kore sha256 460cb45133786130680a9590caaa43f66b9aadfa3928a56cc89c58e18a346f30
+rows 7
+i i64 1 884bad0e3cef450b
+f f64 2 46aa0f2034ef7b19
+b bool 2 63fd53b03c68a729
+s str 1 88bc109850b36e4d
