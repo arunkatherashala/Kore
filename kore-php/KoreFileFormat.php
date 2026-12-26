@@ -384,7 +384,9 @@ EOH, $dll);
     private static function lastError(): string
     {
         $p = self::getFfi()->kore_last_error();
-        return $p === null ? 'unknown error' : \FFI::string($p);
+        if ($p === null) return 'unknown error';
+        // a `const char *` return is already converted to a PHP string by FFI; only CData needs FFI::string
+        return is_string($p) ? $p : \FFI::string($p);
     }
 
     /**
