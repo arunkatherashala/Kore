@@ -1,34 +1,34 @@
-fixture	kind	digest	param	rust	python	java	known_fail	note
-../../conformance/default.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/shuffle.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/strlen.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/shuffle_strlen.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/row_groups.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/versions.kore	accept	T	-	ok	ok	refuse	-	canonical v2 family
-../../conformance/encrypted.kore	accept	T	kore-conformance	ok	ok	refuse	-	KENC wrapper; password in param
-fixtures/py_native1.kore	accept	T	-	refuse	ok	refuse	-	Python KORE2 envelope; only Python reads it
-fixtures/py_legacy.kore	accept	T	-	refuse	ok	refuse	python	Python KORE2 envelope; only Python reads it; KNOWN: legacy layout loses i64 extremes (column i digest differs) and string nulls (0 nulls read)
-fixtures/py_python1.kore	accept	T	-	refuse	ok	refuse	-	Python KORE2 envelope; only Python reads it
-fixtures/hybrid_q.hkore	accept	Q	-	refuse	ok	refuse	-	.hkore K2RW payload, column q only
-fixtures/r_standalone_crate.kore	refuse	-	-	refuse	refuse	refuse	-	standalone crate: dtype codes 1/2 swapped
-fixtures/r_write_kore_variant.kore	refuse	-	-	refuse	refuse	refuse	-	Python write_kore near-clone, zlib code 5
-fixtures/r_future_layout.kore	refuse	-	-	refuse	refuse	refuse	-	envelope with unknown Layout native-9
-fixtures/r_truncated.kore	refuse	-	-	refuse	refuse	refuse	-	canonical file cut at half
-fixtures/r_truncated_envelope.kore	refuse	-	-	refuse	refuse	refuse	-	envelope cut at two thirds
-fixtures/r_bad_crc.kore	refuse	-	-	refuse	refuse	refuse	-	one byte flipped inside column data
-fixtures/r_bad_magic.kore	refuse	-	-	refuse	refuse	refuse	-	magic XORE
-fixtures/r_k2rw_wrong_magic.hkore	refuse	-	-	refuse	refuse	refuse	-	K2RW replaced by K2RX
-fixtures/r_empty.kore	refuse	-	-	refuse	refuse	refuse	-	zero bytes
-fixtures/r_trailing_garbage.kore	refuse	-	-	refuse	refuse	refuse	rust,python	canonical file plus trailing bytes; KNOWN: v2 tolerates trailing bytes, no end-of-file check
-fixtures/java_legacy.kore	accept	J	-	either	either	ok	-	Java KoreWriter output (RAW codec); canonical readers must refuse or decode exactly
-fixtures/py_native1.kore#read_hybrid	refuse	-	-	na	refuse	na	-	Python read_hybrid on an envelope file (K2RW never verified per review)
-fixtures/py_native1.kore#read_kore	refuse	-	-	na	refuse	na	-	Python read_kore on a KORE2 envelope (prefix magic match per review)
-fixtures/py_python1.kore#read_hybrid	refuse	-	-	na	refuse	na	-	Python read_hybrid on a python-1 envelope
-../fixtures/canonical/packed/packed_i64.kore	accept	T	-	refuse	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 7 (Packed); read by Python and Java since Round 2 (pure decoders for transforms 7-9)
-../fixtures/canonical/packed/packed_delta_i64.kore	accept	T	-	refuse	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 8 (PackedDelta), LZ4
-../fixtures/canonical/packed/packed_dict_str.kore	accept	T	-	refuse	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 9 (PackedDict)
-../fixtures/canonical/packed/packed_table.kore	accept	T	-	refuse	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 fast writer (write_table)
-../fixtures/canonical/packed/raw_packed_i64.kore	accept	T	-	ok	ok	ok	-	the same payload without envelope: transform 7
-../fixtures/canonical/packed/raw_packed_delta_i64.kore	accept	T	-	ok	ok	ok	-	the same payload without envelope: transform 8
-../fixtures/canonical/packed/raw_packed_dict_str.kore	accept	T	-	ok	ok	ok	-	the same payload without envelope: transform 9
-fixtures/native_edge.kore	accept	E	-	refuse	ok	ok	-	written by the Rust fast writer (write_table, transforms 7-9) from a table with nulls, unicode, int64 beyond 2^53, extremes, NaN payload, -0.0; gen/gen_native_edge.py; envelope (KoreReader refuses envelopes)
+fixture	kind	digest	param	rust	python	java	sdk	known_fail	note
+../../conformance/default.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/shuffle.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/strlen.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/shuffle_strlen.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/row_groups.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/versions.kore	accept	T	-	ok	ok	refuse	ok	-	canonical v2 family
+../../conformance/encrypted.kore	accept	T	kore-conformance	ok	ok	refuse	na	-	KENC wrapper; password in param
+fixtures/py_native1.kore	accept	T	-	refuse	ok	refuse	ok	-	Python KORE2 envelope; only Python reads it
+fixtures/py_legacy.kore	accept	T	-	refuse	ok	refuse	refuse	python	Python KORE2 envelope; only Python reads it; KNOWN: legacy layout loses i64 extremes (column i digest differs) and string nulls (0 nulls read)
+fixtures/py_python1.kore	accept	T	-	refuse	ok	refuse	refuse	-	Python KORE2 envelope; only Python reads it
+fixtures/hybrid_q.hkore	accept	Q	-	refuse	ok	refuse	refuse	-	.hkore K2RW payload, column q only
+fixtures/r_standalone_crate.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	standalone crate: dtype codes 1/2 swapped
+fixtures/r_write_kore_variant.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	Python write_kore near-clone, zlib code 5
+fixtures/r_future_layout.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	envelope with unknown Layout native-9
+fixtures/r_truncated.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	canonical file cut at half
+fixtures/r_truncated_envelope.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	envelope cut at two thirds
+fixtures/r_bad_crc.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	one byte flipped inside column data
+fixtures/r_bad_magic.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	magic XORE
+fixtures/r_k2rw_wrong_magic.hkore	refuse	-	-	refuse	refuse	refuse	refuse	-	K2RW replaced by K2RX
+fixtures/r_empty.kore	refuse	-	-	refuse	refuse	refuse	refuse	-	zero bytes
+fixtures/r_trailing_garbage.kore	refuse	-	-	refuse	refuse	refuse	refuse	rust,python	canonical file plus trailing bytes; KNOWN: v2 tolerates trailing bytes, no end-of-file check
+fixtures/java_legacy.kore	accept	J	-	either	either	ok	either	-	Java KoreWriter output (RAW codec); canonical readers must refuse or decode exactly
+fixtures/py_native1.kore#read_hybrid	refuse	-	-	na	refuse	na	na	-	Python read_hybrid on an envelope file (K2RW never verified per review)
+fixtures/py_native1.kore#read_kore	refuse	-	-	na	refuse	na	na	-	Python read_kore on a KORE2 envelope (prefix magic match per review)
+fixtures/py_python1.kore#read_hybrid	refuse	-	-	na	refuse	na	na	-	Python read_hybrid on a python-1 envelope
+../fixtures/canonical/packed/packed_i64.kore	accept	T	-	refuse	ok	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 7 (Packed); read by Python and Java since Round 2 (pure decoders for transforms 7-9)
+../fixtures/canonical/packed/packed_delta_i64.kore	accept	T	-	refuse	ok	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 8 (PackedDelta), LZ4
+../fixtures/canonical/packed/packed_dict_str.kore	accept	T	-	refuse	ok	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 transform 9 (PackedDict)
+../fixtures/canonical/packed/packed_table.kore	accept	T	-	refuse	ok	ok	ok	-	envelope (KoreReader refuses envelopes, spec 8); kore-3 fast writer (write_table)
+../fixtures/canonical/packed/raw_packed_i64.kore	accept	T	-	ok	ok	ok	ok	-	the same payload without envelope: transform 7
+../fixtures/canonical/packed/raw_packed_delta_i64.kore	accept	T	-	ok	ok	ok	ok	-	the same payload without envelope: transform 8
+../fixtures/canonical/packed/raw_packed_dict_str.kore	accept	T	-	ok	ok	ok	ok	-	the same payload without envelope: transform 9
+fixtures/native_edge.kore	accept	E	-	refuse	ok	ok	ok	-	written by the Rust fast writer (write_table, transforms 7-9) from a table with nulls, unicode, int64 beyond 2^53, extremes, NaN payload, -0.0; gen/gen_native_edge.py; envelope (KoreReader refuses envelopes)
