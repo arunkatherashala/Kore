@@ -156,7 +156,9 @@ function writeFile(filePath, dataBlock) {
   };
   const addStr = lib.func('kore_block_add_str_v', 'int',
     ['void *', 'str', 'void *', 'void *', 'uint64', 'void *', 'uint64']);
-  const writeFileFn= lib.func('kore_write_file',   'int',    ['str', 'void *']);
+  // canonical kore-3 file (KORE2 envelope + kore-store version-3 payload), the Python default writer
+  const writeTable = lib.func('kore_write_table', 'void *', ['void *', 'uint32', 'void *']);
+  const freeBytes  = lib.func('kore_free_bytes',  'void',   ['void *', 'size_t']);
 
   const handle = blockNew();
   if (!handle) throw new Error(`kore_block_new failed: ${lastError()}`);
@@ -168,8 +170,19 @@ function writeFile(filePath, dataBlock) {
         : addNum[pk.kind](handle, col.name, pk.values, pk.validity, n);
       if (rc !== 0) throw new Error(`adding column '${col.name}' (${typeName(col.dtype)}) failed (rc=${rc}): ${lastError()}`);
     }
-    const rc = writeFileFn(filePath, handle);
-    if (rc !== 0) throw new Error(`kore_write_file failed (rc=${rc}): ${lastError()}`);
+    const lenBuf = Buffer.alloc(8);
+    const out = writeTable(handle, 0, lenBuf);
+    if (!out) throw new Error(`kore_write_table failed: ${lastError()}`);
+    const outLen = Number(lenBuf.readBigUInt64LE(0));
+    let bytes;
+    try {
+      bytes = typeof _koffi.view === 'function'
+        ? Buffer.from(new Uint8Array(_koffi.view(out, outLen)))
+        : Buffer.from(_koffi.decode(out, 'uint8_t', outLen));
+    } finally {
+      freeBytes(out, outLen);
+    }
+    fs.writeFileSync(filePath, bytes);
   } finally {
     blockFree(handle);
   }
@@ -177,7 +190,9 @@ function writeFile(filePath, dataBlock) {
 
 function readFile(filePath) {
   const lib = getLib();
-  const readFileFn = lib.func('kore_read_file',     'void *', ['str']);
+  // canonical reader: KORE2 envelope + kore-3 (all transforms), raw kore-3 payloads, older native
+  // containers; every damaged or foreign file is an error, never partial data.
+  const readTable  = lib.func('kore_read_table',    'void *', ['void *', 'size_t', 'void *', 'size_t']);
   const blockFree  = lib.func('kore_block_free',    'void',   ['void *']);
   const numRows    = lib.func('kore_block_num_rows', 'uint64', ['void *']);
   const numCols    = lib.func('kore_block_num_cols', 'uint32', ['void *']);
@@ -193,8 +208,10 @@ function readFile(filePath) {
   const getStr   = lib.func('kore_block_get_str_v', 'int64',
     ['void *', 'size_t', 'void *', 'void *', 'uint64', 'void *']);
 
-  const handle = readFileFn(filePath);
-  if (!handle) throw new Error(`kore_read_file failed: ${filePath}: ${lastError()}`);
+  const fileBytes = fs.readFileSync(filePath);
+  if (fileBytes.length === 0) throw new Error(`kore: cannot read ${filePath}: empty file`);
+  const handle = readTable(fileBytes, fileBytes.length, null, 0);
+  if (!handle) throw new Error(`kore: cannot read ${filePath}: ${lastError()}`);
 
   try {
     const nrows = Number(numRows(handle));

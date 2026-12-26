@@ -50,6 +50,9 @@ typedef void* KoreBlock;
 extern uint32_t kore_crc32(const uint8_t* data, size_t len);
 extern int      kore_write_file(const char* path, KoreBlock block);
 extern KoreBlock kore_read_file(const char* path);
+extern uint8_t* kore_write_table(KoreBlock block, uint32_t compat, size_t* out_len);
+extern KoreBlock kore_read_table(const uint8_t* data, size_t len, const char* const* names, size_t n_names);
+extern void     kore_free_bytes(uint8_t* ptr, size_t len);
 extern KoreBlock kore_block_new();
 extern void     kore_block_free(KoreBlock block);
 extern int      kore_block_add_f64(KoreBlock block, const char* name, const double* data, size_t len);
@@ -76,6 +79,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -198,6 +202,10 @@ func (db *DataBlock) AddColumn(name string, dtype DataType, data interface{}) er
 	case []float64:
 		rowCount = int64(len(d))
 	case []bool:
+		rowCount = int64(len(d))
+	case []*int64:
+		rowCount = int64(len(d))
+	case []*float64:
 		rowCount = int64(len(d))
 	case []string:
 		rowCount = int64(len(d))
@@ -357,6 +365,40 @@ func pack(col *Column) (*packed, error) {
 			return nil, empty()
 		}
 		return &packed{kind: "f64", f64: d, n: len(d)}, nil
+	case []*int64:
+		if want != I64 {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		v := make([]int64, len(d))
+		nulls := make([]bool, len(d))
+		for i, p := range d {
+			if p == nil {
+				nulls[i] = true
+			} else {
+				v[i] = *p
+			}
+		}
+		return &packed{kind: "i64", i64: v, validity: validityOf(nulls), n: len(d)}, nil
+	case []*float64:
+		if want != F64 {
+			return nil, mismatch()
+		}
+		if len(d) == 0 {
+			return nil, empty()
+		}
+		v := make([]float64, len(d))
+		nulls := make([]bool, len(d))
+		for i, p := range d {
+			if p == nil {
+				nulls[i] = true
+			} else {
+				v[i] = *p
+			}
+		}
+		return &packed{kind: "f64", f64: v, validity: validityOf(nulls), n: len(d)}, nil
 	case []bool:
 		if want != BOOL {
 			return nil, mismatch()
@@ -409,7 +451,7 @@ func pack(col *Column) (*packed, error) {
 		}
 		return packStr(col, d)
 	default:
-		return nil, fmt.Errorf("column %q has type %s (%T), which the Go SDK cannot store (supported: []int64, []float64, []bool, []*bool, []string, []*string); refusing to drop it",
+		return nil, fmt.Errorf("column %q has type %s (%T), which the Go SDK cannot store (supported: []int64, []float64, []*int64, []*float64, []bool, []*bool, []string, []*string); refusing to drop it",
 			col.Name, col.Type, col.Data)
 	}
 }
@@ -458,9 +500,6 @@ func WriteFile(path string, db *DataBlock) error {
 		cols[i] = pk
 	}
 
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-
 	handle := C.kore_block_new()
 	if handle == nil {
 		return fmt.Errorf("kore_block_new returned null: %s", lastError())
@@ -493,25 +532,36 @@ func WriteFile(path string, db *DataBlock) error {
 		}
 	}
 
-	rc := C.kore_write_file(cPath, handle)
-	if rc != 0 {
-		return fmt.Errorf("kore_write_file failed (rc=%d): %s", int(rc), lastError())
+	// canonical kore-3 file (KORE2 envelope + kore-store version-3 payload), the Python default writer
+	var outLen C.size_t
+	ptr := C.kore_write_table(handle, 0, &outLen)
+	if ptr == nil {
+		return fmt.Errorf("kore_write_table failed: %s", lastError())
 	}
-	return nil
+	data := C.GoBytes(unsafe.Pointer(ptr), C.int(outLen))
+	C.kore_free_bytes(ptr, outLen)
+	return os.WriteFile(path, data, 0o644)
 }
 
 // ReadFile reads KORE binary file into DataBlock via CGo kore-ffi.
 //
-// I64 -> []int64, F64 -> []float64, BOOL -> []*bool, STR -> []*string (nil = null row).
-// A numeric column that contains nulls is an error (the Go numeric types cannot hold a null);
-// an unknown column type is an error. It never returns lossy data.
+// The file is decoded by the canonical reader (KORE2 envelope + kore-3 with every transform, raw
+// kore-3 payloads, and the older native containers); a damaged or foreign file is an error.
+//
+// I64 -> []int64 (or []*int64 when the column has a null), F64 -> []float64 (or []*float64),
+// BOOL -> []*bool, STR -> []*string (nil = null row). An unknown column type is an error.
+// It never returns lossy data.
 func ReadFile(path string) (*DataBlock, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-
-	handle := C.kore_read_file(cPath)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("kore: cannot read %s: empty file", path)
+	}
+	handle := C.kore_read_table((*C.uint8_t)(unsafe.Pointer(&data[0])), C.size_t(len(data)), nil, 0)
 	if handle == nil {
-		return nil, fmt.Errorf("kore_read_file failed: %s: %s", path, lastError())
+		return nil, fmt.Errorf("kore: cannot read %s: %s", path, lastError())
 	}
 	defer C.kore_block_free(handle)
 
@@ -543,7 +593,16 @@ func ReadFile(path string) (*DataBlock, error) {
 			n := int64(C.kore_block_get_f64_v(handle, idx, (*C.double)(&vals[0]), vp, C.uint64_t(nrows)))
 			if n < 0 {
 				err = fmt.Errorf("reading column %q (F64) failed: %s", colName, lastError())
-			} else if err = noNulls(colName, "F64", valid, n); err == nil {
+			} else if hasNull(valid, n) {
+				out := make([]*float64, n)
+				for i := int64(0); i < n; i++ {
+					if valid[i] != 0 {
+						v := vals[i]
+						out[i] = &v
+					}
+				}
+				err = db.AddColumn(colName, F64, out)
+			} else {
 				err = db.AddColumn(colName, F64, vals[:n])
 			}
 		case 0:
@@ -551,7 +610,16 @@ func ReadFile(path string) (*DataBlock, error) {
 			n := int64(C.kore_block_get_i64_v(handle, idx, (*C.int64_t)(&vals[0]), vp, C.uint64_t(nrows)))
 			if n < 0 {
 				err = fmt.Errorf("reading column %q (I64) failed: %s", colName, lastError())
-			} else if err = noNulls(colName, "I64", valid, n); err == nil {
+			} else if hasNull(valid, n) {
+				out := make([]*int64, n)
+				for i := int64(0); i < n; i++ {
+					if valid[i] != 0 {
+						v := vals[i]
+						out[i] = &v
+					}
+				}
+				err = db.AddColumn(colName, I64, out)
+			} else {
 				err = db.AddColumn(colName, I64, vals[:n])
 			}
 		case 2:
@@ -601,14 +669,14 @@ func ReadFile(path string) (*DataBlock, error) {
 	return db, nil
 }
 
-// noNulls errors if any of the first n rows is null.
-func noNulls(col, tn string, valid []byte, n int64) error {
+// hasNull reports whether any of the first n rows is null.
+func hasNull(valid []byte, n int64) bool {
 	for i := int64(0); i < n; i++ {
 		if valid[i] == 0 {
-			return fmt.Errorf("column %q (%s) row %d is null; the Go SDK cannot return a null in a numeric column", col, tn, i)
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // errUnsupported is returned by APIs that are not bound to the native library.
