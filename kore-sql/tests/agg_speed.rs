@@ -639,3 +639,86 @@ fn group_narrow_int_matches_old_path() {
         }
     }
 }
+
+#[test]
+fn distinct_count_pushdown_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 120_000usize;
+    let (mut g, mut s, mut f) = (vec![], vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 17 == 5 { None } else { Some(((i * 7919) % 60_000) as i64 - 30_000) });
+        s.push(if i % 19 == 3 { None } else { Some(format!("w{}", (i * 31) % 40_000)) });
+        f.push(if i % 23 == 7 { None } else { Some(((i * 37) % 50_000) as f64 / 8.0) });
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::str_col("s", s), Column::float64("f", f),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_count(on);
+    let hits = kore_sql::testing::distinct_count_hits();
+    for q in [
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT g FROM t) q",
+        "SELECT COUNT(g) AS c, COUNT(*) AS a FROM (SELECT DISTINCT g FROM t) q",
+        "SELECT COUNT(*) FROM (SELECT DISTINCT g FROM t) q",
+        "SELECT COUNT(gg) AS c FROM (SELECT DISTINCT g AS gg FROM t) q",
+        "SELECT COUNT(x) AS c, COUNT(*) AS a FROM (SELECT DISTINCT g FROM t) q(x)",
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT s FROM t) q",
+        "SELECT COUNT(s) AS c FROM (SELECT DISTINCT s FROM t) q",
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT f FROM t) q",
+        // not pushed down (outer filter / inner filter / SUM) but must stay correct
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT g FROM t) q WHERE g > 0",
+        "SELECT COUNT(*) AS c FROM (SELECT DISTINCT g FROM t WHERE id > 1000) q",
+        "SELECT SUM(g) AS s FROM (SELECT DISTINCT g FROM t) q",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    assert!(kore_sql::testing::distinct_count_hits() > hits, "distinct-count pushdown not taken");
+}
+
+#[test]
+fn group_wide_int_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 180_000usize;
+    let (mut g, mut v, mut big) = (vec![], vec![], vec![]);
+    for i in 0..n {
+        // 60k distinct keys over a 60k range: past the narrow counting arrays
+        g.push(if i % 17 == 5 { None } else { Some(((i * 7919) % 60_000) as i64 - 30_000) });
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) });
+        big.push(Some([i64::MAX, i64::MAX, -i64::MAX][i % 3]));
+    }
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("v", v), Column::int64("big", big),
+        // 60k groups of 3 rows whose SUM(big) overflows i64 midway but not in total
+        Column::int64("g3", (0..n as i64).map(|i| Some(i / 3)).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    let hits = kore_sql::testing::wide_group_hits();
+    for q in [
+        "SELECT g, COUNT(*) AS c, SUM(v) AS s FROM t GROUP BY g",
+        "SELECT g, COUNT(v) AS c, MIN(v) AS mn, MAX(v) AS mx, SUM(id) AS s FROM t GROUP BY g",
+        "SELECT SUM(v) AS s, g, COUNT(*) AS c FROM t GROUP BY g ORDER BY g NULLS FIRST",
+        "SELECT g, COUNT(*) AS c FROM t GROUP BY g HAVING COUNT(*) > 2",
+        "SELECT COUNT(*) AS c, SUM(s) AS ss FROM (SELECT g, COUNT(*) AS n, SUM(v) AS s FROM t GROUP BY g) q",
+        "SELECT g3, COUNT(*) AS c FROM t GROUP BY g3",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+    assert!(kore_sql::testing::wide_group_hits() > hits, "wide counting GROUP BY not taken");
+    // SUM overflow midway: the wide path must fall back, giving the ordinary answer/error
+    let q = "SELECT g3, SUM(big) AS s FROM t GROUP BY g3";
+    off(false);
+    let a = c.query(q).map(|b| rows(&b));
+    off(true);
+    let b = c.query(q).map(|b| rows(&b));
+    off(false);
+    assert_eq!(a.is_err(), b.is_err(), "{q}");
+    if let (Ok(a), Ok(b)) = (a, b) { assert_eq!(a, b, "{q}"); }
+}

@@ -97,6 +97,10 @@ enum Plan { Count, Sum, MinMax(bool), Avg, Fallback }
 
 fn plan_of(inp: &AggInput) -> Plan {
     if inp.distinct && inp.name != "MIN" && inp.name != "MAX" { return Plan::Fallback; }
+    // exact decimal SUM/AVG does not merge through f64 partials
+    if (inp.name == "SUM" || inp.name == "AVG") && (inp.decimal_scale.is_some() || inp.decimal_text) {
+        return Plan::Fallback;
+    }
     match inp.name.as_str() {
         "COUNT" => Plan::Count,
         "SUM" if inp.args.len() == 1 => Plan::Sum,

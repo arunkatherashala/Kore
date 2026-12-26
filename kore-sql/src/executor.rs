@@ -1678,6 +1678,16 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         if let Some(local) = crate::ordkey::try_order_key_shadow(stmt, ctx) { return execute_select(stmt, &local); }
     }
 
+    // COUNT(*) over a SELECT DISTINCT derived table: count distinct values directly
+    // instead of materialising them for the outer aggregate (distinctfast.rs)
+    if stmt.from.values.is_none() {
+        if let Some(subq) = &stmt.from.subquery {
+            if let Some(done) = crate::distinctfast::try_count_distinct_derived(stmt, subq, ctx) {
+                return Ok(done);
+            }
+        }
+    }
+
     let __tf = std::time::Instant::now();
     // 1. Resolve FROM table (or execute FROM subquery / VALUES / __dual__)
     let base_name   = &stmt.from.name;
@@ -5722,6 +5732,7 @@ fn eval_expr_ctx(expr: &Expr, block: &DataBlock, row: usize, ctx: &KqlContext) -
         Expr::BinOp { op, left, right } => {
             let lv = eval_expr_ctx(left,  block, row, ctx);
             let rv = eval_expr_ctx(right, block, row, ctx);
+            if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }
             eval_binop(op, lv, rv)
         }
         Expr::Not(e) => match eval_expr_ctx(e, block, row, ctx) {
@@ -6293,6 +6304,7 @@ pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
             }
             let lv = eval_expr(left,  block, row);
             let rv = eval_expr(right, block, row);
+            if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }
             eval_binop(op, lv, rv)
         }
         Expr::IsNull(e) => match eval_expr(e, block, row) {
@@ -6476,7 +6488,8 @@ fn eval_func(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> ExprVa
             if name == "TRY_CAST" { crate::scalar::cast(val, &ty, lit(2), lit(3)) } else { crate::scalar::cast_strict(val, &ty, lit(2), lit(3)) }
         }
         // typeof(CAST(x AS DECIMAL(p,s))) reports the declared decimal type (values themselves are doubles)
-        "TYPEOF" if args.len() == 1 && decimal_scale_of(&args[0]).is_some() => {
+        "TYPEOF" if args.len() == 1 && matches!(&args[0], Expr::FuncCall { name, .. } if name == "CAST" || name == "TRY_CAST")
+            && decimal_scale_of(&args[0]).is_some() => {
             let (p, s) = match &args[0] {
                 Expr::FuncCall { args: ca, .. } => (match ca.get(2) { Some(Expr::Int(p)) => *p, _ => 10 }, match ca.get(3) { Some(Expr::Int(s)) => *s, _ => 0 }),
                 _ => (10, 0),
@@ -10312,15 +10325,17 @@ mod tests {
 }
 
 
-/// Scale of a top-level `CAST(.. AS DECIMAL(p,s))` projection (`DECIMAL` alone is Spark's DECIMAL(10,0)).
+/// Scale of a top-level decimal projection: `CAST(.. AS DECIMAL(p,s))`
+/// (`DECIMAL` alone is Spark's DECIMAL(10,0)), decimal `+ - *`, or
+/// SUM/AVG over a decimal argument — so 1.10 + 2.20 displays 3.30 and
+/// SUM(CAST(x AS DECIMAL(10,2))) displays 0.30, not 3.3 / 0.3.
 fn decimal_scale_of(e: &Expr) -> Option<i64> {
-    let Expr::FuncCall { name, args } = e else { return None };
-    if name != "CAST" && name != "TRY_CAST" { return None; }
-    match args.get(1) {
-        Some(Expr::Col(t)) if matches!(t.as_str(), "DECIMAL" | "NUMERIC" | "DEC") => {
-            Some(match args.get(3) { Some(Expr::Int(s)) => *s, _ => 0 })
-        }
-        _ => None,
+    match e {
+        Expr::Agg { func: AggFunc::Sum | AggFunc::Avg, expr } =>
+            crate::scalar::decimal_expr_scale(expr).filter(|(_, d)| *d).map(|(s, _)| s),
+        Expr::AggX { name, args, .. } if name == "SUM" || name == "AVG" =>
+            args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).filter(|(_, d)| *d).map(|(s, _)| s),
+        _ => crate::scalar::decimal_expr_scale(e).filter(|(_, d)| *d).map(|(s, _)| s),
     }
 }
 
@@ -10332,6 +10347,13 @@ fn apply_decimal_display(block: &mut DataBlock, q: &Query) {
         let Projection::Expr { expr, .. } = p else { return };
         let Some(scale) = decimal_scale_of(expr) else { continue };
         if let ColumnData::Float64(v) = &block.columns[i].data {
+            // format at the decimal scale only when that reproduces the
+            // value exactly (an AVG can carry more scale than its input:
+            // 0.105 must not display as 0.10/0.11)
+            let exact = v.iter().flatten().all(|f| {
+                format!("{:.*}", scale.clamp(0, 38) as usize, f).parse::<f64>().map_or(false, |g| g == *f)
+            });
+            if !exact { continue; }
             let out: Vec<Option<String>> = v.iter().map(|x| x.map(|f| {
                 let t = format!("{:.*}", scale.clamp(0, 38) as usize, f);
                 if t.starts_with('-') && t[1..].chars().all(|c| c == '0' || c == '.') { t[1..].to_string() } else { t }

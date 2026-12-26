@@ -81,14 +81,49 @@ pub fn str_to_int(s: &str, bits: u32) -> Option<i64> {
     if val < lo || val > hi { None } else { Some(val as i64) }
 }
 
+/// Exact i64 vs f64 ordering (9007199254740993 > 9007199254740992.0, which
+/// the f64 conversion of the integer would call equal).
+fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+    if f.is_nan() { return None; }
+    if f >= 9223372036854775808.0 { return Some(Ordering::Less); } // 2^63
+    if f < -9223372036854775808.0 { return Some(Ordering::Greater); }
+    let fi = f.trunc() as i64;
+    Some(match i.cmp(&fi) {
+        Ordering::Equal => {
+            if f.fract() > 0.0 { Ordering::Less }
+            else if f.fract() < 0.0 { Ordering::Greater }
+            else { Ordering::Equal }
+        }
+        o => o,
+    })
+}
+
 /// Total-ish ordering of two non-NULL values (numbers numerically, strings lexically).
+/// Decimal text (how DECIMAL columns arrive) compared against a number is
+/// compared exactly, not through f64: '9007199254740993' > 9007199254740992.0.
+/// Text vs text stays lexical (VARCHAR semantics), except when both sides are
+/// decimal text too large for a double to hold exactly (how big DECIMAL values
+/// travel): those compare numerically, so CAST('...993' AS DECIMAL(38,0)) is
+/// greater than CAST('...992' AS DECIMAL(38,0)) at any scale spelling.
 pub fn cmp_vals(a: &V, b: &V) -> Option<Ordering> {
     match (a, b) {
         (V::Int(x), V::Int(y)) => Some(x.cmp(y)),
-        (V::Str(x), V::Str(y)) => Some(cmp_str(x, y)),
+        (V::Str(x), V::Str(y)) => {
+            if let (Some(dx), Some(dy)) = (ExactDec::parse(x), ExactDec::parse(y)) {
+                let big = |d: &ExactDec| d.int_digits() > 15 || d.digits.len() > 17;
+                if big(&dx) || big(&dy) { return Some(dx.cmp_exact(&dy)); }
+            }
+            Some(cmp_str(x, y))
+        }
         (V::Bool(x), V::Bool(y)) => Some(x.cmp(y)),
         (V::Null, _) | (_, V::Null) => None,
+        (V::Int(i), V::Float(f)) => cmp_int_float(*i, *f),
+        (V::Float(f), V::Int(i)) => cmp_int_float(*i, *f).map(|o| o.reverse()),
         (V::Str(s), n) | (n, V::Str(s)) if !matches!(n, V::Str(_)) => {
+            if let (Some(x), Some(y)) = (ExactDec::parse(s), exact_operand(n, None)) {
+                let o = x.cmp_exact(&y);
+                return Some(if matches!(a, V::Str(_)) { o } else { o.reverse() });
+            }
             let x = parse_f64(s)?;
             let y = num(n)?;
             let o = x.partial_cmp(&y)?;
@@ -151,11 +186,11 @@ fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V 
         "DECIMAL" | "NUMERIC" | "DEC" => {
             let scale = s.unwrap_or(0);
             let prec = p.unwrap_or(10);
-            // Decimals are stored as doubles, so a value whose exact rounded
-            // form does not survive the double round-trip at the declared
-            // scale (e.g. '99999999999999999999.99' as DECIMAL(38,2)) would
-            // silently change. Compute the exact rounded decimal first and
-            // refuse loudly instead of returning a quietly different number.
+            // Decimals that a double reproduces exactly at the declared scale
+            // are stored as doubles; larger ones (e.g.
+            // '99999999999999999999.99' as DECIMAL(38,2)) travel as exact
+            // decimal text, the same representation Parquet DECIMAL columns
+            // use, instead of being silently rounded through f64.
             let text = match &v {
                 V::Str(st) => Some(st.trim().to_string()),
                 V::Int(i) => Some(i.to_string()),
@@ -165,11 +200,15 @@ fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V 
             match text.as_deref().and_then(|t| exact_decimal_cast(t, prec, scale)) {
                 Some(Ok(f)) => V::Float(f),
                 Some(Err(DecimalCastErr::Overflow)) => fail(strict, &orig, &ty),
-                Some(Err(DecimalCastErr::PrecisionLoss(exact))) => {
+                Some(Err(DecimalCastErr::PrecisionLoss(exact))) => V::Str(exact),
+                None if text.as_deref().map_or(false, ExactDec::looks_decimal) => {
+                    // plain decimal text the exact path could not take
+                    // (precision/scale outside the supported range, or a
+                    // magnitude beyond the exact cap): loud, never f64-rounded
                     if strict {
                         set_error(format!(
-                            "CAST failed: {exact} cannot be represented exactly as DECIMAL({prec},{scale}) \
-                             (decimals are stored as doubles); refusing to silently round it"));
+                            "CAST failed: {} cannot be represented exactly as DECIMAL({prec},{scale}); \
+                             refusing to silently round it", text.as_deref().unwrap_or_default()));
                     }
                     V::Null
                 }
@@ -306,6 +345,463 @@ fn exact_decimal_cast(text: &str, prec: i64, scale: i64) -> Option<Result<f64, D
         return Some(Err(DecimalCastErr::PrecisionLoss(exact)));
     }
     Some(Ok(f))
+}
+
+// ─── exact decimal arithmetic (round3) ────────────────────────────────────────
+//
+// Decimals are stored as doubles (CAST guard above), and DECIMAL columns arrive
+// from Parquet as exact text. The paths that used to lose precision silently —
+// big decimal literals, SUM/AVG over decimal text or CAST(.. AS DECIMAL), and
+// decimal +/-/* — now compute exactly on digit strings where feasible and
+// refuse loudly where not. An exact result is returned as a double only when
+// that double reproduces it exactly at its scale (and it is short enough to
+// display in full); otherwise it is returned as exact decimal text, the same
+// representation Parquet DECIMAL columns already use.
+
+/// Exact decimal: `(-1)^neg * digits * 10^-scale`, `digits` without leading
+/// zeros ("0" for zero, which is never negative). Trailing zeros are kept:
+/// they carry the scale (1.50 has digits "150", scale 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExactDec {
+    pub neg: bool,
+    pub digits: String,
+    pub scale: i64,
+}
+
+const EXACT_MAX_DIGITS: usize = 400;
+
+impl ExactDec {
+    /// Plain decimal text: optional sign, digits with optional fraction,
+    /// optional exponent. `None` for anything else (dates, hex, inf, ...),
+    /// or for magnitudes beyond the exact-arithmetic cap.
+    pub fn parse(text: &str) -> Option<ExactDec> {
+        let t = text.trim();
+        let (neg, t) = match t.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let (mant, exp10) = match t.split_once(['e', 'E']) {
+            Some((m, e)) => (m, e.parse::<i64>().ok()?),
+            None => (t, 0),
+        };
+        if exp10.abs() > EXACT_MAX_DIGITS as i64 { return None; }
+        let (int_part, frac_part) = match mant.split_once('.') {
+            Some((i, f)) => (i, f),
+            None => (mant, ""),
+        };
+        if (int_part.is_empty() && frac_part.is_empty())
+            || !int_part.bytes().all(|b| b.is_ascii_digit())
+            || !frac_part.bytes().all(|b| b.is_ascii_digit())
+            || int_part.len() + frac_part.len() > EXACT_MAX_DIGITS {
+            return None;
+        }
+        let raw = format!("{int_part}{frac_part}");
+        let digits = raw.trim_start_matches('0');
+        let scale = frac_part.len() as i64 - exp10;
+        if scale.abs() > EXACT_MAX_DIGITS as i64 { return None; }
+        if digits.is_empty() {
+            return Some(ExactDec { neg: false, digits: "0".into(), scale: scale.max(0) });
+        }
+        Some(ExactDec { neg, digits: digits.to_string(), scale })
+    }
+
+    /// Does this text look like a decimal number (even if beyond the cap)?
+    pub fn looks_decimal(text: &str) -> bool {
+        let t = text.trim().trim_start_matches(['-', '+']);
+        let (mant, exp) = match t.split_once(['e', 'E']) {
+            Some((m, e)) => (m, Some(e.trim_start_matches(['-', '+']))),
+            None => (t, None),
+        };
+        let digits_ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let mant_ok = match mant.split_once('.') {
+            Some((i, f)) => (i.is_empty() || digits_ok(i)) && (f.is_empty() || digits_ok(f))
+                && !(i.is_empty() && f.is_empty()),
+            None => digits_ok(mant),
+        };
+        mant_ok && exp.map_or(true, digits_ok)
+    }
+
+    pub fn from_i64(i: i64) -> ExactDec {
+        ExactDec { neg: i < 0, digits: i.unsigned_abs().to_string(), scale: 0 }
+    }
+
+    /// A double read at a declared decimal scale (CAST AS DECIMAL result:
+    /// the cast guard proved the double reproduces the value at that scale).
+    pub fn from_f64_at_scale(f: f64, scale: i64) -> Option<ExactDec> {
+        if !f.is_finite() { return None; }
+        if !(0..=38).contains(&scale) { return ExactDec::from_f64_shortest(f); }
+        ExactDec::parse(&format!("{:.*}", scale as usize, f))
+    }
+
+    /// A double read as its shortest decimal representation (0.1 -> "0.1").
+    pub fn from_f64_shortest(f: f64) -> Option<ExactDec> {
+        if !f.is_finite() { return None; }
+        ExactDec::parse(&format!("{f}"))
+    }
+
+    pub fn is_zero(&self) -> bool { self.digits == "0" }
+
+    /// Integer digits of the value (0 for |x| < 1).
+    pub fn int_digits(&self) -> i64 {
+        if self.is_zero() { 0 } else { (self.digits.len() as i64 - self.scale).max(0) }
+    }
+
+    /// Fixed-point text at this value's own scale (negative scale appends zeros).
+    pub fn to_text(&self) -> String {
+        let sign = if self.neg { "-" } else { "" };
+        if self.scale <= 0 {
+            format!("{sign}{}{}", self.digits, "0".repeat((-self.scale) as usize))
+        } else {
+            let scale = self.scale as usize;
+            let padded = format!("{:0>width$}", self.digits, width = scale + 1);
+            let (i, f) = padded.split_at(padded.len() - scale);
+            format!("{sign}{i}.{f}")
+        }
+    }
+
+    /// The double that reproduces this exact value at its scale, if one does.
+    pub fn exact_f64(&self) -> Option<f64> {
+        let text = self.to_text();
+        let f: f64 = text.parse().ok()?;
+        if !f.is_finite() { return None; }
+        let f = if f == 0.0 { 0.0 } else { f };
+        if format!("{:.*}", self.scale.max(0) as usize, f) == text { Some(f) } else { None }
+    }
+
+    /// Result value: a double when it is exact at this scale and short enough
+    /// to display in full, otherwise exact decimal text.
+    pub fn to_value(&self) -> V {
+        match self.exact_f64() {
+            Some(f) if self.int_digits() <= 15 => V::Float(f),
+            _ => V::Str(self.to_text()),
+        }
+    }
+
+    fn aligned(&self, scale: i64) -> String {
+        // magnitude digits re-expressed at `scale` (>= self.scale)
+        if self.is_zero() { return "0".into(); }
+        format!("{}{}", self.digits, "0".repeat((scale - self.scale) as usize))
+    }
+
+    pub fn add(&self, other: &ExactDec) -> ExactDec {
+        let scale = self.scale.max(other.scale);
+        let (a, b) = (self.aligned(scale), other.aligned(scale));
+        let (neg, digits) = if self.neg == other.neg {
+            (self.neg, add_mag(&a, &b))
+        } else {
+            match cmp_mag(&a, &b) {
+                Ordering::Greater => (self.neg, sub_mag(&a, &b)),
+                Ordering::Less => (other.neg, sub_mag(&b, &a)),
+                Ordering::Equal => (false, "0".into()),
+            }
+        };
+        let digits = digits.trim_start_matches('0');
+        if digits.is_empty() {
+            ExactDec { neg: false, digits: "0".into(), scale: scale.max(0) }
+        } else {
+            ExactDec { neg, digits: digits.to_string(), scale }
+        }
+    }
+
+    pub fn sub(&self, other: &ExactDec) -> ExactDec {
+        let flipped = ExactDec { neg: !other.neg && !other.is_zero(), ..other.clone() };
+        self.add(&flipped)
+    }
+
+    pub fn mul(&self, other: &ExactDec) -> ExactDec {
+        if self.is_zero() || other.is_zero() {
+            return ExactDec { neg: false, digits: "0".into(), scale: (self.scale + other.scale).max(0) };
+        }
+        ExactDec {
+            neg: self.neg != other.neg,
+            digits: mul_mag(&self.digits, &other.digits),
+            scale: self.scale + other.scale,
+        }
+    }
+
+    pub fn cmp_exact(&self, other: &ExactDec) -> Ordering {
+        match (self.neg, other.neg) {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            _ => {}
+        }
+        let mag = match (self.is_zero(), other.is_zero()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => {
+                // position of the decimal point decides first, then the digits
+                let ea = self.digits.len() as i64 - self.scale;
+                let eb = other.digits.len() as i64 - other.scale;
+                ea.cmp(&eb).then_with(|| {
+                    let n = self.digits.len().max(other.digits.len());
+                    let a = format!("{:0<n$}", self.digits);
+                    let b = format!("{:0<n$}", other.digits);
+                    a.cmp(&b)
+                })
+            }
+        };
+        if self.neg { mag.reverse() } else { mag }
+    }
+
+    /// Exact quotient by a count (AVG), when it terminates within
+    /// `extra_scale` digits past this value's scale. Trailing zeros are
+    /// trimmed but not below this value's own scale.
+    pub fn div_exact(&self, n: u64, extra_scale: i64) -> Option<ExactDec> {
+        if n == 0 { return None; }
+        let num = format!("{}{}", self.digits, "0".repeat(extra_scale.max(0) as usize));
+        let (q, rem) = divmod_small(&num, n);
+        if rem != 0 { return None; }
+        let mut out = ExactDec { neg: self.neg && q != "0", digits: q, scale: self.scale + extra_scale.max(0) };
+        let floor = self.scale.max(0);
+        while out.scale > floor && out.digits.len() > 1 && out.digits.ends_with('0') {
+            out.digits.pop();
+            out.scale -= 1;
+        }
+        Some(out)
+    }
+
+    /// Quotient by a count rounded half away from zero at `target_scale`
+    /// (AVG of a non-terminating decimal: Spark rounds at scale + 4).
+    pub fn div_rounded(&self, n: u64, target_scale: i64) -> ExactDec {
+        if n == 0 || self.is_zero() {
+            return ExactDec { neg: false, digits: "0".into(), scale: target_scale.max(0) };
+        }
+        // unscaled quotient = round(digits * 10^(target_scale - scale) / n)
+        let shift = target_scale - self.scale;
+        let (num, den): (String, u128) = if shift >= 0 {
+            (format!("{}{}", self.digits, "0".repeat(shift as usize)), n as u128)
+        } else if shift >= -18 {
+            (self.digits.clone(), n as u128 * 10u128.pow((-shift) as u32))
+        } else {
+            return ExactDec { neg: false, digits: "0".into(), scale: target_scale.max(0) };
+        };
+        // long division by a u128 denominator
+        let mut q = String::with_capacity(num.len());
+        let mut rem: u128 = 0;
+        for b in num.bytes() {
+            let cur = rem * 10 + (b - b'0') as u128;
+            let d = cur / den;
+            rem = cur % den;
+            if !q.is_empty() || d > 0 { q.push((b'0' + d as u8) as char); }
+        }
+        if q.is_empty() { q = "0".into(); }
+        if rem * 2 >= den { q = add_mag(&q, "1"); }
+        let q = q.trim_start_matches('0');
+        if q.is_empty() {
+            ExactDec { neg: false, digits: "0".into(), scale: target_scale.max(0) }
+        } else {
+            ExactDec { neg: self.neg, digits: q.to_string(), scale: target_scale }
+        }
+    }
+}
+
+fn cmp_mag(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn add_mag(a: &str, b: &str) -> String {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut out = Vec::with_capacity(a.len().max(b.len()) + 1);
+    let (mut i, mut j, mut carry) = (a.len(), b.len(), 0u8);
+    while i > 0 || j > 0 || carry > 0 {
+        let da = if i > 0 { i -= 1; a[i] - b'0' } else { 0 };
+        let db = if j > 0 { j -= 1; b[j] - b'0' } else { 0 };
+        let s = da + db + carry;
+        out.push(b'0' + s % 10);
+        carry = s / 10;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// `a - b` for magnitudes with a >= b.
+fn sub_mag(a: &str, b: &str) -> String {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut out = Vec::with_capacity(a.len());
+    let (mut i, mut j, mut borrow) = (a.len(), b.len(), 0i16);
+    while i > 0 {
+        i -= 1;
+        let db = if j > 0 { j -= 1; (b[j] - b'0') as i16 } else { 0 };
+        let mut d = (a[i] - b'0') as i16 - db - borrow;
+        if d < 0 { d += 10; borrow = 1; } else { borrow = 0; }
+        out.push(b'0' + d as u8);
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn mul_mag(a: &str, b: &str) -> String {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut acc = vec![0u32; a.len() + b.len()];
+    for (i, &da) in a.iter().enumerate() {
+        for (j, &db) in b.iter().enumerate() {
+            acc[i + j + 1] += (da - b'0') as u32 * (db - b'0') as u32;
+        }
+    }
+    for k in (1..acc.len()).rev() {
+        acc[k - 1] += acc[k] / 10;
+        acc[k] %= 10;
+    }
+    let s: String = acc.iter().map(|d| (b'0' + *d as u8) as char).collect();
+    let s = s.trim_start_matches('0');
+    if s.is_empty() { "0".into() } else { s.to_string() }
+}
+
+fn divmod_small(a: &str, n: u64) -> (String, u64) {
+    let mut out = String::with_capacity(a.len());
+    let mut rem: u128 = 0;
+    for b in a.bytes() {
+        let cur = rem * 10 + (b - b'0') as u128;
+        let q = cur / n as u128;
+        rem = cur % n as u128;
+        if !out.is_empty() || q > 0 { out.push((b'0' + q as u8) as char); }
+    }
+    (if out.is_empty() { "0".into() } else { out }, rem as u64)
+}
+
+/// Decimal type of an expression, if it has one: `(scale, is_decimal)`.
+/// CAST AS DECIMAL(p,s) and decimal literals are decimal-typed; integer
+/// literals are neutral (scale 0, not decimal); `+ - *` of known operands is
+/// decimal-typed when either side is. Columns and other expressions are
+/// unknown (`None`) — a DOUBLE column keeps IEEE arithmetic.
+pub fn decimal_expr_scale(e: &crate::ast::Expr) -> Option<(i64, bool)> {
+    use crate::ast::{BinOpKind, Expr};
+    match e {
+        Expr::Int(_) => Some((0, false)),
+        // exact decimal text: a big decimal literal, or a quoted decimal with
+        // a fraction (plain integer text stays VARCHAR-typed here)
+        Expr::Str(s) if s.contains('.') || s.trim_start_matches(['-', '+']).len() > 15 => {
+            ExactDec::parse(s).map(|d| (d.scale, true))
+        }
+        Expr::Float(f) if f.is_finite() => {
+            let t = format!("{f}");
+            let scale = t.split_once('.').map_or(0, |(_, frac)| frac.len() as i64);
+            Some((scale, true))
+        }
+        Expr::FuncCall { name, args }
+            if matches!(name.as_str(), "CAST" | "TRY_CAST" | "CONVERT") =>
+        {
+            match args.get(1) {
+                Some(Expr::Col(t)) if matches!(t.as_str(), "DECIMAL" | "NUMERIC" | "DEC") => {
+                    Some((match args.get(3) { Some(Expr::Int(s)) => *s, _ => 0 }, true))
+                }
+                _ => None,
+            }
+        }
+        Expr::BinOp { op, left, right }
+            if matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul) =>
+        {
+            let (ls, ld) = decimal_expr_scale(left)?;
+            let (rs, rd) = decimal_expr_scale(right)?;
+            if !ld && !rd { return None; }
+            let scale = if matches!(op, BinOpKind::Mul) { ls + rs } else { ls.max(rs) };
+            Some((scale, true))
+        }
+        _ => None,
+    }
+}
+
+/// One operand as an exact decimal: text parsed exactly, integers exactly,
+/// doubles at their declared decimal scale when known, else shortest form.
+pub fn exact_operand(v: &V, scale: Option<i64>) -> Option<ExactDec> {
+    match v {
+        V::Str(s) => ExactDec::parse(s),
+        V::Int(i) => Some(ExactDec::from_i64(*i)),
+        V::Float(f) => match scale {
+            Some(s) => ExactDec::from_f64_at_scale(*f, s),
+            None => ExactDec::from_f64_shortest(*f),
+        },
+        _ => None,
+    }
+}
+
+/// Exact `+ - *` when the operands are decimal-typed (decimal literal,
+/// CAST AS DECIMAL, exact decimal text) or either value is decimal text
+/// (a DECIMAL column): computed on digit strings, never through f64.
+/// `None` = not a decimal operation (DOUBLE arithmetic stays IEEE).
+/// A decimal operand beyond the exact cap is a loud error, not a rounding.
+pub fn decimal_binop(op: &crate::ast::BinOpKind, le: &crate::ast::Expr, re: &crate::ast::Expr, lv: &V, rv: &V) -> Option<V> {
+    use crate::ast::BinOpKind;
+    if !matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul) { return None; }
+    if matches!(lv, V::Null) || matches!(rv, V::Null) { return None; }
+    let (ld, rd) = (decimal_expr_scale(le), decimal_expr_scale(re));
+    let typed = match (ld, rd) { (Some((_, a)), Some((_, b))) => a || b, _ => false };
+    let texty = |v: &V| matches!(v, V::Str(s) if ExactDec::looks_decimal(s));
+    let numeric = |v: &V| matches!(v, V::Int(_) | V::Float(_)) || texty(v);
+    if !typed && !(texty(lv) && numeric(rv) || texty(rv) && numeric(lv)) { return None; }
+    let operand = |v: &V, d: Option<(i64, bool)>| -> Option<ExactDec> {
+        match v {
+            V::Str(s) => ExactDec::parse(s),
+            _ => exact_operand(v, d.map(|(scale, _)| scale)),
+        }
+    };
+    let (Some(a), Some(b)) = (operand(lv, ld), operand(rv, rd)) else {
+        // a decimal-looking operand we cannot take exactly (beyond the cap)
+        // must not fall through to silent f64 rounding
+        if texty(lv) || texty(rv) {
+            set_error("decimal arithmetic: operand exceeds the exact-decimal limit; refusing to silently round it");
+            return Some(V::Null);
+        }
+        return None;
+    };
+    let out = match op { BinOpKind::Add => a.add(&b), BinOpKind::Sub => a.sub(&b), _ => a.mul(&b) };
+    // decimal text in, exact text out (scale preserved); numeric operands
+    // keep a double result when one reproduces the exact value
+    Some(if matches!(lv, V::Str(_)) || matches!(rv, V::Str(_)) { V::Str(out.to_text()) } else { out.to_value() })
+}
+
+/// Exact SUM / AVG over decimal values, or `None` when the inputs are not
+/// decimal (integer sums and DOUBLE aggregates keep their existing paths).
+/// `declared_scale` is the scale of a decimal-typed argument expression
+/// (CAST AS DECIMAL, decimal literal); without it, decimal-text inputs
+/// (DECIMAL columns) still aggregate exactly. AVG is exact when the quotient
+/// terminates, otherwise rounded half away from zero at scale + 4 (Spark).
+pub fn exact_sum_avg(name: &str, vals: &[&V], declared_scale: Option<i64>) -> Option<Result<V, String>> {
+    if vals.is_empty() { return None; }
+    let any_text = vals.iter().any(|v| matches!(v, V::Str(_)));
+    if declared_scale.is_none() {
+        if !any_text { return None; }
+        // untyped text aggregates keep the old coercion unless every text
+        // value is decimal-looking
+        if vals.iter().any(|v| matches!(v, V::Str(s) if !ExactDec::looks_decimal(s))) { return None; }
+    }
+    let mut sum = ExactDec { neg: false, digits: "0".into(), scale: 0 };
+    let mut in_scale = declared_scale.unwrap_or(0);
+    for v in vals {
+        let d = match v {
+            V::Str(s) => ExactDec::parse(s),
+            V::Int(i) => Some(ExactDec::from_i64(*i)),
+            V::Float(f) => exact_operand(v, declared_scale).filter(|_| f.is_finite()),
+            _ => None,
+        };
+        let Some(d) = d else {
+            return Some(Err(format!(
+                "{name}: decimal input cannot be represented exactly; refusing to silently round it")));
+        };
+        in_scale = in_scale.max(d.scale);
+        sum = sum.add(&d);
+    }
+    let mut rounded = false;
+    let out = if name == "AVG" {
+        let n = vals.len() as u64;
+        match sum.div_exact(n, 38) {
+            // exact quotient, but keep at least the input scale (0.10, 0.20 -> 0.15; 1.00, 3.00 -> 2.00)
+            Some(q) if q.scale >= in_scale => q,
+            Some(q) => {
+                let pad = in_scale - q.scale;
+                if q.is_zero() { ExactDec { scale: in_scale.max(0), ..q } }
+                else { ExactDec { digits: format!("{}{}", q.digits, "0".repeat(pad as usize)), scale: in_scale, ..q } }
+            }
+            None => { rounded = true; sum.div_rounded(n, in_scale + 4) }
+        }
+    } else {
+        sum
+    };
+    // a rounded AVG stays exact text at its rounded scale, so the display
+    // layer cannot re-round it to the input scale
+    Some(Ok(if any_text || rounded { V::Str(out.to_text()) } else { out.to_value() }))
 }
 
 fn wrap(i: i64, bits: u32) -> i64 {

@@ -1187,6 +1187,22 @@ pub(crate) fn no_window_topk() -> bool {
 /// Derived tables pruned by the ROW_NUMBER top-k pushdown so far.
 pub fn window_topk_hits() -> usize { WINDOW_TOPK_HITS.load(Ordering::Relaxed) }
 
+pub(crate) static NO_DISTINCT_COUNT: Switch = Switch::new(104);
+pub(crate) static DISTINCT_COUNT_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static WIDE_GROUP_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Do not answer COUNT(*) over a SELECT DISTINCT derived table by counting distinct
+/// values directly (distinctfast.rs `try_count_distinct_derived`); A/B oracle, same answers.
+pub fn set_no_distinct_count(on: bool) { NO_DISTINCT_COUNT.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_distinct_count() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_DISTINCT_COUNT.load(Ordering::Relaxed) || env_on("KORE_NO_DISTINCT_COUNT", &ENV)
+}
+/// Derived DISTINCT tables answered by the count-only pushdown so far.
+pub fn distinct_count_hits() -> usize { DISTINCT_COUNT_HITS.load(Ordering::Relaxed) }
+/// Wide-range integer GROUP BYs answered by direct counting arrays so far.
+pub fn wide_group_hits() -> usize { WIDE_GROUP_HITS.load(Ordering::Relaxed) }
+
 pub(crate) static BREAK_FAST_PATH: AtomicBool = AtomicBool::new(false);
 /// TEST ONLY: deliberately corrupt the result of one fast path (the fused filter + aggregate, fusedagg.rs
 /// `try_fused`: the first numeric cell is changed), so the self-checking mode (`SET verify`, selfcheck.rs) can be
@@ -1234,6 +1250,7 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
     ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
     ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
     ("no_asof", set_no_asof), ("no_distinct_fast", set_no_distinct_fast), ("no_window_topk", set_no_window_topk),
+    ("no_distinct_count", set_no_distinct_count),
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
@@ -1375,6 +1392,7 @@ pub const ALL_SWITCHES: &[(&str, fn() -> bool)] = &[
     ("no_asof", || NO_ASOF.load(Ordering::Relaxed)),
     ("no_distinct_fast", || NO_DISTINCT_FAST.load(Ordering::Relaxed)),
     ("no_window_topk", || NO_WINDOW_TOPK.load(Ordering::Relaxed)),
+    ("no_distinct_count", || NO_DISTINCT_COUNT.load(Ordering::Relaxed)),
     ("break_fast_path", || BREAK_FAST_PATH.load(Ordering::Relaxed)),
 ];
 

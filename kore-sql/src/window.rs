@@ -350,7 +350,8 @@ fn evaluate_slow(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMu
                 _ => unreachable!(),
             };
             let inp = aggs::prepare(&agg_expr, n, ev).ok_or_else(|| err("bad window aggregate"))?;
-            let fast = !inp.distinct && inp.filter.is_none() && inp.args.len() <= 1 && matches!(inp.name.as_str(), "SUM" | "AVG" | "COUNT");
+            let fast = !inp.distinct && inp.filter.is_none() && inp.args.len() <= 1 && matches!(inp.name.as_str(), "SUM" | "AVG" | "COUNT")
+                && inp.decimal_scale.is_none() && !inp.decimal_text; // exact decimal SUM/AVG goes through aggs::aggregate
             for part in &parts {
                 let m = part.rows.len();
                 // prefix sums over the partition in window order
@@ -1448,7 +1449,13 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
             let agg = Expr::Agg { func: crate::ast::AggFunc::Sum, expr: e.clone() };
             let inp = aggs::prepare(&agg, n, ev).ok_or_else(|| err("bad CUMSUM"))?;
             let zero = std::iter::empty::<f64>().sum::<f64>();
+            let decimal = inp.decimal_scale.is_some() || inp.decimal_text;
             let res = pmap(&parts, n, |part| {
+                if decimal {
+                    return (0..part.rows.len())
+                        .map(|p| aggs::aggregate(&inp, &part.rows[..=p]).unwrap_or(V::Null))
+                        .collect::<Vec<_>>();
+                }
                 let (mut live, mut all_int, mut isum, mut fsum) = (0usize, true, 0i64, zero);
                 part.rows.iter().map(|&r| {
                     let v = &inp.args[0][r];
@@ -1470,7 +1477,8 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
             };
             let inp = aggs::prepare(&agg_expr, n, ev).ok_or_else(|| err("bad window aggregate"))?;
             let plain = !inp.distinct && inp.filter.is_none() && inp.args.len() <= 1;
-            let fast = plain && matches!(inp.name.as_str(), "SUM" | "AVG" | "COUNT");
+            let fast = plain && matches!(inp.name.as_str(), "SUM" | "AVG" | "COUNT")
+                && inp.decimal_scale.is_none() && !inp.decimal_text; // exact decimal SUM/AVG via aggs::aggregate
             let minmax = !inp.distinct && inp.filter.is_none() && !inp.args.is_empty() && matches!(inp.name.as_str(), "MIN" | "MAX");
             let is_min = inp.name == "MIN";
             let homog = minmax && homogeneous(&inp.args[0]);

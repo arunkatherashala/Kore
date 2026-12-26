@@ -584,10 +584,7 @@ fn group_highcard(
 /// Bucket 0 is the NULL group, bucket b>0 is value lo+b-1. Per-chunk aggregate arrays
 /// merge in parallel; group order is first appearance (first-occurrence rows from the
 /// same bitset prefix trick as SELECT DISTINCT), matching the fused path's order.
-fn group_narrow_int(gv: &[Option<i64>], group_out: &str, aggs: &[Option<SimpleAgg>], n: usize) -> Option<DataBlock> {
-    let (lo, hi) = gv.par_iter().filter_map(|x| *x)
-        .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
-        .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+fn group_narrow_int(gv: &[Option<i64>], group_out: &str, aggs: &[Option<SimpleAgg>], n: usize, lo: i64, hi: i64) -> Option<DataBlock> {
     let range = if lo > hi { 0 } else { (hi as i128 - lo as i128 + 1) as usize };
     if range > (1 << 15) { return None; }
     let nb = range + 1;
@@ -696,6 +693,189 @@ fn group_narrow_int(gv: &[Option<i64>], group_out: &str, aggs: &[Option<SimpleAg
     Some(DataBlock { columns: out, num_rows: order.len() })
 }
 
+/// GROUP BY <wide-range integer col> (range past the narrow counting arrays, up to ~2 rows
+/// per group slot) with COUNT(*)/COUNT(col)/SUM/MIN/MAX over integer columns. The fused
+/// path hashes/interns every group and materialises 500k group rows through its general
+/// output machinery; here rows are radix-scattered by key bucket into contiguous key
+/// segments and each segment aggregates by direct array indexing — no hash table, no
+/// per-group allocation. Group order is first appearance, as in the fused path.
+/// SUM overflow returns None so the ordinary path keeps its exact semantics.
+fn group_wide_int(gv: &[Option<i64>], group_out: &str, aggs: &[Option<SimpleAgg>], n: usize, lo: i64, hi: i64) -> Option<DataBlock> {
+    if n > u32::MAX as usize { return None; }
+    if lo > hi { return None; } // all-NULL key: the narrow path's single group
+    let range = (hi as i128 - lo as i128 + 1) as usize;
+    // sparse ranges belong to hashing: the counting arrays would dwarf the input
+    if range <= (1 << 15) || range > (1 << 22) || range > n.saturating_mul(2) { return None; }
+    let nb = range + 1; // bucket 0 = NULL group, bucket b>0 = value lo+b-1
+    let plan: Vec<(SimpleKind, &[Option<i64>])> = aggs.iter().flatten()
+        .filter(|a| a.kind != SimpleKind::CountStar)
+        .map(|a| match a.col { Some(c) => match &c.data { ColumnData::Int64(v) => Some((a.kind, v.as_slice())), _ => None }, None => None })
+        .collect::<Option<Vec<_>>>()?;
+    if plan.len() > 4 { return None; }
+    let na = plan.len();
+    let minmax_init: Vec<(usize, i64)> = plan.iter().enumerate().filter_map(|(sl, (k, _))| match k {
+        SimpleKind::MinInt => Some((sl, i64::MAX)),
+        SimpleKind::MaxInt => Some((sl, i64::MIN)),
+        _ => None,
+    }).collect();
+    // scatter (bucket, row) bucket-major straight from the key column, in two passes
+    // over it rather than materialising a packed copy first (chunk segments keep
+    // ascending row order, so a group's first row in its segment is its first appearance)
+    let bucket_of = |x: &Option<i64>| -> usize {
+        match x { None => 0, Some(v) => v.wrapping_sub(lo) as usize + 1 }
+    };
+    let bits = 64 - (range as u64).leading_zeros();
+    let shift = bits.saturating_sub(6);
+    let nseg = ((range >> shift) + 1).min(64);
+    let nch = (rayon::current_num_threads() * 2).max(1);
+    let span = n.div_ceil(nch).max(1);
+    let counts: Vec<[u32; 64]> = gv.par_chunks(span).map(|ch| {
+        let mut c = [0u32; 64];
+        for x in ch { c[bucket_of(x) >> shift] += 1; }
+        c
+    }).collect();
+    let nch = counts.len();
+    let mut seg = vec![0usize; nseg * nch + 1];
+    {
+        let mut at = 0usize;
+        for s in 0..nseg {
+            for c in 0..nch {
+                seg[s * nch + c] = at;
+                at += counts[c][s] as usize;
+            }
+        }
+        seg[nseg * nch] = at;
+    }
+    let mut flat: Vec<u64> = Vec::with_capacity(n);
+    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
+    // come from the counts of the same key column), before flat is read.
+    unsafe { flat.set_len(n); }
+    struct Scatter(*mut u64);
+    // SAFETY: chunks write disjoint segment ranges (see seg construction).
+    unsafe impl Sync for Scatter {}
+    impl Scatter {
+        // SAFETY: caller guarantees the index is in bounds and written by one thread only.
+        unsafe fn write(&self, at: usize, v: u64) { unsafe { *self.0.add(at) = v; } }
+    }
+    let scatter = Scatter(flat.as_mut_ptr());
+    gv.par_chunks(span).enumerate().for_each(|(c, ch)| {
+        let mut cur: [usize; 64] = std::array::from_fn(|s| if s < nseg { seg[s * nch + c] } else { 0 });
+        for (i, x) in ch.iter().enumerate() {
+            let b = bucket_of(x);
+            let s = b >> shift;
+            // SAFETY: cur[s] stays inside chunk c's segment of bucket-segment s.
+            unsafe { scatter.write(cur[s], ((b as u64) << 32) | (c * span + i) as u64); }
+            cur[s] += 1;
+        }
+    });
+    drop(counts);
+    // per segment: direct-indexed counting arrays over its contiguous bucket range
+    type SegOut = (usize, Vec<u32>, Vec<u32>, Vec<i64>, Vec<u32>, bool);
+    let per_seg: Vec<SegOut> = (0..nseg).into_par_iter().map(|s| {
+        let bucket_lo = s << shift;
+        let bucket_hi = ((s + 1) << shift).min(nb);
+        let width = bucket_hi - bucket_lo;
+        let mut cnt = vec![0u32; width];
+        let mut first = vec![u32::MAX; width];
+        let mut vals = vec![0i64; width * na];
+        let mut cnts = vec![0u32; width * na];
+        for local in 0..width {
+            for &(sl, init) in &minmax_init { vals[local * na + sl] = init; }
+        }
+        let mut overflow = false;
+        for &p in &flat[seg[s * nch]..seg[(s + 1) * nch]] {
+            let local = (p >> 32) as usize - bucket_lo;
+            let r = p as u32;
+            if cnt[local] == 0 { first[local] = r; }
+            cnt[local] += 1;
+            if na == 1 {
+                let (kind, col) = plan[0];
+                if let Some(x) = col[r as usize] {
+                    cnts[local] += 1;
+                    match kind {
+                        SimpleKind::SumInt => match vals[local].checked_add(x) {
+                            Some(v) => vals[local] = v,
+                            None => overflow = true,
+                        },
+                        SimpleKind::MinInt => { if x < vals[local] { vals[local] = x; } }
+                        SimpleKind::MaxInt => { if x > vals[local] { vals[local] = x; } }
+                        _ => {}
+                    }
+                }
+            } else {
+                for (sl, (kind, col)) in plan.iter().enumerate() {
+                    if let Some(x) = col[r as usize] {
+                        cnts[local * na + sl] += 1;
+                        match kind {
+                            SimpleKind::SumInt => match vals[local * na + sl].checked_add(x) {
+                                Some(v) => vals[local * na + sl] = v,
+                                None => overflow = true,
+                            },
+                            SimpleKind::MinInt => { if x < vals[local * na + sl] { vals[local * na + sl] = x; } }
+                            SimpleKind::MaxInt => { if x > vals[local * na + sl] { vals[local * na + sl] = x; } }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        (bucket_lo, cnt, first, vals, cnts, overflow)
+    }).collect();
+    drop(flat);
+    drop(seg);
+    if per_seg.iter().any(|s| s.5) { return None; }
+    // first-appearance order: scatter bucket by representative row, scan in row order
+    let mut by_rep: Vec<i32> = vec![-1; n];
+    for (bucket_lo, cnt, first, _, _, _) in &per_seg {
+        for (local, &c) in cnt.iter().enumerate() {
+            if c > 0 { by_rep[first[local] as usize] = (bucket_lo + local) as i32; }
+        }
+    }
+    let order: Vec<i32> = by_rep.par_chunks(1 << 16)
+        .flat_map_iter(|ch| ch.iter().copied().filter(|&x| x >= 0))
+        .collect();
+    drop(by_rep);
+    let seg_at = |b: usize| -> (usize, usize) {
+        let s = b >> shift;
+        (s, b - per_seg[s].0)
+    };
+    let mut si = 0usize;
+    let mut out: Vec<Column> = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        match a {
+            None => out.push(Column {
+                name: group_out.to_string(),
+                data: ColumnData::Int64(order.par_iter()
+                    .map(|&b| if b == 0 { None } else { Some(lo + b as i64 - 1) }).collect()),
+            }),
+            Some(sa) => {
+                let data: Vec<Option<i64>> = match sa.kind {
+                    SimpleKind::CountStar => order.par_iter().map(|&b| {
+                        let (s, local) = seg_at(b as usize);
+                        Some(per_seg[s].1[local] as i64)
+                    }).collect(),
+                    kind => {
+                        let sl = si;
+                        si += 1;
+                        order.par_iter().map(|&b| {
+                            let (s, local) = seg_at(b as usize);
+                            let (_, _, _, vals, cnts, _) = &per_seg[s];
+                            match kind {
+                                SimpleKind::CountCol => Some(cnts[local * na + sl] as i64),
+                                _ if cnts[local * na + sl] == 0 => None,
+                                _ => Some(vals[local * na + sl]),
+                            }
+                        }).collect()
+                    }
+                };
+                out.push(Column { name: sa.name.clone(), data: ColumnData::Int64(data) });
+            }
+        }
+    }
+    crate::testing::WIDE_GROUP_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(DataBlock { columns: out, num_rows: order.len() })
+}
+
 fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<DataBlock> {
     if stmt.group_by.len() != 1 { return None; }
     let gname = stmt.group_by[0].strip_prefix(&format!("{alias}.")).unwrap_or(&stmt.group_by[0]);
@@ -780,7 +960,11 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
         // (the fused path hashes every row; 1000 groups over 1M rows was ~7ms vs DuckDB ~5)
         if let ColumnData::Int64(gv) = &gcol.data {
             if simple_aggs.iter().all(|a| a.is_none()) { return None; }
-            return group_narrow_int(gv, &group_out, &simple_aggs, n);
+            let (lo, hi) = gv.par_iter().filter_map(|x| *x)
+                .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+                .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+            return group_narrow_int(gv, &group_out, &simple_aggs, n, lo, hi)
+                .or_else(|| group_wide_int(gv, &group_out, &simple_aggs, n, lo, hi));
         }
         return None;
     }
@@ -1048,6 +1232,102 @@ pub(crate) fn try_window_topk(outer: &SelectStmt, inner: &SelectStmt, ctx: &crat
     }).collect();
     crate::testing::WINDOW_TOPK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Some(DataBlock { columns, num_rows: keep.len() })
+}
+
+/// Distinct values of one column including the NULL row SELECT DISTINCT would emit.
+fn distinct_count_incl_null(col: &Column) -> i64 {
+    if let ColumnData::Int64(v) = &col.data {
+        let (lo, hi) = v.par_iter().filter_map(|x| *x)
+            .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+            .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+        if lo > hi { return if v.is_empty() { 0 } else { 1 }; }
+        let range = (hi as i128 - lo as i128 + 1) as u128;
+        if range <= (1 << 22) {
+            // seen-bitset with one extra bit for NULL, OR-merged over chunks, popcounted:
+            // counting 500k distinct ints needs no 500k-row materialisation to count over
+            let words = (range as usize + 1).div_ceil(64);
+            let null_bit = range as usize;
+            let bits: Vec<u64> = v.par_chunks(1 << 16).fold(|| vec![0u64; words], |mut acc, ch| {
+                for x in ch {
+                    let i = match x { None => null_bit, Some(val) => val.wrapping_sub(lo) as usize };
+                    acc[i >> 6] |= 1u64 << (i & 63);
+                }
+                acc
+            }).reduce(|| vec![0u64; words], |mut a, b| {
+                for (x, y) in a.iter_mut().zip(&b) { *x |= *y; }
+                a
+            });
+            return bits.iter().map(|w| w.count_ones() as i64).sum();
+        }
+    }
+    let has_null = match &col.data {
+        ColumnData::Int64(v) => v.par_iter().any(|x| x.is_none()),
+        ColumnData::Float64(v) => v.par_iter().any(|x| x.is_none()),
+        ColumnData::Bool(v) => v.par_iter().any(|x| x.is_none()),
+        ColumnData::Str(v) => v.par_iter().any(|x| x.is_none()),
+        ColumnData::StrDict { codes, .. } => codes.par_iter().any(|&c| c == u32::MAX),
+    };
+    count_distinct(col) + has_null as i64
+}
+
+/// Count-only pushdown for a SELECT DISTINCT derived table:
+/// `SELECT COUNT(*) FROM (SELECT DISTINCT <plain col> FROM t) q` (COUNT(<col>) too).
+/// The ordinary path materialises every distinct row (500k rows for the bench shape)
+/// only for the outer aggregate to count them; here the distinct values are counted
+/// directly on the borrowed table. Anything outside the shape returns None.
+pub(crate) fn try_count_distinct_derived(outer: &SelectStmt, inner: &SelectStmt, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
+    if crate::testing::no_distinct_count() || crate::testing::no_distinct_fast() || crate::testing::force_general() {
+        return None;
+    }
+    let plain_shape = |s: &SelectStmt| {
+        s.joins.is_empty() && s.where_clause.is_none() && s.having.is_none() && s.qualify.is_none()
+            && s.windows.is_empty() && s.pivot.is_none() && s.unpivot.is_none() && s.lateral_views.is_empty()
+            && s.set_ops.is_empty() && s.grouping == Grouping::Plain && s.group_exprs.is_empty()
+            && s.group_by.is_empty() && s.order_by.is_empty() && s.limit.is_none() && s.offset.is_none()
+            && s.distinct_on.is_empty()
+    };
+    if !plain_shape(outer) || outer.distinct || outer.projections.is_empty() || outer.projections.len() > 4 {
+        return None;
+    }
+    if !plain_shape(inner) || !inner.distinct || inner.projections.len() != 1
+        || inner.from.subquery.is_some() || inner.from.values.is_some() {
+        return None;
+    }
+    if !outer.from.col_aliases.is_empty() && outer.from.col_aliases.len() != 1 { return None; }
+    let src = ctx.get(&inner.from.name)?;
+    if src.num_rows < MIN_ROWS { return None; }
+    let alias = inner.from.alias.as_deref().unwrap_or(inner.from.name.as_str());
+    let Projection::Expr { expr, alias: inner_alias } = &inner.projections[0] else { return None };
+    let (_, col) = plain_col(expr, src, alias)?;
+    // the derived table's column name: explicit col alias, inner alias, else bare name
+    let out_name = outer.from.col_aliases.first().cloned()
+        .or_else(|| inner_alias.clone())
+        .unwrap_or_else(|| crate::general::bare_name(&col.name).to_string());
+    let outer_alias = outer.from.alias.as_deref().unwrap_or(outer.from.name.as_str());
+    enum Want { Star(String), Col(String) }
+    let mut wants: Vec<Want> = Vec::with_capacity(outer.projections.len());
+    for p in &outer.projections {
+        let Projection::Expr { expr: Expr::Agg { func: AggFunc::Count, expr: inner_e }, alias: pa } = p else { return None };
+        if is_star(inner_e) {
+            wants.push(Want::Star(pa.clone().unwrap_or_else(|| "Count(*)".to_string())));
+        } else {
+            let written = match inner_e.as_ref() {
+                Expr::Col(c) => c.clone(),
+                Expr::QualCol(t, c) if t.eq_ignore_ascii_case(outer_alias) => c.clone(),
+                _ => return None,
+            };
+            if !written.eq_ignore_ascii_case(&out_name) { return None; }
+            wants.push(Want::Col(pa.clone().unwrap_or_else(|| format!("Count({written})"))));
+        }
+    }
+    let total = distinct_count_incl_null(col);
+    let non_null = if wants.iter().any(|w| matches!(w, Want::Col(_))) { count_distinct(col) } else { total };
+    let columns = wants.into_iter().map(|w| match w {
+        Want::Star(name) => Column { name, data: ColumnData::Int64(vec![Some(total)]) },
+        Want::Col(name) => Column { name, data: ColumnData::Int64(vec![Some(non_null)]) },
+    }).collect();
+    crate::testing::DISTINCT_COUNT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(DataBlock { columns, num_rows: 1 })
 }
 
 pub(crate) fn try_fast(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
