@@ -99,6 +99,7 @@ def main():
                 add(m, 'to_arrow', lambda: kf.to_arrow(kp))
                 add(m, 'read_1col', lambda: kf.read_file(kp, columns=[probe]))
                 add(m, 'read_arrays', lambda: kf.read_arrays(kp, nums))
+                add(m, 'read_arrays_buffers', lambda: kf.read_arrays(kp, nums, buffers=True))
                 add(m, 'read_lists', lambda: kf.read_file(kp))
             add('parquet', 'to_arrow', lambda: pq.read_table(pp))
             add('parquet', 'read_1col', lambda: pq.read_table(pp, columns=[probe]))

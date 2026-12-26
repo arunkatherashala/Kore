@@ -16,6 +16,8 @@ use kore_join::{HashJoin, JoinConfig};
 use kore_core::JoinType;
 use kore_ml2::{GradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor};
 use kore_ml3::{KNearestNeighbors, LinearRegressor, LogisticRegressor, LinearSVM};
+mod arrow_read;
+
 extern crate kore_io;
 extern crate kore_parquet;
 
@@ -833,6 +835,101 @@ pub unsafe extern "C" fn kore_read_table(
         Ok(block) => Box::into_raw(Box::new(KoreBlock { inner: block })),
         Err(e) => { set_error(e.to_string()); std::ptr::null_mut() }
     }
+    })
+}
+
+/// A table decoded into Arrow-layout buffers (see `kore_arrow_read`).
+pub struct KoreArrowTable {
+    inner: arrow_read::ArrowTable,
+}
+
+/// Decode a kore-3 file straight into Arrow-layout buffers (one data buffer per string column, no allocation per
+/// row). `names` as in kore_read_table. `flags` bit 0: string columns stored with a dictionary come back as codes
+/// (kind 4). Returns NULL on error, also for files this reader does not handle (other layouts, legacy dictionary
+/// columns, over 2 GiB of text in a column): use kore_read_table then. Free with kore_arrow_free.
+#[no_mangle]
+pub unsafe extern "C" fn kore_arrow_read(
+    data: *const u8, len: usize, names: *const *const c_char, n_names: usize, flags: u32,
+) -> *mut KoreArrowTable {
+    ffi_guard("kore_arrow_read", std::ptr::null_mut(), || {
+    if data.is_null() || (names.is_null() && n_names > 0) { set_error("kore_arrow_read: null argument"); return std::ptr::null_mut(); }
+    let mut wanted: Vec<&str> = Vec::with_capacity(n_names);
+    if !names.is_null() {
+        for i in 0..n_names {
+            match ptr_to_str(*names.add(i)) {
+                Some(s) => wanted.push(s),
+                None => { set_error("kore_arrow_read: invalid column name"); return std::ptr::null_mut(); }
+            }
+        }
+    }
+    let cols = if names.is_null() { None } else { Some(wanted.as_slice()) };
+    match arrow_read::read(std::slice::from_raw_parts(data, len), cols, flags & 1 != 0) {
+        Ok(t) => Box::into_raw(Box::new(KoreArrowTable { inner: t })),
+        Err(e) => { set_error(e); std::ptr::null_mut() }
+    }
+    })
+}
+
+/// Free a table of kore_arrow_read / kore_arrow_take and every buffer it still owns.
+#[no_mangle]
+pub unsafe extern "C" fn kore_arrow_free(ptr: *mut KoreArrowTable) {
+    ffi_guard("kore_arrow_free", (), || { if !ptr.is_null() { drop(Box::from_raw(ptr)); } })
+}
+
+/// Column count of the table (-1 on error); `rows_out` receives the row count.
+#[no_mangle]
+pub unsafe extern "C" fn kore_arrow_shape(ptr: *const KoreArrowTable, rows_out: *mut u64) -> i64 {
+    ffi_guard("kore_arrow_shape", -1, || {
+    if ptr.is_null() { set_error("kore_arrow_shape: null argument"); return -1; }
+    let t = &(*ptr).inner;
+    if !rows_out.is_null() { *rows_out = t.rows as u64; }
+    t.columns.len() as i64
+    })
+}
+
+/// Move the first column out into a table of its own, so that its buffers can outlive the others. NULL when no
+/// column is left.
+#[no_mangle]
+pub unsafe extern "C" fn kore_arrow_take(ptr: *mut KoreArrowTable) -> *mut KoreArrowTable {
+    ffi_guard("kore_arrow_take", std::ptr::null_mut(), || {
+    if ptr.is_null() { set_error("kore_arrow_take: null argument"); return std::ptr::null_mut(); }
+    let t = &mut (*ptr).inner;
+    if t.columns.is_empty() { set_error("kore_arrow_take: no column left"); return std::ptr::null_mut(); }
+    let col = t.columns.remove(0);
+    Box::into_raw(Box::new(KoreArrowTable { inner: arrow_read::ArrowTable { rows: t.rows, columns: vec![col] } }))
+    })
+}
+
+/// Name, buffer addresses and byte sizes of column `idx`; everything stays owned by the table. `buffers_out` and
+/// `sizes_out` need room for 4 entries: validity bitmap (NULL = no nulls), offsets (rows + 1 i32 entries, strings
+/// only), values or string bytes, codes (kind 4 only). Returns the kind: 0 i64, 1 f64, 2 bit-packed bool,
+/// 3 string, 4 dictionary codes (one u32 per row, 0 = null, c = entry c - 1 of the dictionary in the offsets and
+/// bytes entries); -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn kore_arrow_column(
+    ptr: *const KoreArrowTable, idx: usize,
+    name_out: *mut *const c_char, buffers_out: *mut *const u8, sizes_out: *mut u64, nulls_out: *mut u64,
+) -> c_int {
+    ffi_guard("kore_arrow_column", -1, || {
+    if ptr.is_null() || buffers_out.is_null() || sizes_out.is_null() { set_error("kore_arrow_column: null argument"); return -1; }
+    let table = &(*ptr).inner;
+    let Some(c) = table.columns.get(idx) else { set_error("column index out of range"); return -1 };
+    fn raw<T>(v: &[T]) -> (*const u8, u64) { (v.as_ptr() as *const u8, std::mem::size_of_val(v) as u64) }
+    const NONE: (*const u8, u64) = (std::ptr::null(), 0);
+    use arrow_read::Values;
+    let (kind, b1, b2, b3) = match &c.values {
+        Values::I64(v) => (0, NONE, raw(v), NONE),
+        Values::F64(v) => (1, NONE, raw(v), NONE),
+        Values::F64Bytes(v) => (1, NONE, raw(v), NONE),
+        Values::Bool(v) => (2, NONE, raw(v), NONE),
+        Values::Str { offsets, data, start } => (3, raw(offsets), raw(&data[*start..]), NONE),
+        Values::Codes { codes, offsets, data } => (4, raw(offsets), raw(data), raw(codes)),
+    };
+    let b0 = c.validity.as_deref().map_or(NONE, raw);
+    for (i, (p, n)) in [b0, b1, b2, b3].into_iter().enumerate() { *buffers_out.add(i) = p; *sizes_out.add(i) = n; }
+    if !name_out.is_null() { *name_out = c.name.as_ptr(); }
+    if !nulls_out.is_null() { *nulls_out = c.nulls; }
+    kind
     })
 }
 
@@ -2273,16 +2370,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 70, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 70, "no_mangle count");
+        assert_eq!(names.len(), 75, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 75, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 70);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 75);
     }
 
-    /// Call all 70 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 75 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -2360,6 +2457,11 @@ mod hardening_tests {
             chk("kore_block_get_i64", kore_block_get_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
             chk("kore_write_table", kore_write_table(std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
             chk("kore_read_table", kore_read_table(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0).is_null());
+            chk("kore_arrow_read", kore_arrow_read(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, 0).is_null());
+            chk("kore_arrow_free", { kore_arrow_free(std::ptr::null_mut()); true });
+            chk("kore_arrow_shape", kore_arrow_shape(std::ptr::null_mut(), std::ptr::null_mut()) == -1);
+            chk("kore_arrow_take", kore_arrow_take(std::ptr::null_mut()).is_null());
+            chk("kore_arrow_column", kore_arrow_column(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_dictify", kore_block_dictify(std::ptr::null_mut(), 0, 0) == -1);
             chk("kore_block_strdict32_info", kore_block_strdict32_info(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut()) == -1);
             chk("kore_block_get_strdict32_v", kore_block_get_strdict32_v(std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
@@ -2368,7 +2470,7 @@ mod hardening_tests {
             chk("kore_aggregate_i64", kore_aggregate_i64(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 70);
+        assert_eq!(checked, 75);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -2468,8 +2570,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 70);
-        assert_eq!(h.len(), 70, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 75);
+        assert_eq!(h.len(), 75, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };

@@ -8,13 +8,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Distinct count and min/max of `len` f64 values (exact: -0.0 == 0.0, NaN counts once, */
-/* min/max follow Python order-dependent NaN semantics). Returns 0 or -1 on null pointers. */
-int kore_aggregate_f64(const double* data, uint64_t len, uint64_t* distinct_out, double* min_out, double* max_out);
-
-/* Distinct count and min/max of `len` i64 values. Returns 0 or -1 on null pointers. */
-int kore_aggregate_i64(const long long* data, uint64_t len, uint64_t* distinct_out, long long* min_out, long long* max_out);
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,6 +15,7 @@ extern "C" {
 typedef struct KoreBlock KoreBlock;
 typedef struct KoreModel KoreModel;
 typedef struct KoreSession KoreSession;
+typedef struct KoreArrowTable KoreArrowTable;
 
 /* Returns a pointer to the last error message, or NULL if no error. */
 /* The pointer is valid until the next KORE call on this thread. */
@@ -163,6 +157,29 @@ uint8_t* kore_write_table(const KoreBlock* block, uint32_t compat, size_t* out_l
 /* columns, in that order. Returns NULL on error (unknown column included). */
 KoreBlock* kore_read_table(const uint8_t* data, size_t len, const char* const* names, size_t n_names);
 
+/* Decode a kore-3 file straight into Arrow-layout buffers (one data buffer per string column, no allocation per */
+/* row). `names` as in kore_read_table. `flags` bit 0: string columns stored with a dictionary come back as codes */
+/* (kind 4). Returns NULL on error, also for files this reader does not handle (other layouts, legacy dictionary */
+/* columns, over 2 GiB of text in a column): use kore_read_table then. Free with kore_arrow_free. */
+KoreArrowTable* kore_arrow_read(const uint8_t* data, size_t len, const char* const* names, size_t n_names, uint32_t flags);
+
+/* Free a table of kore_arrow_read / kore_arrow_take and every buffer it still owns. */
+void kore_arrow_free(KoreArrowTable* ptr);
+
+/* Column count of the table (-1 on error); `rows_out` receives the row count. */
+int64_t kore_arrow_shape(const KoreArrowTable* ptr, uint64_t* rows_out);
+
+/* Move the first column out into a table of its own, so that its buffers can outlive the others. NULL when no */
+/* column is left. */
+KoreArrowTable* kore_arrow_take(KoreArrowTable* ptr);
+
+/* Name, buffer addresses and byte sizes of column `idx`; everything stays owned by the table. `buffers_out` and */
+/* `sizes_out` need room for 4 entries: validity bitmap (NULL = no nulls), offsets (rows + 1 i32 entries, strings */
+/* only), values or string bytes, codes (kind 4 only). Returns the kind: 0 i64, 1 f64, 2 bit-packed bool, */
+/* 3 string, 4 dictionary codes (one u32 per row, 0 = null, c = entry c - 1 of the dictionary in the offsets and */
+/* bytes entries); -1 on error. */
+int kore_arrow_column(const KoreArrowTable* ptr, size_t idx, const char** name_out, const uint8_t** buffers_out, uint64_t* sizes_out, uint64_t* nulls_out);
+
 /* Turn string column `idx` into a dictionary column in place when it has at most `max_distinct` */
 /* distinct values (and at least one non-null). Returns the dictionary length, 0 when the column was */
 /* left as it is (not a string column, too many distinct values, all null) and -1 on a bad index. */
@@ -279,6 +296,14 @@ int kore_block_col_type(const KoreBlock* block, size_t idx);
 /* Get Int64 column data by name. */
 /* Returns number of values written, or -1 on error. */
 int64_t kore_block_get_i64(const KoreBlock* ptr, const char* col, long long* out, uint64_t maxlen);
+
+/* Distinct count and min/max of `len` f64 values. Returns 0, or -1 on */
+/* null pointers (len 0 writes distinct 0 and min/max 0.0). */
+int kore_aggregate_f64(const double* data, uint64_t len, uint64_t* distinct_out, double* min_out, double* max_out);
+
+/* Distinct count and min/max of `len` i64 values. Returns 0, or -1 on */
+/* null pointers (len 0 writes distinct 0 and min/max 0). */
+int kore_aggregate_i64(const long long* data, uint64_t len, uint64_t* distinct_out, long long* min_out, long long* max_out);
 
 #ifdef __cplusplus
 }
