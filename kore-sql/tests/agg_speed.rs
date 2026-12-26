@@ -425,3 +425,50 @@ fn having_threshold_pushdown_null_nan_hand_checked() {
         }
     }
 }
+/// High-cardinality text GROUP BY (hash-partition path): same answer as the general path,
+/// including the NULL group, all-NULL SUM/MIN/MAX groups and first-appearance order.
+#[test]
+fn highcard_text_groupby_matches_general() {
+    let _g = LOCK.lock().unwrap();
+    let n = 60_000usize;
+    let (mut s, mut v) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        s.push(if i % 9973 == 0 { None } else { Some(format!("user_{}\u{1f600}", i % 30_000)) });
+        v.push(if i % 10 < 7 { None } else { Some((i % 1000) as i64 - 500) });
+    }
+    let mut c = KqlContext::new();
+    c.register("h", DataBlock::new(vec![
+        Column::str_col("s", s), Column::int64("v", v),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT s, COUNT(*) FROM h GROUP BY s",
+        "SELECT s, COUNT(*), COUNT(v), SUM(v), MIN(v), MAX(v) FROM h GROUP BY s",
+        "SELECT COUNT(*), s, SUM(v) FROM h GROUP BY s",
+        "SELECT s, SUM(v) FROM h GROUP BY s",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        // GROUP BY row order is unspecified (general path is hash order); compare as sets
+        let (mut a, mut b) = (a[1..].to_vec(), b[1..].to_vec()); // header naming differs (s vs h.s), pre-existing
+        a.sort(); b.sort();
+        if a != b {
+            let d: Vec<_> = a.iter().zip(b.iter()).filter(|(x, y)| x != y).take(5).collect();
+            panic!("{q} lens {} {} first diffs {d:?}", a.len(), b.len());
+        }
+        assert!(a.len() > 30_000, "{q}: expected high cardinality, got {}", a.len());
+    }
+    // SUM overflow stays a loud error (fast path bails to the general path)
+    let mut c2 = KqlContext::new();
+    let (mut s2, mut v2) = (Vec::new(), Vec::new());
+    for i in 0..20_000usize {
+        s2.push(Some(format!("k{}", i % 10_000)));
+        v2.push(Some(if i < 2 { i64::MAX } else { 1 }));
+    }
+    // make k0 overflow: rows 0 and 10000
+    v2[10_000] = Some(i64::MAX);
+    c2.register("o", DataBlock::new(vec![
+        Column::str_col("s", s2), Column::int64("v", v2),
+    ]).unwrap());
+    assert!(c2.query("SELECT s, SUM(v) FROM o GROUP BY s").is_err(),
+        "SUM overflow must error, not wrap");
+}

@@ -2548,9 +2548,12 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // projection as a hidden column, drop it after sorting/limit below
     let mut hidden_order_cols: Vec<String> = Vec::new();
     if project_first {
-        let pre = result.clone();
+        // hidden ORDER BY columns are the only use of the pre-projection block; cloning it
+        // unconditionally copies a 500k-row grouped result (every string) for nothing
+        let pre = if stmt.order_by.is_empty() { None } else { Some(result.clone()) };
         result = project(result, &stmt.projections)?;
         for o in &stmt.order_by {
+            let Some(pre) = &pre else { break };
             if o.col.is_empty() { continue; }
             let col_raw = resolve_col_name(&o.col, "");
             if find_order_col_in_result(&col_raw, &result, &stmt.projections).is_some() { continue; }

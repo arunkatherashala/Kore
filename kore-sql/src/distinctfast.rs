@@ -230,6 +230,173 @@ fn select_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
     Some(DataBlock { columns, num_rows: keep.len() })
 }
 
+
+#[derive(Clone, Copy, PartialEq)]
+enum SimpleKind { CountStar, CountCol, SumInt, MinInt, MaxInt }
+
+struct SimpleAgg<'a> {
+    kind: SimpleKind,
+    col: Option<&'a Column>,
+    name: String,
+}
+
+/// Parallel gather of the group column at representative rows (500k string clones serially
+/// cost more than the aggregation itself).
+fn gather_group_col(gcol: &Column, keep: &[usize]) -> ColumnData {
+    match &gcol.data {
+        ColumnData::Str(v) => ColumnData::Str(
+            keep.par_iter().map(|&i| v.get(i).and_then(|x| x.clone())).collect()),
+        _ => gcol.data.take_rows(keep),
+    }
+}
+
+fn group_highcard(
+    gcol: &Column,
+    group_out: &str,
+    aggs: &[Option<SimpleAgg>],
+    n: usize,
+) -> Option<DataBlock> {
+    // StrDict codes are small integers: their hash top bits are all zero, so bucket
+    // partitioning degenerates. Dictionary groups belong to the fused path.
+    if matches!(gcol.data, ColumnData::StrDict { .. }) { return None; }
+    // compact state width: only non-COUNT(*) aggregates need vals/cnts slots
+    let slot: Vec<Option<usize>> = {
+        let mut next = 0;
+        aggs.iter().map(|a| match a {
+            Some(sa) if sa.kind != SimpleKind::CountStar => { let s = next; next += 1; Some(s) }
+            _ => None,
+        }).collect()
+    };
+    let na = slot.iter().flatten().count();
+    const BUCKETS: usize = 256;
+    let nch = (rayon::current_num_threads() * 2).max(1);
+    let span = n.div_ceil(nch).max(1);
+    // key 0 = NULL group; real hashes shifted by one (u64::MAX remapped, one extra
+    // 2^-64 collision class, same as the 64-bit text equality already accepted)
+    let key_of = |r: usize| -> u64 {
+        match cell_hash(&gcol.data, r) {
+            None => 0,
+            Some(h) => h.wrapping_add(1).max(1),
+        }
+    };
+    // phase 1: hash + partition, chunk-local bucket vectors
+    let chunked: Vec<Vec<Vec<(u64, u32)>>> = (0..nch).into_par_iter().map(|c| {
+        let (lo, hi) = ((c * span).min(n), ((c + 1) * span).min(n));
+        let cap = (hi - lo) / BUCKETS + 16;
+        let mut buckets: Vec<Vec<(u64, u32)>> = (0..BUCKETS).map(|_| Vec::with_capacity(cap)).collect();
+        for r in lo..hi {
+            let k = key_of(r);
+            buckets[(k >> 56) as usize].push((k, r as u32));
+        }
+        buckets
+    }).collect();
+    let agg_cols: Vec<Option<&Vec<Option<i64>>>> = aggs.iter().map(|a| match a {
+        Some(sa) => match sa.col {
+            Some(col) => match &col.data {
+                ColumnData::Int64(v) => Some(v),
+                _ => None,
+            },
+            None => None,
+        },
+        None => None,
+    }).collect();
+    // phase 2: per bucket, hash-aggregate into flat arrays (rep, count) per group;
+    // vals/cnts are groups x aggs, no per-group allocation. Sorting each bucket's pairs
+    // cost more than probing a small per-bucket hash table.
+    type BucketOut = (Vec<(u32, i64)>, Vec<i128>, Vec<i64>);
+    let per_bucket: Vec<BucketOut> = (0..BUCKETS).into_par_iter().map(|b| {
+        let total: usize = chunked.iter().map(|c| c[b].len()).sum();
+        let mut map: HashMap<u64, u32, BuildHasherDefault<FxHasher>> =
+            HashMap::with_capacity_and_hasher(total / 2 + 16, Default::default());
+        let mut groups: Vec<(u32, i64)> = Vec::new();
+        let mut vals: Vec<i128> = Vec::new();
+        let mut cnts: Vec<i64> = Vec::new();
+        for c in &chunked {
+            for &(k, r) in &c[b] {
+                let gi = match map.get(&k) {
+                    Some(&gi) => gi as usize,
+                    None => {
+                        let gi = groups.len();
+                        map.insert(k, gi as u32);
+                        groups.push((r, 0));
+                        vals.resize(vals.len() + na, 0);
+                        cnts.resize(cnts.len() + na, 0);
+                        // MIN/MAX identity
+                        for (ai, a) in aggs.iter().enumerate() {
+                            if let (Some(sa), Some(sl)) = (a, slot[ai]) {
+                                vals[gi * na + sl] = match sa.kind {
+                                    SimpleKind::MinInt => i64::MAX as i128,
+                                    SimpleKind::MaxInt => i64::MIN as i128,
+                                    _ => 0,
+                                };
+                            }
+                        }
+                        gi
+                    }
+                };
+                if r < groups[gi].0 { groups[gi].0 = r; }
+                groups[gi].1 += 1;
+                for (ai, a) in aggs.iter().enumerate() {
+                    let (Some(sa), Some(sl)) = (a, slot[ai]) else { continue };
+                    let Some(col) = agg_cols[ai] else { continue };
+                    if let Some(x) = col[r as usize] {
+                        cnts[gi * na + sl] += 1;
+                        match sa.kind {
+                            SimpleKind::SumInt => vals[gi * na + sl] += x as i128,
+                            SimpleKind::MinInt => { if (x as i128) < vals[gi * na + sl] { vals[gi * na + sl] = x as i128; } }
+                            SimpleKind::MaxInt => { if (x as i128) > vals[gi * na + sl] { vals[gi * na + sl] = x as i128; } }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        (groups, vals, cnts)
+    }).collect();
+    drop(chunked);
+    let ngroups: usize = per_bucket.iter().map(|(g, _, _)| g.len()).sum();
+    let mut groups: Vec<(u32, i64)> = Vec::with_capacity(ngroups);
+    let mut vals: Vec<i128> = Vec::with_capacity(ngroups * na);
+    let mut cnts: Vec<i64> = Vec::with_capacity(ngroups * na);
+    for (g, v, c) in per_bucket { groups.extend(g); vals.extend(v); cnts.extend(c); }
+    // SUM overflow must stay a loud error from the general path, never a wrapped value:
+    // bail out (None) and let the ordinary path produce the error.
+    for (ai, a) in aggs.iter().enumerate() {
+        if let Some(sa) = a {
+            if sa.kind == SimpleKind::SumInt
+                && (0..ngroups).any(|gi| cnts[gi * na + slot[ai].unwrap()] > 0
+                    && (vals[gi * na + slot[ai].unwrap()] > i64::MAX as i128 || vals[gi * na + slot[ai].unwrap()] < i64::MIN as i128)) {
+                return None;
+            }
+        }
+    }
+    // first-appearance order: representative rows are distinct, so scatter group indices
+    // by rep and scan in row order instead of sorting 500k groups
+    let mut by_rep: Vec<i32> = vec![-1; n];
+    for (gi, &(rep, _)) in groups.iter().enumerate() { by_rep[rep as usize] = gi as i32; }
+    let order: Vec<usize> = by_rep.iter().filter(|&&gi| gi >= 0).map(|&gi| gi as usize).collect();
+    let keep: Vec<usize> = order.par_iter().map(|&gi| groups[gi].0 as usize).collect();
+    let mut out: Vec<Column> = Vec::with_capacity(aggs.len());
+    for (ai, a) in aggs.iter().enumerate() {
+        match a {
+            None => out.push(Column { name: group_out.to_string(), data: gather_group_col(gcol, &keep) }),
+            Some(sa) => {
+                let data: Vec<Option<i64>> = order.par_iter().map(|&gi| {
+                    match sa.kind {
+                        SimpleKind::CountStar => Some(groups[gi].1),
+                        SimpleKind::CountCol => Some(cnts[gi * na + slot[ai].unwrap()]),
+                        SimpleKind::SumInt | SimpleKind::MinInt | SimpleKind::MaxInt => {
+                            if cnts[gi * na + slot[ai].unwrap()] == 0 { None } else { Some(vals[gi * na + slot[ai].unwrap()] as i64) }
+                        }
+                    }
+                }).collect();
+                out.push(Column { name: sa.name.clone(), data: ColumnData::Int64(data) });
+            }
+        }
+    }
+    Some(DataBlock { columns: out, num_rows: order.len() })
+}
+
 /// GROUP BY <one plain column> with COUNT(DISTINCT <plain column>) (and optionally COUNT(*)):
 /// sort (group hash, value hash) pairs in parallel and count unique values per group.
 fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<DataBlock> {
@@ -240,6 +407,8 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
     let mut distinct_col: Option<(&Column, String)> = None;
     let mut count_star: Option<String> = None;
     let mut group_out: Option<String> = None;
+    // simple aggregates for the high-cardinality path, in projection order
+    let mut simple_aggs: Vec<Option<SimpleAgg>> = Vec::new();
     for p in &stmt.projections {
         let Projection::Expr { expr, alias: pa } = p else { return None };
         match expr {
@@ -247,21 +416,47 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
                 let (_, col) = plain_col(expr, src, alias)?;
                 if !std::ptr::eq(col, gcol) || group_out.is_some() { return None; }
                 group_out = Some(pa.clone().unwrap_or_else(|| col.name.clone()));
+                simple_aggs.push(None);
             }
             Expr::Agg { func: AggFunc::CountDistinct, expr: inner } => {
                 if distinct_col.is_some() { return None; }
                 let (written, col) = plain_col(inner, src, alias)?;
                 let bare = written.rsplit('.').next().unwrap_or(&written);
                 distinct_col = Some((col, pa.clone().unwrap_or_else(|| format!("CountDistinct({bare})"))));
+                simple_aggs.push(None);
             }
             Expr::Agg { func: AggFunc::Count, expr: inner } if is_star(inner) => {
                 if count_star.is_some() { return None; }
-                count_star = Some(pa.clone().unwrap_or_else(|| "Count(*)".to_string()));
+                let name = pa.clone().unwrap_or_else(|| "Count(*)".to_string());
+                count_star = Some(name.clone());
+                simple_aggs.push(Some(SimpleAgg { kind: SimpleKind::CountStar, col: None, name }));
+            }
+            Expr::Agg { func, expr: inner }
+                if matches!(func, AggFunc::Count | AggFunc::Sum | AggFunc::Min | AggFunc::Max) =>
+            {
+                let (written, col) = plain_col(inner, src, alias)?;
+                let bare = written.rsplit('.').next().unwrap_or(&written);
+                // exact integer aggregates only: float SUM/AVG order would change result bits,
+                // so those keep the general path
+                if !matches!(col.data, ColumnData::Int64(_)) { return None; }
+                let kind = match func {
+                    AggFunc::Count => SimpleKind::CountCol,
+                    AggFunc::Sum => SimpleKind::SumInt,
+                    AggFunc::Min => SimpleKind::MinInt,
+                    _ => SimpleKind::MaxInt,
+                };
+                let name = pa.clone().unwrap_or_else(|| format!("{:?}({})", func, bare));
+                simple_aggs.push(Some(SimpleAgg { kind, col: Some(col), name }));
             }
             _ => return None,
         }
     }
     let group_out = group_out?;
+    // COUNT(DISTINCT) path supports only COUNT(*) beside it
+    if distinct_col.is_some()
+        && simple_aggs.iter().flatten().any(|a| a.kind != SimpleKind::CountStar) {
+        return None;
+    }
     let n = src.num_rows;
     if distinct_col.is_none() && is_textual(&gcol.data) {
         // low-cardinality text groups belong to the fused path; sample to decide
@@ -271,37 +466,13 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
             seen.insert(match cell_hash(&gcol.data, r) { Some(h) => (h, false), None => (0, true) });
         }
         if seen.len() <= 2048 { return None; }
-        // GROUP BY <col> + COUNT(*) only: sort (group hash, row) pairs in parallel and count
-        // runs; interning 500k distinct strings into a hash table is several times slower
-        let count_name = count_star.clone()?;
-        let mut pairs: Vec<((u64, bool), u32)> = (0..n).into_par_iter()
-            .map(|r| (match cell_hash(&gcol.data, r) { Some(h) => (h, false), None => (0, true) }, r as u32)).collect();
-        pairs.par_sort_unstable();
-        let mut groups: Vec<(usize, i64)> = Vec::new(); // (representative row, count)
-        let mut i = 0;
-        while i < pairs.len() {
-            let mut j = i + 1;
-            while j < pairs.len() && pairs[j].0 == pairs[i].0 { j += 1; }
-            groups.push((pairs[i].1 as usize, (j - i) as i64));
-            i = j;
-        }
-        groups.sort_unstable_by_key(|&(rep, _)| rep); // first-appearance order
-        let keep: Vec<usize> = groups.iter().map(|&(rep, _)| rep).collect();
-        let mut out: Vec<Column> = Vec::with_capacity(stmt.projections.len());
-        for p in &stmt.projections {
-            let Projection::Expr { expr, .. } = p else { unreachable!() };
-            match expr {
-                Expr::Col(_) | Expr::QualCol(..) => out.push(Column {
-                    name: group_out.clone(), data: gcol.data.take_rows(&keep),
-                }),
-                Expr::Agg { func: AggFunc::Count, .. } => out.push(Column {
-                    name: count_name.clone(),
-                    data: ColumnData::Int64(groups.iter().map(|&(_, c)| Some(c)).collect()),
-                }),
-                _ => unreachable!(),
-            }
-        }
-        return Some(DataBlock { columns: out, num_rows: groups.len() });
+        // High-cardinality GROUP BY <text col> with COUNT(*)/COUNT(col)/SUM/MIN/MAX over
+        // integer columns: hash-partition rows into buckets in parallel, sort and scan each
+        // bucket in parallel, then restore first-appearance order by representative row.
+        // A single global sort of 1M (hash, row) pairs plus a serial 500k-string gather
+        // was the bottleneck (~144ms on 1M rows / 500k groups).
+        if simple_aggs.iter().all(|a| a.is_none()) { return None; }
+        return group_highcard(gcol, &group_out, &simple_aggs, n);
     }
     let (vcol, distinct_name) = distinct_col?;
     // group hash per row (NULL group gets a sentinel that no real hash is remapped from:
