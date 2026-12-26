@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: ["**"]
 
+# a newer push to the same pull request supersedes the old run; branches and tags are never cancelled (unique group per run, so no queued run is dropped either)
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -50,6 +55,7 @@ jobs:
     name: "🖥️ Tests (${{ matrix.os }})"
     needs: format-validate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
