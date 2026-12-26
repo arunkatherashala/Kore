@@ -33,3 +33,32 @@ per-row export. Write: the dictionary build is not the top cost. Handing the col
   strings, int64 beyond 2^53, extremes, NaN, empty table, one row); old fixtures keep their digests.
 - T6 both Rust decoders agree on every transform and stage, and on mutated payloads (same accept / refuse, same values).
 - T7 kore-ffi, kore-store and kore-python suites, conformance-v2 and header check pass.
+
+## Results (final of three runs, interleaved medians of 5, ms: round 3 -> round 4, Parquet zstd in the same run)
+| dataset | to_arrow | read_arrays | read_arrays(buffers=True) | 1 column | read lists | write |
+|---|---|---|---|---|---|---|
+| classic | 105 -> 18, 74 | 44 -> 34, 46 | 41 -> 18 | 17 -> 13, 44 | 264 -> 131 | 386 -> 393, 496 |
+| strings | 479 -> 216, 193 | 1.7 -> 1.7, 3.5 | 1.1 -> 1.4 | 117 -> 42, 34 | 1,391 -> 903 | 1,860 -> 1,664, 1,300 |
+| nulls | 56 -> 26, 35 | 21 -> 16, 33 | 16 -> 11 | 167 -> 113, 32 | 604 -> 480 | 540 -> 335, 458 |
+| finance | 84 -> 30, 52 | 64 -> 58, 42 | 59 -> 39 | 36 -> 37, 14 | 410 -> 359 | 384 -> 400, 482 |
+
+Sizes unchanged. The two earlier runs are quoted where they disagree; the first was before the in-place f64 change.
+- T1 met: 0.24x / 0.74x / 0.56x, strings 1.12x (all three runs met it).
+- T2 MISSED: finance 1.38x (1.26x and 2.6x before). classic 0.73x here, but 1.13x in the second run. nulls met. The
+  default returns array.array, whose fill (about 4 ms per 8 MB column, GIL-bound) is about half of the call.
+- T3 met in this run (worst 1.02x); not stable: finance 1.17x (1 column) and 1.09x (lists) in run 1, nulls 1.07x
+  (1 column) in run 2.
+- T4 MISSED: nulls 0.62x (0.59x and 0.57x before). Others <= 1.04x here, finance 1.06x and 1.22x before; the write
+  path of a table without null strings is not changed by this round.
+- T5 met. T6 met: 8 transforms, 4 stages, mutated payloads.
+- T7 met: kore-ffi 14, kore-store 40, kore-python 383 passed / 2 skipped (366 with KORE_PY_R4=0), MCP server 50 / 1
+  skipped, conformance-v2 runners exit 0, validate_kore 15/15, header check (75 exports).
+
+Still slower than Parquet: strings (to_arrow, 1 column, write), 1 column of nulls and finance (Python lists or
+array.array output against Arrow), read_arrays of finance. The strings write is the Rust encoder in kore-store,
+not touched here.
+
+## Notes
+- Regenerating kore.h moved the two kore_aggregate_* prototypes inside extern "C" (they were outside it: C++ callers
+  could not link them).
+- arrow_read.rs is a second decoder of the kore-3 transforms: a new transform must be added there too, or it falls back.
