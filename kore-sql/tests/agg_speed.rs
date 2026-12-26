@@ -490,3 +490,59 @@ fn highcard_text_groupby_matches_general() {
     assert_eq!(a, b);
     assert!(a.iter().any(|r| r.contains(&i64::MAX.to_string())), "big group sum must be i64::MAX");
 }
+
+#[test]
+fn int_count_distinct_and_window_counting_match_old_paths() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // narrow range (bitset), wide range (hash sets), NULLs, all-NULL, negative extremes
+    let n = 50_000usize;
+    let (mut g, mut wide, mut allnull, mut v) = (vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        g.push(if i % 11 == 3 { None } else { Some((i % 100) as i64 - 50) });
+        wide.push(if i % 7 == 2 { None } else { Some((i as i64) * 1_000_003 - 25_000_000_000) });
+        allnull.push(None);
+        v.push(if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) });
+    }
+    wide[0] = Some(i64::MIN);
+    wide[1] = Some(i64::MAX);
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("id", (0..n as i64).map(Some).collect()),
+        Column::int64("g", g), Column::int64("wide", wide),
+        Column::int64("allnull", allnull), Column::int64("v", v),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT COUNT(DISTINCT g) AS c FROM t",
+        "SELECT COUNT(DISTINCT wide) AS c FROM t",
+        "SELECT COUNT(DISTINCT allnull) AS c FROM t",
+        "SELECT COUNT(DISTINCT g) AS c, COUNT(*) AS n, COUNT(v) AS cv FROM t",
+        "SELECT COUNT(DISTINCT v) AS c, COUNT(DISTINCT g) AS d FROM t",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    // hand check: g has 100 values in -50..50, NULLs excluded
+    assert_eq!(run(&c, "SELECT COUNT(DISTINCT g) AS c FROM t")[1], "i:Some(100)");
+    assert_eq!(run(&c, "SELECT COUNT(DISTINCT allnull) AS c FROM t")[1], "i:Some(0)");
+
+    // ROW_NUMBER counting partitions (narrow int partition + order ranges, NULLs both
+    // sides, ties) and the packed-key segment sort (wide order range) vs the old path
+    let offw = |on: bool| kore_sql::testing::set_no_fast_window(on);
+    for q in [
+        "SELECT id, g, v, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC NULLS FIRST) AS rn FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v ASC NULLS LAST) AS rn FROM t",
+        "SELECT COUNT(*) AS c FROM (SELECT ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn FROM t) q WHERE rn <= 3",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY wide DESC) AS rn FROM t",
+        "SELECT id, RANK() OVER (PARTITION BY g ORDER BY v DESC) AS r FROM t",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) AS rn, ROW_NUMBER() OVER (PARTITION BY g ORDER BY v DESC) + 1 AS rn2 FROM t",
+    ] {
+        let (a, b) = both(&c, q, &offw);
+        if a != b {
+            let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("{q} first diff at {i}: new={:?} old={:?} lens {} {}", a.get(i), b.get(i), a.len(), b.len());
+        }
+    }
+}

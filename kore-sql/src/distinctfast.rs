@@ -75,6 +75,35 @@ fn plain_col<'a>(e: &Expr, src: &'a DataBlock, alias: &str) -> Option<(String, &
 }
 
 fn count_distinct(col: &Column) -> i64 {
+    // integer columns: a small value range is a bitset (parallel chunks, OR-merged);
+    // a wide range is per-chunk hash sets merged once. Sorting 1M hashes for 100
+    // distinct ints was the 80ms-vs-DuckDB-3.5ms hole in the full comparison.
+    if let ColumnData::Int64(v) = &col.data {
+        let (lo, hi) = v.par_iter().filter_map(|x| *x)
+            .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+            .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+        if lo > hi { return 0; }
+        let range = (hi as i128 - lo as i128 + 1) as u128;
+        if range <= (1 << 22) {
+            let words = (range as usize).div_ceil(64);
+            let bits: Vec<u64> = v.par_chunks(1 << 16).fold(|| vec![0u64; words], |mut acc, ch| {
+                for x in ch.iter().flatten() {
+                    let i = (*x as i128 - lo as i128) as usize;
+                    acc[i >> 6] |= 1u64 << (i & 63);
+                }
+                acc
+            }).reduce(|| vec![0u64; words], |mut a, b| {
+                for (x, y) in a.iter_mut().zip(&b) { *x |= *y; }
+                a
+            });
+            return bits.iter().map(|w| w.count_ones() as i64).sum();
+        }
+        let sets: Vec<std::collections::HashSet<i64, BuildHasherDefault<FxHasher>>> =
+            v.par_chunks(1 << 16).map(|ch| ch.iter().flatten().copied().collect()).collect();
+        let mut all: std::collections::HashSet<i64, BuildHasherDefault<FxHasher>> = Default::default();
+        for s in sets { all.extend(s); }
+        return all.len() as i64;
+    }
     if let ColumnData::StrDict { codes, dict } = &col.data {
         let mut present = vec![false; dict.len()];
         for &c in codes { if c != u32::MAX { if let Some(p) = present.get_mut(c as usize) { *p = true; } } }
@@ -127,10 +156,12 @@ fn count_non_null(col: &Column) -> i64 {
 }
 
 /// Global COUNT(DISTINCT) / MIN / MAX / COUNT over plain columns, at least one of them textual
-/// (numeric-only shapes belong to the fused path).
+/// (numeric-only shapes belong to the fused path), or a numeric COUNT(DISTINCT) shape: the fused
+/// path took ~80ms for COUNT(DISTINCT int) where this borrowed bitset/hashset path takes ~1ms.
 fn global_text_agg(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<DataBlock> {
     let mut cols: Vec<Column> = Vec::with_capacity(stmt.projections.len());
     let mut any_textual = false;
+    let mut any_count_distinct = false;
     for p in &stmt.projections {
         let Projection::Expr { expr: Expr::Agg { func, expr: inner }, alias: pa } = p else { return None };
         if matches!(func, AggFunc::Count) && is_star(inner) {
@@ -142,6 +173,7 @@ fn global_text_agg(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
         let (written, col) = plain_col(inner, src, alias)?;
         let bare = written.rsplit('.').next().unwrap_or(&written);
         if is_textual(&col.data) { any_textual = true; }
+        if matches!(func, AggFunc::CountDistinct) { any_count_distinct = true; }
         else if matches!(func, AggFunc::Min | AggFunc::Max) { return None; } // numeric extremes: fused path
         let name = pa.clone().unwrap_or_else(|| format!("{:?}({})", func, bare));
         let data = match func {
@@ -153,7 +185,7 @@ fn global_text_agg(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
         };
         cols.push(Column { name, data });
     }
-    if !any_textual { return None; }
+    if !any_textual && !any_count_distinct { return None; }
     Some(DataBlock { columns: cols, num_rows: 1 })
 }
 
@@ -594,6 +626,91 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
         }
     }
     Some(DataBlock { columns: out, num_rows: order.len() })
+}
+
+/// Parallel gather of one column by row indices (the output-order gather).
+fn gather_col(data: &ColumnData, idx: &[usize]) -> ColumnData {
+    match data {
+        ColumnData::Int64(v) => ColumnData::Int64(idx.par_iter().map(|&r| v[r]).collect()),
+        ColumnData::Float64(v) => ColumnData::Float64(idx.par_iter().map(|&r| v[r]).collect()),
+        ColumnData::Bool(v) => ColumnData::Bool(idx.par_iter().map(|&r| v[r]).collect()),
+        ColumnData::Str(v) => ColumnData::Str(idx.par_iter().map(|&r| v[r].clone()).collect()),
+        ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
+            codes: idx.par_iter().map(|&r| codes[r]).collect(),
+            dict: dict.clone(),
+        },
+    }
+}
+
+/// SELECT <plain cols>, ROW_NUMBER() OVER (PARTITION BY <plain cols> ORDER BY <plain cols>)
+/// FROM one table, computed on the borrowed table: the general path clones the needed
+/// columns first, then clones/gathers/drops several 1M-row intermediates around the same
+/// row_number_typed computation (~40ms of the window_top3 hole). Output rows leave in
+/// last-window order, exactly as the general tail orders them. Anything else: None.
+pub(crate) fn try_window_borrowed(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
+    if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general()
+        || crate::testing::no_fast_window() || crate::testing::no_typed_sort() || crate::testing::no_window_order() {
+        return None;
+    }
+    if !stmt.joins.is_empty() || !conjuncts.is_empty() || stmt.where_clause.is_some()
+        || stmt.having.is_some() || stmt.qualify.is_some() || !stmt.windows.is_empty()
+        || stmt.pivot.is_some() || stmt.unpivot.is_some() || !stmt.lateral_views.is_empty()
+        || !stmt.set_ops.is_empty() || stmt.grouping != Grouping::Plain || !stmt.group_exprs.is_empty()
+        || stmt.distinct || !stmt.group_by.is_empty() || !stmt.order_by.is_empty()
+        || stmt.limit.is_some() || stmt.offset.is_some() {
+        return None;
+    }
+    let n = src.num_rows;
+    enum Proj<'a> { Col(&'a Column, String), Rn(ColumnData, String) }
+    let mut projs: Vec<Proj> = Vec::with_capacity(stmt.projections.len());
+    let mut last_parts: Option<crate::window::FlatParts> = None;
+    let mut last_spec: Option<&WindowSpec> = None;
+    for p in &stmt.projections {
+        let Projection::Expr { expr, alias: pa } = p else { return None };
+        match expr {
+            Expr::Col(_) | Expr::QualCol(..) => {
+                let (_, col) = plain_col(expr, src, alias)?;
+                // the general tail names plain columns qualified (t.id), as load_table does
+                let qualified = if col.name.contains('.') { col.name.clone() } else { format!("{alias}.{}", col.name) };
+                projs.push(Proj::Col(col, pa.clone().unwrap_or(qualified)));
+            }
+            Expr::Window { func: WindowFn::RowNumber, spec } => {
+                if spec.base.is_some() || spec.frame.is_some() { return None; }
+                let name = pa.clone()?;
+                let pcols: Vec<Option<&ColumnData>> = spec.partition_by.iter()
+                    .map(|e| plain_col(e, src, alias).map(|(_, c)| &c.data)).collect::<Option<Vec<_>>>()?
+                    .into_iter().map(Some).collect();
+                let ocols: Vec<Option<&ColumnData>> = spec.order_by.iter()
+                    .map(|o| plain_col(&o.expr, src, alias).map(|(_, c)| &c.data)).collect::<Option<Vec<_>>>()?
+                    .into_iter().map(Some).collect();
+                let mut keep = None;
+                let mut ev = |_: &Expr, _: usize| crate::executor::ExprVal::Null;
+                let data = crate::window::row_number_typed(spec, n, &mut ev, &pcols, &ocols, &mut keep)?;
+                last_parts = keep;
+                last_spec = Some(spec);
+                projs.push(Proj::Rn(data, name));
+            }
+            _ => return None,
+        }
+    }
+    let (parts, spec) = last_parts.zip(last_spec)?;
+    // output order: key-sorted partitions are already in it; otherwise the same
+    // order_from_parts the general tail uses (None there = fall back to general)
+    let order: Vec<usize> = if parts.key_sorted && parts.rows.len() == n {
+        parts.rows
+    } else {
+        let items: Vec<OrderByItem> = spec.partition_by.iter()
+            .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
+        let pkeys: Vec<crate::window::KeyIn> = spec.partition_by.iter()
+            .map(|e| plain_col(e, src, alias).map(|(_, c)| crate::window::KeyIn::Col(&c.data)))
+            .collect::<Option<_>>()?;
+        crate::window::order_from_parts(&parts, &pkeys, &items, items.len(), n)?
+    };
+    let columns: Vec<Column> = projs.into_iter().map(|p| match p {
+        Proj::Col(col, name) => Column { name, data: gather_col(&col.data, &order) },
+        Proj::Rn(data, name) => Column { name, data: gather_col(&data, &order) },
+    }).collect();
+    Some(DataBlock { columns, num_rows: n })
 }
 
 pub(crate) fn try_fast(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {

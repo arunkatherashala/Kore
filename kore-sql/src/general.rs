@@ -1208,8 +1208,8 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     gprof!("windows done");
     // ── QUALIFY ──
     // the order the last window's partitions give (see the sort below), taken before QUALIFY drops rows
-    let parts_order = |g_block: &DataBlock| -> Option<Vec<usize>> {
-        let (spec, parts) = last_window_spec.as_ref().zip(last_window_parts.as_ref())?;
+    let parts_order = |g_block: &DataBlock, parts: &window::FlatParts| -> Option<Vec<usize>> {
+        let spec = last_window_spec.as_ref()?;
         let items: Vec<OrderByItem> = spec.partition_by.iter()
             .map(|e| OrderByItem { expr: e.clone(), col: String::new(), desc: false, nulls_first: None }).collect();
         let pkeys: Vec<window::KeyIn> = items.iter().map(|it| match &it.expr {
@@ -1221,7 +1221,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let mut qualified_order: Option<Vec<usize>> = None;
     if let Some(q) = &qualify_g {
         let fast = !crate::testing::no_qualify_fast();
-        let pre = if fast && stmt.order_by.is_empty() && !crate::testing::no_typed_sort() { parts_order(&g_block) } else { None };
+        let pre = if fast && stmt.order_by.is_empty() && !crate::testing::no_typed_sort() {
+            last_window_parts.as_ref().and_then(|p| parts_order(&g_block, p))
+        } else { None };
         let keep: Vec<usize> = match if fast { crate::vecexpr::filter_idx(q, &g_block) } else { None } {
             Some(k) => k,
             None => {
@@ -1260,9 +1262,18 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         // `vals_to_column` with the column itself as hint gives back the same column (it is never StrDict)
         if let (Expr::Col(c), false) = (e, crate::testing::no_window_cols()) {
             if c.starts_with("__w") && windows.iter().enumerate().any(|(k, _)| *c == format!("__w{k}")) {
-                if let Some(col) = g_block.columns.iter().find(|x| &x.name == c) {
-                    if !matches!(col.data, ColumnData::StrDict { .. }) {
-                        out_cols.push(Column { name: it.name.clone(), data: par_clone(col).data });
+                if let Some(ci2) = g_block.columns.iter().position(|x| &x.name == c) {
+                    if !matches!(g_block.columns[ci2].data, ColumnData::StrDict { .. }) {
+                        // move the column when this is its only projection use (no 1M-row clone);
+                        // a second use of the same window column clones as before
+                        let uses = items_g.iter().filter(|x| any_node(x, &|y| matches!(y, Expr::Col(n2) if n2 == c))).count()
+                            + usize::from(order_g.iter().any(|o| o.is_some()) || qualify_g.is_some());
+                        let data = if uses == 1 && g_block.columns[ci2].data.len() == n {
+                            std::mem::replace(&mut g_block.columns[ci2].data, ColumnData::Int64(Vec::new()))
+                        } else {
+                            par_clone(&g_block.columns[ci2]).data
+                        };
+                        out_cols.push(Column { name: it.name.clone(), data });
                         continue;
                     }
                 }
@@ -1314,9 +1325,21 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order = o;
     } else if let Some(o) = Some(()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|_| {
+        // key-sorted partitions are already in output order: take their rows instead of
+        // cloning 1M indices through order_from_parts (same conditions it checks there)
+        let spec = last_window_spec.as_ref()?;
+        let key_sorted = last_window_parts.as_ref().map_or(false, |p| p.key_sorted && p.rows.len() == n);
+        let keys_ok = spec.partition_by.iter().all(|e| match e {
+            Expr::Col(name) => crate::executor::cell_col(&g_block, name)
+                .map_or(false, |c| matches!(c.data, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })),
+            _ => false,
+        });
+        if key_sorted && keys_ok && !crate::testing::no_fast_window() {
+            return last_window_parts.take().map(|p| p.rows);
+        }
         // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
         // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
-        parts_order(&g_block)
+        last_window_parts.as_ref().and_then(|p| parts_order(&g_block, p))
     }) {
         crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order = o;

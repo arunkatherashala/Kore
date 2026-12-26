@@ -1870,6 +1870,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         // distinctfast first: its shapes are narrow, and for high-cardinality text GROUP BY
         // COUNT(*) its sorted-hash pass beats the fused interning path several times over
         crate::distinctfast::try_fast(stmt, base_ref, base_alias, &conjuncts)
+            .or_else(|| crate::distinctfast::try_window_borrowed(stmt, base_ref, base_alias, &conjuncts))
             .or_else(|| if use_general { None } else { crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts) })
     } else { None };
     let agg_done = fused.is_some();

@@ -680,6 +680,88 @@ fn sort_segments(rows: &mut [usize], off: &[usize], cmp: &(dyn Fn(&usize, &usize
     });
 }
 
+/// (min, max) of the non-NULL values, in parallel; None when every value is NULL.
+fn int_min_max(v: &[Option<i64>]) -> Option<(i64, i64)> {
+    let (lo, hi) = v.par_iter().filter_map(|x| *x)
+        .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    if lo > hi { None } else { Some((lo, hi)) }
+}
+
+/// Rows stably counting-sorted by an integer column (NULL bucket first, then ascending),
+/// with the run offsets of the non-empty buckets. None when the value range is too wide
+/// for counting (the caller falls back to a comparison sort). Sorting 1M tuples to
+/// partition by 100 integer values was ~60ms of the window_top3 hole.
+fn counting_rows_by_int(first: &[Option<i64>], n: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (lo, hi) = int_min_max(first).unwrap_or((0, -1));
+    let range = if lo > hi { 0 } else { (hi as i128 - lo as i128 + 1) as u128 };
+    if range > (1 << 20) { return None; }
+    let nb = range as usize + 1; // bucket 0 = NULL
+    let bucket = |x: &Option<i64>| match x { None => 0, Some(v) => v.wrapping_sub(lo) as usize + 1 };
+    let mut counts = vec![0usize; nb];
+    for x in first { counts[bucket(x)] += 1; }
+    let mut runs: Vec<usize> = vec![0];
+    let mut next = vec![0usize; nb];
+    let mut at = 0usize;
+    for b in 0..nb {
+        next[b] = at;
+        at += counts[b];
+        if counts[b] > 0 && at < n { runs.push(at); }
+    }
+    runs.push(n);
+    let mut rows = vec![0usize; n];
+    for (r, x) in first.iter().enumerate() {
+        let b = bucket(x);
+        rows[next[b]] = r;
+        next[b] += 1;
+    }
+    Some((rows, runs))
+}
+
+/// Stable sort of every segment by one integer ORDER BY column, honouring DESC and NULL
+/// placement, via packed (class, key, position) u128 keys sorted in parallel per segment.
+/// The generic comparator sort of 100 segments x 10k rows through column indirection was
+/// ~110ms of the window_top3 hole; packed keys compare as plain integers.
+fn sort_segments_int(rows: &mut [usize], off: &[usize], col: &[Option<i64>], item: &OrderByItem) {
+    let nulls_first = item.nulls_first.unwrap_or(!item.desc);
+    let key_of = |r: usize, pos: usize| -> u128 {
+        let (class, k): (u128, u128) = match col[r] {
+            None => (if nulls_first { 0 } else { 2 }, 0),
+            Some(v) => {
+                let bits = (v as u64) ^ (1 << 63);
+                (1, if item.desc { !bits } else { bits } as u128)
+            }
+        };
+        (class << 96) | (k << 32) | pos as u128
+    };
+    let nseg = off.len().saturating_sub(1);
+    if nseg == 0 { return; }
+    let n = rows.len();
+    let runs = 64usize.min(nseg).max(1);
+    let target = n / runs + 1;
+    let mut cuts = vec![0usize];
+    for p in 1..nseg { if off[p] - off[*cuts.last().unwrap()] >= target { cuts.push(p); } }
+    cuts.push(nseg);
+    let mut slices: Vec<(&mut [usize], usize, usize)> = Vec::with_capacity(cuts.len());
+    let mut rest: &mut [usize] = rows;
+    for w in cuts.windows(2) {
+        let (a, b) = std::mem::take(&mut rest).split_at_mut(off[w[1]] - off[w[0]]);
+        slices.push((a, w[0], w[1]));
+        rest = b;
+    }
+    slices.into_par_iter().for_each(|(s, p0, p1)| {
+        let base = off[p0];
+        for p in p0..p1 {
+            let part = &mut s[off[p] - base..off[p + 1] - base];
+            if part.len() < 2 { continue; }
+            let mut packed: Vec<u128> = part.iter().enumerate().map(|(i, &r)| key_of(r, i)).collect();
+            packed.sort_unstable();
+            let old: Vec<usize> = part.to_vec();
+            for (i, pk) in packed.iter().enumerate() { part[i] = old[(*pk as u32) as usize]; }
+        }
+    });
+}
+
 /// Partitions already in the order `order_from_parts` gives (partition keys ascending, NULLs first, as the general
 /// path asks for them), each partition's rows in row order: when the first PARTITION BY key is an Int64 column and
 /// the others Int64 / text columns. The rows are sorted by the integer key (ties by row number, so the order is
@@ -696,15 +778,21 @@ fn key_sorted_parts(spec: &WindowSpec, n: usize, pcols: &[Option<&ColumnData>]) 
     let asc = OrderByItem { expr: Expr::Int(0), col: String::new(), desc: false, nulls_first: None };
     let __tk = std::time::Instant::now();
     let kp = |w: &str| if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms    key_sorted_parts {w}", __tk.elapsed().as_secs_f64() * 1000.0); };
-    // NULL first (ascending default), then the value; the order-preserving bits of an i64
-    let mut t: Vec<(u8, u64, u32)> = first.par_iter().enumerate()
-        .map(|(r, x)| match x { None => (0, 0, r as u32), Some(v) => (1, (*v as u64) ^ (1 << 63), r as u32) }).collect();
-    t.par_sort_unstable();
-    let mut rows: Vec<usize> = t.par_iter().map(|x| x.2 as usize).collect();
-    let mut runs: Vec<usize> = vec![0];
-    for i in 1..n { if (t[i].0, t[i].1) != (t[i - 1].0, t[i - 1].1) { runs.push(i); } }
-    runs.push(n);
-    drop(t);
+    // NULL first (ascending default), then the value; counting sort when the range is
+    // narrow, else the order-preserving bits of an i64 in a parallel tuple sort
+    let (mut rows, runs) = match counting_rows_by_int(first, n) {
+        Some(x) => x,
+        None => {
+            let mut t: Vec<(u8, u64, u32)> = first.par_iter().enumerate()
+                .map(|(r, x)| match x { None => (0, 0, r as u32), Some(v) => (1, (*v as u64) ^ (1 << 63), r as u32) }).collect();
+            t.par_sort_unstable();
+            let rows: Vec<usize> = t.par_iter().map(|x| x.2 as usize).collect();
+            let mut runs: Vec<usize> = vec![0];
+            for i in 1..n { if (t[i].0, t[i].1) != (t[i - 1].0, t[i - 1].1) { runs.push(i); } }
+            runs.push(n);
+            (rows, runs)
+        }
+    };
     kp(&format!("integer key sorted, {} runs", runs.len() - 1));
     let rest = &cols[1..];
     let cmp_rest = |a: &usize, b: &usize| -> Ordering {
@@ -740,6 +828,82 @@ fn key_sorted_parts(spec: &WindowSpec, n: usize, pcols: &[Option<&ColumnData>]) 
     Some(FlatParts { rows, off, key_sorted: true })
 }
 
+/// ROW_NUMBER partitions for PARTITION BY <int col> ORDER BY <int col> when both value
+/// ranges are narrow: one stable counting sort by the combined (partition, order) bucket
+/// gives every partition's rows in window order (ties keep row order) in O(n + buckets),
+/// partitions in key order (NULL first) like `key_sorted_parts`. None when a range is
+/// too wide or the bucket product would dwarf n.
+fn row_number_counting_parts(spec: &WindowSpec, n: usize, pcols: &[Option<&ColumnData>],
+                             ocols: &[Option<&ColumnData>]) -> Option<FlatParts> {
+    if spec.frame.is_some() || spec.partition_by.len() != 1 || spec.order_by.len() != 1 { return None; }
+    if crate::testing::no_window_order() { return None; }
+    let Some(ColumnData::Int64(pcol)) = pcols.first().copied().flatten().filter(|c| c.len() == n) else { return None };
+    let Some(ColumnData::Int64(ocol)) = ocols.first().copied().flatten().filter(|c| c.len() == n) else { return None };
+    let item = &spec.order_by[0];
+    let nulls_first = item.nulls_first.unwrap_or(!item.desc);
+    let (plo, phi) = int_min_max(pcol).unwrap_or((0, -1));
+    let (olo, ohi) = int_min_max(ocol).unwrap_or((0, -1));
+    let prange = if plo > phi { 0u128 } else { (phi as i128 - plo as i128 + 1) as u128 };
+    let orange = if olo > ohi { 0u128 } else { (ohi as i128 - olo as i128 + 1) as u128 };
+    let nob = orange as usize + 1;
+    if prange > (1 << 20) || orange > (1 << 16) { return None; }
+    // two stable counting stages: by partition (NULL first, ascending), then inside
+    // every partition by the order key, partitions in parallel. One combined
+    // (partition x order) bucket array needed megabytes of zeroed segment tables.
+    let (mut rows, off) = counting_rows_by_int(pcol, n)?;
+    let nparts = off.len().saturating_sub(1);
+    if nob.saturating_mul(nparts) > n.saturating_mul(4) + (1 << 20) {
+        // too many partitions for per-partition counting arrays: packed-key sort
+        sort_segments_int(&mut rows, &off, ocol, item);
+        return Some(FlatParts { rows, off, key_sorted: true });
+    }
+    let obucket = |x: &Option<i64>| match x {
+        None => if nulls_first { 0 } else { nob - 1 },
+        Some(v) => {
+            let i = v.wrapping_sub(olo) as usize;
+            let i = if item.desc { orange as usize - 1 - i } else { i };
+            i + if nulls_first { 1 } else { 0 }
+        }
+    };
+    let mut aux = vec![0usize; n];
+    // partition segments of rows/aux in parallel (about 64 runs of whole partitions)
+    let runs = 64usize.min(nparts).max(1);
+    let target = n / runs + 1;
+    let mut cuts = vec![0usize];
+    for p in 1..nparts { if off[p] - off[*cuts.last().unwrap()] >= target { cuts.push(p); } }
+    cuts.push(nparts);
+    let mut slices: Vec<(&mut [usize], &mut [usize], usize, usize)> = Vec::with_capacity(cuts.len());
+    let (mut rest_r, mut rest_a): (&mut [usize], &mut [usize]) = (&mut rows, &mut aux);
+    for w in cuts.windows(2) {
+        let len = off[w[1]] - off[w[0]];
+        let (a, r2) = std::mem::take(&mut rest_r).split_at_mut(len);
+        let (b, a2) = std::mem::take(&mut rest_a).split_at_mut(len);
+        slices.push((a, b, w[0], w[1]));
+        rest_r = r2;
+        rest_a = a2;
+    }
+    slices.into_par_iter().for_each(|(seg_r, seg_a, p0, p1)| {
+        let base = off[p0];
+        let mut counts = vec![0u32; nob];
+        let mut next = vec![0usize; nob];
+        for p in p0..p1 {
+            let (lo, hi) = (off[p] - base, off[p + 1] - base);
+            if hi - lo < 2 { continue; }
+            counts.iter_mut().for_each(|c| *c = 0);
+            for &r in &seg_r[lo..hi] { counts[obucket(&ocol[r])] += 1; }
+            let mut at = lo;
+            for b in 0..nob { next[b] = at; at += counts[b] as usize; }
+            for &r in &seg_r[lo..hi] {
+                let b = obucket(&ocol[r]);
+                seg_a[next[b]] = r;
+                next[b] += 1;
+            }
+            seg_r[lo..hi].copy_from_slice(&seg_a[lo..hi]);
+        }
+    });
+    Some(FlatParts { rows, off, key_sorted: true })
+}
+
 /// `ROW_NUMBER() OVER (spec)` as an Int64 column, without one value or one list per row / partition (the same numbers
 /// as `evaluate_cols_keep`: rows of a partition in row order, stably sorted by the ORDER BY keys). Hands the
 /// partitions back in `keep` like `evaluate_cols_keep`. None (use `evaluate_cols_keep`) when switched off, when a
@@ -750,17 +914,21 @@ pub(crate) fn row_number_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&
     if crate::testing::slow_window() || crate::testing::no_fast_window() || crate::testing::no_typed_sort() || n == 0 { return None; }
     let __tw = std::time::Instant::now();
     macro_rules! wprof { ($($a:tt)*) => { if crate::executor::prof_on() { eprintln!("[prof] {:>8.1} ms  row_number: {}", __tw.elapsed().as_secs_f64()*1000.0, format!($($a)*)); } } }
-    let mut fp = match key_sorted_parts(spec, n, pcols) {
-        Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
-        None => {
-            let (pids, nparts) = if spec.partition_by.is_empty() { (vec![0u32; n], 1) } else { fast_pids(spec, n, pcols)? };
-            wprof!("partition ids n={nparts}");
-            flat_by_pid(&pids, nparts)
+    let mut already_ordered = false;
+    let mut fp = match row_number_counting_parts(spec, n, pcols, ocols) {
+        Some(fp) => { already_ordered = true; wprof!("counting partitions n={}", fp.len()); fp }
+        None => match key_sorted_parts(spec, n, pcols) {
+            Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
+            None => {
+                let (pids, nparts) = if spec.partition_by.is_empty() { (vec![0u32; n], 1) } else { fast_pids(spec, n, pcols)? };
+                wprof!("partition ids n={nparts}");
+                flat_by_pid(&pids, nparts)
+            }
         }
     };
     let nparts = fp.len();
     wprof!("flat partitions");
-    if !spec.order_by.is_empty() {
+    if !already_ordered && !spec.order_by.is_empty() {
         // ORDER BY keys as in `sorted_parts_p`: a resolved column in place, anything else one value per row
         let ocol = |k: usize| -> Option<&ColumnData> {
             if spec.frame.is_some() { return None; }
@@ -775,15 +943,38 @@ pub(crate) fn row_number_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&
             for k in &kcols { let o = k.cmp(*a, *b); if o != Ordering::Equal { return o; } }
             Ordering::Equal
         };
-        // every partition sorted in place (stable, like `build` in `sorted_parts_p`)
+        // every partition sorted in place (stable, like `build` in `sorted_parts_p`);
+        // one integer ORDER BY column sorts by packed keys instead of the comparator
         let FlatParts { rows, off, .. } = &mut fp;
-        sort_segments(rows, off, &cmp);
+        match if spec.order_by.len() == 1 { ocol(0) } else { None } {
+            Some(ColumnData::Int64(col)) => sort_segments_int(rows, off, col, &spec.order_by[0]),
+            _ => sort_segments(rows, off, &cmp),
+        }
     }
     wprof!("partitions sorted");
     let mut out: Vec<Option<i64>> = vec![None; n];
-    for p in 0..nparts {
-        let (lo, hi) = (fp.off[p], fp.off[p + 1]);
-        for (i, &r) in fp.rows[lo..hi].iter().enumerate() { out[r] = Some(i as i64 + 1); }
+    if n >= PAR_MIN_ROWS && nparts > 1 {
+        // partitions write disjoint rows, in parallel
+        struct OutScatter(*mut Option<i64>);
+        // SAFETY: every row belongs to exactly one partition, written once.
+        unsafe impl Sync for OutScatter {}
+        impl OutScatter {
+            // SAFETY: caller guarantees the index is in bounds and written by one thread only.
+            unsafe fn write(&self, at: usize, v: Option<i64>) { unsafe { *self.0.add(at) = v; } }
+        }
+        let scatter = OutScatter(out.as_mut_ptr());
+        (0..nparts).into_par_iter().for_each(|p| {
+            let (lo, hi) = (fp.off[p], fp.off[p + 1]);
+            for (i, &r) in fp.rows[lo..hi].iter().enumerate() {
+                // SAFETY: r is in this partition only (see above).
+                unsafe { scatter.write(r, Some(i as i64 + 1)); }
+            }
+        });
+    } else {
+        for p in 0..nparts {
+            let (lo, hi) = (fp.off[p], fp.off[p + 1]);
+            for (i, &r) in fp.rows[lo..hi].iter().enumerate() { out[r] = Some(i as i64 + 1); }
+        }
     }
     if !crate::testing::no_window_order() { *keep = Some(fp); }
     crate::testing::FAST_WINDOW_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1616,7 +1807,12 @@ fn typed_parts(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> 
         // a partition already in order stays as it is (the stable sort would not move it either)
         let FlatParts { rows, off, .. } = &mut fp;
         let sorted = (0..off.len().saturating_sub(1)).into_par_iter().all(|p| rows[off[p]..off[p + 1]].windows(2).all(|w| cmp(&w[0], &w[1]) != Ordering::Greater));
-        if !sorted { sort_segments(rows, off, &cmp); }
+        if !sorted {
+            match if spec.order_by.len() == 1 && spec.frame.is_none() { ocol_of(n, ocols, 0) } else { None } {
+                Some(ColumnData::Int64(col)) => sort_segments_int(rows, off, col, &spec.order_by[0]),
+                _ => sort_segments(rows, off, &cmp),
+            }
+        }
     }
     Some(fp)
 }
