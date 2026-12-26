@@ -154,6 +154,8 @@ pub struct UnpivotClause {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectStmt {
     pub distinct:      bool,
+    /// `SELECT DISTINCT ON (expr, ..)`: keep the first row per key tuple in ORDER BY order.
+    pub distinct_on:   Vec<Expr>,
     pub projections:   Vec<Projection>,
     pub from:          TableExpr,
     pub joins:         Vec<JoinClause>,
@@ -194,7 +196,7 @@ impl SelectStmt {
     /// `SELECT * FROM <from>` with every other clause empty.
     pub fn star_from(from: TableExpr) -> SelectStmt {
         SelectStmt {
-            distinct: false, projections: vec![Projection::Star], from, joins: Vec::new(), where_clause: None,
+            distinct: false, distinct_on: Vec::new(), projections: vec![Projection::Star], from, joins: Vec::new(), where_clause: None,
             group_by: Vec::new(), grouping: Grouping::Plain, group_exprs: Vec::new(), group_sets: Vec::new(),
             windows: Vec::new(), having: None, qualify: None, order_by: Vec::new(), limit: None, offset: None,
             scan_limit: None, lateral_views: Vec::new(), pivot: None, unpivot: None, hints: Vec::new(),

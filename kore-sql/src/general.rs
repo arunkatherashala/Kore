@@ -41,6 +41,7 @@ pub fn needs_general(s: &SelectStmt) -> bool {
     if !s.group_exprs.is_empty() || !s.windows.is_empty() || s.qualify.is_some() { return true; }
     if s.grouping != Grouping::Plain && !s.group_by.is_empty() { return true; }
     if s.distinct && (s.limit.is_some() || s.offset.is_some()) { return true; }
+    if !s.distinct_on.is_empty() { return true; }
     if ungrouped_projection(s) { return true; }
     let special = |e: &Expr| any_node(e, &|x| matches!(x, Expr::AggX { .. } | Expr::Window { .. }) || is_grouping_fn(x) || is_subq(x));
     for p in &s.projections {
@@ -1360,6 +1361,18 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         window::sort_rows_in(&mut order, &wkeys, &items);
     }
     gprof!("sorted");
+    if !stmt.distinct_on.is_empty() {
+        // DISTINCT ON: rows are already in ORDER BY order; keep the first row of each key tuple.
+        // Keys evaluate against the pre-projection block (same row indexing as `order`).
+        let n_rows = g_block.num_rows;
+        let key_cols: Vec<Vec<ExprVal>> = stmt.distinct_on.iter()
+            .map(|e| evaluator.eval_all(e, &g_block, n_rows)).collect();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        order.retain(|&r| {
+            let vals: Vec<ExprVal> = key_cols.iter().map(|c| c[r].clone()).collect();
+            seen.insert(row_key(&vals))
+        });
+    }
     if stmt.distinct {
         // Typed codes per output column (same equality as the old text row key), combined into one id per row;
         // keep the first row of each id. No per-row String key or value clones.

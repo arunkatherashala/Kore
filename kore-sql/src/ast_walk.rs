@@ -198,6 +198,7 @@ pub fn map_stmt_exprs(s: &SelectStmt, f: &mut dyn FnMut(&Expr) -> Option<Expr>) 
     out.having = s.having.as_ref().map(|e| map_expr(e, f));
     out.qualify = s.qualify.as_ref().map(|e| map_expr(e, f));
     out.group_exprs = s.group_exprs.iter().map(|e| map_expr(e, f)).collect();
+    out.distinct_on = s.distinct_on.iter().map(|e| map_expr(e, f)).collect();
     out.order_by = s.order_by.iter().map(|o| map_order(o, f)).collect();
     out.windows = s.windows.iter().map(|(n, w)| (n.clone(), map_spec(w, f))).collect();
     for j in &mut out.joins {
@@ -212,6 +213,7 @@ pub fn walk_own_exprs(s: &SelectStmt, f: &mut dyn FnMut(&Expr)) {
     for j in &s.joins { if let Some(e) = &j.on.expr { walk_expr(e, false, f); } }
     for e in [&s.where_clause, &s.having, &s.qualify].into_iter().flatten() { walk_expr(e, false, f); }
     for g in &s.group_exprs { walk_expr(g, false, f); }
+    for g in &s.distinct_on { walk_expr(g, false, f); }
     for o in &s.order_by { walk_expr(&o.expr, false, f); }
     for (_, w) in &s.windows {
         for p in &w.partition_by { walk_expr(p, false, f); }

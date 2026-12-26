@@ -5228,7 +5228,7 @@ fn correlated_scalar_values(outer: &DataBlock, sq: &SelectStmt, ctx: &KqlContext
         projections.push(Projection::Expr { expr: e.clone(), alias: Some(format!("__a{j}")) });
     }
     let inner = SelectStmt {
-        distinct: false, projections,
+        distinct: false, distinct_on: Vec::new(), projections,
         from: sq.from.clone(), joins: sq.joins.clone(),
         where_clause: crate::rewrite::and_all(inner_filters),
         group_by: Vec::new(), grouping: Grouping::Plain, having: None, qualify: None, order_by: Vec::new(),
@@ -5911,7 +5911,7 @@ fn rewrite_exists_multi(sq: &SelectStmt, negated: bool, ctx: &KqlContext) -> Opt
     }
     let (inner_key, outer_expr) = corr?;
     let inner = SelectStmt {
-        distinct: false,
+        distinct: false, distinct_on: Vec::new(),
         projections: vec![Projection::Expr { expr: inner_key, alias: Some("__k".into()) }],
         from: sq.from.clone(), joins: sq.joins.clone(),
         where_clause: crate::rewrite::and_all(inner_filters),

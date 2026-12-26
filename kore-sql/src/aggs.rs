@@ -242,8 +242,25 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                     None => { index.insert(k, counts.len()); counts.push((arg(0, r).clone(), 1)); }
                 }
             }
+            // MODE() WITHIN GROUP (ORDER BY x [DESC]) passes a desc flag: ties go to the first
+            // value in that ordering (smallest asc / largest desc), as in Postgres. Plain MODE(x)
+            // keeps first-seen tie-breaking.
+            let ordered_desc = inp.args.get(1).and_then(|a| a.first()).map(|v| matches!(v, V::Bool(true)));
             let mut best: Option<&(V, usize)> = None;
-            for c in &counts { if best.map_or(true, |b| c.1 > b.1) { best = Some(c); } }
+            for c in &counts {
+                let better = match best {
+                    None => true,
+                    Some(b) if c.1 != b.1 => c.1 > b.1,
+                    Some(b) => match ordered_desc {
+                        Some(desc) => {
+                            let o = total_cmp(&c.0, &b.0);
+                            if desc { o == Ordering::Greater } else { o == Ordering::Less }
+                        }
+                        None => false,
+                    },
+                };
+                if better { best = Some(c); }
+            }
             best.map(|b| b.0.clone()).unwrap_or(V::Null)
         }
         "COUNT_IF" => V::Int(rows.iter().filter(|&&r| matches!(arg(0, r), V::Bool(true))).count() as i64),
