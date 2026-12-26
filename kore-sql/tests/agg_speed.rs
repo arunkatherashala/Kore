@@ -864,3 +864,65 @@ fn topk_heap_matches_old_path() {
         assert_eq!(a, b, "{q}");
     }
 }
+
+#[test]
+fn distinct_radix_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let n = 120_000usize;
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        // high cardinality text with NULLs, duplicates straddling chunk boundaries
+        Column::str_col("s", (0..n).map(|i| if i % 17 == 3 { None } else { Some(format!("user_{}", i % 60_000)) }).collect()),
+        // low cardinality text
+        Column::str_col("cat", (0..n).map(|i| Some(["alpha", "beta", "gamma"][i % 3].to_string())).collect()),
+        // wide-range ints (past the narrow bitset path) with NULLs
+        Column::int64("w", (0..n).map(|i| if i % 13 == 5 { None } else { Some((i as i64 * 2654435761) % 1_000_003) }).collect()),
+        // floats incl NaN / -0.0 / 0.0
+        Column::float64("x", (0..n).map(|i| if i % 11 == 2 { None } else { Some([1.5, -0.0, 0.0, f64::NAN, 2.5][i % 5]) }).collect()),
+        Column::int64("g", (0..n).map(|i| Some((i % 100) as i64)).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_distinct_fast(on);
+    for q in [
+        "SELECT DISTINCT s FROM t",
+        "SELECT DISTINCT cat FROM t",
+        "SELECT DISTINCT w FROM t",
+        "SELECT DISTINCT x FROM t",
+        "SELECT DISTINCT g FROM t",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+}
+
+#[test]
+fn global_agg_fast_scan_matches_old_path() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // >= 100k rows so the multi-accumulator float scan is exercised
+    let n = 150_000usize;
+    let mut c = KqlContext::new();
+    c.register("t", DataBlock::new(vec![
+        Column::int64("v", (0..n).map(|i| if i % 13 == 4 { None } else { Some(((i * 37) % 2000) as i64 - 1000) }).collect()),
+        Column::int64("vn", (0..n).map(|i| if i % 7 == 0 { None } else { Some(i as i64 % 500) }).collect()),
+        Column::float64("x", (0..n).map(|i| if i % 11 == 2 { None } else { Some(((i * 97) % 10000) as f64 / 100.0) }).collect()),
+        Column::int64("big", (0..n).map(|i| Some(((i as i64 % 1000) - 500) * (1i64 << 40))).collect()),
+    ]).unwrap());
+    let off = |on: bool| kore_sql::testing::set_no_dense_agg(on);
+    // integer aggregates and counts: exact, bit for bit
+    for q in [
+        "SELECT COUNT(*) AS c, SUM(v) AS s, MIN(v) AS mn, MAX(v) AS mx, COUNT(vn) AS cv, COUNT(x) AS cx FROM t",
+        "SELECT SUM(big) AS s, MIN(big) AS mn, MAX(big) AS mx FROM t",
+        "SELECT COUNT(v) AS c FROM t WHERE v > 0",
+    ] {
+        let (a, b) = both(&c, q, &off);
+        assert_eq!(a, b, "{q}");
+    }
+    // float AVG at this size is already partition-order dependent; compare closely
+    let get_avg = |off_on: bool| -> f64 {
+        off(off_on);
+        let r = c.query("SELECT COUNT(*) AS c, SUM(v) AS s, AVG(x) AS a, MIN(v) AS mn, MAX(v) AS mx, COUNT(vn) AS cv FROM t").unwrap();
+        off(false);
+        match &r.columns[2].data { ColumnData::Float64(v) => v[0].unwrap(), _ => panic!("avg not float") }
+    };
+    let (a, b) = (get_avg(false), get_avg(true));
+    assert!((a - b).abs() < 1e-9, "avg {a} vs oracle {b}");
+}

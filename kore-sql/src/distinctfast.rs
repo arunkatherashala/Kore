@@ -295,33 +295,161 @@ fn distinct_keep_int_narrow(v: &[Option<i64>]) -> Option<Vec<usize>> {
 }
 
 /// First-occurrence row indices of the distinct values of one column, in first-seen order.
+///
+/// Radix path (same shape as `count_distinct` / `group_highcard`): hash every row,
+/// scatter (hash, row) into 256 top-byte buckets (rows stay in ascending order inside
+/// a bucket), dedup per bucket with a small open-addressing table keeping the first
+/// row per hash, then restore first-seen order through a bitmap scan. The previous
+/// per-chunk HashMap tree-merge re-inserted every distinct value several times into
+/// cache-cold tables and serially sorted the keep list: ~165ms for SELECT DISTINCT
+/// over 500k distinct strings in 1M rows, where hashing itself is a few ms.
+/// Hashes go through a bijective splitmix64 finalizer first, so bucket distribution
+/// is uniform for every column type (wide ints, float keys, dictionary codes have
+/// clustered top bytes) while hash equality is preserved exactly. NULLs are handled
+/// out of band (first NULL row only), so no hash value is reserved as a sentinel.
 fn distinct_keep_single(col: &Column) -> Vec<usize> {
     let n = col.data.len();
     if let ColumnData::Int64(v) = &col.data {
         if let Some(keep) = distinct_keep_int_narrow(v) { return keep; }
     }
-    // hash every row in parallel (NULL gets a sentinel hash), sort (hash, row), keep the
-    // smallest row per hash, then restore first-seen order. Equal hashes are confirmed by the
-    // caller only through the gathered rows; text hash collisions follow the same 64-bit
-    // equality the general GROUP BY already accepts.
-    // parallel chunk sets of value hashes (a sort of 1M pairs costs more than the hashing when
-    // few values are distinct), merged keeping the smallest row per hash
+    if n > u32::MAX as usize {
+        // representative rows are u32 in the radix path; fall back to the hash-map merge
+        return distinct_keep_single_slow(col);
+    }
+    #[inline]
+    fn mix(mut h: u64) -> u64 {
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^ (h >> 31)
+    }
+    const BUCKETS: usize = 256;
+    let nch = (rayon::current_num_threads() * 2).max(1);
+    let span = n.div_ceil(nch).max(1);
+    // phase 1: hash every row and count bucket sizes in the same pass
+    let mut keys: Vec<u64> = vec![0; n];
+    let mut nulls: Vec<u8> = vec![0; n];
+    let chunk_info: Vec<([u32; BUCKETS], u32)> = keys.par_chunks_mut(span)
+        .zip(nulls.par_chunks_mut(span))
+        .enumerate()
+        .map(|(c, (kch, nch_nulls))| {
+            let lo = c * span;
+            let mut counts = [0u32; BUCKETS];
+            let mut first_null = u32::MAX;
+            for (i, (k, is_null)) in kch.iter_mut().zip(nch_nulls.iter_mut()).enumerate() {
+                match cell_hash(&col.data, lo + i) {
+                    Some(h) => {
+                        let m = mix(h);
+                        *k = m;
+                        counts[(m >> 56) as usize] += 1;
+                    }
+                    None => {
+                        *is_null = 1;
+                        if first_null == u32::MAX { first_null = (lo + i) as u32; }
+                    }
+                }
+            }
+            (counts, first_null)
+        }).collect();
+    let first_null = chunk_info.iter().map(|&(_, f)| f).min().unwrap_or(u32::MAX);
+    let nch = chunk_info.len();
+    let mut seg = vec![0usize; BUCKETS * nch + 1];
+    {
+        let mut at = 0usize;
+        for b in 0..BUCKETS {
+            for c in 0..nch {
+                seg[b * nch + c] = at;
+                at += chunk_info[c].0[b] as usize;
+            }
+        }
+        seg[BUCKETS * nch] = at;
+    }
+    let total = seg[BUCKETS * nch];
+    let mut flat: Vec<(u64, u32)> = Vec::with_capacity(total);
+    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
+    // come from the counts of the same keys), before flat is read.
+    unsafe { flat.set_len(total); }
+    struct Scatter(*mut (u64, u32));
+    // SAFETY: chunks write disjoint segment ranges (see seg construction).
+    unsafe impl Sync for Scatter {}
+    impl Scatter {
+        // SAFETY: caller guarantees the index is in bounds and written by one thread only.
+        unsafe fn write(&self, at: usize, v: (u64, u32)) { unsafe { *self.0.add(at) = v; } }
+    }
+    let scatter = Scatter(flat.as_mut_ptr());
+    keys.par_chunks(span).zip(nulls.par_chunks(span)).enumerate().for_each(|(c, (ch, nch_nulls))| {
+        let mut cur: [usize; BUCKETS] = std::array::from_fn(|b| seg[b * nch + c]);
+        let lo = c * span;
+        for (i, (&k, &is_null)) in ch.iter().zip(nch_nulls).enumerate() {
+            if is_null != 0 { continue; }
+            let b = (k >> 56) as usize;
+            // SAFETY: cur[b] stays inside chunk c's segment of bucket b.
+            unsafe { scatter.write(cur[b], (k, (lo + i) as u32)); }
+            cur[b] += 1;
+        }
+    });
+    drop(keys);
+    drop(nulls);
+    drop(chunk_info);
+    // phase 2: per bucket, first row per hash. Bucket rows arrive in ascending row
+    // order, so the first insertion of a hash carries its first-seen row.
+    let per_bucket: Vec<Vec<u32>> = (0..BUCKETS).into_par_iter().map(|b| {
+        let rows = &flat[seg[b * nch]..seg[(b + 1) * nch]];
+        if rows.is_empty() { return Vec::new(); }
+        let cap = (rows.len() * 2 + 16).next_power_of_two();
+        let mask = cap - 1;
+        let mut tkeys = vec![0u64; cap];
+        let mut treps = vec![u32::MAX; cap];
+        let mut reps: Vec<u32> = Vec::with_capacity(rows.len() / 2 + 16);
+        for &(k, r) in rows {
+            let mut at = ((k >> 32) as usize) & mask;
+            loop {
+                if treps[at] == u32::MAX {
+                    tkeys[at] = k;
+                    treps[at] = r;
+                    reps.push(r);
+                    break;
+                }
+                if tkeys[at] == k { break; }
+                at = (at + 1) & mask;
+            }
+        }
+        reps
+    }).collect();
+    drop(flat);
+    drop(seg);
+    // phase 3: first-seen order via bitmap + parallel compaction (no sort)
+    let mut is_first = vec![0u8; n];
+    for reps in &per_bucket {
+        for &r in reps { is_first[r as usize] = 1; }
+    }
+    if first_null != u32::MAX { is_first[first_null as usize] = 1; }
+    is_first.par_chunks(1 << 16).enumerate()
+        .flat_map_iter(|(ci, ch)| {
+            let base = ci * (1 << 16);
+            ch.iter().enumerate().filter(|(_, &x)| x != 0).map(move |(i, _)| base + i)
+        })
+        .collect()
+}
+
+/// Hash-map merge fallback for inputs too large for u32 representative rows.
+fn distinct_keep_single_slow(col: &Column) -> Vec<usize> {
+    let n = col.data.len();
     let nch = rayon::current_num_threads().max(1) * 2;
     let span = n.div_ceil(nch).max(1);
-    let chunks: Vec<HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>>> = (0..nch).into_par_iter().map(|c| {
+    let chunks: Vec<HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>>> = (0..nch).into_par_iter().map(|c| {
         let (lo, hi) = ((c * span).min(n), ((c + 1) * span).min(n));
-        let mut map: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>> = HashMap::default();
+        let mut map: HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>> = HashMap::default();
         for r in lo..hi {
             let k = match cell_hash(&col.data, r) { Some(h) => (h, false), None => (0, true) };
-            map.entry(k).or_insert(r as u32);
+            map.entry(k).or_insert(r);
         }
         map
     }).collect();
-    // tree-merge the chunk maps in parallel: the serial merge re-inserts every distinct
-    // value on one thread and dominated at high cardinality
-    fn merge_maps(a: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>>,
-                  b: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>>)
-        -> HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>> {
+    fn merge_maps(a: HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>>,
+                  b: HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>>)
+        -> HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>> {
         let (mut big, small) = if a.len() >= b.len() { (a, b) } else { (b, a) };
         for (k, r) in small {
             let e = big.entry(k).or_insert(r);
@@ -343,7 +471,7 @@ fn distinct_keep_single(col: &Column) -> Vec<usize> {
         chunks = pairs.into_par_iter().map(|(a, b)| merge_maps(a, b)).collect();
     }
     let first = chunks.pop().unwrap_or_default();
-    let mut keep: Vec<usize> = first.values().map(|&r| r as usize).collect();
+    let mut keep: Vec<usize> = first.values().copied().collect();
     keep.sort_unstable();
     keep
 }
@@ -1077,7 +1205,15 @@ fn gather_col(data: &ColumnData, idx: &[usize]) -> ColumnData {
         ColumnData::Int64(v) => ColumnData::Int64(idx.par_iter().map(|&r| v[r]).collect()),
         ColumnData::Float64(v) => ColumnData::Float64(idx.par_iter().map(|&r| v[r]).collect()),
         ColumnData::Bool(v) => ColumnData::Bool(idx.par_iter().map(|&r| v[r]).collect()),
-        ColumnData::Str(v) => ColumnData::Str(idx.par_iter().map(|&r| v[r].clone()).collect()),
+        ColumnData::Str(v) => {
+            // preallocated chunked gather: deterministic chunks, sequential writes,
+            // no rayon collect machinery over hundreds of thousands of clones
+            let mut out: Vec<Option<String>> = vec![None; idx.len()];
+            out.par_chunks_mut(8192).zip(idx.par_chunks(8192)).for_each(|(dst, src)| {
+                for (d, &i) in dst.iter_mut().zip(src) { *d = v.get(i).and_then(|x| x.clone()); }
+            });
+            ColumnData::Str(out)
+        }
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
             codes: idx.par_iter().map(|&r| codes[r]).collect(),
             dict: dict.clone(),

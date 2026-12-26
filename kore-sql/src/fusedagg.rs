@@ -595,6 +595,240 @@ fn accum_global(func: &AggFunc, sel: &[u32], get: impl Fn(usize) -> Option<f64>,
     cnt[0] = c;
 }
 
+/// Fast whole-slice column statistics for the global-aggregate path.
+///
+/// `Option<i64>`/`Option<f64>` columns are 16 bytes per row (tag + value), twice
+/// the bytes of the validity-bitmap layout other engines scan, so a global
+/// aggregate over several columns is memory-bandwidth bound: the old per-window
+/// loop through the selection vector took ~4.4ms for COUNT(*)/SUM(v)/AVG(x)/
+/// MIN(v)/MAX(v)/COUNT(vn) over 1M rows where Polars takes ~1.2ms. Scanning the
+/// slice directly with several independent accumulators (and, on AVX-512, a
+/// deinterleave of tag/value pairs) gets close to the bandwidth floor.
+///
+/// Exactness: integer sums accumulate exactly (i128 scalar / i64 lanes with a
+/// magnitude guard and scalar redo), min/max/count are exact. Float sums use
+/// several accumulators, which changes rounding order; that is only enabled for
+/// large tables, where aggregation is already split across threads and the
+/// addition order is partition-dependent anyway. Float MIN/MAX keep the old
+/// loop (NaN / signed-zero semantics), as do small tables.
+struct ColStats { sum: f64, mn: f64, mx: f64, c: u64 }
+
+/// True when `Option<i64>`/`Option<f64>` really are laid out as (tag u64, value)
+/// with tag 0 = None, 1 = Some, verified on probe values at runtime. The raw
+/// AVX-512 scan relies on it; anything else takes the safe scalar path.
+fn option_layout_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        let probe_i: [Option<i64>; 2] = [Some(0x0102_0304_0506_0708), None];
+        let probe_f: [Option<f64>; 2] = [Some(1.5), None];
+        let bytes_i = unsafe { std::slice::from_raw_parts(probe_i.as_ptr() as *const u8, 32) };
+        let bytes_f = unsafe { std::slice::from_raw_parts(probe_f.as_ptr() as *const u8, 32) };
+        std::mem::size_of::<Option<i64>>() == 16
+            && std::mem::size_of::<Option<f64>>() == 16
+            && bytes_i[0..8] == 1u64.to_ne_bytes()
+            && bytes_i[8..16] == 0x0102_0304_0506_0708i64.to_ne_bytes()
+            && bytes_i[16..24] == 0u64.to_ne_bytes()
+            && bytes_f[0..8] == 1u64.to_ne_bytes()
+            && bytes_f[8..16] == 1.5f64.to_bits().to_ne_bytes()
+            && bytes_f[16..24] == 0u64.to_ne_bytes()
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+fn avx512_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        option_layout_ok()
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512dq")
+            && std::is_x86_feature_detected!("avx512vl")
+    })
+}
+
+/// (sum, min, max, count) of an integer column slice, exact. `seed` is added to
+/// the sum the same way the old loop seeded its accumulator.
+fn fast_int_stats(v: &[Option<i64>], seed: f64) -> ColStats {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 {
+        // SAFETY: feature-detected above; layout probe-verified; reads stay
+        // inside the slice (full 4-row blocks, scalar tail).
+        let (sum, mn, mx, c) = unsafe { int_stats_avx512(v) };
+        // i64 lane sums can only overflow when values are huge; redo exactly then
+        if mn > -(1i64 << 49) && mx < (1i64 << 49) {
+            return ColStats { sum: seed + sum as f64, mn: mn as f64, mx: mx as f64, c };
+        }
+    }
+    let (mut s0, mut s1, mut s2, mut s3) = (0i128, 0i128, 0i128, 0i128);
+    let (mut mn, mut mx, mut c) = (i64::MAX, i64::MIN, 0u64);
+    let mut chunks = v.chunks_exact(4);
+    for ch in &mut chunks {
+        s0 += ch[0].unwrap_or(0) as i128;
+        s1 += ch[1].unwrap_or(0) as i128;
+        s2 += ch[2].unwrap_or(0) as i128;
+        s3 += ch[3].unwrap_or(0) as i128;
+        for o in ch {
+            if let Some(x) = o { c += 1; mn = mn.min(*x); mx = mx.max(*x); }
+        }
+    }
+    for o in chunks.remainder() {
+        if let Some(x) = o { c += 1; s0 += *x as i128; mn = mn.min(*x); mx = mx.max(*x); }
+    }
+    if c == 0 {
+        return ColStats { sum: seed, mn: f64::INFINITY, mx: f64::NEG_INFINITY, c };
+    }
+    // Beyond 2^40 the exact sum converted once can differ from the old sequential
+    // f64 accumulation (and the integral-output check bails to the general path
+    // for SUM anyway); keep the old semantics there by recomputing its way.
+    if mn <= -(1i64 << 40) || mx >= (1i64 << 40) {
+        let (mut sum, mut mnf, mut mxf) = (seed, f64::INFINITY, f64::NEG_INFINITY);
+        for o in v {
+            if let Some(x) = o {
+                let x = *x as f64;
+                sum += x;
+                if x < mnf { mnf = x; }
+                if x > mxf { mxf = x; }
+            }
+        }
+        return ColStats { sum, mn: mnf, mx: mxf, c };
+    }
+    ColStats { sum: seed + (s0 + s1 + s2 + s3) as f64, mn: mn as f64, mx: mx as f64, c }
+}
+
+/// (sum, count) of a float column slice with several accumulators. Only called
+/// for large tables (see ColStats note); MIN/MAX are not computed here.
+fn fast_float_sum(v: &[Option<f64>], seed: f64) -> (f64, u64) {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 {
+        // SAFETY: as int_stats_avx512.
+        let (sum, c) = unsafe { float_sum_avx512(v) };
+        return (seed + sum, c);
+    }
+    let (mut a0, mut a1, mut a2, mut a3) = (0f64, 0f64, 0f64, 0f64);
+    let mut c = 0u64;
+    let mut chunks = v.chunks_exact(4);
+    for ch in &mut chunks {
+        a0 += ch[0].unwrap_or(0.0);
+        a1 += ch[1].unwrap_or(0.0);
+        a2 += ch[2].unwrap_or(0.0);
+        a3 += ch[3].unwrap_or(0.0);
+        c += ch.iter().filter(|o| o.is_some()).count() as u64;
+    }
+    for o in chunks.remainder() {
+        if let Some(x) = o { c += 1; a0 += *x; }
+    }
+    (seed + ((a0 + a1) + (a2 + a3)), c)
+}
+
+/// Non-NULL count of an integer/float column slice (tag scan).
+fn fast_count<T>(v: &[Option<T>]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 && std::mem::size_of::<Option<T>>() == 16 {
+        // SAFETY: layout probe covers Option<i64>/Option<f64>; callers only pass
+        // those. Reads stay inside the slice.
+        return unsafe { count_avx512(v.as_ptr() as *const i64, v.len()) };
+    }
+    v.iter().filter(|o| o.is_some()).count() as u64
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn int_stats_avx512(v: &[Option<i64>]) -> (i64, i64, i64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxv = _mm512_set_epi64(0, 0, 0, 0, 7, 5, 3, 1);
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut vsum = _mm256_setzero_si256();
+        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let mut vmax = _mm256_set1_epi64x(i64::MIN);
+        let mut vcnt = _mm256_setzero_si256();
+        let p = v.as_ptr() as *const i64;
+        let n = v.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let vals = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxv, z));
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            let m = _mm256_sub_epi64(_mm256_setzero_si256(), tags); // 0 or all-ones
+            vsum = _mm256_add_epi64(vsum, _mm256_and_si256(vals, m));
+            vmin = _mm256_min_epi64(vmin, _mm256_blendv_epi8(_mm256_set1_epi64x(i64::MAX), vals, m));
+            vmax = _mm256_max_epi64(vmax, _mm256_blendv_epi8(_mm256_set1_epi64x(i64::MIN), vals, m));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vsum);
+        let mut sum: i64 = buf.iter().sum();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vmin);
+        let mut mn = *buf.iter().min().unwrap();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vmax);
+        let mut mx = *buf.iter().max().unwrap();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for o in &v[i..] {
+            if let Some(x) = o { c += 1; sum += *x; mn = mn.min(*x); mx = mx.max(*x); }
+        }
+        (sum, mn, mx, c)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn float_sum_avx512(v: &[Option<f64>]) -> (f64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxv = _mm512_set_epi64(0, 0, 0, 0, 7, 5, 3, 1);
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut xsum = _mm256_setzero_pd();
+        let mut vcnt = _mm256_setzero_si256();
+        let p = v.as_ptr() as *const i64;
+        let n = v.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let vals = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxv, z));
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            let m = _mm256_sub_epi64(_mm256_setzero_si256(), tags);
+            xsum = _mm256_add_pd(xsum, _mm256_castsi256_pd(_mm256_and_si256(vals, m)));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut fb = [0f64; 4];
+        _mm256_storeu_pd(fb.as_mut_ptr(), xsum);
+        let mut sum = (fb[0] + fb[1]) + (fb[2] + fb[3]);
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for o in &v[i..] {
+            if let Some(x) = o { c += 1; sum += *x; }
+        }
+        (sum, c)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn count_avx512(p: *const i64, n: usize) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut vcnt = _mm256_setzero_si256();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for j in i..n {
+            c += *p.add(2 * j) as u64;
+        }
+        c
+    }
+}
+
 /// Per-thread partial aggregates.
 struct Local {
     keys: Vec<Key>,
@@ -789,14 +1023,33 @@ impl<'a> Job<'a> {
             // per column: (sum, min, max, non-NULL count) over this window's selection; the sum
             // is seeded with the running accumulator so additions happen in the same order
             let mut stats: Vec<(f64, f64, f64, u64)> = Vec::with_capacity(cols.len());
+            // whole window selected: scan slices directly (fast_*_stats) instead of
+            // chasing the selection vector row by row
+            let full = sel.len() == hi - lo;
             for (ci, g) in cols.iter().enumerate() {
                 let seed = self.specs.iter().enumerate()
                     .find(|(si, s)| spec_col[*si] == Some(ci) && matches!(s.func, AggFunc::Sum | AggFunc::Avg))
                     .map(|(si, _)| l.acc[si][0]).unwrap_or(0.0);
                 let (mut sum, mut mn, mut mx, mut c) = (seed, f64::INFINITY, f64::NEG_INFINITY, 0u64);
                 match g {
+                    G::F(v) if full && self.block.num_rows >= 100_000
+                        && !self.specs.iter().enumerate().any(|(si, s)| spec_col[si] == Some(ci) && matches!(s.func, AggFunc::Min | AggFunc::Max)) => {
+                        let (s2, c2) = fast_float_sum(v, seed);
+                        sum = s2; c = c2;
+                    }
                     G::F(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::I(v) if full => {
+                        let st = fast_int_stats(v, seed);
+                        sum = st.sum; mn = st.mn; mx = st.mx; c = st.c;
+                    }
                     G::I(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { let x = x as f64; c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::N(col) if full => {
+                        c = match &col.data {
+                            ColumnData::Int64(v) => fast_count(&v[lo..hi]),
+                            ColumnData::Float64(v) => fast_count(&v[lo..hi]),
+                            _ => sel.iter().filter(|&&i| !is_null_at(col, lo + i as usize)).count() as u64,
+                        };
+                    }
                     G::N(col) => c = sel.iter().filter(|&&i| !is_null_at(col, lo + i as usize)).count() as u64,
                 }
                 stats.push((sum, mn, mx, c));
