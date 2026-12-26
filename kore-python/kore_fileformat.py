@@ -854,9 +854,35 @@ def _select_columns(block: 'DataBlock', columns) -> 'DataBlock':
     return out
 
 
+_UPGRADE_HINT = ("This file was written by KORE >= 1.9.0 (layout kore-3). "
+                 "Upgrade: pip install -U kore-fileformat")
+
+
+def _refuse_newer_layout(path) -> None:
+    """Raise a clear error for files written by KORE >= 1.9.0 (layout kore-3, payload K2RZ/K2RN),
+    which this reader would otherwise reject cryptically or misparse silently."""
+    with open(str(path), 'rb') as f:
+        prefix = f.read(24)
+        if len(prefix) != 24 or prefix[:5] != b'KORE2':
+            return
+        try:
+            binary_start = int(prefix[13:23])
+        except ValueError:
+            return
+        f.seek(0)
+        header = f.read(binary_start)
+        magic = f.read(4)
+    if magic in (b'K2RZ', b'K2RN'):
+        raise ValueError(_UPGRADE_HINT)
+    for line in header.decode('utf-8', errors='replace').split('\n'):
+        if line.startswith('# Layout: ') and line[10:].strip().startswith('kore-3'):
+            raise ValueError(_UPGRADE_HINT)
+
+
 def _load_v3(path):
     """Parse a .kore file into (legacy, kore_bytes, str_dicts, null_positions, bool_cols, schema_order, layout).
     For legacy (non-v3) files only kore_bytes is meaningful."""
+    _refuse_newer_layout(path)
     with open(str(path), 'rb') as f:
         prefix = f.read(_HKORE_OFFSET_LINE)
         if len(prefix) == _HKORE_OFFSET_LINE and prefix[:5] == b'KORE2':
@@ -3712,6 +3738,7 @@ def read_kore(path, columns=None):
             return zlib.decompress(data)
         return data
     want = set(columns) if columns else None
+    _refuse_newer_layout(path)
     with open(str(path), 'rb') as f:
         magic = f.read(4)
         if magic != b'KORE':
@@ -3861,6 +3888,7 @@ def read_hybrid(path, columns=None):
     """Read .hkore � 29 ns/row via O(1) seek + array.fromfile (no intermediate buffer)."""
     import array as _arr, struct
 
+    _refuse_newer_layout(path)
     with open(str(path), 'rb') as f:
         prefix = f.read(_HKORE_OFFSET_LINE)
         if len(prefix) == _HKORE_OFFSET_LINE and prefix[:5] == b'KORE2':
