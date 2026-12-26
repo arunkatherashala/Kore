@@ -940,6 +940,18 @@ def _bind_native(lib):
         lib.kore_block_add_str_nul.restype = ct.c_int
         lib.kore_block_append_columns.argtypes = [ct.c_void_p, ct.c_void_p]
         lib.kore_block_append_columns.restype = ct.c_int
+    if hasattr(lib, 'kore_arrow_column'):  # columns decoded straight into Arrow layout (round 4)
+        lib.kore_arrow_read.argtypes = [ct.c_char_p, ct.c_size_t, p(ct.c_char_p), ct.c_size_t, ct.c_uint32]
+        lib.kore_arrow_read.restype = ct.c_void_p
+        lib.kore_arrow_free.argtypes = [ct.c_void_p]
+        lib.kore_arrow_free.restype = None
+        lib.kore_arrow_shape.argtypes = [ct.c_void_p, p(ct.c_uint64)]
+        lib.kore_arrow_shape.restype = ct.c_int64
+        lib.kore_arrow_take.argtypes = [ct.c_void_p]
+        lib.kore_arrow_take.restype = ct.c_void_p
+        lib.kore_arrow_column.argtypes = [ct.c_void_p, ct.c_size_t, p(ct.c_char_p), p(ct.c_void_p), p(ct.c_uint64),
+                                          p(ct.c_uint64)]
+        lib.kore_arrow_column.restype = ct.c_int
     lib._kore_native_bound = True
 
 
@@ -2885,7 +2897,7 @@ def _block_from_cols(n, cols) -> 'DataBlock':
         elif kind == 'str':
             block.add_column(name, DataType.STR, _decode_strings(values, extra, valid))
         elif kind == 'bool':
-            data = [bool(v) for v in values] if valid is None else [bool(v) if ok else None for v, ok in zip(values, valid)]
+            data = list(map((False, True).__getitem__, values)) if valid is None else [bool(v) if ok else None for v, ok in zip(values, valid)]
             block.add_column(name, DataType.BOOL, data)
         else:
             data = values if valid is None else [v if ok else None for v, ok in zip(values, valid)]
@@ -2935,6 +2947,123 @@ def _r3_lib():
     if lib is None or not hasattr(lib, 'kore_block_add_str_nul'):
         return None
     return lib
+
+
+def _r4_lib():
+    """The native library when it decodes into Arrow layout (kore_arrow_*) and KORE_PY_R4=0 is not set, else None."""
+    if os.environ.get('KORE_PY_R4') == '0':
+        return None
+    lib = _r3_lib()
+    return lib if lib is not None and hasattr(lib, 'kore_arrow_column') else None
+
+
+class _NativeColumn:
+    """One column decoded by kore_arrow_read, in native memory: freed when this object goes away. pyarrow buffers made
+    from it keep it alive. `buf(i)` = (address, bytes) of 0 validity bitmap, 1 offsets, 2 values or text, 3 codes."""
+    __slots__ = ('_lib', '_handle', 'name', 'kind', 'nulls', '_addr', '_size')
+
+    def __init__(self, lib, handle):
+        import ctypes as ct
+        self._lib, self._handle = lib, handle
+        name, nulls = ct.c_char_p(), ct.c_uint64(0)
+        addr, size = (ct.c_void_p * 4)(), (ct.c_uint64 * 4)()
+        self.kind = lib.kore_arrow_column(handle, 0, ct.byref(name), addr, size, ct.byref(nulls))
+        self._addr, self._size, self.nulls = list(addr), list(size), nulls.value
+        self.name = (name.value or b'').decode('utf-8')
+
+    def buf(self, i):
+        return self._addr[i], self._size[i]
+
+    def view(self, i):
+        """The bytes of buffer i as a memoryview; only valid while this object is referenced."""
+        import ctypes as ct
+        addr, size = self.buf(i)
+        return memoryview((ct.c_ubyte * size).from_address(addr)).cast('B') if size else memoryview(b'')
+
+    def __del__(self):
+        handle, self._handle = getattr(self, '_handle', None), None
+        if handle:
+            self._lib.kore_arrow_free(handle)
+
+
+def _r4_columns(lib, buf, columns, codes):
+    """(rows, [_NativeColumn]) of a kore-3 file, or None when the native reader refuses it (the caller then takes the
+    round 3 path, which also raises the precise errors). `codes`: dictionary strings stay codes (kind 4)."""
+    import ctypes as ct
+    if columns is None:
+        names, count = None, 0
+    else:
+        enc = [c.encode('utf-8') for c in columns]
+        names, count = (ct.c_char_p * len(enc))(*enc), len(enc)
+    handle = lib.kore_arrow_read(buf, len(buf), names, count, 1 if codes else 0)
+    if not handle:
+        return None
+    try:
+        rows = ct.c_uint64(0)
+        cols = []
+        for _ in range(lib.kore_arrow_shape(handle, ct.byref(rows))):
+            cols.append(_NativeColumn(lib, lib.kore_arrow_take(handle)))
+        return (rows.value, cols) if all(c.kind >= 0 for c in cols) else None
+    finally:
+        lib.kore_arrow_free(handle)
+
+
+def _r4_arrow(lib, buf, columns):
+    """Arrow table over the native buffers, without copying them."""
+    import pyarrow as pa
+    r = _r4_columns(lib, buf, columns, False)
+    if r is None:
+        return None
+    n, cols = r
+    types = (pa.int64(), pa.float64(), pa.bool_(), pa.string())
+    arrays = {}
+    for c in cols:
+        if n == 0:
+            arrays[c.name] = pa.array([], types[c.kind])
+            continue
+
+        def wrap(i):
+            addr, size = c.buf(i)
+            return pa.foreign_buffer(addr, size, c) if size else pa.py_buffer(b'')
+        parts = [wrap(0) if c.nulls else None]
+        if c.kind == 3:
+            parts.append(wrap(1))
+        parts.append(wrap(2))
+        arrays[c.name] = pa.Array.from_buffers(types[c.kind], n, parts, null_count=c.nulls)
+    return pa.table(arrays)
+
+
+_BIT_BYTES = [bytes(b >> i & 1 for i in range(8)) for b in range(256)]  # bitmap byte -> 8 bytes of 0 / 1
+
+
+def _r4_table_cols(lib, buf, columns):
+    """The columns of a kore-3 file in the shape of `_table_read_cols` (dictify=True), or None."""
+    r = _r4_columns(lib, buf, columns, True)
+    if r is None:
+        return None
+    n, cols = r
+
+    def typed(c, i, code):
+        a = _array_mod.array(code)
+        a.frombytes(c.view(i))
+        return a
+
+    def bits(c, i):
+        return b''.join(map(_BIT_BYTES.__getitem__, c.view(i)))[:n]
+
+    out = []
+    for c in cols:
+        valid = bits(c, 0) if c.nulls and c.kind != 4 else None
+        if c.kind in (0, 1):
+            kind, values, extra = ('i64', 'f64')[c.kind], typed(c, 2, 'qd'[c.kind]), None
+        elif c.kind == 2:
+            kind, values, extra = 'bool', bits(c, 2), None
+        elif c.kind == 3:
+            kind, values, extra = 'str', typed(c, 1, 'I'), bytes(c.view(2))
+        else:
+            kind, values, extra = 'dict32', typed(c, 3, 'I'), (typed(c, 1, 'I'), bytes(c.view(2)))
+        out.append((c.name, kind, values, valid, extra))
+    return n, out
 
 
 def _r3_keep(d, dn):
@@ -3006,7 +3135,11 @@ def _r3_fill_col(lib, handle, nb, dn, d, n):
             try:
                 joined = '\x00'.join(d)  # also proves every value is a str
             except TypeError:
-                return None
+                pa = _r3_pyarrow() if _r4_lib() is not None and set(map(type, d)) == {str, type(None)} else None
+                if pa is None:
+                    return None
+                a = pa.array(d, type=pa.string())  # strings with nulls: offsets + bytes + validity built in C
+                return _r3_add_pa(lib, handle, nb, dn, a, n) if isinstance(a, pa.Array) else None
             try:
                 data = joined.encode('utf-8')
             except UnicodeEncodeError:  # lone surrogates: the older path reports them
@@ -3078,10 +3211,16 @@ def _r3_read(path, columns, mode, dictionary=False):
     del opened
     try:
         if mode == 'block':
-            r = _table_read_cols(lib, buf, columns, True)
+            r = _r4_table_cols(lib, buf, columns) if _r4_lib() is not None else None
+            if r is None:
+                r = _table_read_cols(lib, buf, columns, True)
             return None if r is None else _block_from_cols(*r)
         if _r3_pyarrow() is None:
             return None
+        if not dictionary and _r4_lib() is not None:
+            table = _r4_arrow(lib, buf, columns)
+            if table is not None:
+                return table
         return _r3_arrow(lib, buf, columns, dictionary)
     finally:
         del buf
