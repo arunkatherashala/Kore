@@ -16,7 +16,7 @@ PRIM = {
     "i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
     "usize": "size_t", "f64": "double", "f32": "float",
 }
-HANDLES = ("KoreBlock", "KoreModel", "KoreSession", "KoreArrowTable")
+HANDLES = ("KoreBlock", "KoreModel", "KoreSession", "KoreArrowTable", "KoreEncoded")
 
 
 def ctype(t):

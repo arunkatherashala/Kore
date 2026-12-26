@@ -32,8 +32,20 @@ fn put_block(o: &mut Vec<u8>, v: &[i64]) {
 
 /// Append the blocks of `v`.
 pub(crate) fn pack(out: &mut Vec<u8>, v: &[i64]) {
-    if v.len() <= 4 * BLOCK { for b in v.chunks(BLOCK) { put_block(out, b); } return; }
-    let blocks: Vec<Vec<u8>> = v.par_chunks(BLOCK).map(|b| { let mut o = Vec::new(); put_block(&mut o, b); o }).collect();
+    pack_by(out, v.len(), |i| v[i]);
+}
+
+/// `pack` of the `n` values `f(0..n)`.
+pub(crate) fn pack_by(out: &mut Vec<u8>, n: usize, f: impl Fn(usize) -> i64 + Sync) {
+    let block = |k: usize, o: &mut Vec<u8>| {
+        let (lo, len) = (k * BLOCK, BLOCK.min(n - k * BLOCK));
+        let mut v = [0i64; BLOCK];
+        for (i, x) in v[..len].iter_mut().enumerate() { *x = f(lo + i); }
+        put_block(o, &v[..len]);
+    };
+    let count = n.div_ceil(BLOCK);
+    if count <= 4 { for k in 0..count { block(k, out); } return; }
+    let blocks: Vec<Vec<u8>> = (0..count).into_par_iter().map(|k| { let mut o = Vec::new(); block(k, &mut o); o }).collect();
     out.reserve(blocks.iter().map(Vec::len).sum());
     for b in blocks { out.extend_from_slice(&b); }
 }

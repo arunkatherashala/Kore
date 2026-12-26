@@ -239,7 +239,15 @@ fn decode_str_plain(raw: Cow<'_, [u8]>, n: usize) -> Res<(Values, Option<Vec<u8>
     let mut offsets: Vec<i32> = Vec::with_capacity(n + 1);
     let mut total = 0usize;
     offsets.push(0);
-    for i in 0..n {
+    if valid.is_none() {
+        // lengths below 128 are one byte each: a running sum (no overflow: checked against 2 GiB before)
+        let short = &d[pos..pos + n];
+        if n <= i32::MAX as usize / 128 && short.is_ascii() {
+            offsets.extend(short.iter().map(|&b| { total += b as usize; total as i32 }));
+            pos += n;
+        }
+    }
+    for i in offsets.len() - 1..n {
         if valid.as_ref().map_or(true, |bm| bit(bm, i)) {
             let l = usize::try_from(varint(d, &mut pos)?).map_err(|_| "length overflow")?;
             total = total.checked_add(l).ok_or("length overflow")?;
@@ -248,9 +256,11 @@ fn decode_str_plain(raw: Cow<'_, [u8]>, n: usize) -> Res<(Values, Option<Vec<u8>
         offsets.push(total as i32);
     }
     if d.len() - pos != total { return e("string bytes length mismatch"); }
-    let text = std::str::from_utf8(&d[pos..]).map_err(|_| "invalid UTF-8 in string column")?;
-    if !text.is_ascii() && offsets.par_iter().with_min_len(ROWS).any(|&o| !text.is_char_boundary(o as usize)) {
-        return e("invalid UTF-8 in string column");
+    if !kore_store::strrows::ascii(&d[pos..]) {
+        let text = std::str::from_utf8(&d[pos..]).map_err(|_| "invalid UTF-8 in string column")?;
+        if offsets.par_iter().with_min_len(ROWS).any(|&o| !text.is_char_boundary(o as usize)) {
+            return e("invalid UTF-8 in string column");
+        }
     }
     let (data, start) = match raw { Cow::Owned(v) => (v, pos), Cow::Borrowed(b) => (b[pos..].to_vec(), 0) };
     Ok((Values::Str { offsets, data, start }, valid, n - nn))
@@ -459,9 +469,11 @@ pub fn read(data: &[u8], wanted: Option<&[&str]>, keep_codes: bool) -> Res<Arrow
     };
     if picked.iter().any(|x| x.dtype == DType::StrDict) { return e("legacy dictionary column"); }
     let columns: Res<Vec<ArrowColumn>> = picked.into_par_iter().map(|x| {
-        if compress::crc32(x.payload) != x.crc { return Err(format!("checksum mismatch in column '{}'", x.name)); }
-        let (values, validity, nulls) = decode(x.payload, x.dtype, x.transform, x.stage, rows, keep_codes)
-            .map_err(|m| format!("column '{}': {m}", x.name))?;
+        // the checksum runs next to the decoder; nothing decoded is looked at unless it matches
+        let (decoded, good) = rayon::join(|| decode(x.payload, x.dtype, x.transform, x.stage, rows, keep_codes),
+                                          || compress::crc32(x.payload) == x.crc);
+        if !good { return Err(format!("checksum mismatch in column '{}'", x.name)); }
+        let (values, validity, nulls) = decoded.map_err(|m| format!("column '{}': {m}", x.name))?;
         Ok(ArrowColumn { name: CString::new(x.name.as_str()).map_err(|_| "NUL in column name")?, values, validity, nulls })
     }).collect();
     Ok(ArrowTable { rows, columns: columns? })

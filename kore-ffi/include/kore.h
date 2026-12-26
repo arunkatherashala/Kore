@@ -16,6 +16,7 @@ typedef struct KoreBlock KoreBlock;
 typedef struct KoreModel KoreModel;
 typedef struct KoreSession KoreSession;
 typedef struct KoreArrowTable KoreArrowTable;
+typedef struct KoreEncoded KoreEncoded;
 
 /* Returns a pointer to the last error message, or NULL if no error. */
 /* The pointer is valid until the next KORE call on this thread. */
@@ -151,6 +152,28 @@ uint8_t* kore_write_kore3_payload(const KoreBlock* block, uint32_t stage, size_t
 /* 7-9), nonzero = `write_table_compat` (transforms 0-4 only, every kore-3 reader decodes it). */
 /* Free the result with kore_free_bytes. */
 uint8_t* kore_write_table(const KoreBlock* block, uint32_t compat, size_t* out_len);
+
+/* Encode all columns of a block (`compat` as in kore_write_table). NULL on error. Free with kore_encoded_free. */
+KoreEncoded* kore_encode_block(const KoreBlock* block, uint32_t compat);
+
+/* Encode one string column straight from Arrow-layout buffers (arguments as in kore_block_add_str_arrow), without */
+/* copying it first. NULL on error: offsets that are not ascending or outside `bytes`, invalid UTF-8 (also under a */
+/* null row). */
+KoreEncoded* kore_encode_str_arrow(const char* name, const uint32_t* offsets, const uint8_t* bytes, uint64_t bytes_len, const uint8_t* bitmap, uint64_t offset, uint64_t len, uint32_t compat);
+
+/* Encode one string column without nulls given as `len` values separated by single NUL bytes. NULL on error, also */
+/* when a value contains a NUL itself (the separator count is off). */
+KoreEncoded* kore_encode_str_nul(const char* name, const uint8_t* bytes, uint64_t bytes_len, uint64_t len, uint32_t compat);
+
+/* The bytes of the file before the first payload, for the columns of `tables[0..count]` in that order. The file is */
+/* these bytes followed by the payloads (kore_encoded_payload) of the same columns. NULL on error (also when the row */
+/* counts differ). Free with kore_free_bytes. */
+uint8_t* kore_encoded_head(const KoreEncoded* const* tables, size_t count, size_t* out_len);
+
+/* Address of the payload of column `idx`, owned by the table; `len_out` receives its size. NULL past the last column. */
+const uint8_t* kore_encoded_payload(const KoreEncoded* table, size_t idx, uint64_t* len_out);
+
+void kore_encoded_free(KoreEncoded* ptr);
 
 /* Read any supported .kore file (canonical kore-3 with transforms 0-9, or a pre-canonical layout the */
 /* canonical reader supports). `names` NULL reads every column; otherwise only the `n_names` named */

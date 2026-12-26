@@ -952,6 +952,17 @@ def _bind_native(lib):
         lib.kore_arrow_column.argtypes = [ct.c_void_p, ct.c_size_t, p(ct.c_char_p), p(ct.c_void_p), p(ct.c_uint64),
                                           p(ct.c_uint64)]
         lib.kore_arrow_column.restype = ct.c_int
+    if hasattr(lib, 'kore_encoded_head'):  # columns encoded one by one (round 5)
+        lib.kore_encode_block.argtypes = [ct.c_void_p, ct.c_uint32]
+        lib.kore_encode_str_arrow.argtypes = [ct.c_char_p, ct.c_void_p, ct.c_void_p, ct.c_uint64, ct.c_void_p, ct.c_uint64,
+                                              ct.c_uint64, ct.c_uint32]
+        lib.kore_encode_str_nul.argtypes = [ct.c_char_p, ct.c_void_p, ct.c_uint64, ct.c_uint64, ct.c_uint32]
+        lib.kore_encoded_head.argtypes = [p(ct.c_void_p), ct.c_size_t, p(ct.c_size_t)]
+        lib.kore_encoded_payload.argtypes = [ct.c_void_p, ct.c_size_t, p(ct.c_uint64)]
+        for f in ('kore_encode_block', 'kore_encode_str_arrow', 'kore_encode_str_nul', 'kore_encoded_head', 'kore_encoded_payload'):
+            getattr(lib, f).restype = ct.c_void_p
+        lib.kore_encoded_free.argtypes = [ct.c_void_p]
+        lib.kore_encoded_free.restype = None
     lib._kore_native_bound = True
 
 
@@ -3082,7 +3093,7 @@ def _r3_keep(d, dn):
         return None
     try:
         if hasattr(d, 'combine_chunks'):
-            d = d.combine_chunks()
+            d = d.chunk(0) if getattr(d, 'num_chunks', 0) == 1 else d.combine_chunks()  # one chunk: no copy
         if not isinstance(d, pa.Array):
             return None
         t = d.type
@@ -3165,6 +3176,218 @@ def _r3_pyarrow():
         return None
 
 
+# -----------------------------------------------------------------------------
+# Round 5: every column on its own thread, end to end. Writing: a column is encoded as soon as its values are handed
+# over, and the payloads go to the file from native memory. Reading: numbers are decoded into arrays prepared
+# meanwhile, and the lists of one column are built while the others are still being decoded. KORE_PY_R5=0 (or an older
+# library) selects the round 4 paths; so does every None returned here.
+# -----------------------------------------------------------------------------
+_R5_MIN = 200_000  # values (rows x columns) from which the threads pay off
+
+
+def _r5_lib():
+    if os.environ.get('KORE_PY_R5') == '0':
+        return None
+    lib = _r4_lib()
+    return lib if lib is not None and hasattr(lib, 'kore_encoded_head') else None
+
+
+def _r5_utf8(text):
+    """(address, bytes) of the UTF-8 form of a str; for ASCII that is the memory of the str itself. It lives as long
+    as `text`. Raises UnicodeEncodeError for lone surrogates."""
+    import ctypes as ct
+    get = ct.pythonapi.PyUnicode_AsUTF8AndSize
+    get.argtypes, get.restype = [ct.py_object, ct.POINTER(ct.c_ssize_t)], ct.c_void_p
+    size = ct.c_ssize_t(0)
+    return get(text, ct.byref(size)), size.value
+
+
+def _r5_encode(lib, name, dn, d, compat):
+    """One column of `_k3_columns` as a native KoreEncoded handle, or None."""
+    n, nb = len(d), name.encode('utf-8')
+    if dn == 'STR':
+        if isinstance(d, list):
+            try:
+                joined = '\x00'.join(d)  # also proves every value is a str
+            except TypeError:
+                pa = _r3_pyarrow()
+                if pa is None:
+                    return None
+                d = pa.array(d)  # type inference: a string array only when every value is a str or None
+                if pa.types.is_null(d.type):
+                    d = d.cast(pa.string())
+            else:
+                addr, size = _r5_utf8(joined)
+                return lib.kore_encode_str_nul(nb, addr, size, n, compat)
+        pa = _r3_pyarrow()
+        if pa is None or not isinstance(d, pa.Array) or not pa.types.is_string(d.type):
+            return None
+        bm, offsets, data = d.buffers()
+        return lib.kore_encode_str_arrow(nb, offsets.address, data.address if data is not None else None,
+                                         data.size if data is not None else 0, bm.address if bm is not None else None,
+                                         d.offset, n, compat)
+    h = lib.kore_block_new()
+    try:
+        if dn == 'BOOL' and isinstance(d, list):
+            try:
+                rc = lib.kore_block_add_bool_v(h, nb, bytes(d), None, n)
+            except (TypeError, ValueError):  # None or other objects among the values
+                pa = _r3_pyarrow()
+                if pa is None:
+                    return None
+                rc = _r3_add_pa(lib, h, nb, dn, pa.array(d, type=pa.bool_()), n)
+            if rc != 0:
+                return None
+        elif not _native_fill_cols(lib, h, [(name, dn, d)], True):
+            return None
+        return lib.kore_encode_block(h, compat)
+    finally:
+        lib.kore_block_free(h)
+
+
+def _r5_write(path, block) -> bool:
+    """Write `block` as a kore-3 file, the same bytes as `_native_table_file`. False (and no file touched) when it is
+    small or a column needs the older path."""
+    import ctypes as ct
+    lib = _r5_lib()
+    if lib is None or not block.columns or block.num_rows == 0 or block.num_rows * len(block.columns) < _R5_MIN:
+        return False
+    try:
+        cols = _k3_columns(block, buffers=True)
+    except Exception:
+        return False
+
+    def weight(c):  # bytes per row, roughly: the slowest column should start first
+        d = c[2]
+        if c[1] != 'STR':
+            return 8
+        return sum(len(v) for v in d[:64] if type(v) is str) / 64 if isinstance(d, list) else d.nbytes / len(d)
+
+    def encode(c):
+        try:
+            return _r5_encode(lib, *c, 0)
+        except Exception:
+            return None
+    from concurrent.futures import ThreadPoolExecutor
+    parts = [None] * len(cols)
+    try:
+        with ThreadPoolExecutor(max_workers=min(len(cols), os.cpu_count() or 2)) as pool:
+            futures = {i: pool.submit(encode, cols[i]) for i in sorted(range(len(cols)), key=lambda i: -weight(cols[i]))}
+            for i, f in futures.items():
+                parts[i] = f.result()
+        if not all(parts):
+            return False
+        size = ct.c_size_t(0)
+        ptr = lib.kore_encoded_head((ct.c_void_p * len(parts))(*parts), len(parts), ct.byref(size))
+        if not ptr:
+            return False
+        try:
+            head = ct.string_at(ptr, size.value)
+        finally:
+            lib.kore_free_bytes(ptr, size.value)
+        with open(str(path), 'wb') as f:
+            f.write(head)
+            for h in parts:
+                length = ct.c_uint64(0)
+                addr = lib.kore_encoded_payload(h, 0, ct.byref(length))
+                if length.value:
+                    f.write(memoryview((ct.c_ubyte * length.value).from_address(addr)).cast('B'))
+        return True
+    finally:
+        for h in parts:
+            if h:
+                lib.kore_encoded_free(h)
+
+
+def _r5_directory(mm):
+    """(rows, [(name, dtype code)]) of a mapped kore-3 file, or None unless the directory checksum matches."""
+    at = int(mm[13:23]) if mm[:5] == b'KORE2' else 0
+    ncols, nrows = _struct.unpack('<IQ', mm[at + 6:at + 18])
+    pos, cols = at + 18, []
+    for _ in range(ncols):
+        nl = int.from_bytes(mm[pos:pos + 2], 'little')
+        cols.append((mm[pos + 2:pos + 2 + nl].decode('utf-8'), mm[pos + 2 + nl]))
+        pos += nl + 17
+    if _zlib.crc32(mm[at:pos]) != int.from_bytes(mm[pos:pos + 4], 'little') or mm[at:at + 6] != b'KORE\x03\x00':
+        return None
+    return nrows, cols
+
+
+def _r5_values(c, n, np, target):
+    """(DataType, values) of a decoded column, the same objects as `_block_from_cols` gives."""
+    def view(i, dtype):
+        return np.frombuffer(c.view(i), dtype=dtype)
+
+    def bits(i):
+        return np.unpackbits(view(i, np.uint8), count=n, bitorder='little').astype(bool)
+    if c.kind == 4:
+        offsets = _array_mod.array('I')
+        offsets.frombytes(c.view(1))
+        words = [None] + _decode_strings(offsets, bytes(c.view(2)), None)
+        return DataType.STR, np.asarray(words, dtype=object)[view(3, np.uint32)].tolist()
+    if c.kind == 3:
+        offsets = _array_mod.array('I')
+        offsets.frombytes(c.view(1))
+        values = _decode_strings(offsets, bytes(c.view(2)), None)
+        if c.nulls:
+            values = [v if ok else None for v, ok in zip(values, bits(0).tolist())]
+        return DataType.STR, values
+    dt = (DataType.I64, DataType.F64, DataType.BOOL)[c.kind]
+    if not c.nulls:
+        return dt, bits(2).tolist() if c.kind == 2 else target
+    values = bits(2) if c.kind == 2 else view(2, (np.int64, np.float64)[c.kind])
+    valid = bits(0)
+    out = np.full(n, None, dtype=object)
+    out[valid] = values[valid]
+    return dt, out.tolist()
+
+
+def _r5_block(lib, mm, buf, columns):
+    """DataBlock of a mapped kore-3 file, or None."""
+    import ctypes as ct
+    try:
+        import numpy as np
+        directory = _r5_directory(mm)
+    except Exception:
+        return None
+    if directory is None:
+        return None
+    n, stored = directory
+    types = dict(stored)
+    names = list(types) if columns is None else list(dict.fromkeys(columns))
+    if not names or len(types) != len(stored) or not 0 < n <= 1 << 28 or n * len(names) < _R5_MIN:
+        return None
+    if any(c not in types or '\x00' in c for c in names):
+        return None
+
+    def decode(name):
+        r = _r4_columns(lib, buf, [name], True)
+        return None if r is None or r[0] != n or len(r[1]) != 1 else r[1][0]
+
+    def fill(future, target):
+        c = future.result()
+        if c is not None and c.kind in (0, 1) and not c.nulls:
+            ct.memmove(target.buffer_info()[0], c.buf(2)[0], 8 * n)  # without the GIL
+        return c
+    from concurrent.futures import ThreadPoolExecutor
+    # a fill waits for a decode submitted before it, so the pool cannot run out of threads for the decodes
+    with ThreadPoolExecutor(max_workers=min(2 * len(names), 2 * (os.cpu_count() or 2))) as pool:
+        futures = [pool.submit(decode, name) for name in names]
+        targets = [None] * len(names)
+        for i, name in enumerate(names):
+            if types[name] in (1, 2):
+                targets[i] = _array_mod.array('q' if types[name] == 1 else 'd', [0]) * n
+                futures[i] = pool.submit(fill, futures[i], targets[i])
+        block = DataBlock(num_rows=n)
+        for i, name in enumerate(names):
+            c = futures[i].result()
+            if c is None:
+                return None
+            block.add_column(name, *_r5_values(c, n, np, targets[i]))
+            futures[i] = None  # frees the native buffers of this column
+    return block
+
+
 def _r3_open_map(path):
     """(mmap, ctypes char array over the whole file) when `path` is a kore-3 file (same test as _k3_open),
     else None. The mapping is copy-on-write so ctypes can take its address; nothing is ever written."""
@@ -3211,6 +3434,10 @@ def _r3_read(path, columns, mode, dictionary=False):
     del opened
     try:
         if mode == 'block':
+            if _r5_lib() is not None:
+                block = _r5_block(lib, mm, buf, columns)
+                if block is not None:
+                    return block
             r = _r4_table_cols(lib, buf, columns) if _r4_lib() is not None else None
             if r is None:
                 r = _table_read_cols(lib, buf, columns, True)
@@ -3320,6 +3547,8 @@ def _write_file_kore3(path, data_block: 'DataBlock', preview_rows, stage: str = 
                 cols = _k3_columns(data_block)
                 data = kore3_envelope(_k3_header(cols, data_block.num_rows, preview_rows, None, header_stats), payload)
         elif not preview_rows and not header_stats:  # default: the Rust fast writer (bit-packed transforms 7-9 allowed)
+            if _r5_write(path, data_block):
+                return
             data = _native_table_file(data_block)
     if data is None:
         data = kore3_bytes(data_block, preview_rows, stage, header_stats=header_stats)
@@ -4678,7 +4907,8 @@ def from_arrow(path: Union[str, 'Path'], table) -> None:
             dt, kept = DataType.I64, zero_copy and _r3_keep(col, 'I64')
             block.add_column(name, dt, kept if kept is not None and kept is not False else col.to_pylist())
         elif kind == 'BOOL':
-            block.add_column(name, DataType.BOOL, col.to_pylist())
+            kept = zero_copy and _r5_lib() is not None and _r3_keep(col, 'BOOL')
+            block.add_column(name, DataType.BOOL, kept if kept is not None and kept is not False else col.to_pylist())
         else:  # STR / DICT_STR: the values already are Python str or None
             kept = zero_copy and kind == 'STR' and (pa.types.is_string(t) or pa.types.is_large_string(t)) \
                 and _r3_keep(col, 'STR')

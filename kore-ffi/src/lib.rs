@@ -811,6 +811,98 @@ pub unsafe extern "C" fn kore_write_table(
     })
 }
 
+// Column-wise writer: every column is encoded on its own (from any thread, in any order), then the parts are put
+// together in table order. Same bytes as kore_write_table.
+
+/// Encoded columns of a kore-3 table (see `kore_encode_block`).
+pub struct KoreEncoded {
+    parts: Vec<kore_store::v3::Part>,
+    rows: usize,
+}
+
+fn encoded(r: Result<Vec<kore_store::v3::Part>, String>, rows: usize) -> *mut KoreEncoded {
+    match r {
+        Ok(parts) => Box::into_raw(Box::new(KoreEncoded { parts, rows })),
+        Err(e) => { set_error(e); std::ptr::null_mut() }
+    }
+}
+
+/// Encode all columns of a block (`compat` as in kore_write_table). NULL on error. Free with kore_encoded_free.
+#[no_mangle]
+pub unsafe extern "C" fn kore_encode_block(block: *const KoreBlock, compat: u32) -> *mut KoreEncoded {
+    ffi_guard("kore_encode_block", std::ptr::null_mut(), || {
+    let Some(b) = block.as_ref() else { set_error("kore_encode_block: null block"); return std::ptr::null_mut() };
+    encoded(kore_store::canonical::encode_table_parts(&b.inner, compat != 0).map_err(|e| e.to_string()), b.inner.num_rows)
+    })
+}
+
+/// Encode one string column straight from Arrow-layout buffers (arguments as in kore_block_add_str_arrow), without
+/// copying it first. NULL on error: offsets that are not ascending or outside `bytes`, invalid UTF-8 (also under a
+/// null row).
+#[no_mangle]
+pub unsafe extern "C" fn kore_encode_str_arrow(
+    name: *const c_char, offsets: *const u32, bytes: *const u8, bytes_len: u64,
+    bitmap: *const u8, offset: u64, len: u64, compat: u32,
+) -> *mut KoreEncoded {
+    ffi_guard("kore_encode_str_arrow", std::ptr::null_mut(), || {
+    if offsets.is_null() { set_error("kore_encode_str_arrow: null argument"); return std::ptr::null_mut(); }
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return std::ptr::null_mut() };
+    let (n, off) = (len as usize, offset as usize);
+    let offs = std::slice::from_raw_parts(offsets.add(off), n + 1);
+    let data: &[u8] = if bytes.is_null() { &[] } else { std::slice::from_raw_parts(bytes, bytes_len as usize) };
+    let valid = if bitmap.is_null() { None } else { Some((std::slice::from_raw_parts(bitmap, (off + n).div_ceil(8)), off)) };
+    encoded(kore_store::strrows::StrView::arrow(offs, data, valid)
+        .and_then(|v| kore_store::canonical::encode_str_part(&name, &v, compat != 0)).map(|p| vec![p]).map_err(|e| e.to_string()), n)
+    })
+}
+
+/// Encode one string column without nulls given as `len` values separated by single NUL bytes. NULL on error, also
+/// when a value contains a NUL itself (the separator count is off).
+#[no_mangle]
+pub unsafe extern "C" fn kore_encode_str_nul(
+    name: *const c_char, bytes: *const u8, bytes_len: u64, len: u64, compat: u32,
+) -> *mut KoreEncoded {
+    ffi_guard("kore_encode_str_nul", std::ptr::null_mut(), || {
+    let Some(name) = col_name_arg(name) else { set_error("invalid column name"); return std::ptr::null_mut() };
+    let data: &[u8] = if bytes.is_null() { &[] } else { std::slice::from_raw_parts(bytes, bytes_len as usize) };
+    encoded(kore_store::strrows::StrView::nul_separated(data, len as usize)
+        .and_then(|v| kore_store::canonical::encode_str_part(&name, &v, compat != 0)).map(|p| vec![p]).map_err(|e| e.to_string()), len as usize)
+    })
+}
+
+/// The bytes of the file before the first payload, for the columns of `tables[0..count]` in that order. The file is
+/// these bytes followed by the payloads (kore_encoded_payload) of the same columns. NULL on error (also when the row
+/// counts differ). Free with kore_free_bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kore_encoded_head(tables: *const *const KoreEncoded, count: usize, out_len: *mut usize) -> *mut u8 {
+    ffi_guard("kore_encoded_head", std::ptr::null_mut(), || {
+    if tables.is_null() || count == 0 || out_len.is_null() { set_error("kore_encoded_head: null argument"); return std::ptr::null_mut(); }
+    let list = std::slice::from_raw_parts(tables, count);
+    if list.iter().any(|p| p.is_null()) { set_error("kore_encoded_head: null table"); return std::ptr::null_mut(); }
+    let rows = (*list[0]).rows;
+    if list.iter().any(|&p| (*p).rows != rows) { set_error("columns have different row counts"); return std::ptr::null_mut(); }
+    let parts: Vec<&kore_store::v3::Part> = list.iter().flat_map(|&p| (&(*p).parts).iter()).collect();
+    leak_result(kore_store::canonical::table_head(&parts, rows).map_err(|e| e.to_string()), out_len)
+    })
+}
+
+/// Address of the payload of column `idx`, owned by the table; `len_out` receives its size. NULL past the last column.
+#[no_mangle]
+pub unsafe extern "C" fn kore_encoded_payload(table: *const KoreEncoded, idx: usize, len_out: *mut u64) -> *const u8 {
+    ffi_guard("kore_encoded_payload", std::ptr::null(), || {
+    if table.is_null() || len_out.is_null() { set_error("kore_encoded_payload: null argument"); return std::ptr::null(); }
+    let parts = &(*table).parts;
+    let Some(p) = parts.get(idx) else { set_error("column index out of range"); return std::ptr::null() };
+    *len_out = p.payload.len() as u64;
+    p.payload.as_ptr()
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kore_encoded_free(ptr: *mut KoreEncoded) {
+    ffi_guard("kore_encoded_free", (), || { if !ptr.is_null() { drop(Box::from_raw(ptr)); } })
+}
+
 /// Read any supported .kore file (canonical kore-3 with transforms 0-9, or a pre-canonical layout the
 /// canonical reader supports). `names` NULL reads every column; otherwise only the `n_names` named
 /// columns, in that order. Returns NULL on error (unknown column included).
@@ -2370,16 +2462,16 @@ mod hardening_tests {
     fn e1_every_export_is_guarded() {
         let src = production_src();
         let names = export_names(src);
-        assert_eq!(names.len(), 75, "export count");
-        assert_eq!(src.matches("#[no_mangle]").count(), 75, "no_mangle count");
+        assert_eq!(names.len(), 81, "export count");
+        assert_eq!(src.matches("#[no_mangle]").count(), 81, "no_mangle count");
         for n in &names {
             assert!(src.contains(&format!("ffi_guard(\"{}\"", n)), "export {} is not guarded", n);
         }
         // one guard call per export (+ none elsewhere)
-        assert_eq!(src.matches("ffi_guard(\"").count(), 75);
+        assert_eq!(src.matches("ffi_guard(\"").count(), 81);
     }
 
-    /// Call all 75 exports with null/zero arguments while every guard is forced to panic.
+    /// Call all 81 exports with null/zero arguments while every guard is forced to panic.
     #[test]
     fn e2_forced_panic_returns_error_not_abort() {
         FORCE_PANIC.with(|c| c.set(true));
@@ -2457,6 +2549,12 @@ mod hardening_tests {
             chk("kore_block_get_i64", kore_block_get_i64(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) == -1);
             chk("kore_write_table", kore_write_table(std::ptr::null_mut(), 0, std::ptr::null_mut()).is_null());
             chk("kore_read_table", kore_read_table(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0).is_null());
+            chk("kore_encode_block", kore_encode_block(std::ptr::null(), 0).is_null());
+            chk("kore_encode_str_arrow", kore_encode_str_arrow(std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), 0, 0, 0).is_null());
+            chk("kore_encode_str_nul", kore_encode_str_nul(std::ptr::null(), std::ptr::null(), 0, 0, 0).is_null());
+            chk("kore_encoded_head", kore_encoded_head(std::ptr::null(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_encoded_payload", kore_encoded_payload(std::ptr::null(), 0, std::ptr::null_mut()).is_null());
+            chk("kore_encoded_free", { kore_encoded_free(std::ptr::null_mut()); true });
             chk("kore_arrow_read", kore_arrow_read(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0, 0).is_null());
             chk("kore_arrow_free", { kore_arrow_free(std::ptr::null_mut()); true });
             chk("kore_arrow_shape", kore_arrow_shape(std::ptr::null_mut(), std::ptr::null_mut()) == -1);
@@ -2470,7 +2568,7 @@ mod hardening_tests {
             chk("kore_aggregate_i64", kore_aggregate_i64(std::ptr::null(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == -1);
         }
         FORCE_PANIC.with(|c| c.set(false));
-        assert_eq!(checked, 75);
+        assert_eq!(checked, 81);
     }
 
     /// E3: a genuine (non-injected) panic inside the model code is contained.
@@ -2570,8 +2668,8 @@ mod hardening_tests {
     fn e4_header_matches_exports() {
         let r = rust_exports();
         let h = header_protos();
-        assert_eq!(r.len(), 75);
-        assert_eq!(h.len(), 75, "header declares {} functions", h.len());
+        assert_eq!(r.len(), 81);
+        assert_eq!(h.len(), 81, "header declares {} functions", h.len());
         let names = |v: &Vec<(String, Vec<String>, String)>| {
             let mut n: Vec<String> = v.iter().map(|x| x.0.clone()).collect(); n.sort(); n
         };
