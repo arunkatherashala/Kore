@@ -471,4 +471,22 @@ fn highcard_text_groupby_matches_general() {
     ]).unwrap());
     assert!(c2.query("SELECT s, SUM(v) FROM o GROUP BY s").is_err(),
         "SUM overflow must error, not wrap");
+    // near-unique groups (per-bucket table grows) and intermediate SUM overflow that
+    // fits again after a later row (fast path bails, general i128 path answers)
+    let (mut s3, mut v3) = (Vec::new(), Vec::new());
+    for i in 0..60_000usize {
+        s3.push(Some(format!("u{i}")));
+        v3.push(Some(1i64));
+    }
+    s3.extend([Some("big".into()), Some("big".into()), Some("big".into())]);
+    v3.extend([Some(i64::MAX), Some(1), Some(-1)]);
+    let mut c3 = KqlContext::new();
+    c3.register("u", DataBlock::new(vec![
+        Column::str_col("s", s3), Column::int64("v", v3),
+    ]).unwrap());
+    let (a, b) = both(&c3, "SELECT s, COUNT(*), SUM(v) FROM u GROUP BY s", &off);
+    let (mut a, mut b) = (a[1..].to_vec(), b[1..].to_vec());
+    a.sort(); b.sort();
+    assert_eq!(a, b);
+    assert!(a.iter().any(|r| r.contains(&i64::MAX.to_string())), "big group sum must be i64::MAX");
 }

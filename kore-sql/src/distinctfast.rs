@@ -244,8 +244,13 @@ struct SimpleAgg<'a> {
 /// cost more than the aggregation itself).
 fn gather_group_col(gcol: &Column, keep: &[usize]) -> ColumnData {
     match &gcol.data {
-        ColumnData::Str(v) => ColumnData::Str(
-            keep.par_iter().map(|&i| v.get(i).and_then(|x| x.clone())).collect()),
+        ColumnData::Str(v) => {
+            let mut out: Vec<Option<String>> = vec![None; keep.len()];
+            out.par_chunks_mut(8192).zip(keep.par_chunks(8192)).for_each(|(dst, src)| {
+                for (d, &i) in dst.iter_mut().zip(src) { *d = v.get(i).and_then(|x| x.clone()); }
+            });
+            ColumnData::Str(out)
+        }
         _ => gcol.data.take_rows(keep),
     }
 }
@@ -268,6 +273,25 @@ fn group_highcard(
         }).collect()
     };
     let na = slot.iter().flatten().count();
+    // compact aggregate plan: (kind, int column) per state slot, resolved once so the
+    // per-row loop carries no Option/enumerate overhead
+    let plan: Vec<(SimpleKind, &Vec<Option<i64>>)> = aggs.iter().zip(&slot)
+        .filter_map(|(a, s)| match (a, s) {
+            (Some(sa), Some(_)) => match sa.col {
+                Some(col) => match &col.data {
+                    ColumnData::Int64(v) => Some((sa.kind, v)),
+                    _ => None,
+                },
+                None => None,
+            },
+            _ => None,
+        }).collect();
+    if plan.len() != na { return None; }
+    let minmax_init: Vec<(usize, i64)> = plan.iter().enumerate().filter_map(|(sl, (k, _))| match k {
+        SimpleKind::MinInt => Some((sl, i64::MAX)),
+        SimpleKind::MaxInt => Some((sl, i64::MIN)),
+        _ => None,
+    }).collect();
     const BUCKETS: usize = 256;
     let nch = (rayon::current_num_threads() * 2).max(1);
     let span = n.div_ceil(nch).max(1);
@@ -279,114 +303,169 @@ fn group_highcard(
             Some(h) => h.wrapping_add(1).max(1),
         }
     };
-    // phase 1: hash + partition, chunk-local bucket vectors
-    let chunked: Vec<Vec<Vec<(u64, u32)>>> = (0..nch).into_par_iter().map(|c| {
-        let (lo, hi) = ((c * span).min(n), ((c + 1) * span).min(n));
-        let cap = (hi - lo) / BUCKETS + 16;
-        let mut buckets: Vec<Vec<(u64, u32)>> = (0..BUCKETS).map(|_| Vec::with_capacity(cap)).collect();
-        for r in lo..hi {
-            let k = key_of(r);
-            buckets[(k >> 56) as usize].push((k, r as u32));
+    // phase 1: hash every row, then scatter into one flat bucket-major array
+    // (chunk segments inside each bucket stay in ascending row order). Two flat
+    // allocations instead of nch x BUCKETS small vectors.
+    let keys: Vec<u64> = (0..n).into_par_iter().map(&key_of).collect();
+    let counts: Vec<[u32; BUCKETS]> = keys.par_chunks(span).map(|ch| {
+        let mut c = [0u32; BUCKETS];
+        for &k in ch { c[(k >> 56) as usize] += 1; }
+        c
+    }).collect();
+    let nch = counts.len();
+    // seg[b * nch + c] = start of chunk c's rows inside bucket b; seg[BUCKETS*nch] = n
+    let mut seg = vec![0usize; BUCKETS * nch + 1];
+    {
+        let mut at = 0usize;
+        for b in 0..BUCKETS {
+            for c in 0..nch {
+                seg[b * nch + c] = at;
+                at += counts[c][b] as usize;
+            }
         }
-        buckets
-    }).collect();
-    let agg_cols: Vec<Option<&Vec<Option<i64>>>> = aggs.iter().map(|a| match a {
-        Some(sa) => match sa.col {
-            Some(col) => match &col.data {
-                ColumnData::Int64(v) => Some(v),
-                _ => None,
-            },
-            None => None,
-        },
-        None => None,
-    }).collect();
-    // phase 2: per bucket, hash-aggregate into flat arrays (rep, count) per group;
-    // vals/cnts are groups x aggs, no per-group allocation. Sorting each bucket's pairs
-    // cost more than probing a small per-bucket hash table.
-    type BucketOut = (Vec<(u32, i64)>, Vec<i128>, Vec<i64>);
+        seg[BUCKETS * nch] = at;
+    }
+    let mut flat: Vec<(u64, u32)> = Vec::with_capacity(n);
+    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
+    // come from the counts of the same keys), before flat is read.
+    unsafe { flat.set_len(n); }
+    struct Scatter(*mut (u64, u32));
+    // SAFETY: chunks write disjoint segment ranges (see seg construction).
+    unsafe impl Sync for Scatter {}
+    impl Scatter {
+        // SAFETY: caller guarantees the index is in bounds and written by one thread only.
+        unsafe fn write(&self, at: usize, v: (u64, u32)) { unsafe { *self.0.add(at) = v; } }
+    }
+    let scatter = Scatter(flat.as_mut_ptr());
+    keys.par_chunks(span).enumerate().for_each(|(c, ch)| {
+        let mut cur: [usize; BUCKETS] = std::array::from_fn(|b| seg[b * nch + c]);
+        let lo = c * span;
+        for (i, &k) in ch.iter().enumerate() {
+            let b = (k >> 56) as usize;
+            // SAFETY: cur[b] stays inside chunk c's segment of bucket b.
+            unsafe { scatter.write(cur[b], (k, (lo + i) as u32)); }
+            cur[b] += 1;
+        }
+    });
+    drop(keys);
+    drop(counts);
+    // phase 2: per bucket, aggregate into flat arrays (rep, count) per group; vals/cnts are
+    // groups x aggs, no per-group allocation. A small open-addressing table keyed by the
+    // already-uniform group hash (no rehashing, no HashMap growth) maps key -> group.
+    // Bucket rows arrive in ascending row order (chunks in order, rows ascending inside),
+    // so a group's first row is its representative.
+    type BucketOut = (Vec<(u32, u32)>, Vec<i64>, Vec<u32>, bool);
     let per_bucket: Vec<BucketOut> = (0..BUCKETS).into_par_iter().map(|b| {
-        let total: usize = chunked.iter().map(|c| c[b].len()).sum();
-        let mut map: HashMap<u64, u32, BuildHasherDefault<FxHasher>> =
-            HashMap::with_capacity_and_hasher(total / 2 + 16, Default::default());
-        let mut groups: Vec<(u32, i64)> = Vec::new();
-        let mut vals: Vec<i128> = Vec::new();
-        let mut cnts: Vec<i64> = Vec::new();
-        for c in &chunked {
-            for &(k, r) in &c[b] {
-                let gi = match map.get(&k) {
-                    Some(&gi) => gi as usize,
-                    None => {
+        let rows = &flat[seg[b * nch]..seg[(b + 1) * nch]];
+        let total = rows.len();
+        // sized for the usual groups ~ total/2; grows if a bucket is near-unique
+        let mut cap = (total + 16).next_power_of_two();
+        let mut mask = cap - 1;
+        let mut tkeys = vec![0u64; cap];
+        let mut tgis = vec![u32::MAX; cap];
+        let est = total / 2 + 16;
+        let mut sum_overflow = false;
+        let mut groups: Vec<(u32, u32)> = Vec::with_capacity(est);
+        let mut vals: Vec<i64> = Vec::with_capacity(est * na);
+        let mut cnts: Vec<u32> = Vec::with_capacity(est * na);
+        {
+            for &(k, r) in rows {
+                let mut at = ((k >> 32) as usize) & mask;
+                let gi = loop {
+                    let g = tgis[at];
+                    if g == u32::MAX {
                         let gi = groups.len();
-                        map.insert(k, gi as u32);
+                        tkeys[at] = k;
+                        tgis[at] = gi as u32;
                         groups.push((r, 0));
+                        if groups.len() * 20 > cap * 17 {
+                            // near-unique bucket: double the table and reinsert
+                            let ncap = cap * 2;
+                            let nmask = ncap - 1;
+                            let mut nk = vec![0u64; ncap];
+                            let mut ng = vec![u32::MAX; ncap];
+                            for (at2, &g2) in tgis.iter().enumerate() {
+                                if g2 != u32::MAX {
+                                    let k2 = tkeys[at2];
+                                    let mut a2 = ((k2 >> 32) as usize) & nmask;
+                                    while ng[a2] != u32::MAX { a2 = (a2 + 1) & nmask; }
+                                    nk[a2] = k2;
+                                    ng[a2] = g2;
+                                }
+                            }
+                            tkeys = nk; tgis = ng; cap = ncap; mask = nmask;
+                        }
                         vals.resize(vals.len() + na, 0);
                         cnts.resize(cnts.len() + na, 0);
-                        // MIN/MAX identity
-                        for (ai, a) in aggs.iter().enumerate() {
-                            if let (Some(sa), Some(sl)) = (a, slot[ai]) {
-                                vals[gi * na + sl] = match sa.kind {
-                                    SimpleKind::MinInt => i64::MAX as i128,
-                                    SimpleKind::MaxInt => i64::MIN as i128,
-                                    _ => 0,
-                                };
-                            }
-                        }
-                        gi
+                        for &(sl, init) in &minmax_init { vals[gi * na + sl] = init; }
+                        break gi;
                     }
+                    if tkeys[at] == k { break g as usize; }
+                    at = (at + 1) & mask;
                 };
-                if r < groups[gi].0 { groups[gi].0 = r; }
                 groups[gi].1 += 1;
-                for (ai, a) in aggs.iter().enumerate() {
-                    let (Some(sa), Some(sl)) = (a, slot[ai]) else { continue };
-                    let Some(col) = agg_cols[ai] else { continue };
+                // single-aggregate shapes (SUM(v), COUNT(v), ...) skip the plan loop
+                if na == 1 {
+                    let (kind, col) = plan[0];
                     if let Some(x) = col[r as usize] {
-                        cnts[gi * na + sl] += 1;
-                        match sa.kind {
-                            SimpleKind::SumInt => vals[gi * na + sl] += x as i128,
-                            SimpleKind::MinInt => { if (x as i128) < vals[gi * na + sl] { vals[gi * na + sl] = x as i128; } }
-                            SimpleKind::MaxInt => { if (x as i128) > vals[gi * na + sl] { vals[gi * na + sl] = x as i128; } }
+                        cnts[gi] += 1;
+                        match kind {
+                            SimpleKind::SumInt => { match vals[gi].checked_add(x) { Some(v) => vals[gi] = v, None => sum_overflow = true } }
+                            SimpleKind::MinInt => { if x < vals[gi] { vals[gi] = x; } }
+                            SimpleKind::MaxInt => { if x > vals[gi] { vals[gi] = x; } }
                             _ => {}
+                        }
+                    }
+                } else {
+                    for (sl, (kind, col)) in plan.iter().enumerate() {
+                        if let Some(x) = col[r as usize] {
+                            cnts[gi * na + sl] += 1;
+                            match kind {
+                                SimpleKind::SumInt => { match vals[gi * na + sl].checked_add(x) { Some(v) => vals[gi * na + sl] = v, None => sum_overflow = true } }
+                                SimpleKind::MinInt => { if x < vals[gi * na + sl] { vals[gi * na + sl] = x; } }
+                                SimpleKind::MaxInt => { if x > vals[gi * na + sl] { vals[gi * na + sl] = x; } }
+                                _ => {}
+                            }
                         }
                     }
                 }
             }
         }
-        (groups, vals, cnts)
+        let overflow = sum_overflow;
+        (groups, vals, cnts, overflow)
     }).collect();
-    drop(chunked);
-    let ngroups: usize = per_bucket.iter().map(|(g, _, _)| g.len()).sum();
-    let mut groups: Vec<(u32, i64)> = Vec::with_capacity(ngroups);
-    let mut vals: Vec<i128> = Vec::with_capacity(ngroups * na);
-    let mut cnts: Vec<i64> = Vec::with_capacity(ngroups * na);
-    for (g, v, c) in per_bucket { groups.extend(g); vals.extend(v); cnts.extend(c); }
-    // SUM overflow must stay a loud error from the general path, never a wrapped value:
-    // bail out (None) and let the ordinary path produce the error.
-    for (ai, a) in aggs.iter().enumerate() {
-        if let Some(sa) = a {
-            if sa.kind == SimpleKind::SumInt
-                && (0..ngroups).any(|gi| cnts[gi * na + slot[ai].unwrap()] > 0
-                    && (vals[gi * na + slot[ai].unwrap()] > i64::MAX as i128 || vals[gi * na + slot[ai].unwrap()] < i64::MIN as i128)) {
-                return None;
-            }
+    drop(flat);
+    drop(seg);
+    if per_bucket.iter().any(|b| b.3) { return None; }
+    // first-appearance order without flattening the buckets: scatter packed
+    // (bucket, group) by representative row and scan in row order
+    if per_bucket.iter().any(|b| b.0.len() >= (1 << 23)) { return None; }
+    let mut by_rep: Vec<i32> = vec![-1; n];
+    for (b, (groups, _, _, _)) in per_bucket.iter().enumerate() {
+        for (gi, &(rep, _)) in groups.iter().enumerate() {
+            by_rep[rep as usize] = ((b as i32) << 23) | gi as i32;
         }
     }
-    // first-appearance order: representative rows are distinct, so scatter group indices
-    // by rep and scan in row order instead of sorting 500k groups
-    let mut by_rep: Vec<i32> = vec![-1; n];
-    for (gi, &(rep, _)) in groups.iter().enumerate() { by_rep[rep as usize] = gi as i32; }
-    let order: Vec<usize> = by_rep.iter().filter(|&&gi| gi >= 0).map(|&gi| gi as usize).collect();
-    let keep: Vec<usize> = order.par_iter().map(|&gi| groups[gi].0 as usize).collect();
+    let order: Vec<i32> = by_rep.par_chunks(1 << 16)
+        .flat_map_iter(|ch| ch.iter().copied().filter(|&x| x >= 0))
+        .collect();
+    drop(by_rep);
+    let keep: Vec<usize> = order.par_iter()
+        .map(|&x| per_bucket[(x >> 23) as usize].0[(x & 0x7f_ffff) as usize].0 as usize).collect();
     let mut out: Vec<Column> = Vec::with_capacity(aggs.len());
     for (ai, a) in aggs.iter().enumerate() {
         match a {
             None => out.push(Column { name: group_out.to_string(), data: gather_group_col(gcol, &keep) }),
             Some(sa) => {
-                let data: Vec<Option<i64>> = order.par_iter().map(|&gi| {
+                let sl = slot[ai].unwrap_or(0);
+                let data: Vec<Option<i64>> = order.par_iter().map(|&x| {
+                    let (b, gi) = ((x >> 23) as usize, (x & 0x7f_ffff) as usize);
+                    let (groups, vals, cnts, _) = &per_bucket[b];
                     match sa.kind {
-                        SimpleKind::CountStar => Some(groups[gi].1),
-                        SimpleKind::CountCol => Some(cnts[gi * na + slot[ai].unwrap()]),
+                        SimpleKind::CountStar => Some(groups[gi].1 as i64),
+                        SimpleKind::CountCol => Some(cnts[gi * na + sl] as i64),
                         SimpleKind::SumInt | SimpleKind::MinInt | SimpleKind::MaxInt => {
-                            if cnts[gi * na + slot[ai].unwrap()] == 0 { None } else { Some(vals[gi * na + slot[ai].unwrap()] as i64) }
+                            if cnts[gi * na + sl] == 0 { None } else { Some(vals[gi * na + sl]) }
                         }
                     }
                 }).collect();
