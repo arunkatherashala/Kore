@@ -54,6 +54,17 @@ java -cp "kore-fileformat-<version>-all.jar:." YourApp     # Windows: use ; inst
 
 ---
 
+## Reading files with older versions
+
+Files written by kore-fileformat 1.9.0 or newer use the kore-3 layout (`# Layout: kore-3`, payload magic `K2RZ`/`K2RN`).
+Older readers do not understand it: kore-fileformat 1.8.x up to 1.8.21 fails with `unsupported .kore layout 'kore-3'`,
+a cryptic decode error, or (`read_hybrid`) returns an empty block without an error; see `docs/reviews/OLD_READER_BEHAVIOUR.md`.
+Upgrade the reader (`pip install -U kore-fileformat`). Readers that carry the upgrade hint refuse such files with
+"This file was written by KORE >= 1.9.0 (layout kore-3). Upgrade: pip install -U kore-fileformat".
+New versions read all older files.
+
+---
+
 ## ⚡ Quick Start
 
 ```python
