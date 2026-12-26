@@ -333,6 +333,9 @@ class FileFormat
             int        kore_block_add_i64(KoreBlock* block, const char* name, const int64_t* data, size_t len);
             int        kore_write_file(const char* path, KoreBlock* block);
             KoreBlock* kore_read_file(const char* path);
+            uint8_t*   kore_write_table(const KoreBlock* block, uint32_t compat, size_t* out_len);
+            KoreBlock* kore_read_table(const uint8_t* data, size_t len, const char* const* names, size_t n_names);
+            void       kore_free_bytes(uint8_t* ptr, size_t len);
             uint64_t   kore_block_num_rows(const KoreBlock* block);
             uint32_t   kore_block_num_cols(const KoreBlock* block);
             char*      kore_block_col_name(const KoreBlock* block, size_t idx);
@@ -477,8 +480,19 @@ EOH, $dll);
                     throw new \RuntimeException("adding column '{$col->name}' (" . self::typeName($col->dtype) . ") failed (rc=$rc): " . self::lastError());
                 }
             }
-            $rc = $ffi->kore_write_file($path, $handle);
-            if ($rc !== 0) throw new \RuntimeException("kore_write_file failed (rc=$rc): " . self::lastError());
+            // canonical kore-3 file (KORE2 envelope + kore-store version-3 payload), the Python default writer
+            $outLen = \FFI::new('size_t');
+            $ptr = $ffi->kore_write_table($handle, 0, \FFI::addr($outLen));
+            if (\FFI::isNull($ptr)) throw new \RuntimeException('kore_write_table failed: ' . self::lastError());
+            $size = (int)$outLen->cdata;
+            try {
+                $bytes = \FFI::string($ptr, $size);
+            } finally {
+                $ffi->kore_free_bytes($ptr, $size);
+            }
+            if (file_put_contents($path, $bytes) !== $size) {
+                throw new \RuntimeException("cannot write $path");
+            }
         } finally {
             $ffi->kore_block_free($handle);
         }
@@ -491,8 +505,17 @@ EOH, $dll);
     public static function readFile(string $path): DataBlock
     {
         $ffi    = self::getFfi();
-        $handle = $ffi->kore_read_file($path);
-        if (\FFI::isNull($handle)) throw new \RuntimeException("kore_read_file failed: $path: " . self::lastError());
+        // The canonical reader decodes envelope + kore-3 (all transforms), raw kore-3 payloads and the
+        // older native containers; every damaged or foreign file is an error, never partial data.
+        $fileBytes = file_get_contents($path);
+        if ($fileBytes === false) throw new \RuntimeException("cannot read $path");
+        $fileLen = strlen($fileBytes);
+        if ($fileLen === 0) throw new \RuntimeException("kore: cannot read $path: empty file");
+        $fileBuf = \FFI::new("uint8_t[$fileLen]");
+        \FFI::memcpy($fileBuf, $fileBytes, $fileLen);
+        unset($fileBytes);
+        $handle = $ffi->kore_read_table($fileBuf, $fileLen, null, 0);
+        if (\FFI::isNull($handle)) throw new \RuntimeException("kore: cannot read $path: " . self::lastError());
         try {
             $nrows = (int)$ffi->kore_block_num_rows($handle);
             $ncols = (int)$ffi->kore_block_num_cols($handle);

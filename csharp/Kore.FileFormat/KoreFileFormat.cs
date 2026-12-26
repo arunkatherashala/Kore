@@ -64,6 +64,17 @@ namespace Kore
         private static extern IntPtr KoreReadFile(
             [MarshalAs(UnmanagedType.LPStr)] string path);
 
+        // canonical kore-3: the complete file (KORE2 envelope + version-3 payload) as bytes, and the
+        // canonical reader (envelope, raw payloads, older native containers; damaged files are errors)
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "kore_write_table")]
+        private static extern IntPtr KoreWriteTable(IntPtr block, uint compat, out UIntPtr outLen);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "kore_read_table")]
+        private static extern IntPtr KoreReadTable(byte[] data, UIntPtr len, IntPtr names, UIntPtr nNames);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "kore_free_bytes")]
+        private static extern void KoreFreeBytes(IntPtr ptr, UIntPtr len);
+
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "kore_block_num_rows")]
         private static extern ulong KoreBlockNumRows(IntPtr block);
 
@@ -361,19 +372,39 @@ namespace Kore
                 case DataType.I64:
                 {
                     var a = AsArray<long>(col.Data);
-                    if (a == null)
+                    if (a != null) { p.I64 = a; p.Rows = a.Length; break; }
+                    var nn = AsArray<long?>(col.Data);
+                    if (nn == null)
                         throw new NotSupportedException(
-                            $"column '{col.Name}' is declared I64 but holds {held}; expected long[] or List<long>");
-                    p.I64 = a; p.Rows = a.Length;
+                            $"column '{col.Name}' is declared I64 but holds {held}; expected long[], long?[] or a List of them");
+                    p.I64 = new long[nn.Length];
+                    var nulls = new bool[nn.Length];
+                    for (int i = 0; i < nn.Length; i++)
+                    {
+                        if (nn[i] == null) nulls[i] = true;
+                        else p.I64[i] = nn[i]!.Value;
+                    }
+                    p.Validity = ValidityOf(nulls);
+                    p.Rows = nn.Length;
                     break;
                 }
                 case DataType.F64:
                 {
                     var a = AsArray<double>(col.Data);
-                    if (a == null)
+                    if (a != null) { p.F64 = a; p.Rows = a.Length; break; }
+                    var nn = AsArray<double?>(col.Data);
+                    if (nn == null)
                         throw new NotSupportedException(
-                            $"column '{col.Name}' is declared F64 but holds {held}; expected double[] or List<double>");
-                    p.F64 = a; p.Rows = a.Length;
+                            $"column '{col.Name}' is declared F64 but holds {held}; expected double[], double?[] or a List of them");
+                    p.F64 = new double[nn.Length];
+                    var nulls = new bool[nn.Length];
+                    for (int i = 0; i < nn.Length; i++)
+                    {
+                        if (nn[i] == null) nulls[i] = true;
+                        else p.F64[i] = nn[i]!.Value;
+                    }
+                    p.Validity = ValidityOf(nulls);
+                    p.Rows = nn.Length;
                     break;
                 }
                 case DataType.BOOL:
@@ -468,23 +499,34 @@ namespace Kore
                     if (rc != 0)
                         throw new IOException($"adding column '{col.Name}' ({col.Type}) failed (rc={rc}): {LastError()}");
                 }
-                int wrc = KoreWriteFile(path, handle);
-                if (wrc != 0) throw new IOException($"kore_write_file failed (rc={wrc}): {LastError()}");
+                var ptr = KoreWriteTable(handle, 0, out UIntPtr outLen);
+                if (ptr == IntPtr.Zero) throw new IOException($"kore_write_table failed: {LastError()}");
+                byte[] bytes;
+                try
+                {
+                    bytes = new byte[checked((int)outLen.ToUInt64())];
+                    Marshal.Copy(ptr, bytes, 0, bytes.Length);
+                }
+                finally { KoreFreeBytes(ptr, outLen); }
+                File.WriteAllBytes(path, bytes);
             }
             finally { KoreBlockFree(handle); }
         }
 
         /// <summary>
         /// Read KORE binary file into DataBlock via P/Invoke kore-ffi. I64 gives long[], F64 double[],
-        /// BOOL bool?[], STR string?[] (null = null row). A numeric column containing nulls throws
-        /// (long[] and double[] cannot hold a null); any other column type throws instead of being skipped.
+        /// BOOL bool?[], STR string?[] (null = null row). A numeric column that contains a null comes back as
+        /// long?[] / double?[] (long[] / double[] when it has none); any other column type throws instead of being skipped.
+        /// The file is decoded by the canonical reader; a damaged or foreign file throws IOException.
         /// </summary>
         public static DataBlock ReadFile(string path)
         {
             if (string.IsNullOrEmpty(path)) throw new ArgumentNullException(nameof(path));
 
-            var handle = KoreReadFile(path);
-            if (handle == IntPtr.Zero) throw new IOException($"kore_read_file failed: {path}: {LastError()}");
+            var fileBytes = File.ReadAllBytes(path);
+            if (fileBytes.Length == 0) throw new IOException($"kore: cannot read {path}: empty file");
+            var handle = KoreReadTable(fileBytes, (UIntPtr)fileBytes.Length, IntPtr.Zero, UIntPtr.Zero);
+            if (handle == IntPtr.Zero) throw new IOException($"kore: cannot read {path}: {LastError()}");
             try
             {
                 ulong nrows = KoreBlockNumRows(handle);
@@ -497,7 +539,7 @@ namespace Kore
                     var rawName = KoreBlockColName(handle, (UIntPtr)ci);
                     if (rawName == IntPtr.Zero)
                         throw new IOException($"column {ci} has no readable name");
-                    var colName = Marshal.PtrToStringAnsi(rawName) ?? "";
+                    var colName = Marshal.PtrToStringUTF8(rawName) ?? "";
                     KoreFreeString(rawName);
 
                     var idx = (UIntPtr)ci;
@@ -507,23 +549,35 @@ namespace Kore
                     {
                         var vals = new double[cap];
                         long n = KoreBlockGetF64V(handle, idx, vals, valid, nrows);
-                        CheckRead(colName, "F64", n, valid, true);
+                        CheckRead(colName, "F64", n);
                         Array.Resize(ref vals, (int)n);
-                        block.Columns.Add(new Column(colName, DataType.F64, vals));
+                        if (AnyNull(valid, n))
+                        {
+                            var nv = new double?[n];
+                            for (int i = 0; i < n; i++) nv[i] = valid[i] == 0 ? (double?)null : vals[i];
+                            block.Columns.Add(new Column(colName, DataType.F64, nv));
+                        }
+                        else block.Columns.Add(new Column(colName, DataType.F64, vals));
                     }
                     else if (ty == 0)
                     {
                         var vals = new long[cap];
                         long n = KoreBlockGetI64V(handle, idx, vals, valid, nrows);
-                        CheckRead(colName, "I64", n, valid, true);
+                        CheckRead(colName, "I64", n);
                         Array.Resize(ref vals, (int)n);
-                        block.Columns.Add(new Column(colName, DataType.I64, vals));
+                        if (AnyNull(valid, n))
+                        {
+                            var nv = new long?[n];
+                            for (int i = 0; i < n; i++) nv[i] = valid[i] == 0 ? (long?)null : vals[i];
+                            block.Columns.Add(new Column(colName, DataType.I64, nv));
+                        }
+                        else block.Columns.Add(new Column(colName, DataType.I64, vals));
                     }
                     else if (ty == 2)
                     {
                         var raw = new byte[cap];
                         long n = KoreBlockGetBoolV(handle, idx, raw, valid, nrows);
-                        CheckRead(colName, "BOOL", n, valid, false);
+                        CheckRead(colName, "BOOL", n);
                         var vals = new bool?[n];
                         for (int i = 0; i < n; i++) vals[i] = valid[i] == 0 ? (bool?)null : raw[i] != 0;
                         block.Columns.Add(new Column(colName, DataType.BOOL, vals));
@@ -535,7 +589,7 @@ namespace Kore
                         var offs = new uint[nrows + 1];
                         var bytes = new byte[Math.Max(total, 1)];
                         long n = KoreBlockGetStrV(handle, idx, offs, bytes, (ulong)total, valid);
-                        CheckRead(colName, "STR", n, valid, false);
+                        CheckRead(colName, "STR", n);
                         var vals = new string?[n];
                         for (int i = 0; i < n; i++)
                             vals[i] = valid[i] == 0 ? null : Encoding.UTF8.GetString(bytes, (int)offs[i], (int)(offs[i + 1] - offs[i]));
@@ -552,14 +606,15 @@ namespace Kore
             finally { KoreBlockFree(handle); }
         }
 
-        private static void CheckRead(string col, string tn, long n, byte[] valid, bool numeric)
+        private static void CheckRead(string col, string tn, long n)
         {
             if (n < 0) throw new IOException($"reading column '{col}' ({tn}) failed: {LastError()}");
-            if (!numeric) return;
-            for (long i = 0; i < n; i++)
-                if (valid[i] == 0)
-                    throw new NotSupportedException(
-                        $"column '{col}' ({tn}) row {i} is null; the C# SDK cannot return a null in a numeric column");
+        }
+
+        private static bool AnyNull(byte[] valid, long n)
+        {
+            for (long i = 0; i < n; i++) if (valid[i] == 0) return true;
+            return false;
         }
 
         private static NotImplementedException Unsupported(string name) =>

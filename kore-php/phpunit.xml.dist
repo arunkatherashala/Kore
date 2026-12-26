@@ -3,6 +3,7 @@
   <testsuites>
     <testsuite name="kore-php">
       <file>KoreFileFormatTest.php</file>
+      <file>KoreCanonicalTest.php</file>
     </testsuite>
   </testsuites>
 </phpunit>
