@@ -12,6 +12,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
   KORE_FFI_DIR: ${{ github.workspace }}/target/release
+  # each SDK test run copies the canonical file it wrote here; a Python step then reads it back (exit test S3)
+  KORE_SDK_OUT_DIR: ${{ github.workspace }}/sdk-out
 
 jobs:
   build-ffi:
@@ -44,6 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Output directory for SDK-written files
+        run: mkdir -p "$KORE_SDK_OUT_DIR"
       - uses: actions/download-artifact@v4
         with:
           name: kore-ffi-linux
@@ -59,6 +63,8 @@ jobs:
         env:
           KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
         run: npm test
+      - name: Python reads the canonical file the node SDK wrote
+        run: python3 -I tests/sdk_crosscheck.py check "$KORE_SDK_OUT_DIR/node_written.kore"
 
   go:
     name: "Go SDK (go test, cgo)"
@@ -66,6 +72,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Output directory for SDK-written files
+        run: mkdir -p "$KORE_SDK_OUT_DIR"
       - uses: actions/download-artifact@v4
         with:
           name: kore-ffi-linux
@@ -80,6 +88,8 @@ jobs:
           CGO_LDFLAGS: -L${{ env.KORE_FFI_DIR }}
           LD_LIBRARY_PATH: ${{ env.KORE_FFI_DIR }}
         run: go test -v ./...
+      - name: Python reads the canonical file the go SDK wrote
+        run: python3 -I tests/sdk_crosscheck.py check "$KORE_SDK_OUT_DIR/go_written.kore"
 
   php:
     name: "PHP SDK (phpunit, ext-ffi)"
@@ -87,6 +97,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Output directory for SDK-written files
+        run: mkdir -p "$KORE_SDK_OUT_DIR"
       - uses: actions/download-artifact@v4
         with:
           name: kore-ffi-linux
@@ -105,6 +117,8 @@ jobs:
         env:
           KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
         run: vendor/bin/phpunit --configuration phpunit.xml.dist
+      - name: Python reads the canonical file the php SDK wrote
+        run: python3 -I tests/sdk_crosscheck.py check "$KORE_SDK_OUT_DIR/php_written.kore"
 
   csharp:
     name: "C# SDK (dotnet test)"
@@ -112,6 +126,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Output directory for SDK-written files
+        run: mkdir -p "$KORE_SDK_OUT_DIR"
       - uses: actions/download-artifact@v4
         with:
           name: kore-ffi-linux
@@ -125,6 +141,8 @@ jobs:
           KORE_FFI_PATH: ${{ env.KORE_FFI_DIR }}/libkore_ffi.so
           LD_LIBRARY_PATH: ${{ env.KORE_FFI_DIR }}
         run: dotnet test Kore.FileFormat.csproj -f net8.0 --verbosity normal
+      - name: Python reads the canonical file the csharp SDK wrote
+        run: python3 -I tests/sdk_crosscheck.py check "$KORE_SDK_OUT_DIR/csharp_written.kore"
 
   ruby:
     name: "Ruby SDK (minitest)"
@@ -132,6 +150,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Output directory for SDK-written files
+        run: mkdir -p "$KORE_SDK_OUT_DIR"
       - uses: actions/download-artifact@v4
         with:
           name: kore-ffi-linux
@@ -148,6 +168,9 @@ jobs:
         run: |
           ruby test_kore_fileformat.rb
           ruby test_loud_failure.rb
+          ruby test_canonical.rb
+      - name: Python reads the canonical file the ruby SDK wrote
+        run: python3 -I tests/sdk_crosscheck.py check "$KORE_SDK_OUT_DIR/ruby_written.kore"
 
   java:
     name: "Java SDK (maven test)"
