@@ -22,8 +22,9 @@ fn one(c: &KqlContext, sql: &str) -> String {
 fn switches_restore_old_behaviour() {
     testing::set_no_stmt_cache(true);
     let c = ctx();
-    // `::` is Snowflake-dialect syntax only (the default dialect keeps rejecting it)
-    assert!(c.query("select k::varchar from t").is_err());
+    // `::` cast is lexed in every dialect since c8b892b (Postgres/DuckDB syntax);
+    // only the no_sf_syntax off-switch below restores rejecting it
+    assert!(c.query("select k::varchar from t").is_ok());
     c.set_sf_dialect(true);
     assert!(c.query("select k::varchar from t").is_ok());
     // new syntax / functions, and their off switch

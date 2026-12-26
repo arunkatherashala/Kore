@@ -60,13 +60,20 @@ impl DistributedExecutor {
     ///   3. Workers execute SQL, return KoreMsg::TaskResult over TCP
     ///   4. Coordinator merges results, applies ORDER BY/LIMIT
     pub fn query_cluster(&self, sql: &str, table_name: &str, data: DataBlock) -> Result<DataBlock, String> {
+        // Shapes the two-phase merge cannot reproduce exactly (AVG, DISTINCT,
+        // HAVING, JOIN, window functions, ...) would silently return wrong
+        // rows from partial results; run those locally instead.
+        if needs_local(sql) {
+            eprintln!("[kore-distributed] query shape is not mergeable; executing locally for a correct result");
+            return local_query(sql, data);
+        }
         let n_workers = self.num_workers;
         let sql_owned = sql.to_string();
         let table_owned = table_name.to_string();
-        let reduce_sql = build_merge_sql(sql).replace("FROM data", "FROM merged");
-        let has_agg = sql.to_lowercase().contains("group by")
-            || sql.to_lowercase().contains("sum(")
-            || sql.to_lowercase().contains("count(");
+        let reduce_sql = rewrite_table_name(
+            &build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
+        let lower = sql.to_lowercase();
+        let has_agg = lower.contains("group by") || has_mergeable_agg(&lower);
 
         // Build tokio runtime for async TCP operations
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -130,14 +137,17 @@ impl DistributedExecutor {
 
     /// Execute a SQL query (Rayon in-process parallel — default mode).
     pub fn query(&self, sql: &str, data: DataBlock) -> Result<DataBlock, String> {
+        // Shapes the two-phase merge cannot reproduce exactly would silently
+        // return wrong rows; run those on one local context instead.
+        if needs_local(sql) {
+            return local_query(sql, data);
+        }
         // Detect query type to choose merge strategy
         let sql_lower = sql.to_lowercase();
         let has_group_by = sql_lower.contains("group by");
-        let has_agg      = sql_lower.contains("sum(") || sql_lower.contains("count(")
-                        || sql_lower.contains("avg(") || sql_lower.contains("min(")
-                        || sql_lower.contains("max(");
+        let has_agg      = has_mergeable_agg(&sql_lower);
 
-        if has_group_by && has_agg {
+        if has_group_by {
             self.distributed_group_by(sql, data)
         } else if has_agg {
             self.distributed_global_agg(sql, data)
@@ -159,23 +169,32 @@ impl DistributedExecutor {
         // PHASE 1: Each worker runs the FULL SQL on its slice (filter + local GROUP BY)
         // This is the key optimization: instead of returning raw rows, each worker
         // returns aggregated rows. For 6M rows with 6 groups → 6 rows per worker, not 6M/t rows.
-        let partial_results: Vec<DataBlock> = (0..t)
+        // Worker errors propagate: a failed slice must never be silently
+        // dropped, or the merged result is quietly missing that slice's rows.
+        let results: Vec<Result<Option<DataBlock>, String>> = (0..t)
             .into_par_iter()
-            .filter_map(|w| {
+            .map(|w| {
                 let start = w * chunk;
                 let end   = (start + chunk).min(n);
-                if start >= end { return None; }
+                if start >= end && !(n == 0 && w == 0) { return Ok(None); }
                 let slice = data.select_rows(&(start..end).collect::<Vec<_>>());
                 let mut ctx = KqlContext::new();
                 ctx.register("data", slice);
                 // Run full SQL per worker — each gets a partial GROUP BY result
                 // Workers return tiny aggregated results (6 rows for 6-group GROUP BY)
-                ctx.query(&rewrite_table_name(sql, "data")).ok()
-                   .filter(|b| b.num_rows > 0)
+                ctx.query(&rewrite_table_name(sql, "data"))
+                   .map(|b| if b.num_rows > 0 { Some(b) } else { None })
+                   .map_err(|e| format!("Worker {w}: {e}"))
             })
             .collect();
+        let mut partial_results: Vec<DataBlock> = Vec::new();
+        for r in results {
+            if let Some(b) = r? { partial_results.push(b); }
+        }
 
-        if partial_results.is_empty() { return Ok(DataBlock::empty()); }
+        // No groups anywhere: re-run locally so the result keeps its columns
+        // (a column-less empty block is a silently wrong shape).
+        if partial_results.is_empty() { return local_query(sql, data); }
 
         // PHASE 2: Merge partial aggregates.
         // Strategy: concat all partial results, run GROUP BY again to merge sums/counts
@@ -199,22 +218,28 @@ impl DistributedExecutor {
         let t = self.num_workers;
         let chunk = ((n + t - 1) / t).max(1);
 
-        // Each worker runs full SQL on its slice → tiny aggregated result (1 row)
-        let parts: Vec<DataBlock> = (0..t)
+        // Each worker runs full SQL on its slice → tiny aggregated result (1 row).
+        // Worker errors propagate (see distributed_group_by).
+        let results: Vec<Result<Option<DataBlock>, String>> = (0..t)
             .into_par_iter()
-            .filter_map(|w| {
+            .map(|w| {
                 let start = w * chunk;
                 let end   = (start + chunk).min(n);
-                if start >= end { return None; }
+                if start >= end && !(n == 0 && w == 0) { return Ok(None); }
                 let slice = data.select_rows(&(start..end).collect::<Vec<_>>());
                 let mut ctx = KqlContext::new();
                 ctx.register("data", slice);
-                ctx.query(&rewrite_table_name(sql, "data")).ok()
-                   .filter(|b| b.num_rows > 0)
+                ctx.query(&rewrite_table_name(sql, "data"))
+                   .map(Some)
+                   .map_err(|e| format!("Worker {w}: {e}"))
             })
             .collect();
+        let mut parts: Vec<DataBlock> = Vec::new();
+        for r in results {
+            if let Some(b) = r? { parts.push(b); }
+        }
 
-        if parts.is_empty() { return Ok(DataBlock::empty()); }
+        if parts.is_empty() { return local_query(sql, data); }
         // Re-aggregate the t partial results (t rows) → 1 final row
         let merged = DataBlock::concat(parts).map_err(|e| format!("Concat: {e}"))?;
         let mut ctx = KqlContext::new();
@@ -237,7 +262,7 @@ impl DistributedExecutor {
             .map(|w| {
                 let start = w * chunk;
                 let end   = (start + chunk).min(n);
-                if start >= end { return Ok(DataBlock::empty()); }
+                if start >= end && !(n == 0 && w == 0) { return Ok(DataBlock::empty()); }
                 let slice = data.select_rows(&(start..end).collect::<Vec<_>>());
                 let mut ctx = KqlContext::new();
                 ctx.register("data", slice);
@@ -246,13 +271,16 @@ impl DistributedExecutor {
             })
             .collect();
 
-        let parts: Vec<DataBlock> = results
-            .into_iter()
-            .filter_map(|r| r.ok())
-            .filter(|b| b.num_rows > 0)
-            .collect();
+        // Worker errors propagate: dropping a failed slice would silently
+        // return only the other slices' rows.
+        let mut parts: Vec<DataBlock> = Vec::new();
+        for r in results {
+            let b = r?;
+            if b.num_rows > 0 { parts.push(b); }
+        }
 
-        if parts.is_empty() { return Ok(DataBlock::empty()); }
+        // No rows matched: re-run locally so the result keeps its columns.
+        if parts.is_empty() { return local_query(sql, data); }
         DataBlock::concat(parts).map_err(|e| format!("Concat: {e}"))
     }
 }
@@ -276,6 +304,9 @@ pub fn cluster_query_planned(
     table_name: &str,
     data: DataBlock,
 ) -> Result<DataBlock, String> {
+    if needs_local(sql) {
+        return local_query(sql, data);
+    }
     let p = plan(sql, table_name);
     query_persistent_cluster_blocking_planned(
         coord_addr,
@@ -353,6 +384,130 @@ impl DistributedContext {
 
 impl Default for DistributedContext { fn default() -> Self { Self::new() } }
 
+/// Run `sql` on one local context over the full data (table rewritten to `data`).
+pub(crate) fn local_query(sql: &str, data: DataBlock) -> Result<DataBlock, String> {
+    let mut ctx = KqlContext::new();
+    ctx.register("data", data);
+    ctx.query(&rewrite_table_name(sql, "data")).map_err(|e| e.to_string())
+}
+
+/// `func(` as a whole word (so `checksum(` is not SUM).
+pub(crate) fn contains_func(lower: &str, func: &str) -> bool {
+    let pat = format!("{func}(");
+    lower.match_indices(&pat).any(|(i, _)| {
+        i == 0 || !matches!(lower.as_bytes()[i - 1], b'a'..=b'z' | b'0'..=b'9' | b'_')
+    })
+}
+
+pub(crate) fn has_mergeable_agg(lower: &str) -> bool {
+    ["sum", "count", "min", "max"].iter().any(|f| contains_func(lower, f))
+}
+
+fn is_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Plain column reference: `col` or `table.col`.
+fn is_plain_col(s: &str) -> bool {
+    let mut parts = s.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(a), None, None) => is_ident(a),
+        (Some(a), Some(b), None) => is_ident(a) && is_ident(b),
+        _ => false,
+    }
+}
+
+/// True when the two-phase partial-merge cannot reproduce the query's exact
+/// result, so it must run locally instead of silently returning wrong rows:
+/// AVG (unweighted merge of partial averages), DISTINCT / COUNT(DISTINCT),
+/// HAVING (would filter partial groups), JOIN (second table is not shipped),
+/// window functions, set operations, subqueries/CTEs, non-mergeable
+/// aggregates, LIMIT/OFFSET (workers would truncate before the merge), and —
+/// for the plain filter strategy — ORDER BY (per-slice order does not
+/// compose). Aggregate/GROUP BY queries additionally must have the exact
+/// shape the merge builder can rewrite: projections are plain columns or
+/// `SUM|COUNT|MIN|MAX(...) AS alias` with nothing around the aggregate
+/// (`SUM(x)+1` would add 1 per worker; a missing alias merged to silent
+/// NULL), GROUP BY is a plain column list, ORDER BY is plain
+/// columns/aliases/ordinals. Detection is textual and deliberately
+/// conservative: a false positive only loses parallelism.
+pub(crate) fn needs_local(sql: &str) -> bool {
+    // Whitespace-normalized copy for detection (also collapses literals;
+    // that can only cause a conservative local run).
+    let lower = sql.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    if !lower.starts_with("select ") { return true; }
+    if lower.trim_end_matches(';').contains(';') { return true; }
+    const ALWAYS: &[&str] = &[
+        "avg(", "avg (", "sum (", "count (", "min (", "max (",
+        "distinct", "having", " join ", "join(", "over(", "over (",
+        " union ", " intersect ", " except ", "(select", "stddev", "variance",
+        "var_pop", "var_samp", "median(", "mode(", "percentile", "approx_",
+        "string_agg", "group_concat", "array_agg", "bool_and", "bool_or",
+        "every(", "corr(", "covar", "regr_", "kurtosis", "skewness",
+        "entropy(", "product(", "bit_and", "bit_or", "bit_xor", "json_agg",
+        "qualify", "pivot", "tablesample", "grouping sets", "rollup", "cube",
+        " limit ", " offset ", " fetch ",
+    ];
+    if ALWAYS.iter().any(|k| lower.contains(k)) { return true; }
+    let has_group_by = lower.contains(" group by ");
+    let has_agg = has_mergeable_agg(&lower);
+    if !has_group_by && !has_agg {
+        // filter strategy concatenates slices: order does not compose
+        return lower.contains(" order by ");
+    }
+    // The merge builder searches the original text for single-spaced
+    // keywords; irregular whitespace would misplace its cuts.
+    let raw_lower = sql.to_lowercase();
+    if raw_lower.trim() != lower { return true; }
+    // Validate the exact mergeable shape.
+    let Some(from_pos) = lower.find(" from ") else { return true };
+    let projections = &lower["select ".len()..from_pos];
+    let mut outputs: Vec<String> = Vec::new();
+    for proj in split_projections(projections) {
+        let proj = proj.trim();
+        let agg = ["sum(", "count(", "min(", "max("].iter().find(|f| proj.starts_with(**f));
+        if let Some(f) = agg {
+            // matching close paren, then exactly ` as <ident>`
+            let mut depth = 0i32;
+            let mut close = None;
+            for (i, ch) in proj.char_indices().skip(f.len() - 1) {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => { depth -= 1; if depth == 0 { close = Some(i); break; } }
+                    _ => {}
+                }
+            }
+            let Some(close) = close else { return true };
+            let Some(alias) = proj[close + 1..].strip_prefix(" as ") else { return true };
+            if !is_ident(alias.trim()) { return true; }
+            outputs.push(alias.trim().to_string());
+        } else if is_plain_col(proj) {
+            if !has_group_by { return true; } // bare column beside a global aggregate
+            outputs.push(proj.rsplit('.').next().unwrap_or(proj).to_string());
+        } else {
+            return true;
+        }
+    }
+    outputs.sort();
+    if outputs.windows(2).any(|w| w[0] == w[1]) { return true; }
+    if has_group_by {
+        let start = lower.find(" group by ").unwrap() + " group by ".len();
+        let end = lower[start..].find(" order by ").map(|p| start + p).unwrap_or(lower.len());
+        if lower[start..end].split(',').any(|k| !is_plain_col(k.trim())) { return true; }
+    }
+    if let Some(pos) = lower.find(" order by ") {
+        for term in lower[pos + " order by ".len()..].trim_end_matches(';').split(',') {
+            let mut toks = term.split_whitespace();
+            let Some(first) = toks.next() else { return true };
+            if !is_plain_col(first) && !first.bytes().all(|b| b.is_ascii_digit()) { return true; }
+            if toks.any(|t| !matches!(t, "asc" | "desc" | "nulls" | "first" | "last")) { return true; }
+        }
+    }
+    false
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /// Rewrite FROM <table> to FROM data in the SQL string.
@@ -370,9 +525,7 @@ pub(crate) fn build_merge_sql(original_sql: &str) -> String {
     let lower = original_sql.to_lowercase();
 
     // Only transform if it has aggregation
-    let has_agg = lower.contains("sum(") || lower.contains("count(")
-               || lower.contains("avg(") || lower.contains("min(")
-               || lower.contains("max(");
+    let has_agg = has_mergeable_agg(&lower) || contains_func(&lower, "avg");
     if !has_agg { return original_sql.to_string(); }
 
     // Extract: SELECT ... FROM ... WHERE ... GROUP BY ... ORDER BY ... LIMIT ...
@@ -468,7 +621,7 @@ fn extract_agg_and_alias(proj: &str) -> Option<(String, Option<String>)> {
     None
 }
 
-fn rewrite_table_name(sql: &str, new_name: &str) -> String {
+pub(crate) fn rewrite_table_name(sql: &str, new_name: &str) -> String {
     // Already using "data" as table name → no change needed
     if sql.to_lowercase().contains("from data") { return sql.to_string(); }
 
@@ -562,6 +715,81 @@ mod tests {
         ).expect("distributed filter failed");
         assert_eq!(result.num_rows, 100);
         println!("Distributed filter: {} rows matched", result.num_rows);
+    }
+
+    /// Worker errors must propagate in every strategy. Before the fix each
+    /// strategy dropped failed slices (`.ok()` / `filter_map(r.ok())`) and a
+    /// bad-column query silently returned an empty, column-less block.
+    #[test]
+    fn test_worker_errors_propagate() {
+        for sql in [
+            "SELECT nope FROM data WHERE amount < 100",                    // filter
+            "SELECT cat, SUM(nope) AS total FROM data GROUP BY cat",      // group by
+            "SELECT SUM(nope) AS total FROM data",                        // global agg
+            "SELECT amount FROM data WHERE nope < 100",                   // filter, bad WHERE
+        ] {
+            let r = distributed_query_n(sql, make_test_data(900), 3);
+            assert!(r.is_err(), "{sql} should error, got {:?}", r.map(|b| b.num_rows));
+        }
+    }
+
+    /// Shapes the partial merge cannot reproduce must still answer exactly
+    /// (they run locally): AVG, DISTINCT, HAVING, ORDER BY + LIMIT.
+    #[test]
+    fn test_non_mergeable_shapes_are_exact() {
+        let data = make_test_data(1000);
+        let local = |sql: &str| {
+            let mut ctx = KqlContext::new();
+            ctx.register("data", data.clone());
+            ctx.query(sql).unwrap()
+        };
+        for sql in [
+            "SELECT AVG(amount) AS a FROM data WHERE amount < 335",
+            "SELECT cat, AVG(amount) AS a FROM data GROUP BY cat ORDER BY cat",
+            "SELECT COUNT(DISTINCT cat) AS c FROM data",
+            "SELECT DISTINCT cat FROM data ORDER BY cat",
+            "SELECT amount FROM data WHERE amount < 500 ORDER BY amount DESC LIMIT 5",
+            "SELECT cat, SUM(amount) AS t FROM data GROUP BY cat HAVING SUM(amount) > 100000 ORDER BY cat",
+            // workers must not truncate before the merge
+            "SELECT cat, SUM(amount) AS total FROM data GROUP BY cat ORDER BY total DESC LIMIT 2",
+            "SELECT cat, SUM(amount) AS total FROM data GROUP BY cat ORDER BY cat LIMIT 2 OFFSET 1",
+            // aggregate expressions / missing alias cannot be merge-rewritten
+            "SELECT SUM(amount) + 1 AS x FROM data",
+            "SELECT cat, SUM(amount) + 1 AS x FROM data GROUP BY cat",
+            "SELECT SUM(amount) FROM data",
+            "SELECT cat, SUM(amount) FROM data GROUP BY cat",
+            "SELECT COUNT(*) FROM data",
+            // ORDER BY / GROUP BY expressions are not in the merged columns
+            "SELECT cat, COUNT(*) AS c FROM data GROUP BY cat ORDER BY SUM(amount) DESC, cat",
+            "SELECT upper(cat) AS c, SUM(amount) AS total FROM data GROUP BY upper(cat) ORDER BY c",
+        ] {
+            let got = distributed_query_n(sql, data.clone(), 3).unwrap();
+            let want = local(sql);
+            assert_eq!(got.num_rows, want.num_rows, "{sql}");
+            for (g, w) in got.columns.iter().zip(&want.columns) {
+                assert_eq!(format!("{:?}", g.data), format!("{:?}", w.data), "{sql}");
+            }
+        }
+    }
+
+    /// Empty results keep their columns; a global aggregate over an empty
+    /// table still returns its one row.
+    #[test]
+    fn test_empty_results_keep_shape() {
+        let b = distributed_query_n(
+            "SELECT amount FROM data WHERE amount < 0", make_test_data(100), 3).unwrap();
+        assert_eq!(b.num_rows, 0);
+        assert_eq!(b.columns.len(), 1);
+        assert!(b.columns[0].name.ends_with("amount"), "{}", b.columns[0].name);
+
+        let b = distributed_query_n(
+            "SELECT SUM(amount) AS total FROM data", make_test_data(0), 3).unwrap();
+        assert_eq!(b.num_rows, 1);
+
+        let b = distributed_query_n(
+            "SELECT cat, SUM(amount) AS total FROM data GROUP BY cat", make_test_data(0), 3).unwrap();
+        assert_eq!(b.num_rows, 0);
+        assert_eq!(b.columns.len(), 2);
     }
 
     #[test]

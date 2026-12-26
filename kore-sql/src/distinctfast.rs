@@ -189,9 +189,57 @@ fn global_text_agg(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
     Some(DataBlock { columns: cols, num_rows: 1 })
 }
 
+/// First-occurrence rows of a narrow-range integer column via seen-bitsets: chunk c keeps
+/// the rows whose value is absent from the OR of all earlier chunks' bitsets and first
+/// inside c. O(n + chunks * range/64), no hashing — SELECT DISTINCT over 500k distinct
+/// ints in 1M rows was ~120ms of hash-map inserts and a serial merge vs DuckDB ~24ms.
+fn distinct_keep_int_narrow(v: &[Option<i64>]) -> Option<Vec<usize>> {
+    let n = v.len();
+    let (lo, hi) = v.par_iter().filter_map(|x| *x)
+        .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    if lo > hi { return Some(if n > 0 { vec![0] } else { vec![] }); } // all NULL: one distinct row
+    let range = (hi as i128 - lo as i128 + 1) as usize;
+    if range > (1 << 22) || range > n.saturating_mul(4) { return None; }
+    let words = range.div_ceil(64) + 1; // last word's bit 0 = NULL seen
+    let null_bit = range;
+    let nch = (rayon::current_num_threads() * 2).max(1);
+    let span = n.div_ceil(nch).max(1);
+    let bit = |x: &Option<i64>| match x { None => null_bit, Some(val) => val.wrapping_sub(lo) as usize };
+    let chunk_bits: Vec<Vec<u64>> = (0..nch).into_par_iter().map(|c| {
+        let mut bits = vec![0u64; words];
+        for x in &v[(c * span).min(n)..((c + 1) * span).min(n)] {
+            let b = bit(x);
+            bits[b / 64] |= 1u64 << (b % 64);
+        }
+        bits
+    }).collect();
+    // prefix ORs: bits seen in chunks before c
+    let mut prefix: Vec<Vec<u64>> = Vec::with_capacity(nch);
+    let mut acc = vec![0u64; words];
+    for c in 0..nch {
+        prefix.push(acc.clone());
+        for (a, b) in acc.iter_mut().zip(&chunk_bits[c]) { *a |= b; }
+    }
+    let keeps: Vec<Vec<usize>> = (0..nch).into_par_iter().map(|c| {
+        let mut seen = prefix[c].clone();
+        let mut keep = Vec::new();
+        for (i, x) in v[(c * span).min(n)..((c + 1) * span).min(n)].iter().enumerate() {
+            let b = bit(x);
+            let (w, m) = (b / 64, 1u64 << (b % 64));
+            if seen[w] & m == 0 { seen[w] |= m; keep.push(c * span + i); }
+        }
+        keep
+    }).collect();
+    Some(keeps.into_iter().flatten().collect())
+}
+
 /// First-occurrence row indices of the distinct values of one column, in first-seen order.
 fn distinct_keep_single(col: &Column) -> Vec<usize> {
     let n = col.data.len();
+    if let ColumnData::Int64(v) = &col.data {
+        if let Some(keep) = distinct_keep_int_narrow(v) { return keep; }
+    }
     // hash every row in parallel (NULL gets a sentinel hash), sort (hash, row), keep the
     // smallest row per hash, then restore first-seen order. Equal hashes are confirmed by the
     // caller only through the gathered rows; text hash collisions follow the same 64-bit
@@ -209,13 +257,32 @@ fn distinct_keep_single(col: &Column) -> Vec<usize> {
         }
         map
     }).collect();
-    let mut first: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>> = HashMap::default();
-    for chunk in chunks {
-        for (k, r) in chunk {
-            let e = first.entry(k).or_insert(r);
+    // tree-merge the chunk maps in parallel: the serial merge re-inserts every distinct
+    // value on one thread and dominated at high cardinality
+    fn merge_maps(a: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>>,
+                  b: HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>>)
+        -> HashMap<(u64, bool), u32, BuildHasherDefault<FxHasher>> {
+        let (mut big, small) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+        for (k, r) in small {
+            let e = big.entry(k).or_insert(r);
             if r < *e { *e = r; }
         }
+        big
     }
+    let mut chunks = chunks;
+    while chunks.len() > 1 {
+        let mut pairs: Vec<_> = Vec::with_capacity(chunks.len() / 2);
+        let mut it = chunks.into_iter();
+        loop {
+            match (it.next(), it.next()) {
+                (Some(a), Some(b)) => pairs.push((a, b)),
+                (Some(a), None) => { pairs.push((a, HashMap::default())); break; }
+                _ => break,
+            }
+        }
+        chunks = pairs.into_par_iter().map(|(a, b)| merge_maps(a, b)).collect();
+    }
+    let first = chunks.pop().unwrap_or_default();
     let mut keep: Vec<usize> = first.values().map(|&r| r as usize).collect();
     keep.sort_unstable();
     keep
@@ -228,7 +295,10 @@ fn select_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
     for p in &stmt.projections {
         let Projection::Expr { expr, alias: pa } = p else { return None };
         let (_, col) = plain_col(expr, src, alias)?;
-        chosen.push((col, pa.clone().unwrap_or_else(|| col.name.clone())));
+        // the general tail names plain columns qualified (t.g), as load_table does
+        chosen.push((col, pa.clone().unwrap_or_else(|| {
+            if col.name.contains('.') { col.name.clone() } else { format!("{alias}.{}", col.name) }
+        })));
     }
     let keep: Vec<usize> = if chosen.len() == 1 {
         distinct_keep_single(chosen[0].0)
@@ -257,7 +327,7 @@ fn select_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
     };
     let columns = chosen.iter().map(|(col, name)| Column {
         name: name.clone(),
-        data: col.data.take_rows(&keep),
+        data: gather_col(&col.data, &keep),
     }).collect();
     Some(DataBlock { columns, num_rows: keep.len() })
 }
@@ -510,6 +580,122 @@ fn group_highcard(
 
 /// GROUP BY <one plain column> with COUNT(DISTINCT <plain column>) (and optionally COUNT(*)):
 /// sort (group hash, value hash) pairs in parallel and count unique values per group.
+/// GROUP BY <narrow int col> with COUNT(*)/COUNT(col)/SUM/MIN/MAX over int columns.
+/// Bucket 0 is the NULL group, bucket b>0 is value lo+b-1. Per-chunk aggregate arrays
+/// merge in parallel; group order is first appearance (first-occurrence rows from the
+/// same bitset prefix trick as SELECT DISTINCT), matching the fused path's order.
+fn group_narrow_int(gv: &[Option<i64>], group_out: &str, aggs: &[Option<SimpleAgg>], n: usize) -> Option<DataBlock> {
+    let (lo, hi) = gv.par_iter().filter_map(|x| *x)
+        .fold(|| (i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+        .reduce(|| (i64::MAX, i64::MIN), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    let range = if lo > hi { 0 } else { (hi as i128 - lo as i128 + 1) as usize };
+    if range > (1 << 15) { return None; }
+    let nb = range + 1;
+    // aggregate slots: (kind, values) for non-COUNT(*) projections
+    let plan: Vec<(SimpleKind, &[Option<i64>])> = aggs.iter().flatten()
+        .filter(|a| a.kind != SimpleKind::CountStar)
+        .map(|a| match a.col { Some(c) => match &c.data { ColumnData::Int64(v) => Some((a.kind, v.as_slice())), _ => None }, None => None })
+        .collect::<Option<Vec<_>>>()?;
+    if plan.len() > 4 { return None; }
+    let na = plan.len();
+    let bucket = |x: &Option<i64>| match x { None => 0, Some(v) => v.wrapping_sub(lo) as usize + 1 };
+    let nch = (rayon::current_num_threads() * 2).max(1);
+    let span = n.div_ceil(nch).max(1);
+    // per chunk: row counts, per-slot (non-NULL count, i128 value), seen bitset
+    let words = nb.div_ceil(64);
+    let chunks: Vec<(Vec<u64>, Vec<(u64, i128)>, Vec<u64>)> = (0..nch).into_par_iter().map(|c| {
+        let mut cnt = vec![0u64; nb];
+        let mut vals = vec![(0u64, 0i128); nb * na];
+        let mut bits = vec![0u64; words];
+        for r in (c * span).min(n)..((c + 1) * span).min(n) {
+            let b = bucket(&gv[r]);
+            cnt[b] += 1;
+            bits[b / 64] |= 1u64 << (b % 64);
+            for (si, (kind, v)) in plan.iter().enumerate() {
+                if let Some(x) = v[r] {
+                    let e = &mut vals[b * na + si];
+                    match kind {
+                        SimpleKind::CountCol => {}
+                        SimpleKind::SumInt => e.1 += x as i128,
+                        SimpleKind::MinInt => if e.0 == 0 || (x as i128) < e.1 { e.1 = x as i128; },
+                        SimpleKind::MaxInt => if e.0 == 0 || (x as i128) > e.1 { e.1 = x as i128; },
+                        SimpleKind::CountStar => unreachable!(),
+                    }
+                    e.0 += 1;
+                }
+            }
+        }
+        (cnt, vals, bits)
+    }).collect();
+    // first-appearance order via prefix-OR bitsets
+    let mut prefix: Vec<Vec<u64>> = Vec::with_capacity(nch);
+    let mut acc = vec![0u64; words];
+    for c in 0..nch {
+        prefix.push(acc.clone());
+        for (a, b) in acc.iter_mut().zip(&chunks[c].2) { *a |= b; }
+    }
+    let firsts: Vec<Vec<(usize, usize)>> = (0..nch).into_par_iter().map(|c| {
+        let mut seen = prefix[c].clone();
+        let mut out = Vec::new();
+        for r in (c * span).min(n)..((c + 1) * span).min(n) {
+            let b = bucket(&gv[r]);
+            let (w, m) = (b / 64, 1u64 << (b % 64));
+            if seen[w] & m == 0 { seen[w] |= m; out.push((r, b)); }
+        }
+        out
+    }).collect();
+    let order: Vec<usize> = firsts.into_iter().flatten().map(|(_, b)| b).collect();
+    // merge chunk aggregates for the groups that appear
+    let mut cnt = vec![0u64; nb];
+    let mut vals = vec![(0u64, 0i128); nb * na];
+    for (ccnt, cvals, _) in &chunks {
+        for b in 0..nb { cnt[b] += ccnt[b]; }
+        for (i, e) in cvals.iter().enumerate() {
+            if e.0 == 0 { continue; }
+            let m = &mut vals[i];
+            match plan[i % na.max(1)].0 {
+                SimpleKind::MinInt => if m.0 == 0 || e.1 < m.1 { m.1 = e.1; },
+                SimpleKind::MaxInt => if m.0 == 0 || e.1 > m.1 { m.1 = e.1; },
+                _ => m.1 += e.1,
+            }
+            m.0 += e.0;
+        }
+    }
+    let mut si = 0usize;
+    let mut out: Vec<Column> = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        match a {
+            None => out.push(Column {
+                name: group_out.to_string(),
+                data: ColumnData::Int64(order.iter().map(|&b| if b == 0 { None } else { Some(lo + b as i64 - 1) }).collect()),
+            }),
+            Some(sa) => {
+                let data: Vec<Option<i64>> = match sa.kind {
+                    SimpleKind::CountStar => order.iter().map(|&b| Some(cnt[b] as i64)).collect(),
+                    kind => {
+                        let s = si;
+                        si += 1;
+                        let mut col = Vec::with_capacity(order.len());
+                        for &b in &order {
+                            let (c, v) = vals[b * na + s];
+                            col.push(match kind {
+                                SimpleKind::CountCol => Some(c as i64),
+                                // SUM overflow / all-NULL semantics belong to the ordinary path
+                                _ if c == 0 => None,
+                                _ if v < i64::MIN as i128 || v > i64::MAX as i128 => return None,
+                                _ => Some(v as i64),
+                            });
+                        }
+                        col
+                    }
+                };
+                out.push(Column { name: sa.name.clone(), data: ColumnData::Int64(data) });
+            }
+        }
+    }
+    Some(DataBlock { columns: out, num_rows: order.len() })
+}
+
 fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<DataBlock> {
     if stmt.group_by.len() != 1 { return None; }
     let gname = stmt.group_by[0].strip_prefix(&format!("{alias}.")).unwrap_or(&stmt.group_by[0]);
@@ -526,7 +712,10 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
             Expr::Col(_) | Expr::QualCol(..) => {
                 let (_, col) = plain_col(expr, src, alias)?;
                 if !std::ptr::eq(col, gcol) || group_out.is_some() { return None; }
-                group_out = Some(pa.clone().unwrap_or_else(|| col.name.clone()));
+                // the fused path names a plain group column qualified (t.g)
+                group_out = Some(pa.clone().unwrap_or_else(|| {
+                    if col.name.contains('.') { col.name.clone() } else { format!("{alias}.{}", col.name) }
+                }));
                 simple_aggs.push(None);
             }
             Expr::Agg { func: AggFunc::CountDistinct, expr: inner } => {
@@ -584,6 +773,16 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
         // was the bottleneck (~144ms on 1M rows / 500k groups).
         if simple_aggs.iter().all(|a| a.is_none()) { return None; }
         return group_highcard(gcol, &group_out, &simple_aggs, n);
+    }
+    if distinct_col.is_none() {
+        // GROUP BY one narrow-range integer column with COUNT/SUM/MIN/MAX over integer
+        // columns: per-chunk counting arrays indexed by the key value, no hash interning
+        // (the fused path hashes every row; 1000 groups over 1M rows was ~7ms vs DuckDB ~5)
+        if let ColumnData::Int64(gv) = &gcol.data {
+            if simple_aggs.iter().all(|a| a.is_none()) { return None; }
+            return group_narrow_int(gv, &group_out, &simple_aggs, n);
+        }
+        return None;
     }
     let (vcol, distinct_name) = distinct_col?;
     // group hash per row (NULL group gets a sentinel that no real hash is remapped from:
@@ -713,6 +912,144 @@ pub(crate) fn try_window_borrowed(stmt: &SelectStmt, src: &DataBlock, alias: &st
     Some(DataBlock { columns, num_rows: n })
 }
 
+/// Top-k pushdown for a ROW_NUMBER derived table: `SELECT .. FROM (SELECT <plain cols>,
+/// ROW_NUMBER() OVER (PARTITION BY <int col> ORDER BY <int col>) AS rn FROM t) w WHERE rn <= k ..`.
+/// The ordinary path materialises the whole 1M-row window result (partition sort of every
+/// partition, gather of every column) and then throws all but k rows per partition away;
+/// DuckDB's window sort does the same work in ~10ms where ours took >100ms on a wide order
+/// range. Here each partition is scanned once keeping only its k best rows (stable: ties keep
+/// row order, exactly the ROW_NUMBER order), and the outer statement then runs unchanged on
+/// the pruned block (its `rn <= k` conjunct re-applies harmlessly). The pruned block is the
+/// derived table filtered by that conjunct, in the same row order (partitions NULL-first then
+/// ascending, window order inside), so every outer shape sees the same rows. Anything outside
+/// the supported shape returns None and the ordinary path runs.
+pub(crate) fn try_window_topk(outer: &SelectStmt, inner: &SelectStmt, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
+    if crate::testing::no_window_topk() || crate::testing::no_distinct_fast() || crate::testing::force_general()
+        || crate::testing::no_fast_window() || crate::testing::no_typed_sort() || crate::testing::no_window_order() {
+        return None;
+    }
+    // outer WHERE conjuncts bounding a plain column: rn <= k / rn < k / rn = k (either side)
+    let outer_alias = outer.from.alias.as_deref().unwrap_or(outer.from.name.as_str());
+    let mut conj = Vec::new();
+    crate::rewrite::split_conjuncts(outer.where_clause.as_ref()?, &mut conj);
+    let mut bounds: Vec<(String, i64)> = Vec::new();
+    for c in &conj {
+        let Expr::BinOp { op, left, right } = c else { continue };
+        let flip = |o: &BinOpKind| match o { BinOpKind::Gt => BinOpKind::Lt, BinOpKind::Ge => BinOpKind::Le, x => x.clone() };
+        let (name, op, k) = match (left.as_ref(), right.as_ref()) {
+            (Expr::Col(n), Expr::Int(k)) => (n.clone(), op.clone(), *k),
+            (Expr::QualCol(t, n), Expr::Int(k)) if t.eq_ignore_ascii_case(outer_alias) => (n.clone(), op.clone(), *k),
+            (Expr::Int(k), Expr::Col(n)) => (n.clone(), flip(op), *k),
+            (Expr::Int(k), Expr::QualCol(t, n)) if t.eq_ignore_ascii_case(outer_alias) => (n.clone(), flip(op), *k),
+            _ => continue,
+        };
+        let k = match op { BinOpKind::Le | BinOpKind::Eq => k, BinOpKind::Lt => k - 1, _ => continue };
+        if (1..=1024).contains(&k) { bounds.push((name, k)); }
+    }
+    if bounds.is_empty() { return None; }
+    // inner shape: the same restrictions as try_window_borrowed, one plain table
+    if !inner.joins.is_empty() || inner.where_clause.is_some() || inner.having.is_some()
+        || inner.qualify.is_some() || !inner.windows.is_empty() || inner.pivot.is_some()
+        || inner.unpivot.is_some() || !inner.lateral_views.is_empty() || !inner.set_ops.is_empty()
+        || inner.grouping != Grouping::Plain || !inner.group_exprs.is_empty() || inner.distinct
+        || !inner.distinct_on.is_empty() || !inner.group_by.is_empty() || !inner.order_by.is_empty()
+        || inner.limit.is_some() || inner.offset.is_some()
+        || inner.from.subquery.is_some() || inner.from.values.is_some() {
+        return None;
+    }
+    let src = ctx.get(&inner.from.name)?;
+    if src.num_rows < MIN_ROWS { return None; }
+    let alias = inner.from.alias.as_deref().unwrap_or(inner.from.name.as_str());
+    let n = src.num_rows;
+    enum Proj<'a> { Col(&'a Column, String), Rn(String) }
+    let mut projs: Vec<Proj> = Vec::with_capacity(inner.projections.len());
+    let mut rn_spec: Option<&WindowSpec> = None;
+    let mut rn_k: Option<i64> = None;
+    for p in &inner.projections {
+        let Projection::Expr { expr, alias: pa } = p else { return None };
+        match expr {
+            Expr::Col(_) | Expr::QualCol(..) => {
+                let (_, col) = plain_col(expr, src, alias)?;
+                let name = pa.clone().unwrap_or_else(|| col.name.clone());
+                projs.push(Proj::Col(col, crate::general::bare_name(&name)));
+            }
+            Expr::Window { func: WindowFn::RowNumber, spec } => {
+                if rn_spec.is_some() || spec.base.is_some() || spec.frame.is_some() { return None; }
+                let name = pa.clone()?;
+                // the bound must name this column (derived-table names are the bare alias)
+                let k = bounds.iter().filter(|(bn, _)| bn.eq_ignore_ascii_case(&name)).map(|(_, k)| *k).min()?;
+                rn_spec = Some(spec);
+                rn_k = Some(k);
+                projs.push(Proj::Rn(crate::general::bare_name(&name)));
+            }
+            _ => return None,
+        }
+    }
+    let spec = rn_spec?;
+    let k = rn_k? as usize;
+    if spec.partition_by.len() != 1 || spec.order_by.len() != 1 { return None; }
+    let (_, pcol) = plain_col(&spec.partition_by[0], src, alias)?;
+    let ColumnData::Int64(pvals) = &pcol.data else { return None };
+    let item = &spec.order_by[0];
+    let (_, ocol) = plain_col(&item.expr, src, alias)?;
+    let ColumnData::Int64(ovals) = &ocol.data else { return None };
+    // partitions by counting sort (NULL bucket first, then ascending: the derived table's order)
+    let (rows, off) = crate::window::counting_rows_by_int(pvals, n)?;
+    let nparts = off.len().saturating_sub(1);
+    if nparts.saturating_mul(k) * 2 >= n { return None; } // pruning would keep half the table
+    let nulls_first = item.nulls_first.unwrap_or(!item.desc);
+    let key_of = |r: usize| -> u128 {
+        let (class, bits): (u128, u128) = match ovals[r] {
+            None => (if nulls_first { 0 } else { 2 }, 0),
+            Some(v) => {
+                let b = (v as u64) ^ (1 << 63);
+                (1, if item.desc { !b } else { b } as u128)
+            }
+        };
+        (class << 64) | bits
+    };
+    // per partition keep the k smallest (key, position) — position order is row order, so
+    // ties resolve exactly as the stable window sort does. Partitions run in parallel runs.
+    let runs = 64usize.min(nparts).max(1);
+    let target = n / runs + 1;
+    let mut cuts = vec![0usize];
+    for p in 1..nparts { if off[p] - off[*cuts.last().unwrap()] >= target { cuts.push(p); } }
+    cuts.push(nparts);
+    let kept: Vec<Vec<(usize, i64)>> = cuts.windows(2).collect::<Vec<_>>().into_par_iter().map(|w| {
+        let mut out: Vec<(usize, i64)> = Vec::new();
+        // unsorted best-k with a cached worst slot: a monotonic order key (ORDER BY id
+        // DESC scanned in row order) replaces the worst on every row, and insertion into
+        // a sorted vec made that the dominant cost; here it is one compare + a k-scan
+        let mut best: Vec<(u128, u32, usize)> = Vec::with_capacity(k);
+        for p in w[0]..w[1] {
+            best.clear();
+            let mut worst = 0usize;
+            for (pos, &r) in rows[off[p]..off[p + 1]].iter().enumerate() {
+                let key = key_of(r);
+                if best.len() < k {
+                    if best.is_empty() || (key, pos as u32) > (best[worst].0, best[worst].1) { worst = best.len(); }
+                    best.push((key, pos as u32, r));
+                } else if key < best[worst].0 {
+                    // pos increases along the scan, so a tie on key never displaces the worst
+                    best[worst] = (key, pos as u32, r);
+                    worst = (0..k).max_by_key(|&i| (best[i].0, best[i].1)).unwrap_or(0);
+                }
+            }
+            best.sort_unstable();
+            out.extend(best.iter().enumerate().map(|(i, &(_, _, r))| (r, i as i64 + 1)));
+        }
+        out
+    }).collect();
+    let keep: Vec<usize> = kept.iter().flat_map(|v| v.iter().map(|&(r, _)| r)).collect();
+    let ranks: Vec<Option<i64>> = kept.iter().flat_map(|v| v.iter().map(|&(_, rn)| Some(rn))).collect();
+    let columns: Vec<Column> = projs.into_iter().map(|p| match p {
+        Proj::Col(col, name) => Column { name, data: gather_col(&col.data, &keep) },
+        Proj::Rn(name) => Column { name, data: ColumnData::Int64(ranks.clone()) },
+    }).collect();
+    crate::testing::WINDOW_TOPK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(DataBlock { columns, num_rows: keep.len() })
+}
+
 pub(crate) fn try_fast(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[Expr]) -> Option<DataBlock> {
     if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general() { return None; }
     // a lifted HAVING threshold belongs to the fused/typed aggregation, which drops groups early
@@ -756,20 +1093,18 @@ fn kind_of(data: &ColumnData) -> u8 {
     }
 }
 
-/// SELECT COUNT(*) FROM a JOIN b ON a.k = b.k [WHERE <comparisons on a>]: count matches from
-/// key frequencies instead of materialising the joined rows (a skewed join can be 10M rows
-/// whose only use is being counted).
+/// SELECT COUNT(*), SUM(a.x) FROM a JOIN b ON a.k = b.k [WHERE <comparisons on a>]: aggregate
+/// matches from key frequencies instead of materialising the joined rows (a skewed join can
+/// be 10M rows whose only use is being counted/summed; SUM(a.x) = sum over a of x * freq(k)).
 pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ctx: &crate::executor::KqlContext) -> Option<DataBlock> {
     if src.num_rows < MIN_ROWS || crate::testing::no_distinct_fast() || crate::testing::force_general() { return None; }
     if stmt.joins.len() != 1 || stmt.distinct || !stmt.group_by.is_empty() || stmt.having.is_some()
         || stmt.qualify.is_some() || !stmt.windows.is_empty() || !stmt.order_by.is_empty()
         || stmt.limit.is_some() || stmt.offset.is_some() || stmt.pivot.is_some() || stmt.unpivot.is_some()
         || !stmt.lateral_views.is_empty() || !stmt.set_ops.is_empty() || stmt.grouping != Grouping::Plain
-        || !stmt.group_exprs.is_empty() || stmt.projections.len() != 1 {
+        || !stmt.group_exprs.is_empty() || stmt.projections.is_empty() || stmt.projections.len() > 4 {
         return None;
     }
-    let Projection::Expr { expr: Expr::Agg { func: AggFunc::Count, expr: inner }, alias: pa } = &stmt.projections[0] else { return None };
-    if !is_star(inner) { return None; }
     let join = &stmt.joins[0];
     if !matches!(join.join_type, JoinKind::Inner | JoinKind::Implicit) || !join.using.is_empty() || join.natural
         || join.push_filter.is_some()
@@ -778,7 +1113,30 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
     }
     let right_alias = join.table.alias.as_deref().unwrap_or(join.table.name.as_str());
     let right = ctx.get(&join.table.name)?;
-    if right.num_rows < MIN_ROWS { return None; }
+    // projections: COUNT(*) and/or SUM(<plain left integer column>)
+    enum Agg<'a> { Count(String), Sum(&'a [Option<i64>], String) }
+    let mut aggs: Vec<Agg> = Vec::with_capacity(stmt.projections.len());
+    for p in &stmt.projections {
+        let Projection::Expr { expr, alias: pa } = p else { return None };
+        match expr {
+            Expr::Agg { func: AggFunc::Count, expr: inner } if is_star(inner) => {
+                aggs.push(Agg::Count(pa.clone().unwrap_or_else(|| "Count(*)".to_string())));
+            }
+            Expr::Agg { func: AggFunc::Sum, expr: inner } => {
+                // an unqualified name that also exists on the right could bind there
+                if let Expr::Col(c) = inner.as_ref() {
+                    if right.columns.iter().any(|rc| rc.name.rsplit('.').next().unwrap_or(&rc.name).eq_ignore_ascii_case(c)) {
+                        return None;
+                    }
+                }
+                let (_, col) = plain_col(inner, src, alias)?;
+                let ColumnData::Int64(v) = &col.data else { return None };
+                let bare = col.name.rsplit('.').next().unwrap_or(&col.name);
+                aggs.push(Agg::Sum(v, pa.clone().unwrap_or_else(|| format!("Sum({bare})"))));
+            }
+            _ => return None,
+        }
+    }
     let strip = |name: &str, a: &str| name.strip_prefix(&format!("{a}.")).unwrap_or(name).to_string();
     // explicit JOIN .. ON a.k = b.k, or the implicit form where desugaring moved the
     // equality into WHERE (FROM a, b WHERE a.k = b.k AND ...)
@@ -846,9 +1204,10 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
             preds.push((col, op.clone(), lit));
         }
     }
-    // mostly-unique right keys belong to the ordinary hash join (building a 1M-entry
-    // frequency table costs more than probing); sample to decide
-    {
+    // mostly-unique LARGE right keys belong to the ordinary hash join (building a 1M-entry
+    // frequency table costs more than probing); a small right table is always worth it —
+    // the skewed COUNT+SUM join against a 100-row dimension used to materialise 1M rows
+    if right.num_rows >= MIN_ROWS {
         let sample = right.num_rows.min(16384);
         let mut seen: std::collections::HashSet<u64, BuildHasherDefault<FxHasher>> = Default::default();
         for r in 0..sample {
@@ -856,39 +1215,96 @@ pub(crate) fn try_count_join(stmt: &SelectStmt, src: &DataBlock, alias: &str, ct
         }
         if seen.len() * 2 > sample { return None; }
     }
-    // right key frequencies
-    let mut rhashes: Vec<u64> = (0..right.num_rows).into_par_iter()
-        .filter_map(|r| join_key_hash(rcol, r)).collect();
-    rhashes.par_sort_unstable();
-    let mut freq: HashMap<u64, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
-    let mut i = 0;
-    while i < rhashes.len() {
-        let mut j = i + 1;
-        while j < rhashes.len() && rhashes[j] == rhashes[i] { j += 1; }
-        freq.insert(rhashes[i], (j - i) as i64);
-        i = j;
-    }
-    let total: i64 = (0..src.num_rows).into_par_iter().map(|r| {
-        for (col, op, lit) in &preds {
-            let v = match &col.data {
-                ColumnData::Int64(v) => v[r].map(|x| x as f64),
-                ColumnData::Float64(v) => v[r],
-                _ => None,
-            };
-            let Some(v) = v else { return 0 };
-            let ok = match op {
-                BinOpKind::Eq => v == *lit,
-                BinOpKind::Ne => v != *lit,
-                BinOpKind::Lt => v < *lit,
-                BinOpKind::Le => v <= *lit,
-                BinOpKind::Gt => v > *lit,
-                BinOpKind::Ge => v >= *lit,
-                _ => unreachable!(),
-            };
-            if !ok { return 0; }
+    // right key frequencies: a plain array when both keys are narrow-range integers
+    enum Freq { Array(i64, Vec<i64>), Map(HashMap<u64, i64, BuildHasherDefault<FxHasher>>) }
+    let freq = match (&lcol.data, &rcol.data) {
+        (ColumnData::Int64(_), ColumnData::Int64(rv)) => {
+            let (lo, hi) = rv.iter().filter_map(|x| *x).fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            if lo <= hi && (hi as i128 - lo as i128) < (1 << 20) {
+                let mut f = vec![0i64; (hi - lo + 1) as usize];
+                for x in rv.iter().flatten() { f[(x - lo) as usize] += 1; }
+                Freq::Array(lo, f)
+            } else if lo > hi {
+                Freq::Array(0, vec![]) // right all-NULL keys: nothing matches
+            } else {
+                let mut freq: HashMap<u64, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
+                for x in rv.iter().flatten() { *freq.entry(*x as u64).or_insert(0) += 1; }
+                Freq::Map(freq)
+            }
         }
-        join_key_hash(lcol, r).and_then(|h| freq.get(&h).copied()).unwrap_or(0)
-    }).sum();
-    let name = pa.clone().unwrap_or_else(|| "Count(*)".to_string());
-    Some(DataBlock { columns: vec![Column { name, data: ColumnData::Int64(vec![Some(total)]) }], num_rows: 1 })
+        _ => {
+            let mut rhashes: Vec<u64> = (0..right.num_rows).into_par_iter()
+                .filter_map(|r| join_key_hash(rcol, r)).collect();
+            rhashes.par_sort_unstable();
+            let mut freq: HashMap<u64, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
+            let mut i = 0;
+            while i < rhashes.len() {
+                let mut j = i + 1;
+                while j < rhashes.len() && rhashes[j] == rhashes[i] { j += 1; }
+                freq.insert(rhashes[i], (j - i) as i64);
+                i = j;
+            }
+            Freq::Map(freq)
+        }
+    };
+    let freq_of = |r: usize| -> i64 {
+        match &freq {
+            Freq::Array(lo, f) => match &lcol.data {
+                ColumnData::Int64(v) => v[r].and_then(|x| f.get(x.wrapping_sub(*lo) as usize).copied()).unwrap_or(0),
+                _ => 0,
+            },
+            Freq::Map(m) => join_key_hash(lcol, r).and_then(|h| m.get(&h).copied()).unwrap_or(0),
+        }
+    };
+    // (count, per-SUM (i128 total, non-NULL matched rows)) reduced over row chunks
+    let nsum = aggs.iter().filter(|a| matches!(a, Agg::Sum(..))).count();
+    let sum_cols: Vec<&[Option<i64>]> = aggs.iter().filter_map(|a| match a { Agg::Sum(v, _) => Some(*v), _ => None }).collect();
+    let (total, sums) = (0..src.num_rows).into_par_iter()
+        .fold(|| (0i64, vec![(0i128, 0i64); nsum]), |(mut cnt, mut sums), r| {
+            for (col, op, lit) in &preds {
+                let v = match &col.data {
+                    ColumnData::Int64(v) => v[r].map(|x| x as f64),
+                    ColumnData::Float64(v) => v[r],
+                    _ => None,
+                };
+                let Some(v) = v else { return (cnt, sums) };
+                let ok = match op {
+                    BinOpKind::Eq => v == *lit,
+                    BinOpKind::Ne => v != *lit,
+                    BinOpKind::Lt => v < *lit,
+                    BinOpKind::Le => v <= *lit,
+                    BinOpKind::Gt => v > *lit,
+                    BinOpKind::Ge => v >= *lit,
+                    _ => unreachable!(),
+                };
+                if !ok { return (cnt, sums) };
+            }
+            let f = freq_of(r);
+            if f != 0 {
+                cnt += f;
+                for (si, v) in sum_cols.iter().enumerate() {
+                    if let Some(x) = v[r] { sums[si].0 += x as i128 * f as i128; sums[si].1 += f; }
+                }
+            }
+            (cnt, sums)
+        })
+        .reduce(|| (0i64, vec![(0i128, 0i64); nsum]), |(c1, s1), (c2, s2)| {
+            (c1 + c2, s1.iter().zip(&s2).map(|(a, b)| (a.0 + b.0, a.1 + b.1)).collect())
+        });
+    let mut si = 0;
+    let mut columns = Vec::with_capacity(aggs.len());
+    for a in &aggs {
+        match a {
+            Agg::Count(name) => columns.push(Column { name: name.clone(), data: ColumnData::Int64(vec![Some(total)]) }),
+            Agg::Sum(_, name) => {
+                let (s, cnt) = sums[si];
+                si += 1;
+                // SUM overflow / all-NULL semantics belong to the ordinary path
+                if cnt > 0 && (s < i64::MIN as i128 || s > i64::MAX as i128) { return None; }
+                columns.push(Column { name: name.clone(),
+                    data: ColumnData::Int64(vec![if cnt == 0 { None } else { Some(s as i64) }]) });
+            }
+        }
+    }
+    Some(DataBlock { columns, num_rows: 1 })
 }

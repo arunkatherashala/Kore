@@ -1174,6 +1174,19 @@ pub fn set_no_distinct_fast(on: bool) { NO_DISTINCT_FAST.store(on, Ordering::Rel
 #[inline]
 pub(crate) fn no_distinct_fast() -> bool { NO_DISTINCT_FAST.load(Ordering::Relaxed) }
 
+pub(crate) static NO_WINDOW_TOPK: Switch = Switch::new(103);
+pub(crate) static WINDOW_TOPK_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Do not push an outer `rn <= k` filter into a ROW_NUMBER derived table as a per-partition
+/// top-k selection (distinctfast.rs `try_window_topk`); A/B oracle, same answers.
+pub fn set_no_window_topk(on: bool) { NO_WINDOW_TOPK.store(on, Ordering::Relaxed); }
+#[inline]
+pub(crate) fn no_window_topk() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NO_WINDOW_TOPK.load(Ordering::Relaxed) || env_on("KORE_NO_WINDOW_TOPK", &ENV)
+}
+/// Derived tables pruned by the ROW_NUMBER top-k pushdown so far.
+pub fn window_topk_hits() -> usize { WINDOW_TOPK_HITS.load(Ordering::Relaxed) }
+
 pub(crate) static BREAK_FAST_PATH: AtomicBool = AtomicBool::new(false);
 /// TEST ONLY: deliberately corrupt the result of one fast path (the fused filter + aggregate, fusedagg.rs
 /// `try_fused`: the first numeric cell is changed), so the self-checking mode (`SET verify`, selfcheck.rs) can be
@@ -1220,7 +1233,7 @@ pub const FAST_PATH_SWITCHES: &[(&str, fn(bool))] = &[
     ("no_pooled_nodes", set_no_pooled_nodes), ("no_bg_drop", set_no_bg_drop), ("no_fused_dense_filter", set_no_fused_dense_filter),
     ("no_part_keys", set_no_part_keys), ("no_lazy_groups", set_no_lazy_groups), ("no_row_acc", set_no_row_acc),
     ("no_run_accum", set_no_run_accum), ("no_small_windows", set_no_small_windows), ("no_laws", set_no_laws),
-    ("no_asof", set_no_asof), ("no_distinct_fast", set_no_distinct_fast),
+    ("no_asof", set_no_asof), ("no_distinct_fast", set_no_distinct_fast), ("no_window_topk", set_no_window_topk),
 ];
 
 /// Turn every fast path off (`true`, the reference path) or back on (`false`) at once (`FAST_PATH_SWITCHES`).
@@ -1361,6 +1374,7 @@ pub const ALL_SWITCHES: &[(&str, fn() -> bool)] = &[
     ("no_laws", || NO_LAWS.load(Ordering::Relaxed)),
     ("no_asof", || NO_ASOF.load(Ordering::Relaxed)),
     ("no_distinct_fast", || NO_DISTINCT_FAST.load(Ordering::Relaxed)),
+    ("no_window_topk", || NO_WINDOW_TOPK.load(Ordering::Relaxed)),
     ("break_fast_path", || BREAK_FAST_PATH.load(Ordering::Relaxed)),
 ];
 

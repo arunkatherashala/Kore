@@ -61,15 +61,11 @@ pub fn plan(sql: &str, table_name: &str) -> DistributedPlan {
     }
 
     let has_group = lower.contains("group by");
-    let has_agg = lower.contains("sum(")
-        || lower.contains("count(")
-        || lower.contains("avg(")
-        || lower.contains("min(")
-        || lower.contains("max(");
+    let has_agg = crate::has_mergeable_agg(&lower) || crate::contains_func(&lower, "avg");
 
     if has_group && has_agg {
         let keys = extract_group_keys(&lower);
-        let reduce = crate::build_merge_sql(sql).replace("FROM data", "FROM merged");
+        let reduce = crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
         return DistributedPlan {
             strategy: DistributedStrategy::GroupBy { keys: keys.clone() },
             map_sql: sql.to_string(),
@@ -80,7 +76,7 @@ pub fn plan(sql: &str, table_name: &str) -> DistributedPlan {
     }
 
     if has_agg {
-        let reduce = crate::build_merge_sql(sql).replace("FROM data", "FROM merged");
+        let reduce = crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
         return DistributedPlan {
             strategy: DistributedStrategy::GlobalAgg,
             map_sql: sql.to_string(),

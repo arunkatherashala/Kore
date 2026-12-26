@@ -692,12 +692,55 @@ fn int_min_max(v: &[Option<i64>]) -> Option<(i64, i64)> {
 /// with the run offsets of the non-empty buckets. None when the value range is too wide
 /// for counting (the caller falls back to a comparison sort). Sorting 1M tuples to
 /// partition by 100 integer values was ~60ms of the window_top3 hole.
-fn counting_rows_by_int(first: &[Option<i64>], n: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+pub(crate) fn counting_rows_by_int(first: &[Option<i64>], n: usize) -> Option<(Vec<usize>, Vec<usize>)> {
     let (lo, hi) = int_min_max(first).unwrap_or((0, -1));
     let range = if lo > hi { 0 } else { (hi as i128 - lo as i128 + 1) as u128 };
     if range > (1 << 20) { return None; }
     let nb = range as usize + 1; // bucket 0 = NULL
     let bucket = |x: &Option<i64>| match x { None => 0, Some(v) => v.wrapping_sub(lo) as usize + 1 };
+    // parallel count + scatter when the bucket table is small enough to replicate per chunk:
+    // chunk c writes bucket b at start_b + (rows of b in earlier chunks), ranges disjoint,
+    // and chunks in row order keep the sort stable. The serial scatter was ~half the
+    // remaining window_top3 cost once the partition sort itself was counting.
+    if n >= PAR_MIN_ROWS && nb <= 65536 {
+        let nch = (rayon::current_num_threads() * 2).max(1);
+        let span = n.div_ceil(nch).max(1);
+        let counts: Vec<Vec<u32>> = (0..nch).into_par_iter().map(|c| {
+            let mut cnt = vec![0u32; nb];
+            for x in &first[(c * span).min(n)..((c + 1) * span).min(n)] { cnt[bucket(x)] += 1; }
+            cnt
+        }).collect();
+        let mut runs: Vec<usize> = vec![0];
+        // next[c][b]: write cursor of chunk c in bucket b
+        let mut next: Vec<Vec<usize>> = vec![vec![0usize; nb]; nch];
+        let mut at = 0usize;
+        for b in 0..nb {
+            let mut total_b = 0usize;
+            for c in 0..nch {
+                next[c][b] = at + total_b;
+                total_b += counts[c][b] as usize;
+            }
+            at += total_b;
+            if total_b > 0 && at < n { runs.push(at); }
+        }
+        runs.push(n);
+        let mut rows = vec![0usize; n];
+        struct Scatter(*mut usize);
+        // SAFETY: (chunk, bucket) write ranges are disjoint and cover every row once.
+        unsafe impl Sync for Scatter {}
+        let scatter = Scatter(rows.as_mut_ptr());
+        let scatter = &scatter;
+        (0..nch).into_par_iter().for_each(|c| {
+            let mut cur = next[c].clone();
+            for (i, x) in first[(c * span).min(n)..((c + 1) * span).min(n)].iter().enumerate() {
+                let b = bucket(x);
+                // SAFETY: cur[b] is inside chunk c's disjoint range for bucket b.
+                unsafe { *scatter.0.add(cur[b]) = c * span + i; }
+                cur[b] += 1;
+            }
+        });
+        return Some((rows, runs));
+    }
     let mut counts = vec![0usize; nb];
     for x in first { counts[bucket(x)] += 1; }
     let mut runs: Vec<usize> = vec![0];
@@ -749,15 +792,39 @@ fn sort_segments_int(rows: &mut [usize], off: &[usize], col: &[Option<i64>], ite
         slices.push((a, w[0], w[1]));
         rest = b;
     }
+    // narrow order range: (class, offset, position) packs into one u64, half the sort
+    // traffic of the u128 keys and no per-segment allocation (buffers reused per slice)
+    let narrow = int_min_max(col).filter(|(lo, hi)| (*hi as i128 - *lo as i128) < (1 << 30));
     slices.into_par_iter().for_each(|(s, p0, p1)| {
         let base = off[p0];
+        let mut packed64: Vec<u64> = Vec::new();
+        let mut packed: Vec<u128> = Vec::new();
+        let mut old: Vec<usize> = Vec::new();
         for p in p0..p1 {
             let part = &mut s[off[p] - base..off[p + 1] - base];
             if part.len() < 2 { continue; }
-            let mut packed: Vec<u128> = part.iter().enumerate().map(|(i, &r)| key_of(r, i)).collect();
-            packed.sort_unstable();
-            let old: Vec<usize> = part.to_vec();
-            for (i, pk) in packed.iter().enumerate() { part[i] = old[(*pk as u32) as usize]; }
+            old.clear();
+            old.extend_from_slice(part);
+            match narrow {
+                Some((lo, hi)) => {
+                    packed64.clear();
+                    packed64.extend(old.iter().enumerate().map(|(i, &r)| {
+                        let (class, k): (u64, u64) = match col[r] {
+                            None => (if nulls_first { 0 } else { 2 }, 0),
+                            Some(v) => (1, if item.desc { (hi - v) as u64 } else { (v - lo) as u64 }),
+                        };
+                        (class << 62) | (k << 32) | i as u64
+                    }));
+                    packed64.sort_unstable();
+                    for (i, pk) in packed64.iter().enumerate() { part[i] = old[(*pk as u32) as usize]; }
+                }
+                None => {
+                    packed.clear();
+                    packed.extend(old.iter().enumerate().map(|(i, &r)| key_of(r, i)));
+                    packed.sort_unstable();
+                    for (i, pk) in packed.iter().enumerate() { part[i] = old[(*pk as u32) as usize]; }
+                }
+            }
         }
     });
 }
@@ -917,6 +984,33 @@ pub(crate) fn row_number_typed(spec: &WindowSpec, n: usize, ev: &mut dyn FnMut(&
     let mut already_ordered = false;
     let mut fp = match row_number_counting_parts(spec, n, pcols, ocols) {
         Some(fp) => { already_ordered = true; wprof!("counting partitions n={}", fp.len()); fp }
+        // one narrow integer PARTITION BY key: counting partitions even when the ORDER BY
+        // range is too wide for the two-stage counting sort above — key_sorted_parts would
+        // comparison-sort all 1M rows by the partition key instead (~10-30ms of window_top3
+        // with a wide order range, where the counting path used to give up entirely)
+        None if spec.frame.is_none() && spec.partition_by.len() == 1
+            && !crate::testing::no_window_order() => match pcols.first().copied().flatten() {
+            Some(ColumnData::Int64(pcol)) if pcol.len() == n => match counting_rows_by_int(pcol, n) {
+                Some((rows, off)) => { wprof!("counting partition, wide order n={}", off.len() - 1);
+                    FlatParts { rows, off, key_sorted: true } }
+                None => match key_sorted_parts(spec, n, pcols) {
+                    Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
+                    None => {
+                        let (pids, nparts) = fast_pids(spec, n, pcols)?;
+                        wprof!("partition ids n={nparts}");
+                        flat_by_pid(&pids, nparts)
+                    }
+                },
+            },
+            _ => match key_sorted_parts(spec, n, pcols) {
+                Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
+                None => {
+                    let (pids, nparts) = fast_pids(spec, n, pcols)?;
+                    wprof!("partition ids n={nparts}");
+                    flat_by_pid(&pids, nparts)
+                }
+            },
+        },
         None => match key_sorted_parts(spec, n, pcols) {
             Some(fp) => { wprof!("key-sorted partitions n={}", fp.len()); fp }
             None => {

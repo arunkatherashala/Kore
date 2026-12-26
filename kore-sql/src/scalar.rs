@@ -150,15 +150,41 @@ fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V 
         },
         "DECIMAL" | "NUMERIC" | "DEC" => {
             let scale = s.unwrap_or(0);
-            let x = match &v { V::Str(st) => parse_f64(st), other => num(other) };
-            match x {
-                Some(x) if x.is_finite() => {
-                    let r = round_half_up(x, scale);
-                    // overflow of the declared precision gives NULL
-                    let max = 10f64.powi((p.unwrap_or(10) - scale).max(0) as i32);
-                    if r.abs() >= max { fail(strict, &orig, &ty) } else { V::Float(r) }
+            let prec = p.unwrap_or(10);
+            // Decimals are stored as doubles, so a value whose exact rounded
+            // form does not survive the double round-trip at the declared
+            // scale (e.g. '99999999999999999999.99' as DECIMAL(38,2)) would
+            // silently change. Compute the exact rounded decimal first and
+            // refuse loudly instead of returning a quietly different number.
+            let text = match &v {
+                V::Str(st) => Some(st.trim().to_string()),
+                V::Int(i) => Some(i.to_string()),
+                V::Float(f) if f.is_finite() => Some(format!("{f}")),
+                _ => None,
+            };
+            match text.as_deref().and_then(|t| exact_decimal_cast(t, prec, scale)) {
+                Some(Ok(f)) => V::Float(f),
+                Some(Err(DecimalCastErr::Overflow)) => fail(strict, &orig, &ty),
+                Some(Err(DecimalCastErr::PrecisionLoss(exact))) => {
+                    if strict {
+                        set_error(format!(
+                            "CAST failed: {exact} cannot be represented exactly as DECIMAL({prec},{scale}) \
+                             (decimals are stored as doubles); refusing to silently round it"));
+                    }
+                    V::Null
                 }
-                _ => fail(strict, &orig, &ty),
+                None => {
+                    let x = match &v { V::Str(st) => parse_f64(st), other => num(other) };
+                    match x {
+                        Some(x) if x.is_finite() => {
+                            let r = round_half_up(x, scale);
+                            // overflow of the declared precision gives NULL
+                            let max = 10f64.powi((prec - scale).max(0) as i32);
+                            if r.abs() >= max { fail(strict, &orig, &ty) } else { V::Float(r) }
+                        }
+                        _ => fail(strict, &orig, &ty),
+                    }
+                }
             }
         }
         "STRING" | "VARCHAR" | "CHAR" | "TEXT" | "CHARACTER" => {
@@ -186,6 +212,100 @@ fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V 
             V::Null
         }
     }
+}
+
+enum DecimalCastErr {
+    /// Rounded value needs more integer digits than DECIMAL(prec, scale) allows.
+    Overflow,
+    /// Exact rounded decimal text that a double cannot reproduce at `scale`.
+    PrecisionLoss(String),
+}
+
+/// Exact `CAST(text AS DECIMAL(prec, scale))`: parse the decimal text exactly,
+/// round half away from zero at `scale`, check the declared precision, then
+/// verify the nearest double formats back to the exact rounded text at that
+/// scale. `None` = not plain decimal text (caller falls back to the f64 path,
+/// which fails loudly for unparseable input).
+fn exact_decimal_cast(text: &str, prec: i64, scale: i64) -> Option<Result<f64, DecimalCastErr>> {
+    if !(-38..=38).contains(&scale) || !(1..=76).contains(&prec) { return None; }
+    let t = text.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (mant, exp10) = match t.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (t, 0),
+    };
+    if exp10.abs() > 400 { return None; }
+    let (int_part, frac_part) = match mant.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mant, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // value = digits * 10^exp, digits without leading zeros ("0" for zero)
+    let mut digits: String = format!("{int_part}{frac_part}").trim_start_matches('0').to_string();
+    if digits.is_empty() { digits = "0".into(); }
+    let exp = exp10 - frac_part.len() as i64;
+    // rounded unscaled integer R = round_half_away(digits * 10^(exp + scale))
+    let shift = exp + scale;
+    let mut r: String = if digits == "0" {
+        "0".into()
+    } else if shift >= 0 {
+        format!("{digits}{}", "0".repeat(shift as usize))
+    } else {
+        let drop = (-shift) as usize;
+        if drop > digits.len() {
+            "0".into() // magnitude below half of the last kept digit
+        } else if drop == digits.len() {
+            // 0.digits of one unit: rounds up iff first digit >= 5
+            if digits.as_bytes()[0] >= b'5' { "1".into() } else { "0".into() }
+        } else {
+            let (keep, dropped) = digits.split_at(digits.len() - drop);
+            let mut keep: Vec<u8> = keep.bytes().collect();
+            if dropped.as_bytes()[0] >= b'5' {
+                // increment digit string with carry
+                let mut carry = true;
+                for b in keep.iter_mut().rev() {
+                    if carry {
+                        if *b == b'9' { *b = b'0'; } else { *b += 1; carry = false; }
+                    }
+                }
+                if carry { keep.insert(0, b'1'); }
+            }
+            String::from_utf8(keep).unwrap_or_default()
+        }
+    };
+    r = r.trim_start_matches('0').to_string();
+    if r.is_empty() { r = "0".into(); }
+    // precision: integer digits of the rounded value must fit prec - scale
+    let int_digits = if r == "0" { 0 } else { (r.len() as i64 - scale).max(0) };
+    if int_digits > (prec - scale).max(0) {
+        return Some(Err(DecimalCastErr::Overflow));
+    }
+    // exact rounded text with exactly `scale` fractional digits
+    let exact = if scale > 0 {
+        let scale = scale as usize;
+        let padded = format!("{r:0>width$}", width = scale + 1);
+        let (i, f) = padded.split_at(padded.len() - scale);
+        format!("{i}.{f}")
+    } else if scale < 0 {
+        format!("{r}{}", "0".repeat((-scale) as usize))
+    } else {
+        r.clone()
+    };
+    let exact = if neg && r != "0" { format!("-{exact}") } else { exact };
+    let f: f64 = exact.parse().ok()?;
+    if !f.is_finite() { return Some(Err(DecimalCastErr::Overflow)); }
+    let f = if f == 0.0 { 0.0 } else { f };
+    if format!("{:.*}", scale.max(0) as usize, f) != exact {
+        return Some(Err(DecimalCastErr::PrecisionLoss(exact)));
+    }
+    Some(Ok(f))
 }
 
 fn wrap(i: i64, bits: u32) -> i64 {

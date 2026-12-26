@@ -1686,10 +1686,24 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
     // FROM VALUES (...) — build inline DataBlock
     let values_block: Option<DataBlock> = if stmt.from.values.is_some() { Some(values_table_block(&stmt.from)?) } else { None };
 
-    // FROM (SELECT ...) subquery — execute it first, then use as temp table
+    // FROM (SELECT ...) subquery — execute it first, then use as temp table.
+    // A ROW_NUMBER derived table bounded by an outer `rn <= k` conjunct is pruned to the
+    // k best rows per partition instead of materialising the whole window result
+    // (distinctfast::try_window_topk); the outer statement then runs unchanged on it.
     let subq_block: Option<DataBlock> = if stmt.from.values.is_none() {
         if let Some(subq) = &stmt.from.subquery {
-            Some(derived_block(subq, ctx, &stmt.from.col_aliases)?)
+            match crate::distinctfast::try_window_topk(stmt, subq, ctx) {
+                Some(mut b) => {
+                    if !stmt.from.col_aliases.is_empty() {
+                        if stmt.from.col_aliases.len() != b.columns.len() {
+                            return Err(KoreError::InvalidArgument(format!("derived table has {} columns but {} column aliases", b.columns.len(), stmt.from.col_aliases.len())));
+                        }
+                        for (c, a) in b.columns.iter_mut().zip(&stmt.from.col_aliases) { c.name = a.clone(); }
+                    }
+                    Some(b)
+                }
+                None => Some(derived_block(subq, ctx, &stmt.from.col_aliases)?),
+            }
         } else { None }
     } else { None };
 

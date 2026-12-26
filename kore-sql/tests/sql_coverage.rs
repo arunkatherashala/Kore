@@ -708,7 +708,7 @@ fn analytic_query_shapes() {
         (r#"select try_divide(1, 0), try_divide(6, 3) from t where id = 1"#, r#"NULL,2"#),
         (r#"select * from t tablesample (foo)"#, r#"ERR"#),
         (r#"select cast(v as array<int>) from t"#, r#"ERR"#),
-        (r#"select v::int from t"#, r#"ERR"#),
+        (r#"select v::int from t"#, r#"10|20|30|NULL|50|60"#), // :: cast works in the default dialect since c8b892b
         (r#"select struct(1,2) from t"#, r#"{1, 2}|{1, 2}|{1, 2}|{1, 2}|{1, 2}|{1, 2}"#),
         (r#"select a.b.c from t"#, r#"ERR"#),
         (r#"select foo(1) from t"#, r#"ERR"#),
@@ -1188,7 +1188,7 @@ fn unsupported_syntax_is_rejected_and_edge_arithmetic() {
         (r#"select * from t cluster by id"#, r#"1,x,10,Hello,1.5,2024-01-15|2,x,20,  pad ,2.5,2024-02-29|3,y,30,abc,-3.5,2023-12-31|4,y,NULL,NULL,NULL,NULL|5,z,50,a,b,c,4,2024-03-01|6,NULL,60,World,0,2024-01-01"#),
         (r#"select cast(v as binary) from t"#, r#"ERR"#),
         (r#"select map_from_arrays(array(1), array(2)) from t where id = 1"#, r#"{1 -> 2}"#),
-        (r#"select id::int from t"#, r#"ERR"#),
+        (r#"select id::int from t"#, r#"1|2|3|4|5|6"#), // :: cast works in the default dialect since c8b892b
         (r#"select id from t where id in (1, 2) escape '#'"#, r#"ERR"#),
         (r#"select 1 as a, 2 as a from t where id = 1"#, r#"1,2"#),
         (r#"select a.* from t a limit 1"#, r#"1,x,10,Hello,1.5,2024-01-15"#),

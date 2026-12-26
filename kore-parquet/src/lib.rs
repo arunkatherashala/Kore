@@ -27,7 +27,7 @@ use arrow_array::types::{
     Date32Type, Date64Type,
     Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
     DurationSecondType, DurationMillisecondType, DurationMicrosecondType, DurationNanosecondType,
-    Decimal128Type, Decimal256Type,
+    Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
     TimestampSecondType, TimestampMillisecondType, TimestampMicrosecondType, TimestampNanosecondType,
 };
 
@@ -300,6 +300,12 @@ fn build_kore_column(batches: &[RecordBatch], ci: usize, dtype: &ArrowType, tota
             ColumnData::Int64(out)
         }
         // Exact decimal text (scale applied), never a rounded float or silent NULL.
+        ArrowType::Decimal32(_, scale) => ColumnData::Str(
+            prim_values::<Decimal32Type, _>(batches, ci, total, |v| v)
+                .into_iter().map(|v| v.map(|x| format_decimal(x as i128, *scale as i32))).collect()),
+        ArrowType::Decimal64(_, scale) => ColumnData::Str(
+            prim_values::<Decimal64Type, _>(batches, ci, total, |v| v)
+                .into_iter().map(|v| v.map(|x| format_decimal(x as i128, *scale as i32))).collect()),
         ArrowType::Decimal128(_, scale) => ColumnData::Str(
             prim_values::<Decimal128Type, _>(batches, ci, total, |v| v)
                 .into_iter().map(|v| v.map(|x| format_decimal(x, *scale as i32))).collect()),
@@ -431,6 +437,17 @@ fn dict_take_batches(batches: &[RecordBatch], ci: usize) -> Result<Vec<RecordBat
     }
     fn take_with<K>(arr: &arrow_array::ArrayRef) -> Option<arrow_array::ArrayRef>
     where K: arrow_array::types::ArrowDictionaryKeyType, K::Native: TryInto<i64> {
+        // A non-NULL key outside the dictionary is a corrupt file: fail
+        // (loud error in the caller) instead of silently reading NULL or
+        // panicking on an out-of-bounds dictionary lookup.
+        if let Some(d) = arr.as_any().downcast_ref::<arrow_array::DictionaryArray<K>>() {
+            let keys = d.keys();
+            for i in 0..d.len() {
+                if d.is_null(i) || keys.is_null(i) { continue; }
+                let k: i64 = keys.value(i).try_into().ok()?;
+                if k < 0 || k as usize >= d.values().len() { return None; }
+            }
+        }
         macro_rules! prim { ($t:ty) => { if let Some(a) = take_prim::<K, $t>(arr) { return Some(a); } } }
         prim!(Int64Type); prim!(Int32Type); prim!(Int16Type); prim!(Int8Type);
         prim!(UInt64Type); prim!(UInt32Type); prim!(UInt16Type); prim!(UInt8Type);
@@ -442,6 +459,7 @@ fn dict_take_batches(batches: &[RecordBatch], ci: usize) -> Result<Vec<RecordBat
         prim!(Time64MicrosecondType); prim!(Time64NanosecondType);
         prim!(DurationSecondType); prim!(DurationMillisecondType);
         prim!(DurationMicrosecondType); prim!(DurationNanosecondType);
+        prim!(Decimal32Type); prim!(Decimal64Type);
         prim!(Decimal128Type); prim!(Decimal256Type);
         let d = arr.as_any().downcast_ref::<arrow_array::DictionaryArray<K>>()?;
         let keys = d.keys();
@@ -480,7 +498,7 @@ fn dict_take_batches(batches: &[RecordBatch], ci: usize) -> Result<Vec<RecordBat
             .or_else(|| take_with::<UInt64Type>(arr))
             .or_else(|| take_with::<UInt16Type>(arr))
             .or_else(|| take_with::<UInt8Type>(arr))
-            .ok_or_else(|| range_err(format!("parquet dictionary column type {:?} is not supported", arr.data_type())))?;
+            .ok_or_else(|| range_err(format!("parquet dictionary column type {:?} is not supported or has out-of-range dictionary keys", arr.data_type())))?;
         let mut cols: Vec<arrow_array::ArrayRef> = b.columns().to_vec();
         let taken_type = taken.data_type().clone();
         cols[ci] = taken;
@@ -574,8 +592,45 @@ fn format_timestamp(v: i64, per_sec: i64, frac_digits: usize) -> String {
 
 /// Decode every column and row group from a ChunkReader into a DataBlock.
 /// Shared by the file and the in-memory paths so both decode identically.
+/// parquet-rs' Arrow reader cannot decode `Dictionary(_, Decimal)` fields
+/// ("unsupported data type for byte array dictionary reader"), although
+/// dictionary-encoded DECIMAL is ordinary Parquet (Spark/pyarrow emit it for
+/// low-cardinality decimal columns, and arrow writers embed the dictionary
+/// type in the schema metadata). Present such fields as plain decimal so the
+/// reader decodes the dictionary pages itself; values and NULLs are exact.
+/// Returns `None` when no field needs rewriting.
+fn dict_decimal_schema(schema: &arrow_schema::SchemaRef) -> Option<arrow_schema::SchemaRef> {
+    let mut changed = false;
+    let fields: Vec<arrow_schema::FieldRef> = schema.fields().iter().map(|f| {
+        if let ArrowType::Dictionary(_, v) = f.data_type() {
+            if matches!(**v, ArrowType::Decimal32(..) | ArrowType::Decimal64(..)
+                            | ArrowType::Decimal128(..) | ArrowType::Decimal256(..)) {
+                changed = true;
+                return Arc::new((**f).clone().with_data_type((**v).clone()));
+            }
+        }
+        f.clone()
+    }).collect();
+    changed.then(|| Arc::new(arrow_schema::Schema::new_with_metadata(fields, schema.metadata().clone())))
+}
+
+fn arrow_options_for(schema: &arrow_schema::SchemaRef)
+    -> parquet::arrow::arrow_reader::ArrowReaderOptions {
+    use parquet::arrow::arrow_reader::ArrowReaderOptions;
+    match dict_decimal_schema(schema) {
+        Some(s) => ArrowReaderOptions::new().with_schema(s),
+        None => ArrowReaderOptions::new(),
+    }
+}
+
 fn read_all<T: parquet::file::reader::ChunkReader + 'static>(input: T) -> Result<DataBlock, ParquetError> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(input)?;
+    use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
+    let meta = ArrowReaderMetadata::load(&input, ArrowReaderOptions::new())?;
+    let meta = match dict_decimal_schema(meta.schema()) {
+        Some(s) => ArrowReaderMetadata::load(&input, ArrowReaderOptions::new().with_schema(s))?,
+        None => meta,
+    };
+    let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(input, meta);
     let schema  = builder.schema().clone();
     let reader  = builder.with_batch_size(131_072).build()?;
     let batches: Vec<RecordBatch> = reader.collect::<Result<Vec<_>, _>>()?;
@@ -744,6 +799,10 @@ where
     footer.extend_from_slice(&tail);
     let footer_reader = SparseChunkReader { len: file_len, segments: vec![(meta_start, bytes::Bytes::from(footer))] };
     let arrow_meta = ArrowReaderMetadata::load(&footer_reader, ArrowReaderOptions::new())?;
+    let arrow_meta = match dict_decimal_schema(arrow_meta.schema()) {
+        Some(s) => ArrowReaderMetadata::load(&footer_reader, ArrowReaderOptions::new().with_schema(s))?,
+        None => arrow_meta,
+    };
     let pq_meta = arrow_meta.metadata().clone();
     let schema_descr = pq_meta.file_metadata().schema_descr_ptr();
 
@@ -877,7 +936,7 @@ fn read_pages(
     rows: &[usize],
     pr: PagedRead<'_>,
 ) -> Result<DataBlock, ParquetError> {
-    use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, RowSelectionPolicy, RowSelection};
+    use parquet::arrow::arrow_reader::{ArrowReaderMetadata, RowSelectionPolicy, RowSelection};
     use parquet::arrow::ProjectionMask;
     use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
     use std::ops::Range;
@@ -963,7 +1022,7 @@ fn read_pages(
         }).collect();
     }
     let meta2 = (**pq_meta).clone().into_builder().set_offset_index(Some(oi)).build();
-    let am2 = ArrowReaderMetadata::try_new(Arc::new(meta2), ArrowReaderOptions::new())?;
+    let am2 = ArrowReaderMetadata::try_new(Arc::new(meta2), arrow_options_for(arrow_meta.schema()))?;
     let arrow_schema = am2.schema().clone();
     let mask = ProjectionMask::roots(&sd, roots.iter().copied());
     let selection = RowSelection::from_consecutive_ranges(sel.into_iter(), base2);
@@ -1627,7 +1686,12 @@ mod tests {
         let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
         w.write(&batch).unwrap();
         w.close().unwrap();
-        let b = ParquetReader::from_bytes(buf).read().unwrap();
+        let b = ParquetReader::from_bytes(buf.clone()).read().unwrap();
+        // the ranged reader takes the same schema-rewrite path
+        let (rb, _) = read_ranged(buf.len() as u64,
+            |start, len| Ok(buf[start as usize..start as usize + len].to_vec()), None, None).unwrap();
+        assert_eq!(rb.columns[0].data, b.columns[0].data);
+        assert_eq!(rb.columns[1].data, b.columns[1].data);
         let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
         assert_eq!(col("d"), &ColumnData::Str(vec![s("2024-01-01"), s("2024-01-02"), s("2024-01-03"), None, None]));
         assert_eq!(col("dec"), &ColumnData::Str(vec![s("1.50"), s("2.50"), s("-3.50"), None, None]));
@@ -1645,6 +1709,104 @@ mod tests {
         w.close().unwrap();
         let err = ParquetReader::from_bytes(buf).read().unwrap_err().to_string();
         assert!(err.contains("not supported"), "{err}");
+    }
+
+    /// Dictionary-encoded DECIMAL (dictionary keys over decimal values, as
+    /// pyarrow/Spark writers emit for low-cardinality decimal columns) must
+    /// read back as exact decimal text, including values far beyond f64
+    /// integer precision, NULL keys, and keys pointing at a NULL value.
+    #[test]
+    fn test_dictionary_decimal_exact_values() {
+        use arrow_array::types::Int32Type;
+        use arrow_array::{ArrayRef, Decimal128Array, Decimal256Array, DictionaryArray};
+        use parquet::arrow::ArrowWriter;
+        // DECIMAL(38,10): unscaled values, one with 30 significant digits
+        let vals128 = Decimal128Array::from(vec![
+            Some(15_000_000_000i128),                                  // 1.5000000000
+            Some(-2_500_000_000i128),                                  // -0.2500000000
+            Some(123_456_789_012_345_678_901_234_567_890i128),          // 12345678901234567890.1234567890
+            None,                                                      // NULL dictionary value
+            Some(0i128),                                               // 0.0000000000
+        ]).with_precision_and_scale(38, 10).unwrap();
+        let d128 = DictionaryArray::<Int32Type>::try_new(
+            arrow_array::Int32Array::from(vec![Some(0), Some(1), Some(2), Some(1), None, Some(3), Some(4), Some(2)]),
+            Arc::new(vals128),
+        ).unwrap();
+        // DECIMAL(50,7) via 256-bit: 50 significant digits, beyond i128
+        assert!("98765432109876543210987654321098765432109876543210".parse::<i128>().is_err());
+        let vals256 = Decimal256Array::from(vec![
+            Some("1234500".parse().unwrap()),                          // 0.1234500 at scale 7
+            Some("-98765432109876543210987654321098765432109876543210".parse().unwrap()),
+        ]).with_precision_and_scale(50, 7).unwrap();
+        let d256 = DictionaryArray::<Int32Type>::try_new(
+            arrow_array::Int32Array::from(vec![Some(1), Some(0), None, Some(1), Some(0), Some(0), None, Some(1)]),
+            Arc::new(vals256),
+        ).unwrap();
+        let batch = RecordBatch::try_from_iter(vec![
+            ("dec128", Arc::new(d128) as ArrayRef),
+            ("dec256", Arc::new(d256) as ArrayRef),
+        ]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let b = ParquetReader::from_bytes(buf.clone()).read().unwrap();
+        // the ranged reader takes the same schema-rewrite path
+        let (rb, _) = read_ranged(buf.len() as u64,
+            |start, len| Ok(buf[start as usize..start as usize + len].to_vec()), None, None).unwrap();
+        assert_eq!(rb.columns[0].data, b.columns[0].data);
+        assert_eq!(rb.columns[1].data, b.columns[1].data);
+        let col = |n: &str| &b.columns.iter().find(|c| c.name == n).unwrap().data;
+        assert_eq!(col("dec128"), &ColumnData::Str(vec![
+            s("1.5000000000"), s("-0.2500000000"),
+            s("12345678901234567890.1234567890"), s("-0.2500000000"),
+            None, None, s("0.0000000000"),
+            s("12345678901234567890.1234567890"),
+        ]));
+        assert_eq!(col("dec256"), &ColumnData::Str(vec![
+            s("-9876543210987654321098765432109876543210987.6543210"),
+            s("0.1234500"), None,
+            s("-9876543210987654321098765432109876543210987.6543210"),
+            s("0.1234500"), s("0.1234500"), None,
+            s("-9876543210987654321098765432109876543210987.6543210"),
+        ]));
+    }
+
+    /// Plain DECIMAL column physically dictionary-encoded (RLE_DICTIONARY
+    /// pages, no dictionary type in the Arrow schema — the Spark/pyarrow
+    /// shape) reads back exact, NULLs included.
+    #[test]
+    fn test_physical_dictionary_decimal_exact() {
+        use arrow_array::{ArrayRef, Decimal128Array};
+        use parquet::arrow::ArrowWriter;
+        use parquet::basic::Encoding;
+        use parquet::file::properties::WriterProperties;
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        let vals: Vec<Option<i128>> = (0..3000).map(|i| match i % 5 {
+            0 => Some(12_345),        // 123.45 at scale 2
+            1 => None,
+            2 => Some(-99_999_999),   // -999999.99
+            3 => Some(0),
+            _ => Some(12_345),
+        }).collect();
+        let arr = Decimal128Array::from(vals).with_precision_and_scale(18, 2).unwrap();
+        let batch = RecordBatch::try_from_iter(vec![("amount", Arc::new(arr) as ArrayRef)]).unwrap();
+        let props = WriterProperties::builder().set_dictionary_enabled(true).build();
+        let mut buf = Vec::new();
+        let mut w = ArrowWriter::try_new(&mut buf, batch.schema(), Some(props)).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let meta = SerializedFileReader::new(bytes::Bytes::from(buf.clone())).unwrap();
+        let enc: Vec<_> = meta.metadata().row_group(0).column(0).encodings().collect();
+        assert!(enc.contains(&Encoding::RLE_DICTIONARY), "expected dictionary encoding, got {enc:?}");
+        let b = ParquetReader::from_bytes(buf).read().unwrap();
+        let ColumnData::Str(v) = &b.columns[0].data else { panic!("expected text column") };
+        assert_eq!(v.len(), 3000);
+        assert_eq!(v[0], s("123.45"));
+        assert_eq!(v[1], None);
+        assert_eq!(v[2], s("-999999.99"));
+        assert_eq!(v[3], s("0.00"));
+        assert_eq!(v[2999], s("123.45"));
     }
 
     /// Dates and timestamps follow the text dictionary rule (docs/TEXT_STORAGE.md): a column of at least
