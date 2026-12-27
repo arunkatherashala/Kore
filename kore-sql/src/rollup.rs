@@ -101,6 +101,10 @@ fn plan_of(inp: &AggInput) -> Plan {
     if (inp.name == "SUM" || inp.name == "AVG") && (inp.decimal_scale.is_some() || inp.decimal_text) {
         return Plan::Fallback;
     }
+    if (inp.name == "MIN" || inp.name == "MAX")
+        && inp.args.first().map_or(false, |a| a.iter().any(|v| matches!(v, V::Str(s) if s.len() > 15 && s.contains('.') && crate::scalar::ExactDec::looks_decimal(s)))) {
+        return Plan::Fallback; // decimals too wide for a double compare by value
+    }
     match inp.name.as_str() {
         "COUNT" => Plan::Count,
         "SUM" if inp.args.len() == 1 => Plan::Sum,

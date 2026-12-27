@@ -665,6 +665,11 @@ fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_lis
     let mut plan = Vec::with_capacity(aggs_list.len());
     for a in aggs_list {
         let (kind, arg) = kind_of(a)?;
+        // decimals too wide for a double: MIN/MAX compare values in aggs::aggregate, not text here
+        if matches!(kind, Kind::Min | Kind::Max)
+            && arg.as_ref().and_then(|e| direct(e)).map_or(false, |ci| crate::scalar::wide_decimal_ranks(&input.columns[ci].data).is_some()) {
+            return None;
+        }
         // decimal SUM/AVG is exact in aggs::aggregate, not f64 here
         if matches!(kind, Kind::Sum | Kind::Avg)
             && arg.as_ref().and_then(|e| crate::scalar::decimal_expr_scale(e)).map_or(false, |(_, d)| d) {
@@ -1687,7 +1692,7 @@ pub fn order_limit(block: DataBlock, order_by: &[OrderByItem], limit: Option<u64
                 }
                 other => (0..n).map(|r| eval_expr(other, &block, r)).collect(),
             };
-            keys.push(k);
+            keys.push(window::numeric_keys(k));
         }
         order.sort_by(|&a, &b| {
             for (k, item) in order_by.iter().enumerate() {

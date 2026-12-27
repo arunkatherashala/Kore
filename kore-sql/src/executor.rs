@@ -318,9 +318,11 @@ impl KqlContext {
     fn query_display(&self, sql: &str) -> Result<DataBlock, KoreError> {
         let mut block = self.query_raw(sql)?;
         let lower = sql.to_ascii_lowercase();
-        if lower.contains("decimal") || lower.contains("numeric") || lower.contains("dec(") {
+        let typed = lower.contains("decimal") || lower.contains("numeric") || lower.contains("dec(");
+        if typed || ["sum", "avg", "+", "-", "*"].iter().any(|t| lower.contains(t)) {
             if let Ok(q) = parse_cached(sql.trim(), self.dquote_strings(), self.sf_dialect()) {
-                apply_decimal_display(&mut block, &q);
+                if typed { apply_decimal_display(&mut block, &q); }
+                apply_decimal_column_display(&mut block, &q, self);
             }
         }
         Ok(block)
@@ -2613,7 +2615,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             }
             // The external sort orders NULLs by sentinel values; the in-memory sort follows SQL (NULLS FIRST
             // ascending, LAST descending), so key columns holding NULLs stay on the in-memory path.
-            let null_free = keys.iter().all(|&(i, _)| (0..result.num_rows).all(|r| !is_null_at(&result.columns[i], r)));
+            let null_free = keys.iter().all(|&(i, _)| crate::scalar::wide_decimal_ranks(&result.columns[i].data).is_none() && (0..result.num_rows).all(|r| !is_null_at(&result.columns[i], r)));
             if keys.len() == stmt.order_by.len() && null_free {
                 result = spill_ops::external_sort(&result, &keys, &ctx.spill_ctx(lim))?;
                 spill_sorted = true;
@@ -5732,9 +5734,11 @@ fn eval_expr_ctx(expr: &Expr, block: &DataBlock, row: usize, ctx: &KqlContext) -
         // EXCEPT for expressions that might contain QualCol outer references.
         // Handle BinOp, Not, IsNull/IsNotNull recursively with context.
         Expr::BinOp { op, left, right } => {
+            let was = keep_decimal_text(true);
             let lv = eval_expr_ctx(left,  block, row, ctx);
             let rv = eval_expr_ctx(right, block, row, ctx);
-            if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }
+            keep_decimal_text(was);
+            if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return if was { v } else { crate::scalar::decimal_text_value(v) }; }
             eval_binop(op, lv, rv)
         }
         Expr::Not(e) => match eval_expr_ctx(e, block, row, ctx) {
@@ -6279,6 +6283,29 @@ pub enum ExprVal {
     Int(i64), Float(f64), Str(String), Bool(bool), Null,
 }
 
+thread_local! {
+    static KEEP_DECIMAL_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While on, decimal `+ - *` keeps its exact text (operand of an exact decimal operation). Returns the old state.
+pub(crate) fn keep_decimal_text(on: bool) -> bool { KEEP_DECIMAL_TEXT.with(|k| k.replace(on)) }
+
+/// A binary operation with nested `+ - *` operands kept as exact decimals.
+fn eval_arith(op: &BinOpKind, left: &Expr, right: &Expr, block: &DataBlock, row: usize) -> ExprVal {
+    let arith = |o: &BinOpKind| matches!(o, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul);
+    if matches!(op, BinOpKind::Add | BinOpKind::Sub) {
+        if let Some(v) = eval_interval(op, left, right, block, row) { return v; }
+    }
+    let operand = |e: &Expr| match e {
+        Expr::BinOp { op: o, left, right } if arith(op) && arith(o) => eval_arith(o, left, right, block, row),
+        _ => eval_expr(e, block, row),
+    };
+    let lv = operand(left);
+    let rv = operand(right);
+    if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }
+    eval_binop(op, lv, rv)
+}
+
 pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
     match expr {
         Expr::Int(n)   => ExprVal::Int(*n),
@@ -6301,13 +6328,10 @@ pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
             v
         }
         Expr::BinOp { op, left, right } => {
-            if matches!(op, BinOpKind::Add | BinOpKind::Sub) {
-                if let Some(v) = eval_interval(op, left, right, block, row) { return v; }
-            }
-            let lv = eval_expr(left,  block, row);
-            let rv = eval_expr(right, block, row);
-            if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }
-            eval_binop(op, lv, rv)
+            let v = eval_arith(op, left, right, block, row);
+            // exact decimal text of `+ - *` is a number to everything but an enclosing decimal SUM / AVG
+            if matches!(v, ExprVal::Str(_)) && matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul)
+                && !KEEP_DECIMAL_TEXT.with(|k| k.get()) { crate::scalar::decimal_text_value(v) } else { v }
         }
         Expr::IsNull(e) => match eval_expr(e, block, row) {
             ExprVal::Null => ExprVal::Bool(true),
@@ -6842,6 +6866,15 @@ fn sort_block_nulls(block: DataBlock, col: &str, desc: bool, nulls_first: Option
     let col_name = sort_col_name(&block, col)
         .ok_or_else(|| KoreError::InvalidArgument(format!("ORDER BY column not found: {col}")))?;
 
+    // decimals too wide for a double: ordered by value (docs/SUM_TEXT_NUMERIC.md)
+    if let Some(ranks) = block.columns.iter().find(|c| c.name == col_name).and_then(|c| crate::scalar::wide_decimal_ranks(&c.data)) {
+        let mut block = block;
+        block.columns.push(Column { name: "__wide_rank__".into(), data: ranks });
+        let mut sorted = sort_block_nulls(block, "__wide_rank__", desc, nulls_first)?;
+        sorted.columns.pop();
+        return Ok(sorted);
+    }
+
     // The core sort puts NULL at a type-dependent end (sentinels). Spark: NULLS FIRST ascending, NULLS LAST
     // descending, unless the query says otherwise; so a column with NULLs (or an explicit NULLS clause) is
     // ordered by a comparator that knows about NULL. Integer columns without a NULLS clause already match.
@@ -6919,6 +6952,7 @@ fn top_n_indices(block: &DataBlock, keys: &[(usize, bool)], k: usize) -> Option<
 /// The default NULL placement is the SQL one used by `sort_block_nulls`: first when ascending, last when descending.
 fn top_n_indices_ex(block: &DataBlock, keys: &[(usize, bool, Option<bool>)], k: usize, allow_nulls: bool) -> Option<Vec<usize>> {
     use rayon::prelude::*;
+    if keys.iter().any(|&(c, _, _)| crate::scalar::wide_decimal_ranks(&block.columns[c].data).is_some()) { return None; }
     use std::cmp::Ordering;
     // Small-k integer keys: a per-chunk bounded heap over packed orderable ranks scanned
     // sequentially, instead of partial-selecting 262K index vectors through a generic
@@ -10403,6 +10437,14 @@ fn apply_decimal_display(block: &mut DataBlock, q: &Query) {
         let Projection::Expr { expr, .. } = p else { return };
         let Some(scale) = decimal_scale_of(expr) else { continue };
         if let ColumnData::Float64(v) = &block.columns[i].data {
+            // an AVG that does not terminate was rounded at scale + 4: printed in full, as decimal text
+            let is_avg = matches!(expr, Expr::Agg { func: AggFunc::Avg, .. }) || matches!(expr, Expr::AggX { name, .. } if name == "AVG");
+            let digits = |f: f64| crate::scalar::ExactDec::from_f64_shortest(f).map_or(0, |d| d.scale);
+            if is_avg && v.iter().flatten().any(|f| digits(*f) == scale + 4) {
+                let out = v.iter().map(|x| x.map(|f| format!("{:.*}", digits(f).max(scale).max(0) as usize, f))).collect();
+                block.columns[i].data = ColumnData::Str(out);
+                continue;
+            }
             // format at the decimal scale only when that reproduces the
             // value exactly (an AVG can carry more scale than its input:
             // 0.105 must not display as 0.10/0.11)
@@ -10419,6 +10461,76 @@ fn apply_decimal_display(block: &mut DataBlock, q: &Query) {
             let out: Vec<Option<String>> = v.iter().map(|x| x.map(|n| if scale > 0 { format!("{}.{}", n, "0".repeat(scale as usize)) } else { n.to_string() })).collect();
             block.columns[i].data = ColumnData::Str(out);
         }
+    }
+}
+
+/// Top-level SUM / AVG (also OVER) and `+ - *` over a DECIMAL base-table column (text with one common scale, see
+/// `scalar::fixed_scale`): the numbers are printed with at least the scale of the expression, `0.30` not `0.3`.
+/// This is the output boundary; inside the engine the values are numeric (docs/SUM_TEXT_NUMERIC.md).
+fn apply_decimal_column_display(block: &mut DataBlock, q: &Query, ctx: &KqlContext) {
+    let Some(body) = &q.body else { return };
+    if !q.set_ops.is_empty() || !body.set_ops.is_empty() || body.projections.len() != block.columns.len() { return; }
+    let tables: Vec<&TableExpr> = std::iter::once(&body.from).chain(body.joins.iter().map(|j| &j.table)).collect();
+    if tables.iter().any(|t| t.subquery.is_some() || t.values.is_some() || q.ctes.iter().any(|c| c.name.eq_ignore_ascii_case(&t.name))) { return; }
+    let known = std::cell::RefCell::new(HashMap::<String, Option<i64>>::new());
+    let col_scale = |e: &Expr| -> Option<i64> {
+        let (tab, name) = match e {
+            Expr::Col(c) => match c.split_once('.') { Some((t, c)) => (Some(t), c), None => (None, c.as_str()) },
+            Expr::QualCol(t, c) => (Some(t.as_str()), c.as_str()),
+            _ => return None,
+        };
+        let key = format!("{}.{name}", tab.unwrap_or(""));
+        if let Some(s) = known.borrow().get(&key) { return *s; }
+        let mut found = tables.iter()
+            .filter(|t| tab.map_or(true, |x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
+            .filter_map(|t| ctx.get(&t.name))
+            .filter_map(|b| b.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
+        let s = match (found.next(), found.next()) {
+            (Some(c), None) => match &c.data {
+                ColumnData::Str(v) => crate::scalar::fixed_scale(v.iter().flatten().map(|s| s.as_str())),
+                ColumnData::StrDict { dict, .. } => crate::scalar::fixed_scale(dict.iter().map(|s| s.as_str())),
+                _ => None,
+            },
+            _ => None,
+        };
+        known.borrow_mut().insert(key, s);
+        s
+    };
+    for (i, p) in body.projections.iter().enumerate() {
+        let Projection::Expr { expr, .. } = p else { return };
+        if !matches!(block.columns[i].data, ColumnData::Float64(_) | ColumnData::Str(_)) { continue; }
+        let arg = match expr {
+            Expr::Agg { func: AggFunc::Sum | AggFunc::Avg, expr } => expr.as_ref(),
+            Expr::Window { func: WindowFn::Agg { func: AggFunc::Sum | AggFunc::Avg, expr }, .. } => expr.as_ref(),
+            Expr::Window { func: WindowFn::CumSum(e), .. } => e.as_ref(),
+            Expr::AggX { name, args, .. } | Expr::Window { func: WindowFn::AggX { name, args, .. }, .. }
+                if (name == "SUM" || name == "AVG") && !args.is_empty() => &args[0],
+            Expr::BinOp { .. } => expr,
+            _ => continue,
+        };
+        // only expressions over such a column; literals and CASTs are `apply_decimal_display`'s
+        let seen = std::cell::Cell::new(false);
+        let Some((scale, true)) = crate::scalar::decimal_expr_scale_with(arg, &|e| { let s = col_scale(e); if s.is_some() { seen.set(true); } s }) else { continue };
+        if !seen.get() { continue; }
+        let show = |v: ExprVal| -> Option<String> {
+            let d = crate::scalar::exact_operand(&v, None)?;
+            let f = d.scale.max(0);
+            let mut t = d.to_text();
+            if f < scale {
+                if f == 0 { t.push('.'); }
+                t.push_str(&"0".repeat((scale - f) as usize));
+            }
+            Some(t)
+        };
+        let out: Vec<Option<String>> = match &block.columns[i].data {
+            ColumnData::Float64(v) => {
+                if v.iter().flatten().any(|f| !f.is_finite()) { continue; }
+                v.iter().map(|x| x.and_then(|f| show(ExprVal::Float(f)))).collect()
+            }
+            ColumnData::Str(v) => v.iter().map(|x| x.as_ref().map(|s| show(ExprVal::Str(s.clone())).unwrap_or_else(|| s.clone()))).collect(),
+            _ => continue,
+        };
+        block.columns[i].data = ColumnData::Str(out);
     }
 }
 
