@@ -125,9 +125,9 @@ fn decimal_display() {
         ("select cast(2.7 as decimal)", "3"),
         ("select cast(1.50 as decimal(5,2)), cast(v as decimal(6,3)) from t where id = 1", "1.50,10.000"),
         ("select typeof(cast(1 as decimal(5,2)))", "decimal(5,2)"),
-        // arithmetic and aggregates stay numeric (double) and are not formatted
-        ("select cast(1.5 as decimal(5,2)) + 1", "2.5"),
-        ("select sum(cast(v as decimal(10,2))) from t", "170"),
+        // arithmetic and SUM over DECIMAL are exact decimals (47367098) and keep the declared scale
+        ("select cast(1.5 as decimal(5,2)) + 1", "2.50"),
+        ("select sum(cast(v as decimal(10,2))) from t", "170.00"),
         // inside a derived table the value stays numeric
         ("select c + 1 from (select cast(1.5 as decimal(5,2)) c) q", "2.5"),
         ("select 0.1 + 0.2", "0.3"),
