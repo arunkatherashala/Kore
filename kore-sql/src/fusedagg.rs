@@ -111,6 +111,68 @@ fn intern_par<K: Copy + Eq + std::hash::Hash + Send + Sync>(n: usize, key: impl 
     out
 }
 
+/// Intern a text column whose distinct count is small (a category column): per-chunk linear
+/// search over at most 64 distinct values beats hashing every row. None when a chunk sees more
+/// distinct values than that (the caller falls back to `intern_par`).
+fn intern_small_str(v: &[Option<String>], n: usize) -> Option<Vec<u32>> {
+    const MAXD: usize = 64;
+    let nch = if n >= 100_000 { rayon::current_num_threads().max(1) * 2 } else { 1 };
+    let span = n.div_ceil(nch).max(1);
+    // packed prefix key: length (capped at 255) in the top byte, first bytes below; equal
+    // packed keys with length <= 7 are equal strings, longer ones confirm with a full compare
+    fn pack(s: &str) -> u64 {
+        let b = s.as_bytes();
+        let mut w = (b.len().min(255) as u64) << 56;
+        for (i, &x) in b.iter().take(7).enumerate() { w |= (x as u64) << (8 * i); }
+        w
+    }
+    let chunks: Vec<Option<(Vec<u32>, Vec<&str>)>> = (0..nch).into_par_iter().map(|c| {
+        let (lo, hi) = ((c * span).min(n), ((c + 1) * span).min(n));
+        let mut keys: Vec<&str> = Vec::new();
+        let mut packs: Vec<u64> = Vec::new();
+        let mut ids: Vec<u32> = Vec::with_capacity(hi - lo);
+        for r in lo..hi {
+            match v[r].as_deref() {
+                None => ids.push(u32::MAX),
+                Some(s) => {
+                    let p = pack(s);
+                    match packs.iter().position(|&k| k == p) {
+                        Some(i) if s.len() <= 7 || keys[i] == s => ids.push(i as u32),
+                        _ => {
+                            // packed-prefix collision on a long string: full linear search
+                            match keys.iter().position(|&k| k == s) {
+                                Some(i) => ids.push(i as u32),
+                                None => {
+                                    if keys.len() >= MAXD { return None; }
+                                    ids.push(keys.len() as u32);
+                                    keys.push(s);
+                                    packs.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some((ids, keys))
+    }).collect();
+    let mut chunks: Vec<(Vec<u32>, Vec<&str>)> = chunks.into_iter().collect::<Option<Vec<_>>>()?;
+    crate::testing::DENSE_AGG_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if nch == 1 { return chunks.pop().map(|c| c.0); }
+    let mut global: Vec<&str> = Vec::new();
+    let remaps: Vec<Vec<u32>> = chunks.iter().map(|(_, keys)| keys.iter().map(|k| {
+        match global.iter().position(|g| g == k) {
+            Some(i) => i as u32,
+            None => { global.push(k); (global.len() - 1) as u32 }
+        }
+    }).collect()).collect();
+    let mut out = vec![0u32; n];
+    out.par_chunks_mut(span).zip(chunks.par_iter()).zip(remaps.par_iter()).for_each(|((o, (ids, _)), remap)| {
+        for (d, &i) in o.iter_mut().zip(ids) { *d = if i == u32::MAX { u32::MAX } else { remap[i as usize] }; }
+    });
+    Some(out)
+}
+
 /// Whole column non-decreasing with no NULL (so equal keys are adjacent and every group is one run).
 fn sorted_non_null(v: &[Option<i64>]) -> bool {
     const CH: usize = 1 << 16;
@@ -519,6 +581,254 @@ fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option
     }
 }
 
+/// Global aggregate (one group): accumulate into registers over the selection, no gid vector.
+/// Same additions in the same order as `accum` with every gid 0.
+#[inline(always)]
+fn accum_global(func: &AggFunc, sel: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64]) {
+    let (mut a, mut c) = (acc[0], cnt[0]);
+    match func {
+        AggFunc::Min => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if x < a { a = x; } } },
+        AggFunc::Max => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if x > a { a = x; } } },
+        _ => for &i in sel { if let Some(x) = get(i as usize) { c += 1; a += x; } },
+    }
+    acc[0] = a;
+    cnt[0] = c;
+}
+
+/// Fast whole-slice column statistics for the global-aggregate path.
+///
+/// `Option<i64>`/`Option<f64>` columns are 16 bytes per row (tag + value), twice
+/// the bytes of the validity-bitmap layout other engines scan, so a global
+/// aggregate over several columns is memory-bandwidth bound: the old per-window
+/// loop through the selection vector took ~4.4ms for COUNT(*)/SUM(v)/AVG(x)/
+/// MIN(v)/MAX(v)/COUNT(vn) over 1M rows where Polars takes ~1.2ms. Scanning the
+/// slice directly with several independent accumulators (and, on AVX-512, a
+/// deinterleave of tag/value pairs) gets close to the bandwidth floor.
+///
+/// Exactness: integer sums accumulate exactly (i128 scalar / i64 lanes with a
+/// magnitude guard and scalar redo), min/max/count are exact. Float sums use
+/// several accumulators, which changes rounding order; that is only enabled for
+/// large tables, where aggregation is already split across threads and the
+/// addition order is partition-dependent anyway. Float MIN/MAX keep the old
+/// loop (NaN / signed-zero semantics), as do small tables.
+struct ColStats { sum: f64, mn: f64, mx: f64, c: u64 }
+
+/// True when `Option<i64>`/`Option<f64>` really are laid out as (tag u64, value)
+/// with tag 0 = None, 1 = Some, verified on probe values at runtime. The raw
+/// AVX-512 scan relies on it; anything else takes the safe scalar path.
+fn option_layout_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        let probe_i: [Option<i64>; 2] = [Some(0x0102_0304_0506_0708), None];
+        let probe_f: [Option<f64>; 2] = [Some(1.5), None];
+        let bytes_i = unsafe { std::slice::from_raw_parts(probe_i.as_ptr() as *const u8, 32) };
+        let bytes_f = unsafe { std::slice::from_raw_parts(probe_f.as_ptr() as *const u8, 32) };
+        std::mem::size_of::<Option<i64>>() == 16
+            && std::mem::size_of::<Option<f64>>() == 16
+            && bytes_i[0..8] == 1u64.to_ne_bytes()
+            && bytes_i[8..16] == 0x0102_0304_0506_0708i64.to_ne_bytes()
+            && bytes_i[16..24] == 0u64.to_ne_bytes()
+            && bytes_f[0..8] == 1u64.to_ne_bytes()
+            && bytes_f[8..16] == 1.5f64.to_bits().to_ne_bytes()
+            && bytes_f[16..24] == 0u64.to_ne_bytes()
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+fn avx512_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        option_layout_ok()
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512dq")
+            && std::is_x86_feature_detected!("avx512vl")
+    })
+}
+
+/// (sum, min, max, count) of an integer column slice, exact. `seed` is added to
+/// the sum the same way the old loop seeded its accumulator.
+fn fast_int_stats(v: &[Option<i64>], seed: f64) -> ColStats {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 {
+        // SAFETY: feature-detected above; layout probe-verified; reads stay
+        // inside the slice (full 4-row blocks, scalar tail).
+        let (sum, mn, mx, c) = unsafe { int_stats_avx512(v) };
+        // i64 lane sums can only overflow when values are huge; redo exactly then
+        if mn > -(1i64 << 49) && mx < (1i64 << 49) {
+            return ColStats { sum: seed + sum as f64, mn: mn as f64, mx: mx as f64, c };
+        }
+    }
+    let (mut s0, mut s1, mut s2, mut s3) = (0i128, 0i128, 0i128, 0i128);
+    let (mut mn, mut mx, mut c) = (i64::MAX, i64::MIN, 0u64);
+    let mut chunks = v.chunks_exact(4);
+    for ch in &mut chunks {
+        s0 += ch[0].unwrap_or(0) as i128;
+        s1 += ch[1].unwrap_or(0) as i128;
+        s2 += ch[2].unwrap_or(0) as i128;
+        s3 += ch[3].unwrap_or(0) as i128;
+        for o in ch {
+            if let Some(x) = o { c += 1; mn = mn.min(*x); mx = mx.max(*x); }
+        }
+    }
+    for o in chunks.remainder() {
+        if let Some(x) = o { c += 1; s0 += *x as i128; mn = mn.min(*x); mx = mx.max(*x); }
+    }
+    if c == 0 {
+        return ColStats { sum: seed, mn: f64::INFINITY, mx: f64::NEG_INFINITY, c };
+    }
+    // Beyond 2^40 the exact sum converted once can differ from the old sequential
+    // f64 accumulation (and the integral-output check bails to the general path
+    // for SUM anyway); keep the old semantics there by recomputing its way.
+    if mn <= -(1i64 << 40) || mx >= (1i64 << 40) {
+        let (mut sum, mut mnf, mut mxf) = (seed, f64::INFINITY, f64::NEG_INFINITY);
+        for o in v {
+            if let Some(x) = o {
+                let x = *x as f64;
+                sum += x;
+                if x < mnf { mnf = x; }
+                if x > mxf { mxf = x; }
+            }
+        }
+        return ColStats { sum, mn: mnf, mx: mxf, c };
+    }
+    ColStats { sum: seed + (s0 + s1 + s2 + s3) as f64, mn: mn as f64, mx: mx as f64, c }
+}
+
+/// (sum, count) of a float column slice with several accumulators. Only called
+/// for large tables (see ColStats note); MIN/MAX are not computed here.
+fn fast_float_sum(v: &[Option<f64>], seed: f64) -> (f64, u64) {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 {
+        // SAFETY: as int_stats_avx512.
+        let (sum, c) = unsafe { float_sum_avx512(v) };
+        return (seed + sum, c);
+    }
+    let (mut a0, mut a1, mut a2, mut a3) = (0f64, 0f64, 0f64, 0f64);
+    let mut c = 0u64;
+    let mut chunks = v.chunks_exact(4);
+    for ch in &mut chunks {
+        a0 += ch[0].unwrap_or(0.0);
+        a1 += ch[1].unwrap_or(0.0);
+        a2 += ch[2].unwrap_or(0.0);
+        a3 += ch[3].unwrap_or(0.0);
+        c += ch.iter().filter(|o| o.is_some()).count() as u64;
+    }
+    for o in chunks.remainder() {
+        if let Some(x) = o { c += 1; a0 += *x; }
+    }
+    (seed + ((a0 + a1) + (a2 + a3)), c)
+}
+
+/// Non-NULL count of an integer/float column slice (tag scan).
+fn fast_count<T>(v: &[Option<T>]) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if avx512_ok() && v.len() >= 64 && std::mem::size_of::<Option<T>>() == 16 {
+        // SAFETY: layout probe covers Option<i64>/Option<f64>; callers only pass
+        // those. Reads stay inside the slice.
+        return unsafe { count_avx512(v.as_ptr() as *const i64, v.len()) };
+    }
+    v.iter().filter(|o| o.is_some()).count() as u64
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn int_stats_avx512(v: &[Option<i64>]) -> (i64, i64, i64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxv = _mm512_set_epi64(0, 0, 0, 0, 7, 5, 3, 1);
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut vsum = _mm256_setzero_si256();
+        let mut vmin = _mm256_set1_epi64x(i64::MAX);
+        let mut vmax = _mm256_set1_epi64x(i64::MIN);
+        let mut vcnt = _mm256_setzero_si256();
+        let p = v.as_ptr() as *const i64;
+        let n = v.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let vals = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxv, z));
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            let m = _mm256_sub_epi64(_mm256_setzero_si256(), tags); // 0 or all-ones
+            vsum = _mm256_add_epi64(vsum, _mm256_and_si256(vals, m));
+            vmin = _mm256_min_epi64(vmin, _mm256_blendv_epi8(_mm256_set1_epi64x(i64::MAX), vals, m));
+            vmax = _mm256_max_epi64(vmax, _mm256_blendv_epi8(_mm256_set1_epi64x(i64::MIN), vals, m));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vsum);
+        let mut sum: i64 = buf.iter().sum();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vmin);
+        let mut mn = *buf.iter().min().unwrap();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vmax);
+        let mut mx = *buf.iter().max().unwrap();
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for o in &v[i..] {
+            if let Some(x) = o { c += 1; sum += *x; mn = mn.min(*x); mx = mx.max(*x); }
+        }
+        (sum, mn, mx, c)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn float_sum_avx512(v: &[Option<f64>]) -> (f64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxv = _mm512_set_epi64(0, 0, 0, 0, 7, 5, 3, 1);
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut xsum = _mm256_setzero_pd();
+        let mut vcnt = _mm256_setzero_si256();
+        let p = v.as_ptr() as *const i64;
+        let n = v.len();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let vals = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxv, z));
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            let m = _mm256_sub_epi64(_mm256_setzero_si256(), tags);
+            xsum = _mm256_add_pd(xsum, _mm256_castsi256_pd(_mm256_and_si256(vals, m)));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut fb = [0f64; 4];
+        _mm256_storeu_pd(fb.as_mut_ptr(), xsum);
+        let mut sum = (fb[0] + fb[1]) + (fb[2] + fb[3]);
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for o in &v[i..] {
+            if let Some(x) = o { c += 1; sum += *x; }
+        }
+        (sum, c)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512dq,avx512vl")]
+unsafe fn count_avx512(p: *const i64, n: usize) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let idxt = _mm512_set_epi64(0, 0, 0, 0, 6, 4, 2, 0);
+        let mut vcnt = _mm256_setzero_si256();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let z = _mm512_loadu_si512(p.add(2 * i) as *const _);
+            let tags = _mm512_castsi512_si256(_mm512_permutexvar_epi64(idxt, z));
+            vcnt = _mm256_add_epi64(vcnt, tags);
+            i += 4;
+        }
+        let mut buf = [0i64; 4];
+        _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
+        let mut c: u64 = buf.iter().sum::<i64>() as u64;
+        for j in i..n {
+            c += *p.add(2 * j) as u64;
+        }
+        c
+    }
+}
+
 /// Per-thread partial aggregates.
 struct Local {
     keys: Vec<Key>,
@@ -570,6 +880,9 @@ struct Job<'a> {
     nodes: Vec<PN<'a>>,
     /// all key parts are dictionary codes and there are at most two: index = code0 | code1 << 8
     dict_keys: bool,
+    /// one integer key whose values span a narrow range: (lo, range), direct-table slot = key - lo
+    /// (slot `range` is the NULL group), instead of a hash probe per row
+    dense_int: Option<(i64, usize)>,
     /// one integer key column, non-decreasing and NULL-free: groups are runs of equal keys
     sorted: bool,
     /// per plan node: a one-branch CASE the window path aggregates without building it (`direct_cases`)
@@ -598,9 +911,10 @@ impl<'a> Job<'a> {
         self.select(lo, hi, wc, sel)?;
         if sel.is_empty() { return Some(()); }
         gid.clear();
+        let global = self.parts.is_empty() && !crate::testing::no_dense_agg();
         if self.parts.is_empty() {
             if l.keys.is_empty() { l.new_group((0, 0, 0, 0), lo + sel[0] as usize, &self.specs); }
-            gid.resize(sel.len(), 0);
+            if !global { gid.resize(sel.len(), 0); }
         } else if self.sorted && self.parts.len() > 1 {
             // several key columns: a run is identified by its first row (first_key / last_key hold row numbers)
             for &i in sel.iter() {
@@ -615,6 +929,18 @@ impl<'a> Job<'a> {
                 let k = kv[r]?;
                 if l.first.is_empty() || k != l.last_key { l.new_run(k, r, &self.specs); }
                 gid.push((l.first.len() - 1) as u32);
+            }
+        } else if let Some((dlo, range)) = self.dense_int {
+            let KeyPart::I(kv) = &self.parts[0] else { return None };
+            for &i in sel.iter() {
+                let r = lo + i as usize;
+                let slot = match kv[r] { Some(k) => (k - dlo) as usize, None => range };
+                let mut g = l.direct.as_ref().unwrap()[slot];
+                if g == u32::MAX {
+                    g = l.new_group(key_of(&self.parts, r), r, &self.specs);
+                    l.direct.as_mut().unwrap()[slot] = g;
+                }
+                gid.push(g);
             }
         } else if self.dict_keys {
             // Hoist the match on the number of key columns out of the row loop.
@@ -667,8 +993,111 @@ impl<'a> Job<'a> {
         // rows its run checks cost more than they save
         let long_runs = !crate::testing::no_run_accum() && gid.len() >= 64
             && gid.windows(2).filter(|w| w[0] != w[1]).count() * 8 < gid.len();
+        // global aggregate over plain columns: one pass per distinct column computes
+        // sum/min/max/count together (SUM(v), MIN(v), MAX(v) share a single scan).
+        // Per-spec addition order is unchanged.
+        if global && self.specs.len() <= 8
+            && self.specs.iter().all(|s| matches!(s.src, Src::Star | Src::NonNull(_) | Src::ColF(_) | Src::ColI(_))) {
+            enum G<'x> { F(&'x [Option<f64>]), I(&'x [Option<i64>]), N(&'x Column) }
+            let mut cols: Vec<G> = Vec::new();
+            let mut spec_col: Vec<Option<usize>> = Vec::with_capacity(self.specs.len());
+            for s in &self.specs {
+                let found = match &s.src {
+                    Src::Star => None,
+                    Src::ColF(v) => Some(match cols.iter().position(|g| matches!(g, G::F(w) if std::ptr::eq(*w, &v[lo..hi]))) {
+                        Some(i) => i,
+                        None => { cols.push(G::F(&v[lo..hi])); cols.len() - 1 }
+                    }),
+                    Src::ColI(v) => Some(match cols.iter().position(|g| matches!(g, G::I(w) if std::ptr::eq(*w, &v[lo..hi]))) {
+                        Some(i) => i,
+                        None => { cols.push(G::I(&v[lo..hi])); cols.len() - 1 }
+                    }),
+                    Src::NonNull(c) => Some(match cols.iter().position(|g| matches!(g, G::N(w) if std::ptr::eq(*w, *c))) {
+                        Some(i) => i,
+                        None => { cols.push(G::N(c)); cols.len() - 1 }
+                    }),
+                    Src::Node(_) => unreachable!(),
+                };
+                spec_col.push(found);
+            }
+            // per column: (sum, min, max, non-NULL count) over this window's selection; the sum
+            // is seeded with the running accumulator so additions happen in the same order
+            let mut stats: Vec<(f64, f64, f64, u64)> = Vec::with_capacity(cols.len());
+            // whole window selected: scan slices directly (fast_*_stats) instead of
+            // chasing the selection vector row by row
+            let full = sel.len() == hi - lo;
+            for (ci, g) in cols.iter().enumerate() {
+                let seed = self.specs.iter().enumerate()
+                    .find(|(si, s)| spec_col[*si] == Some(ci) && matches!(s.func, AggFunc::Sum | AggFunc::Avg))
+                    .map(|(si, _)| l.acc[si][0]).unwrap_or(0.0);
+                let (mut sum, mut mn, mut mx, mut c) = (seed, f64::INFINITY, f64::NEG_INFINITY, 0u64);
+                match g {
+                    G::F(v) if full && self.block.num_rows >= 100_000
+                        && !self.specs.iter().enumerate().any(|(si, s)| spec_col[si] == Some(ci) && matches!(s.func, AggFunc::Min | AggFunc::Max)) => {
+                        let (s2, c2) = fast_float_sum(v, seed);
+                        sum = s2; c = c2;
+                    }
+                    G::F(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::I(v) if full => {
+                        let st = fast_int_stats(v, seed);
+                        sum = st.sum; mn = st.mn; mx = st.mx; c = st.c;
+                    }
+                    G::I(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { let x = x as f64; c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::N(col) if full => {
+                        c = match &col.data {
+                            ColumnData::Int64(v) => fast_count(&v[lo..hi]),
+                            ColumnData::Float64(v) => fast_count(&v[lo..hi]),
+                            _ => sel.iter().filter(|&&i| !is_null_at(col, lo + i as usize)).count() as u64,
+                        };
+                    }
+                    G::N(col) => c = sel.iter().filter(|&&i| !is_null_at(col, lo + i as usize)).count() as u64,
+                }
+                stats.push((sum, mn, mx, c));
+            }
+            for (si, s) in self.specs.iter().enumerate() {
+                match spec_col[si] {
+                    None => l.cnt[si][0] += sel.len() as u64,
+                    Some(ci) => {
+                        let (sum, mn, mx, c) = stats[ci];
+                        l.cnt[si][0] += c;
+                        match s.func {
+                            AggFunc::Min => if mn < l.acc[si][0] { l.acc[si][0] = mn; },
+                            AggFunc::Max => if mx > l.acc[si][0] { l.acc[si][0] = mx; },
+                            AggFunc::Count => {}
+                            _ => l.acc[si][0] = sum,
+                        }
+                    }
+                }
+            }
+            return Some(());
+        }
         for (si, s) in self.specs.iter().enumerate() {
             let (acc, cnt) = (&mut l.acc[si], &mut l.cnt[si]);
+            if global {
+                match &s.src {
+                    Src::Star => cnt[0] += sel.len() as u64,
+                    Src::NonNull(c) => cnt[0] += sel.iter().filter(|&&i| !is_null_at(c, lo + i as usize)).count() as u64,
+                    Src::ColF(v) => { let v = &v[lo..hi]; accum_global(s.func, sel, |i| v[i], acc, cnt) }
+                    Src::ColI(v) => { let v = &v[lo..hi]; accum_global(s.func, sel, |i| v[i].map(|x| x as f64), acc, cnt) }
+                    Src::Node(k) if sparse => { let k = *k; accum_global(s.func, sel, |i| node_at(&self.nodes, k, lo + i), acc, cnt) }
+                    Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
+                        let PN::Case(bs, _) = &self.nodes[*k] else { return None };
+                        let (c, vk) = bs[0];
+                        let cv = &conds.iter().find(|(e, _)| std::ptr::eq(*e, c) || *e == c)?.1;
+                        match &res[vk] {
+                            R::B(v) => accum_global(s.func, sel, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
+                            R::O(v) => accum_global(s.func, sel, |i| if cv[i] == 1 { v[i] } else { None }, acc, cnt),
+                            R::C(x) => { let x = *x; accum_global(s.func, sel, |i| if cv[i] == 1 { Some(x) } else { None }, acc, cnt) }
+                        }
+                    }
+                    Src::Node(k) => match &res[*k] {
+                        R::B(v) => accum_global(s.func, sel, |i| v[i], acc, cnt),
+                        R::O(v) => accum_global(s.func, sel, |i| v[i], acc, cnt),
+                        R::C(c) => { let c = *c; accum_global(s.func, sel, |_| Some(c), acc, cnt) }
+                    },
+                }
+                continue;
+            }
             match &s.src {
                 Src::Star if long_runs && !gid.is_empty() => {
                     let mut g = gid[0] as usize;
@@ -816,7 +1245,7 @@ fn run_local(job: &Job) -> Option<Groups> {
     let span = n.div_ceil(nparts).max(1);
     let locals: Vec<Option<Local>> = (0..nparts).into_par_iter().map(|pi| {
         let (lo, hi) = ((pi * span).min(n), ((pi + 1) * span).min(n));
-        let mut l = Local::new(job.specs.len(), job.dict_keys);
+        let mut l = Local::new(job.specs.len(), job.dict_keys || job.dense_int.is_some());
         let wc = WinCtx::new();
         let (mut sel, mut gid) = (Vec::with_capacity(WIN), Vec::with_capacity(WIN));
         let mut w = lo;
@@ -1123,7 +1552,7 @@ fn gather(data: &ColumnData, idx: &[usize]) -> ColumnData {
 
 /// One run of the aggregation over `job` (groups in order of first appearance).
 fn aggregate(job: &Job) -> Option<Groups> {
-    let hc = !job.sorted && looks_high_cardinality(job);
+    let hc = !job.sorted && job.dense_int.is_none() && !job.dict_keys && looks_high_cardinality(job);
     if hc { run_partitioned(job) } else { run_local(job) }
 }
 
@@ -1138,7 +1567,9 @@ fn make_parts<'a>(cols: &[&'a Column], n: usize, wide: bool, skip_str: bool) -> 
             ColumnData::StrDict { codes, dict } => KeyPart::D(codes, dict.len() < 255),
             ColumnData::Float64(v) if wide => KeyPart::F(v),
             ColumnData::Str(v) if skip_str => { strs.push(v); continue }
-            ColumnData::Str(v) if wide => KeyPart::U(intern_par(n, |r| v[r].as_deref())),
+            ColumnData::Str(v) if wide => KeyPart::U(
+                if crate::testing::no_dense_agg() { None } else { intern_small_str(v, n) }
+                    .unwrap_or_else(|| intern_par(n, |r| v[r].as_deref()))),
             ColumnData::Str(v) => {
                 let mut ids: HashMap<&str, i64, BuildHasherDefault<FxHasher>> = HashMap::default();
                 KeyPart::O(v.iter().map(|s| s.as_deref().map(|t| { let next = ids.len() as i64; *ids.entry(t).or_insert(next) })).collect())
@@ -1280,7 +1711,30 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         && key_cols.iter().any(|c| is_str(c)) && key_cols.iter().any(|c| !is_str(c));
     let (mut parts, fd_strs) = make_parts(&key_cols, n, wide, fd)?;
     pr(&__t, &format!("keys interned ({} parts, fd={fd})", parts.len()));
-    let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
+    // direct-table group ids: dictionary codes, or interned ids when there are few of them
+    let dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| match p {
+        KeyPart::D(_, true) => true,
+        KeyPart::U(ids) if !crate::testing::no_dense_agg() =>
+            ids.par_iter().copied().filter(|&i| i != u32::MAX).max().map_or(true, |m| m < 255),
+        _ => false,
+    });
+    if dict_keys && parts.iter().any(|p| matches!(p, KeyPart::U(_))) {
+        crate::testing::DENSE_AGG_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // one narrow-range integer key: direct table by key value instead of hashing
+    let dense_int = if !crate::testing::no_dense_agg() && n >= MIN_ROWS {
+        match parts.as_slice() {
+            [KeyPart::I(v)] => {
+                let (mn, mx) = v.par_chunks(1 << 16).map(|c| c.iter().flatten().fold((i64::MAX, i64::MIN), |(mn, mx), &x| (mn.min(x), mx.max(x))))
+                    .reduce(|| (i64::MAX, i64::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+                if mn <= mx && (mx as i128 - mn as i128) < 65_535 {
+                    crate::testing::DENSE_AGG_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Some((mn, (mx - mn) as usize + 1))
+                } else { None }
+            }
+            _ => None,
+        }
+    } else { None };
     let sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
         && (matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v))
             || (!crate::testing::no_sorted_multi() && req.pred.is_none() && sorted_multi(&parts)));
@@ -1349,7 +1803,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         crate::testing::WIDE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let direct = direct_cases(&plan.nodes);
-    let mut job = Job { block, pred: req.pred, parts, specs, nodes: plan.nodes, dict_keys, sorted, direct };
+    let mut job = Job { block, pred: req.pred, parts, specs, nodes: plan.nodes, dict_keys, dense_int, sorted, direct };
     let mut groups = aggregate(&job)?;
     pr(&__t, &format!("groups aggregated sorted={sorted}"));
     if fd {
@@ -1360,6 +1814,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
             pr(&__t, "text keys differ within a group: full keys");
             let (parts, _) = make_parts(&key_cols, n, wide, false)?;
             job.dict_keys = !parts.is_empty() && parts.len() <= 2 && parts.iter().all(|p| matches!(p, KeyPart::D(_, true)));
+            job.dense_int = None;
             job.sorted = wide && !crate::testing::no_sorted_agg() && n >= 50_000
                 && matches!(parts.as_slice(), [KeyPart::I(v)] if sorted_non_null(v));
             job.parts = parts;

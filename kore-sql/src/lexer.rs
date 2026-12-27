@@ -26,6 +26,10 @@ pub enum Token {
     Ident(String),
     Int(i64),
     Float(f64),
+    /// Exact decimal literal text a double cannot reproduce at its written
+    /// scale (or a Spark `BD` literal, or an integer beyond i64): carried as
+    /// exact decimal text, like DECIMAL column values.
+    Decimal(String),
     Str(String),
     /// Query hint: `/*+ BROADCAST(t) */` → Hint("BROADCAST(t)")
     Hint(String),
@@ -223,13 +227,16 @@ impl Lexer {
     fn read_number(&mut self) -> Result<Token, KoreError> {
         let start = self.pos;
         let mut is_float = false;
+        let mut has_dot = false;
         while self.peek().map_or(false, |c| c.is_ascii_digit() || c == '.') {
-            if self.peek() == Some('.') { is_float = true; }
+            if self.peek() == Some('.') { is_float = true; has_dot = true; }
             self.pos += 1;
         }
-        // scientific notation
+        // scientific notation (a DOUBLE literal, as in DuckDB/Spark)
+        let mut has_exp = false;
         if self.peek() == Some('e') || self.peek() == Some('E') {
             is_float = true;
+            has_exp = true;
             self.pos += 1;
             if self.peek() == Some('+') || self.peek() == Some('-') { self.pos += 1; }
             while self.peek().map_or(false, |c| c.is_ascii_digit()) { self.pos += 1; }
@@ -243,18 +250,39 @@ impl Lexer {
         };
         let suffix: String = self.chars[self.pos..suffix_end].iter().collect::<String>().to_ascii_uppercase();
         let next_ok = !self.chars.get(suffix_end).map_or(false, |c| c.is_alphanumeric() || *c == '_');
+        let mut suffix_taken = "";
         if next_ok && matches!(suffix.as_str(), "L" | "Y" | "S" | "D" | "F" | "BD") {
             self.pos = suffix_end;
+            suffix_taken = match suffix.as_str() { "D" => "D", "F" => "F", "BD" => "BD", _ => "" };
             if matches!(suffix.as_str(), "D" | "F" | "BD") { is_float = true; }
+        }
+        // A plain decimal literal (no exponent, no D/F double suffix) that a
+        // double cannot reproduce exactly at its written scale — or that is
+        // too wide to display in full — stays exact decimal text instead of
+        // silently rounding: 99999999999999999999.99, 9007199254740993.0,
+        // 0.123456789012345678901234567890. Spark's BD suffix is exact too.
+        if !has_exp && suffix_taken != "D" && suffix_taken != "F" && (has_dot || suffix_taken == "BD") {
+            if let Some(d) = crate::scalar::ExactDec::parse(&s) {
+                if suffix_taken == "BD" || d.exact_f64().is_none() || d.int_digits() > 15 {
+                    return Ok(Token::Decimal(d.to_text()));
+                }
+            } else if crate::scalar::ExactDec::looks_decimal(&s) {
+                return Err(KoreError::InvalidArgument(format!(
+                    "decimal literal {s} exceeds the exact-decimal limit; refusing to silently round it")));
+            }
         }
         if is_float {
             s.parse::<f64>()
              .map(Token::Float)
              .map_err(|_| KoreError::InvalidArgument(format!("bad float: {s}")))
         } else {
-            s.parse::<i64>()
-             .map(Token::Int)
-             .map_err(|_| KoreError::InvalidArgument(format!("bad int: {s}")))
+            match s.parse::<i64>() {
+                Ok(n) => Ok(Token::Int(n)),
+                // an integer beyond i64 is exact decimal text, not an error
+                Err(_) if crate::scalar::ExactDec::parse(&s).is_some() =>
+                    Ok(Token::Decimal(crate::scalar::ExactDec::parse(&s).unwrap().to_text())),
+                Err(_) => Err(KoreError::InvalidArgument(format!("bad int: {s}"))),
+            }
         }
     }
 

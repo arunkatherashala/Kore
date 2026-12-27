@@ -1192,7 +1192,7 @@ impl Parser {
             range = Some(((x - 1) as f64 / y as f64, x as f64 / y as f64));
         } else {
             let neg = self.consume_if(&Token::Minus);
-            let v = match self.advance() { Token::Int(n) => n as f64, Token::Float(f) => f, o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE needs a number, got {:?}", o))) };
+            let v = match self.advance() { Token::Int(n) => n as f64, Token::Float(f) => f, Token::Decimal(d) => d.parse::<f64>().unwrap_or(f64::NAN), o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE needs a number, got {:?}", o))) };
             let v = if neg { -v } else { v };
             match self.peek_ident_upper().as_str() {
                 "ROWS" => { self.pos += 1; if v < 0.0 || v.fract() != 0.0 { return Err(KoreError::InvalidArgument("TABLESAMPLE (n ROWS) needs a non-negative integer".into())); } limit = Some(v as u64); }
@@ -1704,6 +1704,7 @@ impl Parser {
             }
             Token::Int(n) => (Expr::Int(n), self.expect_alias()?),
             Token::Float(f) => (Expr::Float(f), self.expect_alias()?),
+            Token::Decimal(d) => (Expr::Float(d.parse::<f64>().unwrap_or(f64::NAN)), self.expect_alias()?),
             Token::Minus => {
                 match self.advance() {
                     Token::Int(n) => (Expr::Int(-n), self.expect_alias()?),
@@ -1766,6 +1767,8 @@ impl Parser {
             }
             Token::Int(n)   => Ok(Expr::Int(n)),
             Token::Float(f) => Ok(Expr::Float(f)),
+            // exact decimal literal: travels as decimal text (see lexer)
+            Token::Decimal(d) => Ok(Expr::Str(d)),
             Token::Str(s)   => Ok(Expr::Str(s)),
             Token::Null     => Ok(Expr::Null),
             // CASE WHEN ... THEN ... [ELSE ...] END

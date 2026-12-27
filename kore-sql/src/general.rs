@@ -43,6 +43,20 @@ pub fn needs_general(s: &SelectStmt) -> bool {
     if s.distinct && (s.limit.is_some() || s.offset.is_some()) { return true; }
     if !s.distinct_on.is_empty() { return true; }
     if ungrouped_projection(s) { return true; }
+    // SUM/AVG over a decimal-typed argument aggregates exactly in the
+    // general path (aggs::aggregate); the fused/typed numeric paths are f64
+    let decimal_agg = |e: &Expr| any_node(e, &|x| match x {
+        Expr::Agg { func: AggFunc::Sum | AggFunc::Avg, expr } =>
+            crate::scalar::decimal_expr_scale(expr).map_or(false, |(_, d)| d),
+        Expr::AggX { name, args, .. } if name == "SUM" || name == "AVG" =>
+            args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).map_or(false, |(_, d)| d),
+        _ => false,
+    });
+    for p in &s.projections {
+        if let Projection::Expr { expr, .. } = p { if decimal_agg(expr) { return true; } }
+    }
+    if let Some(h) = &s.having { if decimal_agg(h) { return true; } }
+    for o in &s.order_by { if decimal_agg(&o.expr) { return true; } }
     let special = |e: &Expr| any_node(e, &|x| matches!(x, Expr::AggX { .. } | Expr::Window { .. }) || is_grouping_fn(x) || is_subq(x));
     for p in &s.projections {
         if let Projection::Expr { expr, .. } = p {
@@ -651,6 +665,11 @@ fn typed_agg_plan(spec: &GroupSpec, key_srcs: &[crate::rollup::KeySrc], aggs_lis
     let mut plan = Vec::with_capacity(aggs_list.len());
     for a in aggs_list {
         let (kind, arg) = kind_of(a)?;
+        // decimal SUM/AVG is exact in aggs::aggregate, not f64 here
+        if matches!(kind, Kind::Sum | Kind::Avg)
+            && arg.as_ref().and_then(|e| crate::scalar::decimal_expr_scale(e)).map_or(false, |(_, d)| d) {
+            return None;
+        }
         let targ = match arg {
             None => TArg::Star,
             // COUNT of a non-NULL constant counts every row

@@ -7,7 +7,7 @@ use kore_core::KoreError;
 
 use crate::ast::{AggFunc, Expr};
 use crate::executor::ExprVal;
-use crate::scalar::{cmp_vals, num, to_str};
+use crate::scalar::{cmp_vals, exact_sum_avg, num, to_str, ExactDec};
 
 type V = ExprVal;
 
@@ -20,6 +20,12 @@ pub struct AggInput {
     pub distinct: bool,
     /// `COUNT(*)`
     pub star: bool,
+    /// Scale of a decimal-typed first argument (CAST AS DECIMAL, decimal
+    /// literal): SUM/AVG over it aggregates exactly, not through f64.
+    pub decimal_scale: Option<i64>,
+    /// A first-argument value is decimal text (a DECIMAL column): SUM/AVG
+    /// over it aggregates exactly; partial-merge plans must not take it.
+    pub decimal_text: bool,
 }
 
 /// Canonical text key of a value for grouping / DISTINCT (integral floats equal ints, NULLs equal each other).
@@ -147,6 +153,14 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         live.retain(|&r| seen.insert(dkey(arg(0, r))));
     }
     let floats = |live: &[usize]| -> Vec<f64> { live.iter().filter_map(|&r| num(arg(0, r))).collect() };
+
+    // exact decimal SUM/AVG (decimal-typed argument or decimal-text values)
+    if (name == "SUM" || name == "AVG") && !live.is_empty() {
+        let vals: Vec<&V> = live.iter().map(|&r| arg(0, r)).collect();
+        if let Some(r) = exact_sum_avg(name, &vals, inp.decimal_scale) {
+            return r.map_err(KoreError::InvalidArgument);
+        }
+    }
 
     Ok(match name {
         "SUM" => {
@@ -432,7 +446,13 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
         }
     }
     let filter = filter.map(|f| (0..n).map(|r| matches!(ev(&f, r), V::Bool(true))).collect());
-    Some(AggInput { name, args: vals, filter, distinct, star })
+    let decimal_scale = if name == "SUM" || name == "AVG" {
+        args.first().and_then(|a| crate::scalar::decimal_expr_scale(a))
+            .filter(|(_, d)| *d).map(|(s, _)| s)
+    } else { None };
+    let decimal_text = (name == "SUM" || name == "AVG")
+        && vals.first().map_or(false, |col| col.iter().any(|v| matches!(v, V::Str(s) if ExactDec::looks_decimal(s))));
+    Some(AggInput { name, args: vals, filter, distinct, star, decimal_scale, decimal_text })
 }
 
 /// FFT_MAG / DOMINANT_FREQ / SPECTRAL_ENERGY: args are `[x, t, extra?]`; see docs/FFT_SQL.md.
