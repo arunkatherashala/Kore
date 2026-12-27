@@ -1,4 +1,4 @@
-"""Writes oracle.txt for sum_text_numeric.rs: the answers of SQLite with `amount` as REAL (docs/SUM_TEXT_NUMERIC.md E2)."""
+"""Writes oracle.tsv for sum_text_numeric.rs: the answers of SQLite with `amount` as REAL (docs/SUM_TEXT_NUMERIC.md E2)."""
 import os
 import sqlite3
 
@@ -55,7 +55,7 @@ db = sqlite3.connect(":memory:")
 db.execute("CREATE TABLE t (id INTEGER, method TEXT, amount REAL)")
 db.executemany("INSERT INTO t VALUES (?, ?, CAST(? AS REAL))", [(i, m, a) for i, (m, a) in enumerate(ROWS)])
 cell = lambda v: "~" if v is None else "'" + v if isinstance(v, str) else "#" + repr(v)
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "oracle.txt"), "w", newline="\n") as f:
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "oracle.tsv"), "w", newline="\n") as f:
     for m, a in ROWS:
         f.write(f"T\t{m}\t{a or '~'}\n")
     for s in queries():

@@ -41,8 +41,8 @@ fn same(a: &[Vec<Cell>], b: &[Vec<Cell>]) -> bool {
     }))
 }
 
-/// `sum_text/oracle.txt` (written by `sum_text/gen_oracle.py` from SQLite): `T` table row, `Q` query, `R` result row.
-const ORACLE: &str = include_str!("sum_text/oracle.txt");
+/// `sum_text/oracle.tsv` (written by `sum_text/gen_oracle.py` from SQLite): `T` table row, `Q` query, `R` result row.
+const ORACLE: &str = include_str!("sum_text/oracle.tsv");
 
 fn oracle_cell(s: &str) -> Cell {
     match s.as_bytes()[0] {

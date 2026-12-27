@@ -1,0 +1,1226 @@
+T	card	10.5
+T	card	3
+T	transfer	4
+T	voucher	2
+T	cash	1
+T	card	7
+T	voucher	3.5
+T	wire	100
+T	wire	-3
+T	sci	1e2
+T	sci	20.5
+T	neg	-3
+T	neg	~
+T	none	~
+T	none	~
+T	big	1000.25
+T	nine	9.75
+T	nine	0.1
+T	nine	0.2
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+R	'card	#20.5
+R	'wire	#97.0
+R	'sci	#120.5
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) ASC, method
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+R	'card	#20.5
+R	'wire	#97.0
+R	'sci	#120.5
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+R	'card	#20.5
+R	'wire	#97.0
+R	'sci	#120.5
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) ASC, method
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+R	'card	#20.5
+R	'wire	#97.0
+R	'sci	#120.5
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) ASC, method
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 1
+R	'none	~
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 1
+R	'none	~
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 1
+R	'neg	#-3.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 1
+R	'neg	#-3.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 1
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 1
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 3
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 3
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 3
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3 OFFSET 2
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3 OFFSET 2
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) ASC, method LIMIT 3 OFFSET 2
+Q	SELECT method FROM t GROUP BY method ORDER BY SUM(amount) ASC, method
+R	'none
+R	'neg
+R	'cash
+R	'transfer
+R	'voucher
+R	'nine
+R	'card
+R	'wire
+R	'sci
+R	'big
+Q	SELECT method, SUM(amount) AS s, ROW_NUMBER() OVER (ORDER BY SUM(amount) ASC, method) AS rn FROM t GROUP BY method ORDER BY method
+R	'big	#1000.25	#10
+R	'card	#20.5	#7
+R	'cash	#1.0	#3
+R	'neg	#-3.0	#2
+R	'nine	#10.05	#6
+R	'none	~	#1
+R	'sci	#120.5	#9
+R	'transfer	#4.0	#4
+R	'voucher	#5.5	#5
+R	'wire	#97.0	#8
+Q	SELECT method, s, RANK() OVER (ORDER BY s ASC) AS rk FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d ORDER BY method
+R	'big	#1000.25	#10
+R	'card	#20.5	#7
+R	'cash	#1.0	#3
+R	'neg	#-3.0	#2
+R	'nine	#10.05	#6
+R	'none	~	#1
+R	'sci	#120.5	#9
+R	'transfer	#4.0	#4
+R	'voucher	#5.5	#5
+R	'wire	#97.0	#8
+Q	SELECT * FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d ORDER BY s ASC, method LIMIT 4
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'transfer	#4.0
+Q	SELECT id, SUM(amount) OVER (ORDER BY id) AS s FROM t ORDER BY s ASC, id
+R	#0	#10.5
+R	#1	#13.5
+R	#2	#17.5
+R	#3	#19.5
+R	#4	#20.5
+R	#5	#27.5
+R	#6	#31.0
+R	#8	#128.0
+R	#7	#131.0
+R	#9	#228.0
+R	#11	#245.5
+R	#12	#245.5
+R	#13	#245.5
+R	#14	#245.5
+R	#10	#248.5
+R	#15	#1245.75
+R	#16	#1255.5
+R	#17	#1255.6
+R	#18	#1255.8
+Q	SELECT id, SUM(amount) OVER (PARTITION BY method) AS s FROM t ORDER BY s ASC, id
+R	#13	~
+R	#14	~
+R	#11	#-3.0
+R	#12	#-3.0
+R	#4	#1.0
+R	#2	#4.0
+R	#3	#5.5
+R	#6	#5.5
+R	#16	#10.05
+R	#17	#10.05
+R	#18	#10.05
+R	#0	#20.5
+R	#1	#20.5
+R	#5	#20.5
+R	#7	#97.0
+R	#8	#97.0
+R	#9	#120.5
+R	#10	#120.5
+R	#15	#1000.25
+Q	SELECT id, SUM(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS s FROM t ORDER BY s ASC, id
+R	#14	~
+R	#13	#-3.0
+R	#4	#7.0
+R	#3	#9.0
+R	#5	#10.0
+R	#18	#10.05
+R	#0	#10.5
+R	#6	#11.5
+R	#1	#13.5
+R	#2	#17.5
+R	#12	#17.5
+R	#8	#100.5
+R	#7	#110.5
+R	#10	#117.5
+R	#11	#117.5
+R	#9	#197.0
+R	#15	#1000.25
+R	#16	#1010.0
+R	#17	#1010.1
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+R	'voucher	#5.5
+R	'transfer	#4.0
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'none	~
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) DESC, method
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+R	'voucher	#5.5
+R	'transfer	#4.0
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'none	~
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+R	'voucher	#5.5
+R	'transfer	#4.0
+R	'cash	#1.0
+R	'neg	#-3.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) DESC, method
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+R	'voucher	#5.5
+R	'transfer	#4.0
+R	'cash	#1.0
+R	'neg	#-3.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) DESC, method
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 1
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 1
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 3
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3 OFFSET 2
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3 OFFSET 2
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+Q	SELECT method, SUM(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY SUM(amount) DESC, method LIMIT 3 OFFSET 2
+Q	SELECT method FROM t GROUP BY method ORDER BY SUM(amount) DESC, method
+R	'big
+R	'sci
+R	'wire
+R	'card
+R	'nine
+R	'voucher
+R	'transfer
+R	'cash
+R	'neg
+R	'none
+Q	SELECT method, SUM(amount) AS s, ROW_NUMBER() OVER (ORDER BY SUM(amount) DESC, method) AS rn FROM t GROUP BY method ORDER BY method
+R	'big	#1000.25	#1
+R	'card	#20.5	#4
+R	'cash	#1.0	#8
+R	'neg	#-3.0	#9
+R	'nine	#10.05	#5
+R	'none	~	#10
+R	'sci	#120.5	#2
+R	'transfer	#4.0	#7
+R	'voucher	#5.5	#6
+R	'wire	#97.0	#3
+Q	SELECT method, s, RANK() OVER (ORDER BY s DESC) AS rk FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d ORDER BY method
+R	'big	#1000.25	#1
+R	'card	#20.5	#4
+R	'cash	#1.0	#8
+R	'neg	#-3.0	#9
+R	'nine	#10.05	#5
+R	'none	~	#10
+R	'sci	#120.5	#2
+R	'transfer	#4.0	#7
+R	'voucher	#5.5	#6
+R	'wire	#97.0	#3
+Q	SELECT * FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d ORDER BY s DESC, method LIMIT 4
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+Q	SELECT id, SUM(amount) OVER (ORDER BY id) AS s FROM t ORDER BY s DESC, id
+R	#18	#1255.8
+R	#17	#1255.6
+R	#16	#1255.5
+R	#15	#1245.75
+R	#10	#248.5
+R	#11	#245.5
+R	#12	#245.5
+R	#13	#245.5
+R	#14	#245.5
+R	#9	#228.0
+R	#7	#131.0
+R	#8	#128.0
+R	#6	#31.0
+R	#5	#27.5
+R	#4	#20.5
+R	#3	#19.5
+R	#2	#17.5
+R	#1	#13.5
+R	#0	#10.5
+Q	SELECT id, SUM(amount) OVER (PARTITION BY method) AS s FROM t ORDER BY s DESC, id
+R	#15	#1000.25
+R	#9	#120.5
+R	#10	#120.5
+R	#7	#97.0
+R	#8	#97.0
+R	#0	#20.5
+R	#1	#20.5
+R	#5	#20.5
+R	#16	#10.05
+R	#17	#10.05
+R	#18	#10.05
+R	#3	#5.5
+R	#6	#5.5
+R	#2	#4.0
+R	#4	#1.0
+R	#11	#-3.0
+R	#12	#-3.0
+R	#13	~
+R	#14	~
+Q	SELECT id, SUM(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS s FROM t ORDER BY s DESC, id
+R	#17	#1010.1
+R	#16	#1010.0
+R	#15	#1000.25
+R	#9	#197.0
+R	#10	#117.5
+R	#11	#117.5
+R	#7	#110.5
+R	#8	#100.5
+R	#2	#17.5
+R	#12	#17.5
+R	#1	#13.5
+R	#6	#11.5
+R	#0	#10.5
+R	#18	#10.05
+R	#5	#10.0
+R	#3	#9.0
+R	#4	#7.0
+R	#13	#-3.0
+R	#14	~
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) > 5 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'nine	#10.05
+R	'sci	#120.5
+R	'voucher	#5.5
+R	'wire	#97.0
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s > 5 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'nine	#10.05
+R	'sci	#120.5
+R	'voucher	#5.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) < 5 ORDER BY method
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'transfer	#4.0
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s < 5 ORDER BY method
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'transfer	#4.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) >= 20.5 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s >= 20.5 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'sci	#120.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) = 4 ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s = 4 ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) <> 4 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#10.05
+R	'sci	#120.5
+R	'voucher	#5.5
+R	'wire	#97.0
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s <> 4 ORDER BY method
+R	'big	#1000.25
+R	'card	#20.5
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#10.05
+R	'sci	#120.5
+R	'voucher	#5.5
+R	'wire	#97.0
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) BETWEEN 4 AND 21 ORDER BY method
+R	'card	#20.5
+R	'nine	#10.05
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s BETWEEN 4 AND 21 ORDER BY method
+R	'card	#20.5
+R	'nine	#10.05
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) IN (4, 5.5) ORDER BY method
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s IN (4, 5.5) ORDER BY method
+R	'transfer	#4.0
+R	'voucher	#5.5
+Q	SELECT method, SUM(amount) AS s FROM t GROUP BY method HAVING SUM(amount) IS NULL ORDER BY method
+R	'none	~
+Q	SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d WHERE s IS NULL ORDER BY method
+R	'none	~
+Q	SELECT SUM(amount) AS s FROM t
+R	#1255.8
+Q	SELECT SUM(amount) AS s FROM t WHERE id > 1000
+R	~
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'card	#6.833333333333333
+R	'wire	#48.5
+R	'sci	#60.25
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) ASC, method
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'card	#6.833333333333333
+R	'wire	#48.5
+R	'sci	#60.25
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'card	#6.833333333333333
+R	'wire	#48.5
+R	'sci	#60.25
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) ASC, method
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'card	#6.833333333333333
+R	'wire	#48.5
+R	'sci	#60.25
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) ASC, method
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 1
+R	'none	~
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 1
+R	'none	~
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 1
+R	'neg	#-3.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 1
+R	'neg	#-3.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 1
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 1
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 3
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 3
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 3
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3 OFFSET 2
+R	'cash	#1.0
+R	'voucher	#2.75
+R	'nine	#3.35
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3 OFFSET 2
+R	'voucher	#2.75
+R	'nine	#3.35
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s ASC, method LIMIT 3 OFFSET 2
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) ASC, method LIMIT 3 OFFSET 2
+Q	SELECT method FROM t GROUP BY method ORDER BY AVG(amount) ASC, method
+R	'none
+R	'neg
+R	'cash
+R	'voucher
+R	'nine
+R	'transfer
+R	'card
+R	'wire
+R	'sci
+R	'big
+Q	SELECT method, AVG(amount) AS s, ROW_NUMBER() OVER (ORDER BY AVG(amount) ASC, method) AS rn FROM t GROUP BY method ORDER BY method
+R	'big	#1000.25	#10
+R	'card	#6.833333333333333	#7
+R	'cash	#1.0	#3
+R	'neg	#-3.0	#2
+R	'nine	#3.35	#5
+R	'none	~	#1
+R	'sci	#60.25	#9
+R	'transfer	#4.0	#6
+R	'voucher	#2.75	#4
+R	'wire	#48.5	#8
+Q	SELECT method, s, RANK() OVER (ORDER BY s ASC) AS rk FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d ORDER BY method
+R	'big	#1000.25	#10
+R	'card	#6.833333333333333	#7
+R	'cash	#1.0	#3
+R	'neg	#-3.0	#2
+R	'nine	#3.35	#5
+R	'none	~	#1
+R	'sci	#60.25	#9
+R	'transfer	#4.0	#6
+R	'voucher	#2.75	#4
+R	'wire	#48.5	#8
+Q	SELECT * FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d ORDER BY s ASC, method LIMIT 4
+R	'none	~
+R	'neg	#-3.0
+R	'cash	#1.0
+R	'voucher	#2.75
+Q	SELECT id, AVG(amount) OVER (ORDER BY id) AS s FROM t ORDER BY s ASC, id
+R	#4	#4.1
+R	#6	#4.428571428571429
+R	#5	#4.583333333333333
+R	#3	#4.875
+R	#2	#5.833333333333333
+R	#1	#6.75
+R	#0	#10.5
+R	#8	#14.222222222222221
+R	#7	#16.375
+R	#11	#20.458333333333332
+R	#12	#20.458333333333332
+R	#13	#20.458333333333332
+R	#14	#20.458333333333332
+R	#10	#22.59090909090909
+R	#9	#22.8
+R	#18	#78.4875
+R	#17	#83.70666666666666
+R	#16	#89.67857142857143
+R	#15	#95.82692307692308
+Q	SELECT id, AVG(amount) OVER (PARTITION BY method) AS s FROM t ORDER BY s ASC, id
+R	#13	~
+R	#14	~
+R	#11	#-3.0
+R	#12	#-3.0
+R	#4	#1.0
+R	#3	#2.75
+R	#6	#2.75
+R	#16	#3.35
+R	#17	#3.35
+R	#18	#3.35
+R	#2	#4.0
+R	#0	#6.833333333333333
+R	#1	#6.833333333333333
+R	#5	#6.833333333333333
+R	#7	#48.5
+R	#8	#48.5
+R	#9	#60.25
+R	#10	#60.25
+R	#15	#1000.25
+Q	SELECT id, AVG(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS s FROM t ORDER BY s ASC, id
+R	#14	~
+R	#13	#-3.0
+R	#4	#2.3333333333333335
+R	#3	#3.0
+R	#5	#3.3333333333333335
+R	#18	#3.35
+R	#6	#3.8333333333333335
+R	#2	#5.833333333333333
+R	#1	#6.75
+R	#12	#8.75
+R	#0	#10.5
+R	#8	#33.5
+R	#7	#36.833333333333336
+R	#10	#39.166666666666664
+R	#11	#39.166666666666664
+R	#9	#65.66666666666667
+R	#17	#336.7
+R	#16	#505.0
+R	#15	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+R	'nine	#3.35
+R	'voucher	#2.75
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'none	~
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) DESC, method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+R	'nine	#3.35
+R	'voucher	#2.75
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'none	~
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+R	'nine	#3.35
+R	'voucher	#2.75
+R	'cash	#1.0
+R	'neg	#-3.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) DESC, method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+R	'nine	#3.35
+R	'voucher	#2.75
+R	'cash	#1.0
+R	'neg	#-3.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) DESC, method
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 1
+R	'big	#1000.25
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 1
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 1
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 3
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3 OFFSET 2
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE amount IS NOT NULL GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3 OFFSET 2
+R	'wire	#48.5
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY s DESC, method LIMIT 3 OFFSET 2
+Q	SELECT method, AVG(amount) AS s FROM t WHERE id > 1000 GROUP BY method ORDER BY AVG(amount) DESC, method LIMIT 3 OFFSET 2
+Q	SELECT method FROM t GROUP BY method ORDER BY AVG(amount) DESC, method
+R	'big
+R	'sci
+R	'wire
+R	'card
+R	'transfer
+R	'nine
+R	'voucher
+R	'cash
+R	'neg
+R	'none
+Q	SELECT method, AVG(amount) AS s, ROW_NUMBER() OVER (ORDER BY AVG(amount) DESC, method) AS rn FROM t GROUP BY method ORDER BY method
+R	'big	#1000.25	#1
+R	'card	#6.833333333333333	#4
+R	'cash	#1.0	#8
+R	'neg	#-3.0	#9
+R	'nine	#3.35	#6
+R	'none	~	#10
+R	'sci	#60.25	#2
+R	'transfer	#4.0	#5
+R	'voucher	#2.75	#7
+R	'wire	#48.5	#3
+Q	SELECT method, s, RANK() OVER (ORDER BY s DESC) AS rk FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d ORDER BY method
+R	'big	#1000.25	#1
+R	'card	#6.833333333333333	#4
+R	'cash	#1.0	#8
+R	'neg	#-3.0	#9
+R	'nine	#3.35	#6
+R	'none	~	#10
+R	'sci	#60.25	#2
+R	'transfer	#4.0	#5
+R	'voucher	#2.75	#7
+R	'wire	#48.5	#3
+Q	SELECT * FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d ORDER BY s DESC, method LIMIT 4
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+R	'card	#6.833333333333333
+Q	SELECT id, AVG(amount) OVER (ORDER BY id) AS s FROM t ORDER BY s DESC, id
+R	#15	#95.82692307692308
+R	#16	#89.67857142857143
+R	#17	#83.70666666666666
+R	#18	#78.4875
+R	#9	#22.8
+R	#10	#22.59090909090909
+R	#11	#20.458333333333332
+R	#12	#20.458333333333332
+R	#13	#20.458333333333332
+R	#14	#20.458333333333332
+R	#7	#16.375
+R	#8	#14.222222222222221
+R	#0	#10.5
+R	#1	#6.75
+R	#2	#5.833333333333333
+R	#3	#4.875
+R	#5	#4.583333333333333
+R	#6	#4.428571428571429
+R	#4	#4.1
+Q	SELECT id, AVG(amount) OVER (PARTITION BY method) AS s FROM t ORDER BY s DESC, id
+R	#15	#1000.25
+R	#9	#60.25
+R	#10	#60.25
+R	#7	#48.5
+R	#8	#48.5
+R	#0	#6.833333333333333
+R	#1	#6.833333333333333
+R	#5	#6.833333333333333
+R	#2	#4.0
+R	#16	#3.35
+R	#17	#3.35
+R	#18	#3.35
+R	#3	#2.75
+R	#6	#2.75
+R	#4	#1.0
+R	#11	#-3.0
+R	#12	#-3.0
+R	#13	~
+R	#14	~
+Q	SELECT id, AVG(amount) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS s FROM t ORDER BY s DESC, id
+R	#15	#1000.25
+R	#16	#505.0
+R	#17	#336.7
+R	#9	#65.66666666666667
+R	#10	#39.166666666666664
+R	#11	#39.166666666666664
+R	#7	#36.833333333333336
+R	#8	#33.5
+R	#0	#10.5
+R	#12	#8.75
+R	#1	#6.75
+R	#2	#5.833333333333333
+R	#6	#3.8333333333333335
+R	#18	#3.35
+R	#5	#3.3333333333333335
+R	#3	#3.0
+R	#4	#2.3333333333333335
+R	#13	#-3.0
+R	#14	~
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) > 5 ORDER BY method
+R	'big	#1000.25
+R	'card	#6.833333333333333
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s > 5 ORDER BY method
+R	'big	#1000.25
+R	'card	#6.833333333333333
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) < 5 ORDER BY method
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'voucher	#2.75
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s < 5 ORDER BY method
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#3.35
+R	'transfer	#4.0
+R	'voucher	#2.75
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) >= 20.5 ORDER BY method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s >= 20.5 ORDER BY method
+R	'big	#1000.25
+R	'sci	#60.25
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) = 4 ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s = 4 ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) <> 4 ORDER BY method
+R	'big	#1000.25
+R	'card	#6.833333333333333
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#3.35
+R	'sci	#60.25
+R	'voucher	#2.75
+R	'wire	#48.5
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s <> 4 ORDER BY method
+R	'big	#1000.25
+R	'card	#6.833333333333333
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'nine	#3.35
+R	'sci	#60.25
+R	'voucher	#2.75
+R	'wire	#48.5
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) BETWEEN 4 AND 21 ORDER BY method
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s BETWEEN 4 AND 21 ORDER BY method
+R	'card	#6.833333333333333
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) IN (4, 5.5) ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s IN (4, 5.5) ORDER BY method
+R	'transfer	#4.0
+Q	SELECT method, AVG(amount) AS s FROM t GROUP BY method HAVING AVG(amount) IS NULL ORDER BY method
+R	'none	~
+Q	SELECT method, s FROM (SELECT method, AVG(amount) AS s FROM t GROUP BY method) d WHERE s IS NULL ORDER BY method
+R	'none	~
+Q	SELECT AVG(amount) AS s FROM t
+R	#78.4875
+Q	SELECT AVG(amount) AS s FROM t WHERE id > 1000
+R	~
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT MIN(s), MAX(s), SUM(s), AVG(s), COUNT(s) FROM g
+R	#-3.0	#1000.25	#1255.8	#139.53333333333333	#9
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT MIN(a), MAX(a) FROM g
+R	#-3.0	#1000.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method FROM g WHERE s = (SELECT MAX(s) FROM g)
+R	'big
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method FROM g WHERE s > (SELECT AVG(s) FROM g) ORDER BY method
+R	'big
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, CASE WHEN s > 9 THEN 'hi' WHEN s <= 9 THEN 'lo' ELSE 'none' END AS c FROM g ORDER BY method
+R	'big	'hi
+R	'card	'hi
+R	'cash	'lo
+R	'neg	'lo
+R	'nine	'hi
+R	'none	'none
+R	'sci	'hi
+R	'transfer	'lo
+R	'voucher	'lo
+R	'wire	'hi
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, CASE WHEN s > 9 THEN s ELSE a END AS c FROM g ORDER BY c DESC, method
+R	'big	#1000.25
+R	'sci	#120.5
+R	'wire	#97.0
+R	'card	#20.5
+R	'nine	#10.05
+R	'transfer	#4.0
+R	'voucher	#2.75
+R	'cash	#1.0
+R	'neg	#-3.0
+R	'none	~
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, CAST(s AS INTEGER) AS c FROM g ORDER BY c, method
+R	'none	~
+R	'neg	#-3
+R	'cash	#1
+R	'transfer	#4
+R	'voucher	#5
+R	'nine	#10
+R	'card	#20
+R	'wire	#97
+R	'sci	#120
+R	'big	#1000
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, s * 2 + 1 AS c FROM g ORDER BY c DESC, method
+R	'big	#2001.5
+R	'sci	#242.0
+R	'wire	#195.0
+R	'card	#42.0
+R	'nine	#21.1
+R	'voucher	#12.0
+R	'transfer	#9.0
+R	'cash	#3.0
+R	'neg	#-5.0
+R	'none	~
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, COALESCE(s, 0) AS c FROM g ORDER BY c, method
+R	'neg	#-3.0
+R	'none	#0
+R	'cash	#1.0
+R	'transfer	#4.0
+R	'voucher	#5.5
+R	'nine	#10.05
+R	'card	#20.5
+R	'wire	#97.0
+R	'sci	#120.5
+R	'big	#1000.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, s - a AS c FROM g ORDER BY c, method
+R	'none	~
+R	'big	#0.0
+R	'cash	#0.0
+R	'neg	#0.0
+R	'transfer	#0.0
+R	'voucher	#2.75
+R	'nine	#6.700000000000001
+R	'card	#13.666666666666668
+R	'wire	#48.5
+R	'sci	#60.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT s FROM g UNION ALL SELECT 6 ORDER BY s DESC
+R	#1000.25
+R	#120.5
+R	#97.0
+R	#20.5
+R	#10.05
+R	#6
+R	#5.5
+R	#4.0
+R	#1.0
+R	#-3.0
+R	~
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT s FROM g UNION SELECT a FROM g ORDER BY s
+R	~
+R	#-3.0
+R	#1.0
+R	#2.75
+R	#3.35
+R	#4.0
+R	#5.5
+R	#6.833333333333333
+R	#10.05
+R	#20.5
+R	#48.5
+R	#60.25
+R	#97.0
+R	#120.5
+R	#1000.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT DISTINCT s FROM g ORDER BY s
+R	~
+R	#-3.0
+R	#1.0
+R	#4.0
+R	#5.5
+R	#10.05
+R	#20.5
+R	#97.0
+R	#120.5
+R	#1000.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT s, COUNT(*) AS n FROM g GROUP BY s ORDER BY s
+R	~	#1
+R	#-3.0	#1
+R	#1.0	#1
+R	#4.0	#1
+R	#5.5	#1
+R	#10.05	#1
+R	#20.5	#1
+R	#97.0	#1
+R	#120.5	#1
+R	#1000.25	#1
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT x.method, y.method FROM g x JOIN g y ON x.s = y.a ORDER BY 1, 2
+R	'big	'big
+R	'cash	'cash
+R	'neg	'neg
+R	'transfer	'transfer
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT x.method, y.method FROM g x JOIN g y ON x.s < y.s ORDER BY 1, 2
+R	'card	'big
+R	'card	'sci
+R	'card	'wire
+R	'cash	'big
+R	'cash	'card
+R	'cash	'nine
+R	'cash	'sci
+R	'cash	'transfer
+R	'cash	'voucher
+R	'cash	'wire
+R	'neg	'big
+R	'neg	'card
+R	'neg	'cash
+R	'neg	'nine
+R	'neg	'sci
+R	'neg	'transfer
+R	'neg	'voucher
+R	'neg	'wire
+R	'nine	'big
+R	'nine	'card
+R	'nine	'sci
+R	'nine	'wire
+R	'sci	'big
+R	'transfer	'big
+R	'transfer	'card
+R	'transfer	'nine
+R	'transfer	'sci
+R	'transfer	'voucher
+R	'transfer	'wire
+R	'voucher	'big
+R	'voucher	'card
+R	'voucher	'nine
+R	'voucher	'sci
+R	'voucher	'wire
+R	'wire	'big
+R	'wire	'sci
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, LAG(s) OVER (ORDER BY s, method) AS p FROM g ORDER BY method
+R	'big	#120.5
+R	'card	#10.05
+R	'cash	#-3.0
+R	'neg	~
+R	'nine	#5.5
+R	'none	~
+R	'sci	#97.0
+R	'transfer	#1.0
+R	'voucher	#4.0
+R	'wire	#20.5
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, MAX(s) OVER () AS m FROM g ORDER BY method
+R	'big	#1000.25
+R	'card	#1000.25
+R	'cash	#1000.25
+R	'neg	#1000.25
+R	'nine	#1000.25
+R	'none	#1000.25
+R	'sci	#1000.25
+R	'transfer	#1000.25
+R	'voucher	#1000.25
+R	'wire	#1000.25
+Q	WITH g AS (SELECT method, SUM(amount) AS s, AVG(amount) AS a FROM t GROUP BY method) SELECT method, SUM(s) OVER (ORDER BY s, method) AS m FROM g ORDER BY method
+R	'big	#1255.8
+R	'card	#38.05
+R	'cash	#-2.0
+R	'neg	#-3.0
+R	'nine	#17.55
+R	'none	~
+R	'sci	#255.55
+R	'transfer	#2.0
+R	'voucher	#7.5
+R	'wire	#135.05
+Q	SELECT id, amount * 2 AS x FROM t ORDER BY x DESC, id
+R	#15	#2000.5
+R	#7	#200.0
+R	#9	#200.0
+R	#10	#41.0
+R	#0	#21.0
+R	#16	#19.5
+R	#5	#14.0
+R	#2	#8.0
+R	#6	#7.0
+R	#1	#6.0
+R	#3	#4.0
+R	#4	#2.0
+R	#18	#0.4
+R	#17	#0.2
+R	#8	#-6.0
+R	#11	#-6.0
+R	#12	~
+R	#13	~
+R	#14	~
+Q	SELECT MIN(amount * 2), MAX(amount * 2), SUM(amount * 2), AVG(amount * 2) FROM t
+R	#-6.0	#2000.5	#2511.6	#156.975
+Q	SELECT method, SUM(amount * 2) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 4
+R	'big	#2000.5
+R	'sci	#241.0
+R	'wire	#194.0
+R	'card	#41.0
+Q	SELECT id, amount + 0.5 AS x FROM t ORDER BY x DESC, id
+R	#15	#1000.75
+R	#7	#100.5
+R	#9	#100.5
+R	#10	#21.0
+R	#0	#11.0
+R	#16	#10.25
+R	#5	#7.5
+R	#2	#4.5
+R	#6	#4.0
+R	#1	#3.5
+R	#3	#2.5
+R	#4	#1.5
+R	#18	#0.7
+R	#17	#0.6
+R	#8	#-2.5
+R	#11	#-2.5
+R	#12	~
+R	#13	~
+R	#14	~
+Q	SELECT MIN(amount + 0.5), MAX(amount + 0.5), SUM(amount + 0.5), AVG(amount + 0.5) FROM t
+R	#-2.5	#1000.75	#1263.8	#78.9875
+Q	SELECT method, SUM(amount + 0.5) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 4
+R	'big	#1000.75
+R	'sci	#121.5
+R	'wire	#98.0
+R	'card	#22.0
+Q	SELECT id, amount * 2 + 0.1 AS x FROM t ORDER BY x DESC, id
+R	#15	#2000.6
+R	#7	#200.1
+R	#9	#200.1
+R	#10	#41.1
+R	#0	#21.1
+R	#16	#19.6
+R	#5	#14.1
+R	#2	#8.1
+R	#6	#7.1
+R	#1	#6.1
+R	#3	#4.1
+R	#4	#2.1
+R	#18	#0.5
+R	#17	#0.30000000000000004
+R	#8	#-5.9
+R	#11	#-5.9
+R	#12	~
+R	#13	~
+R	#14	~
+Q	SELECT MIN(amount * 2 + 0.1), MAX(amount * 2 + 0.1), SUM(amount * 2 + 0.1), AVG(amount * 2 + 0.1) FROM t
+R	#-5.9	#2000.6	#2513.2	#157.075
+Q	SELECT method, SUM(amount * 2 + 0.1) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 4
+R	'big	#2000.6
+R	'sci	#241.2
+R	'wire	#194.2
+R	'card	#41.3
+Q	SELECT id, amount - 1 AS x FROM t ORDER BY x DESC, id
+R	#15	#999.25
+R	#7	#99.0
+R	#9	#99.0
+R	#10	#19.5
+R	#0	#9.5
+R	#16	#8.75
+R	#5	#6.0
+R	#2	#3.0
+R	#6	#2.5
+R	#1	#2.0
+R	#3	#1.0
+R	#4	#0.0
+R	#18	#-0.8
+R	#17	#-0.9
+R	#8	#-4.0
+R	#11	#-4.0
+R	#12	~
+R	#13	~
+R	#14	~
+Q	SELECT MIN(amount - 1), MAX(amount - 1), SUM(amount - 1), AVG(amount - 1) FROM t
+R	#-4.0	#999.25	#1239.8	#77.4875
+Q	SELECT method, SUM(amount - 1) AS s FROM t GROUP BY method ORDER BY s DESC, method LIMIT 4
+R	'big	#999.25
+R	'sci	#118.5
+R	'wire	#95.0
+R	'card	#17.5
