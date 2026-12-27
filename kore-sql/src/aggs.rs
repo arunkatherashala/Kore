@@ -26,6 +26,8 @@ pub struct AggInput {
     /// A first-argument value is decimal text (a DECIMAL column): SUM/AVG
     /// over it aggregates exactly; partial-merge plans must not take it.
     pub decimal_text: bool,
+    /// That text has no common scale: a VARCHAR of numbers, not a DECIMAL column.
+    pub free_text: bool,
 }
 
 /// Canonical text key of a value for grouping / DISTINCT (integral floats equal ints, NULLs equal each other).
@@ -157,7 +159,7 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
     // exact decimal SUM/AVG (decimal-typed argument or decimal-text values)
     if (name == "SUM" || name == "AVG") && !live.is_empty() {
         let vals: Vec<&V> = live.iter().map(|&r| arg(0, r)).collect();
-        if let Some(r) = exact_sum_avg(name, &vals, inp.decimal_scale) {
+        if let Some(r) = exact_sum_avg(name, &vals, inp.decimal_scale, inp.free_text) {
             return r.map_err(KoreError::InvalidArgument);
         }
     }
@@ -178,6 +180,15 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         }
         "AVG" => { let xs = floats(&live); if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum::<f64>() / xs.len() as f64) } }
         "MIN" | "MAX" => {
+            // exact decimals too wide for a double are text, but compare as numbers
+            if live.iter().any(|&r| matches!(arg(0, r), V::Str(s) if s.len() > 15 && s.contains('.'))) {
+                let col = kore_core::ColumnData::Str(live.iter().map(|&r| to_str(arg(0, r))).collect());
+                if let Some(kore_core::ColumnData::Int64(rank)) = crate::scalar::wide_decimal_ranks(&col) {
+                    let it = live.iter().zip(&rank);
+                    let best = if name == "MIN" { it.min_by_key(|(_, k)| **k) } else { it.max_by_key(|(_, k)| **k) };
+                    return Ok(best.map_or(V::Null, |(&r, _)| arg(0, r).clone()));
+                }
+            }
             let mut best: Option<&V> = None;
             for &r in &live {
                 let v = arg(0, r);
@@ -441,7 +452,11 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
             } else if let Some(v) = col_of(a) {
                 vals.push(v);
             } else {
+                // SUM / AVG take decimal arithmetic as exact text (a DECIMAL expression), not as its double
+                let exact = matches!(name.as_str(), "SUM" | "AVG") && matches!(a, Expr::BinOp { .. });
+                let was = crate::executor::keep_decimal_text(exact);
                 vals.push((0..n).map(|r| ev(a, r)).collect());
+                crate::executor::keep_decimal_text(was);
             }
         }
     }
@@ -452,7 +467,10 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
     } else { None };
     let decimal_text = (name == "SUM" || name == "AVG")
         && vals.first().map_or(false, |col| col.iter().any(|v| matches!(v, V::Str(s) if ExactDec::looks_decimal(s))));
-    Some(AggInput { name, args: vals, filter, distinct, star, decimal_scale, decimal_text })
+    let free_text = decimal_text && decimal_scale.is_none() && vals.first().map_or(false, |col| {
+        crate::scalar::fixed_scale(col.iter().filter_map(|v| match v { V::Str(s) => Some(s.as_str()), _ => None })).is_none()
+    });
+    Some(AggInput { name, args: vals, filter, distinct, star, decimal_scale, decimal_text, free_text })
 }
 
 /// FFT_MAG / DOMINANT_FREQ / SPECTRAL_ENERGY: args are `[x, t, extra?]`; see docs/FFT_SQL.md.

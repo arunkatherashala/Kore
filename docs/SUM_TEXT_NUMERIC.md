@@ -14,6 +14,18 @@ Regression from 47367098: `SUM(x)` / `AVG(x)` over a TEXT column returned a TEXT
    non-zero scale (the form Parquet DECIMAL columns arrive in).
 4. `SUM(amount)` that gave 2175.0899999999997 (double accumulation) gives 2175.09: the double nearest to the exact sum.
 
+Details (added with the fix; the exit tests are unchanged):
+- Text without a common scale (a VARCHAR of numbers: '4', '20.5', '1e2') has no declared precision: its SUM / AVG is
+  the nearest double unless it has more than 15 integer digits. A non-terminating AVG keeps full double precision
+  there; over a DECIMAL argument it is rounded at scale + 4 as before.
+- `+ - *` over a decimal-text column had the same defect and follows the same rules; nested arithmetic and a SUM / AVG
+  around it still use the exact decimals.
+- A column with values too wide for a double stays text and is ordered (ORDER BY, top-k, windows, MIN / MAX) by value.
+  Not covered: comparing two such text columns cell by cell where neither cell is wide, and digit-only sums past 15
+  digits, which order as text because they cannot be told from identifiers.
+- A DECIMAL-shaped column (every value with the same scale, `"0.10"`, `"0.20"`) still prints SUM / AVG as text (`"0.30"`)
+  at the top level, so JSON shows a string there, exactly as for DECIMAL columns and `CAST(.. AS DECIMAL)`.
+
 ## Exit tests (fixed before measuring; `kore-sql/tests/sum_text_numeric.rs`)
 - E1 the reproducer: text and Float64 `amount` give the same rows in the same order (ORDER BY s DESC, with and without
   LIMIT and WHERE).

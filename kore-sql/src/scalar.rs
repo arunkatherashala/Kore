@@ -666,10 +666,14 @@ fn divmod_small(a: &str, n: u64) -> (String, u64) {
 /// literals are neutral (scale 0, not decimal); `+ - *` of known operands is
 /// decimal-typed when either side is. Columns and other expressions are
 /// unknown (`None`) — a DOUBLE column keeps IEEE arithmetic.
-pub fn decimal_expr_scale(e: &crate::ast::Expr) -> Option<(i64, bool)> {
+pub fn decimal_expr_scale(e: &crate::ast::Expr) -> Option<(i64, bool)> { decimal_expr_scale_with(e, &|_| None) }
+
+/// `decimal_expr_scale` where `col` gives the scale of a column known to be DECIMAL.
+pub fn decimal_expr_scale_with(e: &crate::ast::Expr, col: &dyn Fn(&crate::ast::Expr) -> Option<i64>) -> Option<(i64, bool)> {
     use crate::ast::{BinOpKind, Expr};
     match e {
         Expr::Int(_) => Some((0, false)),
+        Expr::Col(_) | Expr::QualCol(..) => col(e).map(|s| (s, true)),
         // exact decimal text: a big decimal literal, or a quoted decimal with
         // a fraction (plain integer text stays VARCHAR-typed here)
         Expr::Str(s) if s.contains('.') || s.trim_start_matches(['-', '+']).len() > 15 => {
@@ -693,8 +697,8 @@ pub fn decimal_expr_scale(e: &crate::ast::Expr) -> Option<(i64, bool)> {
         Expr::BinOp { op, left, right }
             if matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul) =>
         {
-            let (ls, ld) = decimal_expr_scale(left)?;
-            let (rs, rd) = decimal_expr_scale(right)?;
+            let (ls, ld) = decimal_expr_scale_with(left, col)?;
+            let (rs, rd) = decimal_expr_scale_with(right, col)?;
             if !ld && !rd { return None; }
             let scale = if matches!(op, BinOpKind::Mul) { ls + rs } else { ls.max(rs) };
             Some((scale, true))
@@ -758,7 +762,12 @@ pub fn decimal_binop(op: &crate::ast::BinOpKind, le: &crate::ast::Expr, re: &cra
 /// (CAST AS DECIMAL, decimal literal); without it, decimal-text inputs
 /// (DECIMAL columns) still aggregate exactly. AVG is exact when the quotient
 /// terminates, otherwise rounded half away from zero at scale + 4 (Spark).
-pub fn exact_sum_avg(name: &str, vals: &[&V], declared_scale: Option<i64>) -> Option<Result<V, String>> {
+///
+/// The result is a number (docs/SUM_TEXT_NUMERIC.md): a double when one reproduces the exact value, so every
+/// consumer (ORDER BY, comparisons, MIN/MAX, windows, derived tables) sees a numeric value; exact text only
+/// when no double can. `free_text`: the text values have no common scale (a VARCHAR of numbers, not a DECIMAL
+/// column), so digits past a double's precision are not significant and the nearest double is the result.
+pub fn exact_sum_avg(name: &str, vals: &[&V], declared_scale: Option<i64>, free_text: bool) -> Option<Result<V, String>> {
     if vals.is_empty() { return None; }
     let any_text = vals.iter().any(|v| matches!(v, V::Str(_)));
     if declared_scale.is_none() {
@@ -783,7 +792,6 @@ pub fn exact_sum_avg(name: &str, vals: &[&V], declared_scale: Option<i64>) -> Op
         in_scale = in_scale.max(d.scale);
         sum = sum.add(&d);
     }
-    let mut rounded = false;
     let out = if name == "AVG" {
         let n = vals.len() as u64;
         match sum.div_exact(n, 38) {
@@ -794,14 +802,73 @@ pub fn exact_sum_avg(name: &str, vals: &[&V], declared_scale: Option<i64>) -> Op
                 if q.is_zero() { ExactDec { scale: in_scale.max(0), ..q } }
                 else { ExactDec { digits: format!("{}{}", q.digits, "0".repeat(pad as usize)), scale: in_scale, ..q } }
             }
-            None => { rounded = true; sum.div_rounded(n, in_scale + 4) }
+            // a VARCHAR of numbers has no scale to round at: enough digits for the nearest double
+            None => sum.div_rounded(n, in_scale.max(0) + if free_text { 40 } else { 4 }),
         }
     } else {
         sum
     };
-    // a rounded AVG stays exact text at its rounded scale, so the display
-    // layer cannot re-round it to the input scale
-    Some(Ok(if any_text || rounded { V::Str(out.to_text()) } else { out.to_value() }))
+    if free_text && out.int_digits() <= 15 {
+        if let Ok(f) = out.to_text().parse::<f64>() { return Some(Ok(V::Float(if f == 0.0 { 0.0 } else { f }))); }
+    }
+    Some(Ok(out.to_value()))
+}
+
+/// Exact decimal text produced by arithmetic as an engine value: a double when one reproduces it.
+pub fn decimal_text_value(v: V) -> V {
+    match &v {
+        V::Str(s) => ExactDec::parse(s).map(|d| d.to_value()).unwrap_or(v),
+        _ => v,
+    }
+}
+
+/// The common non-zero scale of a text column whose values are all plain decimals: the form DECIMAL columns
+/// arrive in from Parquet. `None` for any other text.
+pub fn fixed_scale<'a>(mut vals: impl Iterator<Item = &'a str>) -> Option<i64> {
+    let scale = |s: &str| -> Option<i64> {
+        let (i, f) = s.strip_prefix('-').unwrap_or(s).split_once('.')?;
+        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if digits(i) && digits(f) { Some(f.len() as i64) } else { None }
+    };
+    let first = scale(vals.next()?)?;
+    if vals.all(|s| scale(s) == Some(first)) { Some(first) } else { None }
+}
+
+/// Exact values of a text column that holds decimals too wide for a double (`None` for every other column).
+/// Such a column is numeric (exact SUM / AVG results, wide DECIMAL columns), so it is ordered by these values
+/// and not as text. At least one wide value must have a fraction: digit-only text may be an identifier.
+fn wide_decimals(c: &kore_core::ColumnData) -> Option<Vec<Option<ExactDec>>> {
+    let kore_core::ColumnData::Str(v) = c else { return None };
+    if !v.iter().flatten().any(|s| s.len() > 15 && s.contains('.')) { return None; }
+    let mut wide = false;
+    let mut out = Vec::with_capacity(v.len());
+    for s in v {
+        out.push(match s {
+            None => None,
+            Some(s) => {
+                if !s.as_bytes().first().map_or(false, |b| b.is_ascii_digit() || *b == b'-') { return None; }
+                let d = ExactDec::parse(s)?;
+                wide |= s.len() > 15 && s.contains('.') && matches!(d.to_value(), V::Str(_));
+                Some(d)
+            }
+        });
+    }
+    if wide { Some(out) } else { None }
+}
+
+/// Order-preserving integer ranks of a `wide_decimals` column (equal values share a rank, NULL stays NULL).
+pub fn wide_decimal_ranks(c: &kore_core::ColumnData) -> Option<kore_core::ColumnData> {
+    let v = wide_decimals(c)?;
+    let mut ix: Vec<usize> = (0..v.len()).filter(|&i| v[i].is_some()).collect();
+    let cmp = |a: usize, b: usize| match (&v[a], &v[b]) { (Some(x), Some(y)) => x.cmp_exact(y), _ => Ordering::Equal };
+    ix.sort_by(|&a, &b| cmp(a, b));
+    let mut out = vec![None; v.len()];
+    let mut rank = 0i64;
+    for (k, &i) in ix.iter().enumerate() {
+        if k > 0 && cmp(ix[k - 1], i) != Ordering::Equal { rank += 1; }
+        out[i] = Some(rank);
+    }
+    Some(kore_core::ColumnData::Int64(out))
 }
 
 fn wrap(i: i64, bits: u32) -> i64 {
