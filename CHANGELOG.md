@@ -43,6 +43,8 @@ Next release: 1.9.0. What changed since 1.8.21, with upgrade notes and known lim
 - Stress tests: large roundtrip, truncation, bit flips, garbage decoders, concurrency
 
 ### Fixed
+- Silent column drop: a damaged/missing/unknown `# Layout:` line over a kore-3 payload no longer falls back to the legacy reader (which returned only the numeric columns); `read_file`, `to_pandas`, `to_arrow`, `kore inspect` and MCP `kore_inspect` now raise a loud error, as does a header schema that disagrees with the payload. Pre-Layout legacy envelopes stay readable
+- Python `to_pandas` preserves `None` as pandas missing values (nullable Int64/Float64/boolean) instead of failing; `from_pandas` stores missing strings as `None`, not the literal `'nan'`
 - Python `from_arrow` keeps null strings as nulls (they were written as the text `None`)
 - Python `from_arrow` no longer turns date, timestamp, time, duration, decimal, binary, nested or null columns into strings: it raises `TypeError` naming the column and Arrow type (uint64 above the int64 maximum too); dictionary-of-string is decoded
 - Corrupt or truncated files no longer abort the process (bounds-checked parsing, size limits, column length check)

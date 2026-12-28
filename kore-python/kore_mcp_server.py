@@ -345,6 +345,11 @@ def parse_header(path):
             raise ValueError(f"corrupt KORE2 header offset: {offset}")
         f.seek(0)
         raw = f.read(offset)
+        payload_magic = f.read(6)
+    # A kore-3 payload must carry exactly one known '# Layout:' line; a missing,
+    # damaged or unknown layout is a loud error, never a header-only guess that
+    # could hide dropped columns. Legacy/hkore envelopes (no Layout) stay valid.
+    kore._check_envelope_layout(raw[24:], payload_magic)
     text = raw.decode("utf-8", "replace")
     escaped = "# HeaderEscape: 1" in text
     def _name(token):

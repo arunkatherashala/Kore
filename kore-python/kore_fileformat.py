@@ -2534,6 +2534,43 @@ def _k3_verify_header(text: str, payload: bytes) -> None:
             raise mismatch(f"column '{e[0]}'")
 
 
+_KNOWN_LAYOUTS = (_KORE3_LAYOUT, _NATIVE_LAYOUT, _PYTHON_LAYOUT)
+
+
+def _check_envelope_layout(head: bytes, payload: bytes):
+    """Layout declared by a KORE2 envelope header, validated against the payload magic.
+
+    A kore-3 payload (KORE version 3) MUST carry exactly one '# Layout: kore-3' line:
+    a missing/damaged/unknown Layout line is a loud error, never a silent fall back to
+    the legacy reader (which would return only the numeric columns and drop STR/BOOL).
+    Pre-Layout legacy envelopes (version-2 payload, no Layout line) stay readable.
+    Returns the layout name, or None for a legacy envelope."""
+    layouts = [ln[10:].strip() for ln in head.split(b'\n') if ln.startswith(b'# Layout: ')]
+    if len(layouts) > 1:
+        raise ValueError("KORE2 envelope has more than one '# Layout:' line: corrupt or edited file")
+    layout = layouts[0].decode('utf-8', 'replace') if layouts else None
+    is_kore3 = payload[:4] == b'KORE' and payload[4:6] == b'\x03\x00'
+    if is_kore3 and layout != _KORE3_LAYOUT:
+        if layout is not None and layout not in _KNOWN_LAYOUTS:
+            raise ValueError(
+                f"unsupported .kore layout {layout!r} over a kore-3 payload: this reader knows "
+                f"{_KORE3_LAYOUT!r}, {_NATIVE_LAYOUT!r} and {_PYTHON_LAYOUT!r} (file written by a "
+                "newer or foreign writer; upgrade kore-fileformat)")
+        raise ValueError(
+            "KORE2 envelope payload is kore-3 but the '# Layout:' line is "
+            + ("missing or damaged" if layout is None else f"{layout!r}, not 'kore-3'")
+            + ": corrupt or edited file; refusing a partial read that would drop columns")
+    if layout is not None and layout not in _KNOWN_LAYOUTS:
+        raise ValueError(
+            f"unsupported .kore layout {layout!r}: this reader knows "
+            f"{_KORE3_LAYOUT!r}, {_NATIVE_LAYOUT!r} and {_PYTHON_LAYOUT!r} (file written by a newer "
+            f"or foreign writer; upgrade kore-fileformat)")
+    if layout == _KORE3_LAYOUT and not is_kore3:
+        raise ValueError('layout kore-3 but the payload is not a version-3 container: '
+                         'corrupt or edited file')
+    return layout
+
+
 def _k3_split(data: bytes):
     """(header text, payload) of a kore-3 envelope; None when `data` is not a KORE2 envelope whose
     Layout is kore-3 (older layouts are handled by _load_v3). ValueError for a damaged envelope."""
@@ -2544,15 +2581,12 @@ def _k3_split(data: bytes):
         return None
     off = int(data[13:23])
     if off < _HKORE_OFFSET_LINE + len(_KORE_V3_MARKER) or off > len(data):
-        if b'\n# Layout: kore-3\n' in data[:65536]:
+        if b'# Layout:' in data[:65536] or _KORE_V3_MARKER in data[:65536]:
             raise ValueError(f'KORE2 envelope offset {off} is outside the file ({len(data)} bytes): truncated or corrupt')
         return None
     head = data[_HKORE_OFFSET_LINE:off]
-    layouts = [ln[10:] for ln in head.split(b'\n') if ln.startswith(b'# Layout: ')]
-    if b'kore-3' not in layouts:
+    if _check_envelope_layout(head, data[off:off + 6]) != _KORE3_LAYOUT:
         return None
-    if len(layouts) > 1:
-        raise ValueError("KORE2 envelope has more than one '# Layout:' line")
     if head[-len(_KORE_V3_MARKER):] != _KORE_V3_MARKER:
         raise ValueError('KORE2 envelope marker missing at the payload offset: truncated or corrupt')
     try:
@@ -3706,17 +3740,26 @@ def _select_columns(block: 'DataBlock', columns) -> 'DataBlock':
 
 def _k3_open(path):
     """Whole-file bytes when `path` is a kore-3 file (envelope with '# Layout: kore-3', or a raw
-    kore-3 payload), else None without reading the payload (other layouts go to _load_v3)."""
+    kore-3 payload), else None without reading the payload (other layouts go to _load_v3).
+    A kore-3 payload whose Layout line is missing/damaged/unknown raises ValueError here,
+    so no caller can fall back to a partial legacy read."""
     with open(str(path), 'rb') as f:
         head = f.read(_HKORE_OFFSET_LINE)
         if head[:4] == b'KORE' and head[4:6] == b'\x03\x00':
             f.seek(0)
             return f.read()
-        if (len(head) < _HKORE_OFFSET_LINE or head[:13] != b'KORE2 offset='
-                or not head[13:23].isdigit()):
+        if len(head) < _HKORE_OFFSET_LINE or head[:5] != b'KORE2':
             return None
-        text = f.read(max(0, int(head[13:23]) - _HKORE_OFFSET_LINE))
-        if b'\n# Layout: kore-3\n' not in b'\n' + text:
+        if head[:13] != b'KORE2 offset=' or not head[13:23].isdigit() or head[23:24] != b'\n':
+            raise ValueError('corrupt KORE2 envelope offset line: truncated or edited file')
+        off = int(head[13:23])
+        size = os.fstat(f.fileno()).st_size
+        if off < _HKORE_OFFSET_LINE or off > size:
+            raise ValueError(f'KORE2 envelope offset {off} is outside the file ({size} bytes): '
+                             'truncated or corrupt')
+        text = f.read(off - _HKORE_OFFSET_LINE)
+        magic = f.read(6)
+        if _check_envelope_layout(text, magic) != _KORE3_LAYOUT:
             return None
         f.seek(0)  # one read of the whole file (no concatenation copy)
         return f.read()
@@ -3728,11 +3771,20 @@ def _load_v3(path):
     with open(str(path), 'rb') as f:
         prefix = f.read(_HKORE_OFFSET_LINE)
         if len(prefix) == _HKORE_OFFSET_LINE and prefix[:5] == b'KORE2':
+            if prefix[:13] != b'KORE2 offset=' or not prefix[13:23].isdigit() or prefix[23:24] != b'\n':
+                raise ValueError('corrupt KORE2 envelope offset line: truncated or edited file')
             binary_start = int(prefix[13:23])
+            size = os.fstat(f.fileno()).st_size
+            if binary_start < _HKORE_OFFSET_LINE or binary_start > size:
+                raise ValueError(f'KORE2 envelope offset {binary_start} is outside the file '
+                                 f'({size} bytes): truncated or corrupt')
             f.seek(0)
             header_bytes = f.read(binary_start)
             f.seek(binary_start)
             kore_bytes = f.read()
+            # Loud on a kore-3 payload with a missing/damaged/unknown Layout line, and on
+            # any unknown layout: never decode such a file through the legacy path.
+            _check_envelope_layout(header_bytes[_HKORE_OFFSET_LINE:], kore_bytes[:6])
         else:
             f.seek(0)
             return True, f.read(), {}, {}, set(), [], None
@@ -3849,13 +3901,16 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
     for orig_name, dtype_str in schema_order:
         if orig_name in str_dicts:
             id_col = raw_by_name.get(f'__str_{orig_name}')
-            if id_col is not None:
-                mapping = str_dicts[orig_name]
-                try:
-                    decoded = [mapping[i] for i in id_col.data]
-                except IndexError:
-                    decoded = [mapping[i] if 0 <= i < len(mapping) else '' for i in id_col.data]
-                result.add_column(orig_name, DataType.STR, decoded)
+            if id_col is None:
+                raise ValueError(f"header schema column {orig_name!r} is missing from the payload: "
+                                 'corrupt or edited file; refusing a partial read')
+            mapping = str_dicts[orig_name]
+            try:
+                decoded = [mapping[i] for i in id_col.data]
+            except IndexError:
+                raise ValueError(f"string dictionary index out of range in column {orig_name!r}: "
+                                 'corrupt or edited file') from None
+            result.add_column(orig_name, DataType.STR, decoded)
         elif orig_name in raw_by_name:
             col = raw_by_name[orig_name]
             raw_data = col.data
@@ -3870,8 +3925,14 @@ def read_file(path: Union[str, Path], columns: Optional[List[str]] = None, where
                 result.add_column(orig_name, DataType.BOOL, raw_data)
             else:
                 result.add_column(orig_name, col.dtype, raw_data)
+        else:
+            raise ValueError(f"header schema column {orig_name!r} is missing from the payload: "
+                             'corrupt or edited file; refusing a partial read')
+    if result.num_columns != len(schema_order):
+        raise ValueError('header schema disagrees with the payload (column count): '
+                         'corrupt or edited file; refusing a partial read')
     result.num_rows = raw_block.num_rows
-    return result if result.num_columns > 0 else raw_block
+    return result
 
 
 def read_arrays(path: Union[str, Path], columns: Optional[List[str]] = None, buffers: bool = False) -> dict:
@@ -3888,18 +3949,33 @@ def read_arrays(path: Union[str, Path], columns: Optional[List[str]] = None, buf
 
 
 def kore_header(path: Union[str, Path]) -> str:
-    """Return the human-readable text header of a .kore v3 file."""
+    """Return the human-readable text header of a .kore v3 file.
+
+    The envelope is validated first (known Layout for the payload, and for kore-3 the
+    header schema against the payload directory), so inspect never presents a damaged
+    header as if it described the data."""
     with open(str(path), 'rb') as f:
         prefix = f.read(_HKORE_OFFSET_LINE)
-    if len(prefix) != _HKORE_OFFSET_LINE or prefix[:5] != b'KORE2':
-        raise ValueError("Not a .kore v3 file (no KORE2 header)")
-    binary_start = int(prefix[13:23])
-    with open(str(path), 'rb') as f:
+        if len(prefix) != _HKORE_OFFSET_LINE or prefix[:5] != b'KORE2':
+            raise ValueError("Not a .kore v3 file (no KORE2 header)")
+        if prefix[:13] != b'KORE2 offset=' or not prefix[13:23].isdigit() or prefix[23:24] != b'\n':
+            raise ValueError('corrupt KORE2 envelope offset line: truncated or edited file')
+        binary_start = int(prefix[13:23])
+        size = os.fstat(f.fileno()).st_size
+        if binary_start < _HKORE_OFFSET_LINE or binary_start > size:
+            raise ValueError(f'KORE2 envelope offset {binary_start} is outside the file '
+                             f'({size} bytes): truncated or corrupt')
+        f.seek(0)
         text_bytes = f.read(binary_start)
+        payload = f.read()
+    layout = _check_envelope_layout(text_bytes[_HKORE_OFFSET_LINE:], payload[:6])
     pos = text_bytes.find(_KORE_V3_MARKER)
     if pos == -1:
         pos = len(text_bytes)
-    return text_bytes[:pos].decode('utf-8')
+    text = text_bytes[:pos].decode('utf-8')
+    if layout == _KORE3_LAYOUT:
+        _k3_verify_header(text[_HKORE_OFFSET_LINE:], payload)
+    return text
 
 
 def inspect_kore(path: Union[str, Path]) -> None:
@@ -4228,20 +4304,18 @@ __all__ = [
 def _cli_inspect(path: str) -> None:
     """Print human-readable summary of a .kore or .hkore file."""
     import os
-    # Fast path for v3: just print the embedded text header (no data load)
-    try:
-        with open(path, 'rb') as f:
-            prefix = f.read(_HKORE_OFFSET_LINE)
-        if len(prefix) == _HKORE_OFFSET_LINE and prefix[:5] == b'KORE2':
-            print(kore_header(path))
-            s = kore_stats(path)
-            print(f"  File: {os.path.basename(path)}  "
-                  f"{s['total_kb']:.0f} KB  "
-                  f"binary={s['binary_kb']:.0f} KB  "
-                  f"header overhead={s['overhead_pct']:.2f}%")
-            return
-    except Exception:
-        pass
+    # Fast path for v3: print the embedded text header (kore_header validates the
+    # envelope/layout/schema first; a damaged file raises instead of looking fine)
+    with open(path, 'rb') as f:
+        prefix = f.read(_HKORE_OFFSET_LINE)
+    if len(prefix) == _HKORE_OFFSET_LINE and prefix[:5] == b'KORE2':
+        print(kore_header(path))
+        s = kore_stats(path)
+        print(f"  File: {os.path.basename(path)}  "
+              f"{s['total_kb']:.0f} KB  "
+              f"binary={s['binary_kb']:.0f} KB  "
+              f"header overhead={s['overhead_pct']:.2f}%")
+        return
     # Fallback: full read (legacy files)
     block = read_file(path)
     file_size = os.path.getsize(path)
@@ -4365,6 +4439,11 @@ def to_pandas(path: Union[str, 'Path']):
 
     Requires pandas: pip install pandas
 
+    None values are preserved as pandas missing values: a column containing None
+    uses the nullable Int64 / Float64 / boolean dtype (STR keeps None), so reading
+    never fails on a null and never invents a value for it. Columns without nulls
+    keep the plain int64 / float64 / bool dtypes.
+
     Example:
         df = kore.to_pandas("data.kore")
         print(df.head())
@@ -4378,15 +4457,19 @@ def to_pandas(path: Union[str, 'Path']):
     data = {}
     for col in block.columns:
         dtype_name = col.dtype.name if hasattr(col.dtype, 'name') else str(col.dtype)
-        vals = col.data if col.data else []
+        vals = list(col.data) if col.data else []
+        has_null = any(v is None for v in vals)
         if dtype_name in ('F64', 'FLOAT64'):
-            data[col.name] = [float(v) for v in vals]
+            data[col.name] = (pd.array([None if v is None else float(v) for v in vals], dtype='Float64')
+                              if has_null else [float(v) for v in vals])
         elif dtype_name in ('I64', 'INT64'):
-            data[col.name] = [int(v) for v in vals]
+            data[col.name] = (pd.array([None if v is None else int(v) for v in vals], dtype='Int64')
+                              if has_null else [int(v) for v in vals])
         elif dtype_name in ('BOOL',):
-            data[col.name] = [bool(v) for v in vals]
+            data[col.name] = (pd.array([None if v is None else bool(v) for v in vals], dtype='boolean')
+                              if has_null else [bool(v) for v in vals])
         else:
-            data[col.name] = list(vals)
+            data[col.name] = vals
     return pd.DataFrame(data)
 
 
@@ -4394,6 +4477,11 @@ def from_pandas(path: Union[str, 'Path'], df) -> None:
     """Write a pandas DataFrame to a .kore file.
 
     Requires pandas: pip install pandas
+
+    Missing values (None / NaN / NaT / pd.NA in a string or object column, and
+    pd.NA in nullable Int64 / Float64 / boolean columns) are stored as None,
+    never as the literal string 'nan'. A float NaN in a plain float64 column is
+    stored as NaN, since kore F64 distinguishes NaN from None.
 
     Example:
         import pandas as pd
@@ -4405,18 +4493,37 @@ def from_pandas(path: Union[str, 'Path'], df) -> None:
     except ImportError:
         raise ImportError("pandas required: pip install pandas")
 
+    def missing(v):
+        return v is None or v is pd.NA or v is pd.NaT
+
     block = DataBlock()
     for col_name in df.columns:
         series = df[col_name]
-        if pd.api.types.is_float_dtype(series):
-            block.add_column(col_name, DataType.F64, series.tolist())
+        vals = series.tolist()
+        if pd.api.types.is_bool_dtype(series):
+            block.add_column(col_name, DataType.BOOL,
+                             [None if missing(v) else bool(v) for v in vals])
         elif pd.api.types.is_integer_dtype(series):
-            block.add_column(col_name, DataType.I64, series.tolist())
-        elif pd.api.types.is_bool_dtype(series):
-            block.add_column(col_name, DataType.BOOL, series.tolist())
+            block.add_column(col_name, DataType.I64,
+                             [None if missing(v) else int(v) for v in vals])
+        elif pd.api.types.is_float_dtype(series):
+            block.add_column(col_name, DataType.F64,
+                             [None if missing(v) else float(v) for v in vals])
         else:
-            # fallback: convert to string ? STR type
-            block.add_column(col_name, DataType.STR, series.astype(str).tolist())
+            # String/object fallback: missing stays None, never 'nan'/'None'/'<NA>' text.
+            out = []
+            for v in vals:
+                if missing(v):
+                    out.append(None)
+                elif isinstance(v, str):
+                    out.append(v)
+                else:
+                    try:
+                        is_missing = bool(pd.isna(v))
+                    except (TypeError, ValueError):
+                        is_missing = False
+                    out.append(None if is_missing else str(v))
+            block.add_column(col_name, DataType.STR, out)
     write_file(path, block)
 
 
