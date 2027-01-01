@@ -20,7 +20,7 @@
 > `docs/reviews/DEPRECATION_STANDALONE_CRATE.md` for migration steps.
 
 
-**Version 1.9.0** (deprecated) | [crates.io](https://crates.io/crates/kore_fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
+**Version 1.9.1** (deprecated) | [crates.io](https://crates.io/crates/kore_fileformat) | [GitHub](https://github.com/arunkatherashala/Kore)
 
 Pure Rust, zero-dependency implementation of the KORE columnar binary format.
 
@@ -28,7 +28,7 @@ Pure Rust, zero-dependency implementation of the KORE columnar binary format.
 
 ```toml
 [dependencies]
-kore_fileformat = "1.9.0"
+kore_fileformat = "1.9.1"
 ```
 
 ## Quick Start

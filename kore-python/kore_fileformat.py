@@ -29,7 +29,7 @@ Example:
     >>> print(data.num_rows)
     >>> 
     >>> # Time travel (MVCC)
-    >>> data_v1 = kore.read_at_version(b'...', timestamp=1692000000)
+    >>> data_v1 = kore.read_at_version(b'...', timestamp=1.9.100000)
     >>> 
     >>> # Encrypt with AES-256-GCM
     >>> encrypted = kore.encrypt_aes256('my_password', raw_bytes)
@@ -4159,7 +4159,7 @@ def column_stats_from_bytes(data: bytes) -> dict:
     return {c.name: get_column_stats(data, c.name) for c in block.columns}
 
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 __all__ = [
     'append_version',
     'list_versions',
@@ -6644,7 +6644,7 @@ class FileMetadata:
     """Custom key-value metadata embedded in a .kore file header.
 
         meta = kore.FileMetadata()
-        meta.set("created_by", "KORE FileFormat v1.9.0")
+        meta.set("created_by", "KORE FileFormat v1.9.1")
         meta.set("source", "sales_pipeline")
         meta.set("schema_version", "2")
         kore.write_with_metadata("data.kore", block, meta)
