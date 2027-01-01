@@ -1640,7 +1640,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         }
     }
     if !crate::testing::no_inner_implicit() && stmt.set_ops.is_empty() {
-        if let Some(r) = crate::rewrite::inner_joins_to_implicit(stmt) {
+        if let Some(r) = crate::rewrite::inner_joins_to_implicit(stmt).filter(|_| !crate::general::on_may_overflow(stmt, ctx)) {
             crate::testing::INNER_IMPLICIT_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return execute_select(&r, ctx);
         }
@@ -1899,7 +1899,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
         // COUNT(*) its sorted-hash pass beats the fused interning path several times over
         crate::distinctfast::try_fast(stmt, base_ref, base_alias, &conjuncts)
             .or_else(|| crate::distinctfast::try_window_borrowed(stmt, base_ref, base_alias, &conjuncts))
-            .or_else(|| if use_general { None } else { crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts) })
+            .or_else(|| if use_general || crate::general::big_int_agg(stmt, base_ref) { None } else { crate::fusedagg::try_fused(stmt, base_ref, base_alias, &conjuncts) })
     } else { None };
     let agg_done = fused.is_some();
     // Comma joins: big tables are loaded last, restricted to the join keys that the already-loaded,
@@ -4894,6 +4894,8 @@ fn filter_block_rows(block: DataBlock, pred: &Expr, ctx: &KqlContext) -> Result<
     let n = block.num_rows;
     let __tr = std::time::Instant::now();
     prof!(__tr, "filter rows path n={} {}", n, crate::ast_walk::expr_sql(pred).chars().take(100).collect::<String>());
+    let mut conj = Vec::new();
+    crate::rewrite::split_conjuncts(pred, &mut conj);
     // subqueries that survived the decorrelation rewrites run once per row, bound to that row
     let keep: Vec<bool> = if crate::general::has_subq(pred) {
         crate::general::filter_rows_with_subqueries(&block, pred, ctx)?
@@ -4903,7 +4905,7 @@ fn filter_block_rows(block: DataBlock, pred: &Expr, ctx: &KqlContext) -> Result<
         const CHUNK: usize = 16_384;
         let prior = crate::scalar::take_error();
         let parts: Vec<(Vec<bool>, Option<String>)> = (0..n.div_ceil(CHUNK)).into_par_iter().map(|c| {
-            let v: Vec<bool> = (c * CHUNK..((c + 1) * CHUNK).min(n)).map(|r| eval_bool_ctx(pred, &block, r, ctx)).collect();
+            let v: Vec<bool> = (c * CHUNK..((c + 1) * CHUNK).min(n)).map(|r| keep_row(&conj, &block, r, ctx)).collect();
             (v, crate::scalar::take_error())
         }).collect();
         if let Some(p) = prior { crate::scalar::set_error(p); }
@@ -4914,7 +4916,7 @@ fn filter_block_rows(block: DataBlock, pred: &Expr, ctx: &KqlContext) -> Result<
         }
         out
     } else {
-        (0..n).map(|r| eval_bool_ctx(pred, &block, r, ctx)).collect()
+        (0..n).map(|r| keep_row(&conj, &block, r, ctx)).collect()
     };
     if let Some(m) = crate::scalar::take_error() { return Err(KoreError::InvalidArgument(m)); }
     let indices: Vec<usize> = keep.iter().enumerate()
@@ -5650,6 +5652,41 @@ fn precompute_in_subqueries(expr: &Expr, ctx: &KqlContext) -> Expr {
 }
 
 /// Evaluate a boolean expression with context (supports subqueries).
+/// AND / OR: a side that settles the result (FALSE for AND, TRUE for OR) hides a scalar error of the other side,
+/// whichever is written first, as the column paths do (they may run the safe conjunct first).
+fn and_or(op: &BinOpKind, left: impl FnOnce() -> ExprVal, right: impl FnOnce() -> ExprVal) -> ExprVal {
+    use crate::scalar::{set_error, take_error};
+    let settles = |v: &ExprVal| matches!((op, v), (BinOpKind::And, ExprVal::Bool(false)) | (BinOpKind::Or, ExprVal::Bool(true)));
+    let prior = take_error();
+    let lv = left();
+    let le = take_error();
+    let (out, err) = if le.is_none() && settles(&lv) { (lv, None) } else {
+        let rv = right();
+        let re = take_error();
+        if re.is_none() && settles(&rv) { (rv, None) } else { let err = le.or(re); (eval_binop(op, lv, rv), err) }
+    };
+    if let Some(m) = prior.or(err) { set_error(m); }
+    out
+}
+
+/// One row of a WHERE filter: dropped, without error, when any top-level conjunct is FALSE or NULL.
+fn keep_row(conj: &[Expr], block: &DataBlock, row: usize, ctx: &KqlContext) -> bool {
+    if let [one] = conj { return eval_bool_ctx(one, block, row, ctx); }
+    use crate::scalar::{set_error, take_error};
+    let prior = take_error();
+    let (mut keep, mut err) = (true, None);
+    for c in conj {
+        let v = eval_bool_ctx(c, block, row, ctx);
+        match take_error() {
+            Some(m) => err = err.or(Some(m)),
+            None if !v => { keep = false; err = None; break; }
+            None => {}
+        }
+    }
+    if let Some(m) = prior.or(err) { set_error(m); }
+    keep
+}
+
 fn eval_bool_ctx(expr: &Expr, block: &DataBlock, row: usize, ctx: &KqlContext) -> bool {
     match eval_expr_ctx(expr, block, row, ctx) {
         ExprVal::Bool(b) => b,
@@ -5746,6 +5783,8 @@ fn eval_expr_ctx(expr: &Expr, block: &DataBlock, row: usize, ctx: &KqlContext) -
         // For all other expressions, fall back to the standard evaluator —
         // EXCEPT for expressions that might contain QualCol outer references.
         // Handle BinOp, Not, IsNull/IsNotNull recursively with context.
+        Expr::BinOp { op: op @ (BinOpKind::And | BinOpKind::Or), left, right } =>
+            and_or(op, || eval_expr_ctx(left, block, row, ctx), || eval_expr_ctx(right, block, row, ctx)),
         Expr::BinOp { op, left, right } => {
             let was = keep_decimal_text(true);
             let lv = eval_expr_ctx(left,  block, row, ctx);
@@ -6317,6 +6356,7 @@ fn eval_arith(op: &BinOpKind, left: &Expr, right: &Expr, block: &DataBlock, row:
         Expr::BinOp { op: o, left, right } if arith(op) && arith(o) => eval_arith(o, left, right, block, row),
         _ => eval_expr(e, block, row),
     };
+    if matches!(op, BinOpKind::And | BinOpKind::Or) { return and_or(op, || operand(left), || operand(right)); }
     let lv = operand(left);
     let rv = operand(right);
     if let Some(v) = crate::scalar::decimal_binop(op, left, right, &lv, &rv) { return v; }

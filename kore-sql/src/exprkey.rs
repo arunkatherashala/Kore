@@ -38,7 +38,13 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
             let (l, r) = (eval(left, block)?, eval(right, block)?);
             let n = block.num_rows;
             let fop = |a: f64, b: f64| match op { BinOpKind::Add => a + b, BinOpKind::Sub => a - b, _ => a * b };
-            let iop = |a: i64, b: i64| match op { BinOpKind::Add => a.wrapping_add(b), BinOpKind::Sub => a.wrapping_sub(b), _ => a.wrapping_mul(b) };
+            // overflow: not covered, so the row interpreter raises the error (no early exit, the loops stay tight)
+            let bad = std::cell::Cell::new(false);
+            let iop = |a: i64, b: i64| {
+                let (v, o) = match op { BinOpKind::Add => a.overflowing_add(b), BinOpKind::Sub => a.overflowing_sub(b), _ => a.overflowing_mul(b) };
+                bad.set(bad.get() | o);
+                v
+            };
             let as_f = |v: &V<'_>| -> Option<Vec<Option<f64>>> {
                 Some(match v {
                     V::I(x) => x.iter().map(|o| o.map(|i| i as f64)).collect(),
@@ -48,7 +54,7 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
                     V::S(_) => return None,
                 })
             };
-            match (&l, &r) {
+            let out = match (&l, &r) {
                 (V::IC(a), V::IC(b)) => Some(V::IC(iop(*a, *b))),
                 (V::I(a), V::IC(b)) => Some(V::I(Cow::Owned(a.iter().map(|x| x.map(|x| iop(x, *b))).collect()))),
                 (V::IC(a), V::I(b)) => Some(V::I(Cow::Owned(b.iter().map(|x| x.map(|x| iop(*a, x))).collect()))),
@@ -58,7 +64,8 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
                     let (a, b) = (as_f(&l)?, as_f(&r)?);
                     Some(V::F(Cow::Owned(a.iter().zip(b.iter()).map(|(x, y)| match (x, y) { (Some(x), Some(y)) => Some(fop(*x, *y)), _ => None }).collect())))
                 }
-            }
+            };
+            if bad.get() { None } else { out }
         }
         Expr::FuncCall { name, args } if (name.eq_ignore_ascii_case("SUBSTR") || name.eq_ignore_ascii_case("SUBSTRING")) && (args.len() == 2 || args.len() == 3) => {
             let Expr::Int(start) = &args[1] else { return None };

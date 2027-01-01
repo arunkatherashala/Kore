@@ -16,6 +16,9 @@ use crate::scalar::num;
 type V = ExprVal;
 
 fn err(msg: impl Into<String>) -> KoreError { KoreError::InvalidArgument(msg.into()) }
+fn sum_overflow() -> KoreError { err("SUM overflow: integer sum exceeds BIGINT range") }
+/// An exact frame total as BIGINT.
+fn int_sum(x: i128) -> Result<i64, KoreError> { i64::try_from(x).map_err(|_| sum_overflow()) }
 
 /// Compare two sort-key values honouring DESC and the NULL placement (default: NULLs first ascending, last descending).
 pub fn cmp_keys(a: &V, b: &V, item: &OrderByItem) -> Ordering {
@@ -375,12 +378,12 @@ fn evaluate_slow(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMu
                 let m = part.rows.len();
                 // prefix sums over the partition in window order
                 let (mut ps, mut pc, mut pni) = (vec![0.0f64; m + 1], vec![0usize; m + 1], vec![0usize; m + 1]);
-                // exact integer prefix sums (wrapping) for SUM over BIGINT values
-                let mut pi = vec![0i64; m + 1];
+                // exact integer prefix sums for SUM over BIGINT values
+                let mut pi = vec![0i128; m + 1];
                 if fast {
                     for (i, &r) in part.rows.iter().enumerate() {
                         let iv = if inp.star { 0 } else if let V::Int(x) = &inp.args[0][r] { *x } else { 0 };
-                        pi[i + 1] = pi[i].wrapping_add(iv);
+                        pi[i + 1] = pi[i] + iv as i128;
                         let (x, is_int) = if inp.star { (Some(1.0), true) } else {
                             let v = &inp.args[0][r];
                             (if inp.name == "COUNT" { if matches!(v, V::Null) { None } else { Some(1.0) } } else { num(v) }, matches!(v, V::Int(_)))
@@ -401,7 +404,7 @@ fn evaluate_slow(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mut dyn FnMu
                         match inp.name.as_str() {
                             "COUNT" => V::Int(cnt as i64),
                             _ if cnt == 0 => V::Null,
-                            "SUM" => if pni[hi + 1] - pni[lo] == 0 { V::Int(pi[hi + 1].wrapping_sub(pi[lo])) } else { V::Float(sum) },
+                            "SUM" => if pni[hi + 1] - pni[lo] == 0 { V::Int(int_sum(pi[hi + 1] - pi[lo])?) } else { V::Float(sum) },
                             _ => V::Float(sum / cnt as f64),
                         }
                     } else {
@@ -1479,23 +1482,25 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
             let inp = aggs::prepare(&agg, n, ev).ok_or_else(|| err("bad CUMSUM"))?;
             let zero = std::iter::empty::<f64>().sum::<f64>();
             let decimal = inp.decimal_scale.is_some() || inp.decimal_text;
+            let overflow = std::sync::atomic::AtomicBool::new(false);
             let res = pmap(&parts, n, |part| {
                 if decimal {
                     return (0..part.rows.len())
                         .map(|p| aggs::aggregate(&inp, &part.rows[..=p]).unwrap_or(V::Null))
                         .collect::<Vec<_>>();
                 }
-                let (mut live, mut all_int, mut isum, mut fsum) = (0usize, true, 0i64, zero);
+                let (mut live, mut all_int, mut isum, mut fsum) = (0usize, true, 0i128, zero);
                 part.rows.iter().map(|&r| {
                     let v = &inp.args[0][r];
                     if !matches!(v, V::Null) {
                         live += 1;
-                        if let V::Int(i) = v { isum = isum.wrapping_add(*i); } else { all_int = false; }
+                        if let V::Int(i) = v { isum += *i as i128; } else { all_int = false; }
                         if let Some(x) = num(v) { fsum += x; }
                     }
-                    if live == 0 { V::Null } else if all_int { V::Int(isum) } else { V::Float(fsum) }
+                    if live == 0 { V::Null } else if all_int { V::Int(i64::try_from(isum).unwrap_or_else(|_| { overflow.store(true, std::sync::atomic::Ordering::Relaxed); 0 })) } else { V::Float(fsum) }
                 }).collect::<Vec<_>>()
             });
+            if overflow.into_inner() { return Err(sum_overflow()); }
             scatter(&mut out, &parts, res);
         }
         WindowFn::Agg { .. } | WindowFn::AggX { .. } => {
@@ -1519,11 +1524,11 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
                 if fast {
                     // prefix sums over the partition in window order
                     let (mut ps, mut pc, mut pni) = (vec![0.0f64; m + 1], vec![0usize; m + 1], vec![0usize; m + 1]);
-                    // exact integer prefix sums (wrapping) for SUM over BIGINT values
-                    let mut pi = vec![0i64; m + 1];
+                    // exact integer prefix sums for SUM over BIGINT values
+                    let mut pi = vec![0i128; m + 1];
                     for (i, &r) in part.rows.iter().enumerate() {
                         let iv = if inp.star { 0 } else if let V::Int(x) = &inp.args[0][r] { *x } else { 0 };
-                        pi[i + 1] = pi[i].wrapping_add(iv);
+                        pi[i + 1] = pi[i] + iv as i128;
                         let (x, is_int) = if inp.star { (Some(1.0), true) } else {
                             let v = &inp.args[0][r];
                             (if inp.name == "COUNT" { if matches!(v, V::Null) { None } else { Some(1.0) } } else { num(v) }, matches!(v, V::Int(_)))
@@ -1532,17 +1537,17 @@ pub(crate) fn evaluate_cols_keep(func: &WindowFn, spec: &WindowSpec, n: usize, e
                         pc[i + 1] = pc[i] + x.is_some() as usize;
                         pni[i + 1] = pni[i] + (x.is_some() && !is_int) as usize;
                     }
-                    return Ok(frames.iter().map(|&(lo, hi)| {
-                        if lo > hi { return if inp.name == "COUNT" { V::Int(0) } else { V::Null }; }
+                    return frames.iter().map(|&(lo, hi)| {
+                        if lo > hi { return Ok(if inp.name == "COUNT" { V::Int(0) } else { V::Null }); }
                         let cnt = pc[hi + 1] - pc[lo];
                         let sum = ps[hi + 1] - ps[lo];
-                        match inp.name.as_str() {
+                        Ok(match inp.name.as_str() {
                             "COUNT" => V::Int(cnt as i64),
                             _ if cnt == 0 => V::Null,
-                            "SUM" => if pni[hi + 1] - pni[lo] == 0 { V::Int(pi[hi + 1].wrapping_sub(pi[lo])) } else { V::Float(sum) },
+                            "SUM" => if pni[hi + 1] - pni[lo] == 0 { V::Int(int_sum(pi[hi + 1] - pi[lo])?) } else { V::Float(sum) },
                             _ => V::Float(sum / cnt as f64),
-                        }
-                    }).collect());
+                        })
+                    }).collect();
                 }
                 if minmax {
                     let col = &inp.args[0];
@@ -2119,20 +2124,21 @@ pub(crate) fn window_typed(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mu
             ColumnData::Int64(scatter_pos(&fp, res, n))
         }
         TFn::Sum | TFn::Avg => {
-            // prefix sums in window order, exactly as `evaluate_cols_keep` forms them (a NULL adds 0.0, wrapping BIGINT sums)
+            // prefix sums in window order, exactly as `evaluate_cols_keep` forms them (a NULL adds 0.0, checked BIGINT sums)
+            let overflow = std::sync::atomic::AtomicBool::new(false);
             let mut res: Vec<(Option<i64>, Option<f64>)> = vec![(None, None); n];
             let avg = tf == TFn::Avg;
             per_part(&fp, &mut res, &|p, s| {
                 let lo = off[p];
                 let m = s.len();
                 let ph = if matches!(fe, FrameEnd::Peer) { peer_hi(lo, m) } else { Vec::new() };
-                let (mut upto, mut cnt, mut isum, mut fsum, mut nonint) = (0usize, 0usize, 0i64, 0.0f64, 0usize);
+                let (mut upto, mut cnt, mut isum, mut fsum, mut nonint) = (0usize, 0usize, 0i128, 0.0f64, 0usize);
                 for i in 0..m {
                     let Some(h) = hi_of(i, m, &ph) else { s[i] = (None, None); continue };
                     while upto <= h {
                         let r = rows[lo + upto];
                         match arg {
-                            Some(ColumnData::Int64(v)) => { let x = v[r]; isum = isum.wrapping_add(x.unwrap_or(0)); fsum += x.map_or(0.0, |i| i as f64); cnt += x.is_some() as usize; }
+                            Some(ColumnData::Int64(v)) => { let x = v[r]; isum += x.unwrap_or(0) as i128; fsum += x.map_or(0.0, |i| i as f64); cnt += x.is_some() as usize; }
                             Some(ColumnData::Float64(v)) => { let x = v[r]; fsum += x.unwrap_or(0.0); cnt += x.is_some() as usize; nonint += x.is_some() as usize; }
                             _ => {}
                         }
@@ -2140,10 +2146,12 @@ pub(crate) fn window_typed(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mu
                     }
                     s[i] = if cnt == 0 { (None, None) }
                         else if avg { (None, Some((fsum - 0.0) / cnt as f64)) }
-                        else if nonint == 0 { (Some(isum), None) }
+                        else if nonint == 0 { (Some(i64::try_from(isum).unwrap_or_else(|_| { overflow.store(true, std::sync::atomic::Ordering::Relaxed); 0 })), None) }
                         else { (None, Some(fsum - 0.0)) };
                 }
             });
+            // not covered: the row path recomputes and reports the overflow
+            if overflow.load(std::sync::atomic::Ordering::Relaxed) { return None; }
             let res = scatter_pos(&fp, res, n);
             if avg || matches!(arg, Some(ColumnData::Float64(_))) {
                 let o: Vec<Option<f64>> = res.into_iter().map(|x| x.1).collect();

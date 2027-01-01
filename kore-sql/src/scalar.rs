@@ -1433,11 +1433,15 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             nn!(0, 1);
             let pm = name == "PMOD";
             match (arg(0), arg(1)) {
-                (V::Int(x), V::Int(y)) => if *y == 0 { V::Null } else { let r = x.wrapping_rem(*y); V::Int(if pm && r < 0 { (r + y).wrapping_rem(*y) } else { r }) },
+                (V::Int(x), V::Int(y)) => if *y == 0 { V::Null } else { let r = x.wrapping_rem(*y); V::Int(if pm && r < 0 { ((r as i128 + *y as i128) % *y as i128) as i64 } else { r }) },
                 _ => { let (x, y) = (get!(f(0)), get!(f(1))); if y == 0.0 { V::Null } else { let r = x % y; V::Float(if pm && r < 0.0 { (r + y) % y } else { r }) } }
             }
         }
-        "DIV" => { nn!(0, 1); let (x, y) = (get!(f(0)), get!(f(1))); if y == 0.0 { V::Null } else { V::Int((x / y).trunc() as i64) } }
+        "DIV" => { nn!(0, 1);
+            if let (V::Int(x), V::Int(y)) = (arg(0), arg(1)) {
+                if *y == 0 { V::Null } else { match x.checked_div(*y) { Some(v) => V::Int(v), None => { set_error(format!("integer overflow: {x} DIV {y} exceeds BIGINT range")); V::Null } } }
+            } else { let (x, y) = (get!(f(0)), get!(f(1))); if y == 0.0 { V::Null } else { V::Int((x / y).trunc() as i64) } }
+        }
         "TRY_DIVIDE" => { nn!(0, 1); let (x, y) = (get!(f(0)), get!(f(1))); if y == 0.0 { V::Null } else { V::Float(x / y) } }
         "TRY_ADD" | "TRY_SUBTRACT" | "TRY_MULTIPLY" => {
             nn!(0, 1);
