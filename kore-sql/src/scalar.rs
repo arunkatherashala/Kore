@@ -98,23 +98,48 @@ fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
     })
 }
 
+/// Exact ordering of two decimal-text values, when both sides carry that
+/// shape: plain decimals with a fraction (`5.50` vs `20.50` — how DECIMAL
+/// columns and exact SUM / AVG results travel), or either side too large for
+/// a double to hold exactly (digit-only included: `99999999999999999999` vs
+/// `5`). `None` for ordinary text, which keeps VARCHAR lexical order — in
+/// particular digit-only text within a double's exact range (`'5'` vs `'20'`)
+/// still compares as text, since it may be an identifier.
+pub fn cmp_decimal_text(a: &str, b: &str) -> Option<Ordering> {
+    let plain_fraction = |s: &str| {
+        let t = s.trim().trim_start_matches(['-', '+']);
+        match t.split_once('.') {
+            Some((i, f)) => !i.is_empty() && !f.is_empty()
+                && i.bytes().all(|c| c.is_ascii_digit()) && f.bytes().all(|c| c.is_ascii_digit()),
+            None => false,
+        }
+    };
+    let (dx, dy) = (ExactDec::parse(a)?, ExactDec::parse(b)?);
+    let big = |d: &ExactDec| d.int_digits() > 15 || d.digits.len() > 17;
+    if (plain_fraction(a) && plain_fraction(b)) || big(&dx) || big(&dy) {
+        Some(dx.cmp_exact(&dy))
+    } else {
+        None
+    }
+}
+
+/// Cheap pre-check for a text value that may be an exact decimal too wide for
+/// a double (digit-only included); `wide_decimal_ranks` validates the column.
+pub fn may_be_wide_decimal(s: &str) -> bool {
+    s.trim().trim_start_matches(['-', '+']).len() > 15 && ExactDec::looks_decimal(s)
+}
+
 /// Total-ish ordering of two non-NULL values (numbers numerically, strings lexically).
 /// Decimal text (how DECIMAL columns arrive) compared against a number is
 /// compared exactly, not through f64: '9007199254740993' > 9007199254740992.0.
-/// Text vs text stays lexical (VARCHAR semantics), except when both sides are
-/// decimal text too large for a double to hold exactly (how big DECIMAL values
-/// travel): those compare numerically, so CAST('...993' AS DECIMAL(38,0)) is
-/// greater than CAST('...992' AS DECIMAL(38,0)) at any scale spelling.
+/// Text vs text stays lexical (VARCHAR semantics), except decimal-shaped text
+/// (see `cmp_decimal_text`): two DECIMAL / exact-aggregate columns compare
+/// cell by cell as numbers even where neither cell is wide, so a derived
+/// `s < t` over SUM results is numeric, not `"5.50" < "20.50"` as text.
 pub fn cmp_vals(a: &V, b: &V) -> Option<Ordering> {
     match (a, b) {
         (V::Int(x), V::Int(y)) => Some(x.cmp(y)),
-        (V::Str(x), V::Str(y)) => {
-            if let (Some(dx), Some(dy)) = (ExactDec::parse(x), ExactDec::parse(y)) {
-                let big = |d: &ExactDec| d.int_digits() > 15 || d.digits.len() > 17;
-                if big(&dx) || big(&dy) { return Some(dx.cmp_exact(&dy)); }
-            }
-            Some(cmp_str(x, y))
-        }
+        (V::Str(x), V::Str(y)) => Some(cmp_decimal_text(x, y).unwrap_or_else(|| cmp_str(x, y))),
         (V::Bool(x), V::Bool(y)) => Some(x.cmp(y)),
         (V::Null, _) | (_, V::Null) => None,
         (V::Int(i), V::Float(f)) => cmp_int_float(*i, *f),
@@ -836,10 +861,12 @@ pub fn fixed_scale<'a>(mut vals: impl Iterator<Item = &'a str>) -> Option<i64> {
 
 /// Exact values of a text column that holds decimals too wide for a double (`None` for every other column).
 /// Such a column is numeric (exact SUM / AVG results, wide DECIMAL columns), so it is ordered by these values
-/// and not as text. At least one wide value must have a fraction: digit-only text may be an identifier.
+/// and not as text. Digit-only wide values count too (a SUM past 15 digits, `CAST(.. AS DECIMAL(38,0))`):
+/// every value in the column must parse as a plain decimal, and cell comparison already reads such text
+/// numerically (`cmp_decimal_text`), so ordering it as text would contradict `WHERE`.
 fn wide_decimals(c: &kore_core::ColumnData) -> Option<Vec<Option<ExactDec>>> {
     let kore_core::ColumnData::Str(v) = c else { return None };
-    if !v.iter().flatten().any(|s| s.len() > 15 && s.contains('.')) { return None; }
+    if !v.iter().flatten().any(|s| may_be_wide_decimal(s)) { return None; }
     let mut wide = false;
     let mut out = Vec::with_capacity(v.len());
     for s in v {
@@ -848,7 +875,7 @@ fn wide_decimals(c: &kore_core::ColumnData) -> Option<Vec<Option<ExactDec>>> {
             Some(s) => {
                 if !s.as_bytes().first().map_or(false, |b| b.is_ascii_digit() || *b == b'-') { return None; }
                 let d = ExactDec::parse(s)?;
-                wide |= s.len() > 15 && s.contains('.') && matches!(d.to_value(), V::Str(_));
+                wide |= d.int_digits() > 15 && matches!(d.to_value(), V::Str(_));
                 Some(d)
             }
         });

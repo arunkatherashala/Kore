@@ -20,9 +20,12 @@ Details (added with the fix; the exit tests are unchanged):
   there; over a DECIMAL argument it is rounded at scale + 4 as before.
 - `+ - *` over a decimal-text column had the same defect and follows the same rules; nested arithmetic and a SUM / AVG
   around it still use the exact decimals.
-- A column with values too wide for a double stays text and is ordered (ORDER BY, top-k, windows, MIN / MAX) by value.
-  Not covered: comparing two such text columns cell by cell where neither cell is wide, and digit-only sums past 15
-  digits, which order as text because they cannot be told from identifiers.
+- A column with values too wide for a double stays text and is ordered (ORDER BY, top-k, windows, MIN / MAX) by value,
+  digit-only wide values included (a SUM past 15 digits, `CAST(.. AS DECIMAL(38,0))`): every value in such a column
+  must parse as a plain decimal, and cell comparison already read that text numerically, so text ordering would have
+  contradicted `WHERE`. Two decimal-text columns also compare cell by cell as numbers (`s < t` over derived SUM
+  columns, in WHERE and in SELECT), even where neither cell is wide. Ordinary text keeps VARCHAR order, including
+  digit-only text within a double's exact range (`'5' < '20'` is false), which may be an identifier.
 - A DECIMAL-shaped column (every value with the same scale, `"0.10"`, `"0.20"`) still prints SUM / AVG as text (`"0.30"`)
   at the top level, so JSON shows a string there, exactly as for DECIMAL columns and `CAST(.. AS DECIMAL)`.
 

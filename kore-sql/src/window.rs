@@ -33,7 +33,7 @@ pub fn cmp_keys(a: &V, b: &V, item: &OrderByItem) -> Ordering {
 
 /// Ranks (0 for NULL) of text sort keys that are exact decimals too wide for a double; `None` for other keys.
 fn wide_keys(k: &[V]) -> Option<Vec<i64>> {
-    if !k.iter().any(|v| matches!(v, V::Str(s) if s.len() > 15 && s.contains('.'))) { return None; }
+    if !k.iter().any(|v| matches!(v, V::Str(s) if crate::scalar::may_be_wide_decimal(s))) { return None; }
     let col = kore_core::ColumnData::Str(k.iter().map(crate::scalar::to_str).collect());
     match crate::scalar::wide_decimal_ranks(&col) {
         Some(kore_core::ColumnData::Int64(r)) => Some(r.into_iter().map(|x| x.unwrap_or(0)).collect()),

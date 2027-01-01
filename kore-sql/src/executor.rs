@@ -6213,9 +6213,13 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                 // String equality
                 if let Some(s) = lit_str!(lit_expr) {
                     if let ColumnData::Str(v) = &col.data {
+                        // decimal-shaped text equals by value (`1.50` = `1.5`), as in `scalar::cmp_vals`
+                        let text_eq = |a: &str| crate::scalar::cmp_decimal_text(a, s).map_or_else(
+                            || if a.len() == s.len() { a == s } else { crate::scalar::cmp_str(a, s).is_eq() },
+                            |o| o.is_eq());
                         return match op {
-                            BinOpKind::Eq => v.iter().map(|x| x.as_deref().map_or(false, |a| if a.len() == s.len() { a == s } else { crate::scalar::cmp_str(a, s).is_eq() })).collect(),
-                            BinOpKind::Ne => v.iter().map(|x| x.as_deref().map_or(false, |a| !(if a.len() == s.len() { a == s } else { crate::scalar::cmp_str(a, s).is_eq() }))).collect(),
+                            BinOpKind::Eq => v.iter().map(|x| x.as_deref().map_or(false, text_eq)).collect(),
+                            BinOpKind::Ne => v.iter().map(|x| x.as_deref().map_or(false, |a| !text_eq(a))).collect(),
                             _ => (0..n).map(|r| eval_bool(expr, block, r)).collect(),
                         };
                     }

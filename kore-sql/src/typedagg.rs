@@ -139,7 +139,7 @@ pub(crate) fn covers(kind: Kind, col: Option<&ColumnData>) -> bool {
         (Kind::Count, _) => true,
         (Kind::CountDistinct, Some(_)) => true,
         (Kind::Sum | Kind::Avg | Kind::Min | Kind::Max, Some(ColumnData::Int64(_) | ColumnData::Float64(_))) => true,
-        // text MIN / MAX: same comparison as `aggs::total_cmp` of two strings (`scalar::cmp_str`)
+        // text MIN / MAX: same comparison as `aggs::total_cmp` of two strings (decimal-shaped text as numbers, else `scalar::cmp_str`)
         (Kind::Min | Kind::Max, Some(ColumnData::Str(_) | ColumnData::StrDict { .. })) => true,
         _ => false,
     }
@@ -256,7 +256,7 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Result<Vec<V>, kore_co
                     for r in 0..n {
                         let Some(x) = v[r].as_deref() else { continue };
                         let g = &mut b[gid[r] as usize];
-                        *g = Some(match *g { None => x, Some(y) => if better(min, crate::scalar::cmp_str(x, y)) { x } else { y } });
+                        *g = Some(match *g { None => x, Some(y) => if better(min, crate::scalar::cmp_decimal_text(x, y).unwrap_or_else(|| crate::scalar::cmp_str(x, y))) { x } else { y } });
                     }
                     b.into_iter().map(|x| x.map_or(V::Null, |s| V::Str(s.to_string()))).collect()
                 }
@@ -267,7 +267,7 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Result<Vec<V>, kore_co
                         let c = codes[r];
                         if c as usize >= dict.len() { continue; }
                         let g = &mut b[gid[r] as usize];
-                        if *g == u32::MAX || (*g != c && better(min, crate::scalar::cmp_str(&dict[c as usize], &dict[*g as usize]))) { *g = c; }
+                        if *g == u32::MAX || (*g != c && better(min, crate::scalar::cmp_decimal_text(&dict[c as usize], &dict[*g as usize]).unwrap_or_else(|| crate::scalar::cmp_str(&dict[c as usize], &dict[*g as usize])))) { *g = c; }
                     }
                     b.into_iter().map(|c| if c == u32::MAX { V::Null } else { V::Str(dict[c as usize].clone()) }).collect()
                 }

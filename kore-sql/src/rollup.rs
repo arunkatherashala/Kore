@@ -102,7 +102,7 @@ fn plan_of(inp: &AggInput) -> Plan {
         return Plan::Fallback;
     }
     if (inp.name == "MIN" || inp.name == "MAX")
-        && inp.args.first().map_or(false, |a| a.iter().any(|v| matches!(v, V::Str(s) if s.len() > 15 && s.contains('.') && crate::scalar::ExactDec::looks_decimal(s)))) {
+        && inp.args.first().map_or(false, |a| a.iter().any(|v| matches!(v, V::Str(s) if crate::scalar::may_be_wide_decimal(s)))) {
         return Plan::Fallback; // decimals too wide for a double compare by value
     }
     match inp.name.as_str() {

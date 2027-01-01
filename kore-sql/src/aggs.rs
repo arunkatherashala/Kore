@@ -181,7 +181,7 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         "AVG" => { let xs = floats(&live); if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum::<f64>() / xs.len() as f64) } }
         "MIN" | "MAX" => {
             // exact decimals too wide for a double are text, but compare as numbers
-            if live.iter().any(|&r| matches!(arg(0, r), V::Str(s) if s.len() > 15 && s.contains('.'))) {
+            if live.iter().any(|&r| matches!(arg(0, r), V::Str(s) if crate::scalar::may_be_wide_decimal(s))) {
                 let col = kore_core::ColumnData::Str(live.iter().map(|&r| to_str(arg(0, r))).collect());
                 if let Some(kore_core::ColumnData::Int64(rank)) = crate::scalar::wide_decimal_ranks(&col) {
                     let it = live.iter().zip(&rank);

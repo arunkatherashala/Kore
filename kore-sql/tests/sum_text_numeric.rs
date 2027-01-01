@@ -131,3 +131,56 @@ fn decimal_column_prints_at_its_scale() {
     let s: Vec<_> = (0..3).map(|r| b.columns[1].data.get_str(r).unwrap().to_string()).collect();
     assert_eq!(s, ["20.50", "5.50", "4.10"]);
 }
+
+/// Digit-only sums past 15 digits order by value, not as text (was a doc limit).
+#[test]
+fn digit_only_wide_sums_and_avgs_order_numerically() {
+    let rows = [("a", Some("99999999999999999999")), ("a", Some("1")), ("b", Some("5")),
+                ("c", Some("20")), ("d", Some("-99999999999999999999")), ("e", None)];
+    let c = engine(true, &rows);
+    for q in ["SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY s DESC",
+              "SELECT method, SUM(amount) AS s FROM t GROUP BY method ORDER BY SUM(amount) DESC LIMIT 5",
+              "SELECT method, s FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d ORDER BY s DESC",
+              "SELECT method, s FROM (SELECT method, s, ROW_NUMBER() OVER (ORDER BY s DESC) AS rn FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d) e ORDER BY rn"] {
+        let b = execute(q, &c).unwrap();
+        let m: String = (0..b.num_rows).map(|r| b.columns[0].data.get_str(r).unwrap().to_string()).collect();
+        assert_eq!(m, "acbde", "{q}");
+        assert_eq!(b.columns[1].data.get_str(0), Some("100000000000000000000"), "{q}");
+    }
+    let b = execute("SELECT MIN(s) AS lo, MAX(s) AS hi FROM (SELECT method, SUM(amount) AS s FROM t GROUP BY method) d", &c).unwrap();
+    assert_eq!(b.columns[0].data.get_str(0), Some("-99999999999999999999"));
+    assert_eq!(b.columns[1].data.get_str(0), Some("100000000000000000000"));
+
+    let rows = [("a", Some("100000000000000000000")), ("a", Some("100000000000000000002")),
+                ("b", Some("5")), ("c", Some("20"))];
+    let b = execute("SELECT method, AVG(amount) AS s FROM t GROUP BY method ORDER BY s DESC", &engine(true, &rows)).unwrap();
+    let m: String = (0..b.num_rows).map(|r| b.columns[0].data.get_str(r).unwrap().to_string()).collect();
+    assert_eq!(m, "acb");
+    assert_eq!(b.columns[1].data.get_str(0), Some("100000000000000000001"));
+}
+
+/// Two decimal-text columns compare cell by cell as numbers, even where neither cell is wide.
+#[test]
+fn two_decimal_columns_compare_by_value() {
+    let mut c = KqlContext::new();
+    let col = |name: &str, vals: &[&str]| Column::str_col(name, vals.iter().map(|s| Some(s.to_string())).collect());
+    c.register("t", DataBlock::new(vec![
+        col("method", &["x", "y", "z"]),
+        col("a", &["5.50", "99999999999999999999.99", "20.50"]),
+        col("b", &["20.50", "99999999999999999999.99", "5.50"]),
+    ]).unwrap());
+    // WHERE over the derived SUM columns (vectorised filter) and SELECT of the comparison (row evaluator)
+    let b = execute("SELECT method FROM (SELECT method, SUM(a) AS s, SUM(b) AS u FROM t GROUP BY method) d WHERE s < u", &c).unwrap();
+    assert_eq!(b.num_rows, 1);
+    assert_eq!(b.columns[0].data.get_str(0), Some("x"));
+    let b = execute("SELECT method, s < u AS lt, s = u AS eq FROM (SELECT method, SUM(a) AS s, SUM(b) AS u FROM t GROUP BY method) d ORDER BY method", &c).unwrap();
+    let got = cells(&b);
+    assert!(same(&got, &[
+        vec![Cell::Text("x".into()), Cell::Num(1.0), Cell::Num(0.0)],
+        vec![Cell::Text("y".into()), Cell::Num(0.0), Cell::Num(1.0)],
+        vec![Cell::Text("z".into()), Cell::Num(0.0), Cell::Num(0.0)],
+    ]), "{got:?}");
+    // base decimal columns, and the VARCHAR guard: digit-only text within a double's range stays lexical
+    let b = execute("SELECT '5.50' < '20.50' AS a, '1.50' = '1.5' AS b, '5' < '20' AS c, 'banana' < 'cherry' AS d", &c).unwrap();
+    assert!(same(&cells(&b), &[vec![Cell::Num(1.0), Cell::Num(1.0), Cell::Num(0.0), Cell::Num(1.0)]]), "{:?}", cells(&b));
+}

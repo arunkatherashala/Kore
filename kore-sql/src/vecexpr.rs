@@ -274,6 +274,10 @@ fn cmp_ok(op: &BinOpKind, a: f64, b: f64) -> bool {
 
 fn cmp_text(op: &BinOpKind, a: &str, b: &str) -> bool {
     use std::cmp::Ordering::*;
+    // decimal-shaped text compares as numbers, as in the row evaluator (`scalar::cmp_vals`)
+    if let Some(o) = crate::scalar::cmp_decimal_text(a, b) {
+        return match op { BinOpKind::Eq => o == Equal, BinOpKind::Ne => o != Equal, BinOpKind::Lt => o == Less, BinOpKind::Le => o != Greater, BinOpKind::Gt => o == Greater, BinOpKind::Ge => o != Less, _ => false };
+    }
     if a.len() != b.len() {
         // DATE vs TIMESTAMP text: compared as instants (see scalar::cmp_str)
         let o = crate::scalar::cmp_str(a, b);
@@ -297,6 +301,7 @@ fn cmp_text_lit(op: &BinOpKind, v: &[Option<String>], t: &str) -> Vec<u8> {
     let tb = t.as_bytes();
     let lit = if tb.len() >= 8 && tb[4] == b'-' { crate::datetime::parse(t) } else { None };
     let ord = |a: &str| -> std::cmp::Ordering {
+        if let Some(o) = crate::scalar::cmp_decimal_text(a, t) { return o; }
         let ab = a.as_bytes();
         if ab.len() != tb.len() && ab.len() >= 8 && ab[4] == b'-' {
             if let (Some(y), Some(x)) = (lit.as_ref(), crate::datetime::parse(a)) {
