@@ -2,7 +2,7 @@ name: KORE CI
 
 on:
   push:
-    branches: [master, main, master-kore-engine]
+    branches: [master, main, master-kore-engine, 'engine-**']
   pull_request:
     branches: [master, main, master-kore-engine]
   workflow_dispatch:
@@ -95,6 +95,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # kore-pyo3 (PyO3 0.23) supports up to 3.13
       - run: cargo build --release --locked --workspace
 
   python:
@@ -156,4 +159,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # kore-pyo3 (PyO3 0.23) supports up to 3.13
       - run: cargo clippy --release --locked --workspace -- -D warnings

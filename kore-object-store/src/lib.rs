@@ -15,7 +15,7 @@
 
 #[cfg(not(feature = "s3"))]
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use kore_core::{DataBlock, KoreError};
 
@@ -100,6 +100,12 @@ impl LocalStore {
     }
 
     fn resolve(&self, path: &str) -> PathBuf {
+        // `list` returns full paths. One inside an absolute root is already resolved; on Unix, stripping its
+        // leading slash would look for it under the root a second time.
+        let full = Path::new(path);
+        if full.is_absolute() && full.starts_with(&self.root) {
+            return full.to_path_buf();
+        }
         // Strip any leading slashes to make it relative
         let clean = path.trim_start_matches('/');
         self.root.join(clean)
@@ -642,6 +648,27 @@ mod tests {
         write_block(&store, "data/block1.kore", &sample()).unwrap();
         let back = read_block(&store, "data/block1.kore").unwrap();
         assert_eq!(back.num_rows, 5);
+    }
+
+    /// A path returned by `list` must be usable with every other method, also when the root is absolute.
+    #[test]
+    fn test_local_store_listed_paths_resolve() {
+        let root = std::env::temp_dir().join(format!("kore_obj_store_list_{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let store = LocalStore::new(&root);
+        store.put("/a.bin", b"hello").unwrap();
+        let listed = store.list("").unwrap();
+        assert_eq!(listed.len(), 1);
+        let p = &listed[0].path;
+        assert!(Path::new(p).is_absolute());
+        assert_eq!(store.get(p).unwrap(), b"hello");
+        assert_eq!(store.get_range(p, 1, 3).unwrap(), b"ell");
+        assert_eq!(store.object_size(p).unwrap(), 5);
+        // a leading slash on a plain key still means "relative to the root"
+        assert_eq!(store.get("/a.bin").unwrap(), b"hello");
+        store.delete(p).unwrap();
+        assert!(store.get("a.bin").is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
