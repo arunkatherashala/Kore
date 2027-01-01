@@ -35,8 +35,72 @@ fn chains_follow_fact_date_and_leave_ambiguous_and_free_text_alone() {
     ];
     let c = r5::chains(&recs);
     let cur: Vec<&str> = c.current.iter().map(|&i| recs[i].doc.event_id.as_str()).collect();
-    assert_eq!(cur, ["new", "new", "other row", "other section", "other columns", "dup a", "dup b", "dup c", "line new", "line new", "note a", "note b", "tag b", "tag b"]);
+    // dup a/b share one batch, but the newer dup c still supersedes both: a batch collision no longer
+    // disables supersession for the whole key.
+    // free notes chain too now: "I have 4 plants at home" supersedes the 3-plants note
+    assert_eq!(cur, ["new", "new", "other row", "other section", "other columns", "dup c", "dup c", "dup c", "line new", "line new", "note b", "note b", "tag b", "tag b"]);
     assert_eq!(c.history[&0], vec![1]);
+    assert_eq!(c.history[&11], vec![10], "superseded free note stays visible as history");
+    assert_eq!(c.history[&7], vec![6, 5], "both same-batch facts stay visible as history, newest first");
+}
+
+#[test]
+fn chains_keep_newest_ambiguous_batch_current_and_supersede_strictly_older() {
+    let (b1, b2) = ("2026-12-24T01:00:00Z", "2026-12-24T02:00:00Z");
+    let recs = vec![
+        rec("old", "2026-12-09T00:00:00Z", b1, &[], "S :: R :: Engine: KORE | rows: 1"),
+        // the newest batch states the fact two ways in one ingest: both stay current, neither is dropped
+        rec("new a", "2026-12-10T00:00:00Z", b2, &[], "S :: R :: Engine: KORE | rows: 2"),
+        rec("new b", "2026-12-10T00:00:00Z", b2, &[], "S :: R :: Engine: KORE | rows: 3"),
+    ];
+    let c = r5::chains(&recs);
+    let cur: Vec<&str> = c.current.iter().map(|&i| recs[i].doc.event_id.as_str()).collect();
+    assert_eq!(cur, ["new b", "new a", "new b"], "older batch superseded, ambiguous newest members both current");
+    assert_eq!(c.history[&1], vec![0], "history listed under every ambiguous current member");
+    assert_eq!(c.history[&2], vec![0]);
+
+    // an ambiguous batch on its own supersedes nothing and drops nothing
+    let alone = vec![recs[1].clone(), recs[2].clone()];
+    let c = r5::chains(&alone);
+    assert_eq!(c.current, vec![0, 1]);
+    assert!(c.history.is_empty());
+
+    // batches interleaved in time are not strictly older/newer, so all stay current
+    let mixed = vec![
+        rec("x early", "2026-12-09T00:00:00Z", b1, &[], "S :: R :: Engine: KORE | rows: 1"),
+        rec("x late", "2026-12-20T00:00:00Z", b1, &[], "S :: R :: Engine: KORE | rows: 2"),
+        rec("y mid", "2026-12-10T00:00:00Z", b2, &[], "S :: R :: Engine: KORE | rows: 3"),
+    ];
+    let c = r5::chains(&mixed);
+    assert_eq!(c.current, vec![0, 1, 2]);
+    assert!(c.history.is_empty());
+}
+
+#[test]
+fn chains_word_value_free_notes_and_explicit_supersedes_tag() {
+    let (b1, b2, b3) = ("2026-12-24T01:00:00Z", "2026-12-24T02:00:00Z", "2026-12-24T03:00:00Z");
+    let recs = vec![
+        // word-value change, no digits and no fact_key tag: chains on the subject
+        rec("word a", "2026-12-09T00:00:00Z", b1, &[], "my editor is vim"),
+        rec("word b", "2026-12-10T00:00:00Z", b2, &[], "my editor is helix"),
+        // a different subject does not chain with it
+        rec("word c", "2026-12-10T00:00:00Z", b2, &[], "my terminal is kitty"),
+        // free note with a changed number supersedes; unrelated free text stays current
+        rec("free a", "2026-12-09T00:00:00Z", b1, &[], "rent is 1200 dollars every month"),
+        rec("free b", "2026-12-10T00:00:00Z", b2, &[], "rent is 1350 dollars every month"),
+        rec("free c", "2026-12-10T00:00:00Z", b2, &[], "a lovely walk by the river"),
+        // explicit ingest marker supersedes its target even with no shared key
+        rec("marked old", "2026-12-09T00:00:00Z", b1, &[], "the meeting moved to friday afternoon"),
+        rec("marked new", "2026-12-11T00:00:00Z", b3, &["supersedes:marked old"], "correction about that meeting time"),
+        // an older event cannot supersede a newer one by tag
+        rec("stale marker", "2026-12-08T00:00:00Z", b1, &["supersedes:marked new"], "old correction attempt"),
+    ];
+    let c = r5::chains(&recs);
+    let cur: Vec<&str> = c.current.iter().map(|&i| recs[i].doc.event_id.as_str()).collect();
+    assert_eq!(cur, ["word b", "word b", "word c", "free b", "free b", "free c", "marked new", "marked new", "stale marker"]);
+    assert_eq!(c.history[&1], vec![0]);
+    assert_eq!(c.history[&4], vec![3]);
+    assert_eq!(c.history[&7], vec![6], "explicitly superseded event stays visible as history");
 }
 
 #[test]
@@ -129,4 +193,52 @@ fn recall_r5_keeps_meaning_recall() {
     let (n, o) = (recall_at3(&new, &golds, &test), recall_at3(&old, &golds, &test));
     println!("[recall_r5] test recall@3: new {n:.3} old {o:.3} (n {})", test.len());
     assert!(n >= o - 0.02, "meaning recall lost: new {n:.3} vs old {o:.3}");
+}
+
+/// Independence probe (2026-12-31): synthetic facts no external LLM can know, ingested into a temp home,
+/// then asked back with no LLM in the loop. Counts correct / wrong / refused honestly; a wrong confident
+/// answer fails the test, refusals are reported, not hidden.
+#[test]
+fn independence_probe_brain_alone_no_llm() {
+    safety::test_support::init();
+    let mut kore = KoreSelf::load_or_new("independence-probe");
+    let names = ["amber","birch","cobalt","dune","ember","flint","garnet","harbor","indigo","juniper","kestrel","lagoon","marble","nectar","onyx","pumice","quartz","rowan","saffron","topaz"];
+    let things = ["wobble","gasket","lantern","piston","sprocket","tundra","velvet","walnut","yonder","zephyr","anchor","basket","cinder","dolphin","eclipse","falcon","glacier","hammer","inkwell","jacket"];
+    let facts: Vec<(String, String, String)> = (0..20)
+        .map(|i| (names[i].to_string(), things[i].to_string(), format!("{}7", i + 3)))
+        .collect();
+    for (name, thing, val) in &facts {
+        let _ = handle_tool("self_ingest", &json!({"content": format!("the {thing} count for {name} is {val} units"), "kind": "note"}), &mut kore);
+    }
+    // five facts change in a later ingest second (recorded_at has 1s resolution; same-second updates are
+    // an ambiguous batch by design and are reported as a gap, not hidden by this probe)
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for (name, thing, _) in &facts[..5] {
+        let _ = handle_tool("self_ingest", &json!({"content": format!("the {thing} count for {name} is 999 units"), "kind": "note"}), &mut kore);
+    }
+    let (mut correct, mut wrong, mut refused) = (0, 0, 0);
+    let mut ask = |kore: &mut KoreSelf, q: &str, expect: Option<&str>, forbid: Option<&str>| {
+        let a = body(&handle_tool("self_recall_v3", &json!({"query": q, "top_k": 3}), kore));
+        let abstain = a["abstention"]["abstain"].as_bool().unwrap_or(false);
+        let top = a["results"][0]["text"].as_str().unwrap_or("");
+        match expect {
+            Some(e) if !abstain && top.contains(e) && forbid.map_or(true, |f| !top.contains(f)) => correct += 1,
+            Some(_) if abstain => refused += 1,
+            Some(_) => wrong += 1,
+            None if abstain => correct += 1, // correct refusal
+            None => refused += 1,            // answered an unanswerable question: counted, not hidden
+        }
+        println!("[independence] q={q:?} abstain={abstain} top={top:?}");
+    };
+    for (i, (name, thing, val)) in facts.iter().enumerate() {
+        let expect = if i < 5 { "999".to_string() } else { val.clone() };
+        let forbid = if i < 5 { Some(format!("is {val} units")) } else { None };
+        ask(&mut kore, &format!("what is the {thing} count for {name}"), Some(&expect), forbid.as_deref());
+    }
+    for i in 0..5 {
+        ask(&mut kore, &format!("what is the glorp count for stranger{i}"), None, None);
+    }
+    println!("[independence] brain-alone, no LLM: correct {correct}/25 wrong {wrong} refused-or-unanswered {refused}");
+    assert_eq!(wrong, 0, "brain must never confidently answer a wrong/stale value");
+    assert!(correct >= 15, "coverage too low: correct {correct}/25");
 }

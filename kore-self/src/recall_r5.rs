@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 pub const BASIS_TAG: &str = "date_basis:";
 pub const SNAPSHOT_TAG: &str = "snapshot:";
 pub const KEY_TAG: &str = "fact_key:";
+pub const SUPERSEDES_TAG: &str = "supersedes:";
 const MAX_HISTORY: usize = 10;
 
 /// Default weights and abstention model: fitted on the DEV pair only (docs/RECALL_R5.md).
@@ -84,50 +85,82 @@ fn row_cells(body: &str) -> Option<Vec<(&str, &str)>> {
     cells.filter(|c| c.len() >= 2)
 }
 
-/// Identity of the fact a text states, None when it has none (free notes are never superseded).
-/// Row: source, document, section, first column with its cell, and the column names. Other line: the line with every
-/// token that contains a digit masked, if at least one is masked and three words remain.
+/// Identity of one statement line, None when it states no recognisable fact.
+/// Digit form: the line with every token that contains a digit masked, if at least one is masked and three words
+/// remain ("I have 3 plants at home" -> "I have # plants at home").
+/// Value form: `<subject> is|:|= <value>` with at least two subject words and a short value, the value masked, so a
+/// word-value change chains too ("my editor is vim" and "my editor is helix" share a key).
+fn line_key(body: &str) -> Option<String> {
+    let (mut masked, mut words) = (0, 0);
+    let t: Vec<&str> = body
+        .split_whitespace()
+        .map(|w| {
+            if w.chars().any(|c| c.is_ascii_digit()) {
+                masked += 1;
+                "#"
+            } else {
+                words += usize::from(w.chars().any(char::is_alphabetic));
+                w
+            }
+        })
+        .collect();
+    if masked > 0 && words >= 3 {
+        return Some(format!("line\u{1}{}", t.join(" ")));
+    }
+    // No ": " form: "Notes about the backup: faster before lunch" is a note heading, not a value statement, and
+    // chaining those by subject falsely superseded distinct notes in the meaning-recall benchmark.
+    for sep in [" is ", " = "] {
+        if let Some((subject, value)) = body.rsplit_once(sep) {
+            let subject = subject.trim();
+            let value = value.trim().trim_end_matches(['.', '!']);
+            let subject_words = subject.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count();
+            let value_words = value.split_whitespace().count();
+            if subject_words >= 2 && (1..=3).contains(&value_words) && !value.is_empty() {
+                return Some(format!("value\u{1}{subject}{sep}#"));
+            }
+        }
+    }
+    None
+}
+
+/// Identity of the fact a text states, None when it has none.
+/// Row: source, document, section, first column with its cell, and the column names. Other structured line and free
+/// notes alike: `line_key` of the body, scoped by source (and document/section when structured), so a free note that
+/// restates the same fact with a new number or word value supersedes the earlier one instead of both staying current.
 pub fn fact_key(r: &Rec) -> Option<String> {
     if let Some(k) = tag(&r.doc, KEY_TAG) {
         return Some(format!("tag\u{1}{k}"));
     }
     let mut p = r.doc.text.splitn(3, " :: ");
-    let (doc, head, body) = (p.next()?, p.next()?, p.next()?);
+    let (doc, head, body) = match (p.next(), p.next(), p.next()) {
+        (Some(doc), Some(head), Some(body)) => (doc, head, body),
+        _ => ("", "", r.doc.text.as_str()),
+    };
     let id = if let Some(cells) = row_cells(body) {
         let heads: Vec<&str> = cells.iter().map(|c| c.0).collect();
         format!("row\u{1}{}\u{1}{}", cells[0].1, heads.join("\u{2}"))
     } else {
-        let (mut masked, mut words) = (0, 0);
-        let t: Vec<&str> = body
-            .split_whitespace()
-            .map(|w| {
-                if w.chars().any(|c| c.is_ascii_digit()) {
-                    masked += 1;
-                    "#"
-                } else {
-                    words += usize::from(w.chars().any(char::is_alphabetic));
-                    w
-                }
-            })
-            .collect();
-        if masked == 0 || words < 3 {
-            return None;
-        }
-        format!("line\u{1}{}", t.join(" "))
+        line_key(body)?
     };
     Some([r.source.as_str(), doc, head, &id].join("\u{1}"))
 }
 
 /// Chains of events that state the same fact.
 pub struct Chains {
-    /// For every event, the index of the current (latest) event of its fact; itself when it is current or has no key.
+    /// For every event, the index of a current (latest) event of its fact; itself when it is current or has no key.
+    /// When the newest batch is ambiguous (several current events), a superseded event points at the newest of them.
     pub current: Vec<usize>,
-    /// Earlier events of a current event, newest first.
+    /// Earlier events of a current event, newest first. The shared history of an ambiguous newest batch is listed
+    /// under every one of its current members, so no superseded fact is hidden behind a member that does not surface.
     pub history: HashMap<usize, Vec<usize>>,
 }
 
 /// Order: snapshot date when the ingest recorded one, else the fact date; then the time the brain stored it.
-/// A key with two different texts inside one ingest names several facts and is left alone.
+/// Events of one key are grouped by ingest batch (snapshot tag, else the stored-at time). Two different texts inside
+/// one batch name several facts, so that batch alone never supersedes itself — but it no longer disables the whole
+/// chain: a batch is superseded only by a batch whose every event is strictly newer than its every event, and the
+/// members of a batch nothing is strictly newer than all stay current. Batches that interleave in time therefore
+/// stay current together, and no fact is silently dropped.
 pub fn chains(recs: &[Rec]) -> Chains {
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, r) in recs.iter().enumerate() {
@@ -135,18 +168,71 @@ pub fn chains(recs: &[Rec]) -> Chains {
             groups.entry(k).or_default().push(i);
         }
     }
+    let at = |i: usize| (tag(&recs[i].doc, SNAPSHOT_TAG).unwrap_or(&recs[i].occurred_at), &recs[i].doc.recorded_at, &recs[i].doc.event_id);
     let mut out = Chains { current: (0..recs.len()).collect(), history: HashMap::new() };
-    for (_, mut g) in groups {
-        let mut batches = HashSet::new();
-        if g.len() < 2 || !g.iter().all(|&i| batches.insert(tag(&recs[i].doc, SNAPSHOT_TAG).unwrap_or(&recs[i].doc.recorded_at))) {
+    for (_, g) in groups {
+        if g.len() < 2 {
             continue;
         }
-        let at = |i: usize| (tag(&recs[i].doc, SNAPSHOT_TAG).unwrap_or(&recs[i].occurred_at), &recs[i].doc.recorded_at, &recs[i].doc.event_id);
-        g.sort_by(|&a, &b| at(b).cmp(&at(a)));
-        for &i in &g[1..] {
-            out.current[i] = g[0];
+        let mut batches: Vec<Vec<usize>> = Vec::new();
+        let mut batch_of: HashMap<&str, usize> = HashMap::new();
+        for i in g {
+            let b = tag(&recs[i].doc, SNAPSHOT_TAG).unwrap_or(&recs[i].doc.recorded_at);
+            match batch_of.get(b) {
+                Some(&n) => batches[n].push(i),
+                None => {
+                    batch_of.insert(b, batches.len());
+                    batches.push(vec![i]);
+                }
+            }
         }
-        out.history.insert(g[0], g[1..].to_vec());
+        // A batch is current when no other batch is strictly newer than all of it.
+        let strictly_newer = |a: &[usize], b: &[usize]| a.iter().map(|&i| at(i)).min() > b.iter().map(|&i| at(i)).max();
+        let current_batch: Vec<bool> = (0..batches.len()).map(|n| !(0..batches.len()).any(|m| m != n && strictly_newer(&batches[m], &batches[n]))).collect();
+        let superseded: Vec<usize> = (0..batches.len()).filter(|&n| !current_batch[n]).collect();
+        if superseded.is_empty() {
+            continue;
+        }
+        let representative = batches
+            .iter()
+            .zip(&current_batch)
+            .filter(|(_, &c)| c)
+            .flat_map(|(b, _)| b.iter().copied())
+            .max_by(|&a, &b| at(a).cmp(&at(b)))
+            .expect("a finite set of batches has a current one");
+        for &n in &superseded {
+            for &i in &batches[n] {
+                out.current[i] = representative;
+            }
+            // List this batch under every current member of each current batch that supersedes it.
+            for (m, batch) in batches.iter().enumerate() {
+                if current_batch[m] && strictly_newer(batch, &batches[n]) {
+                    for &i in batch {
+                        out.history.entry(i).or_default().extend_from_slice(&batches[n]);
+                    }
+                }
+            }
+        }
+        for h in out.history.values_mut() {
+            h.sort_by(|&a, &b| at(b).cmp(&at(a)));
+            h.dedup();
+        }
+    }
+    // Explicit ingest marker: an event tagged `supersedes:<event_id>` supersedes that event directly, whatever the
+    // heuristic keys say, as long as it is strictly newer. The target stays stored and listed as history.
+    let by_id: HashMap<&str, usize> = recs.iter().enumerate().map(|(i, r)| (r.doc.event_id.as_str(), i)).collect();
+    for (i, r) in recs.iter().enumerate() {
+        if let Some(&j) = tag(&r.doc, SUPERSEDES_TAG).and_then(|id| by_id.get(id)) {
+            if j != i && at(i) > at(j) {
+                let rep = out.current[i];
+                out.current[j] = rep;
+                let h = out.history.entry(rep).or_default();
+                if !h.contains(&j) {
+                    h.push(j);
+                    h.sort_by(|&a, &b| at(b).cmp(&at(a)));
+                }
+            }
+        }
     }
     out
 }
