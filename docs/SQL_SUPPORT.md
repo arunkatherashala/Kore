@@ -11,13 +11,12 @@ catalog or tables). `query` also answers `SHOW TABLES`, `DESCRIBE t` and `EXPLAI
 
 ## Data model limits (affect many rows below)
 
-* Column types are BIGINT, DOUBLE, BOOLEAN and STRING only. DATE / TIMESTAMP values are ISO strings, DECIMAL is a
-  double. `CAST(x AS DECIMAL(p,s))` rounds half-up to the scale and returns NULL on overflow of the precision; when such a
-  cast is a *top-level select item* the column is returned as text with exactly `s` fractional digits (`1.50`,
-  `3.00`), and `typeof(CAST(.. AS DECIMAL(p,s)))` reports `decimal(p,s)`. Inside the engine (subqueries, CTEs,
-  arithmetic, aggregates, stored tables) a decimal is a double, `typeof` of any other decimal expression says double, and
-  SUM / AVG of decimals are double sums (not Spark's exact decimal sums). Arithmetic on decimal *literals* is exact
-  (`0.1 + 0.2 = 0.3`).
+* Column types are BIGINT, DOUBLE, BOOLEAN and STRING only. DATE / TIMESTAMP values are ISO strings. A decimal is stored
+  as a double when the double reproduces it exactly at its scale, otherwise as exact decimal text. Decimal literals,
+  `+ - *`, and SUM / AVG over decimals are exact or raise an error (`kore-sql/tests/decimal_exact_r3.rs`).
+  `CAST(x AS DECIMAL(p,s))` rounds half-up to the scale and raises an error on overflow of the precision (TRY_CAST
+  returns NULL); as a *top-level select item* it prints exactly `s` fractional digits (`1.50`, `3.00`), and
+  `typeof(CAST(.. AS DECIMAL(p,s)))` reports `decimal(p,s)`. DOUBLE columns keep IEEE double arithmetic.
 * ARRAY, MAP and STRUCT values exist inside a query and print as Spark does (`[1, 2]`, `{a -> 1}`, `{1, x}`); they are
   carried as text, so they cannot be stored in a registered table column with a native composite type.
 * No INTERVAL type as a value (INTERVAL literals work as operands of `+` / `-` with dates and timestamps).
@@ -102,7 +101,7 @@ catalog or tables). `query` also answers `SHOW TABLES`, `DESCRIBE t` and `EXPLAI
 
 ## Known semantic differences (accepted, so be aware)
 
-* DECIMAL is a double: only a top-level `CAST(.. AS DECIMAL(p,s))` prints with its scale; results beyond 15-17 significant digits are imprecise and SUM / AVG are double sums.
+* There is no DECIMAL column type: a decimal is a double when that is exact at its scale, otherwise exact decimal text. Literals, `+ - *`, SUM / AVG and CAST are exact; DOUBLE columns stay IEEE.
 * Date / timestamp / string comparisons are promoted by the shape of the text (see above), not by a declared column type.
 * Window / unordered query output order is deterministic here and unspecified in Spark.
 * `EXPLAIN` / `DESCRIBE` / `SHOW` output formats differ from Spark's.

@@ -103,7 +103,10 @@ pub enum ColumnData {
 pub enum Value { Int(i64), Float(f64), Bool(bool), Str(String), Array(Vec<Value>), Map(Vec<(Value, Value)>), Null }
 ```
 
-There is no native DECIMAL, DATE or TIMESTAMP column type in this model: DECIMAL is a double and dates are strings.
+There is no native DECIMAL, DATE or TIMESTAMP column type in this model. Dates are ISO strings. A decimal is stored as
+a double when the double reproduces it exactly at its scale, otherwise as exact decimal text. Decimal literals,
+`+ - *`, `SUM` / `AVG` over decimals and `CAST(.. AS DECIMAL(p,s))` are exact (`kore-sql/tests/decimal_exact_r2.rs`,
+`decimal_exact_r3.rs`).
 
 ## 4. Distributed execution (experimental)
 
