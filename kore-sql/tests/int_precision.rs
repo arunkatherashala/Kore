@@ -12,7 +12,7 @@ const P53: i64 = 1 << 53;
 const P62: i64 = 1 << 62;
 
 #[derive(Clone, Copy)]
-struct Row { id: i64, g: i64, v: i64, w: i64 }
+struct Row { id: i64, g: i64, v: i64, w: i64, m: i64 }
 
 /// v: small, except ~100 rows just above 2^53 (odd, so not representable as DOUBLE); the SUM stays in BIGINT range.
 /// w: 2^62 + 0..5, all five of which are the same DOUBLE.
@@ -20,14 +20,14 @@ fn rows(n: usize) -> Vec<Row> {
     let step = n / 100;
     (0..n).map(|i| {
         let v = if i % step == 0 { P53 + 1 + 2 * ((i / step) % 3) as i64 } else { (i % 7) as i64 };
-        Row { id: i as i64, g: (i % 4) as i64, v, w: P62 + (i % 5) as i64 }
+        Row { id: i as i64, g: (i % 4) as i64, v, w: P62 + (i % 5) as i64, m: (1 << 45) + (i % 7) as i64 }
     }).collect()
 }
 
 fn table(rs: &[Row]) -> KqlContext {
     let col = |name: &str, f: &dyn Fn(&Row) -> i64| Column::int64(name, rs.iter().map(|r| Some(f(r))).collect());
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![col("id", &|r| r.id), col("g", &|r| r.g), col("v", &|r| r.v), col("w", &|r| r.w)]).unwrap());
+    c.register("t", DataBlock::new(vec![col("id", &|r| r.id), col("g", &|r| r.g), col("v", &|r| r.v), col("w", &|r| r.w), col("m", &|r| r.m)]).unwrap());
     c.register("u", DataBlock::new(vec![Column::int64("k", (1..4).map(|d| Some(P62 + d)).collect())]).unwrap());
     c
 }
@@ -65,6 +65,12 @@ fn cases(rs: &[Row]) -> Vec<(String, Vec<Vec<E>>)> {
         ("SELECT MIN(v), MAX(v) FROM t", minmax(&|r| r.v)),
         ("SELECT MIN(w), MAX(w) FROM t", minmax(&|r| r.w)),
         ("SELECT SUM(v) FROM t WHERE g = 0", one(rs.iter().filter(|r| r.g == 0).map(|r| r.v as i128).sum())),
+        // every value far below 2^53, the total far above it
+        ("SELECT SUM(m) FROM t", one(sum(&|r| r.m))),
+        ("SELECT g, SUM(m) FROM t GROUP BY g ORDER BY g", by_g(&|s| E::I(s.iter().map(|r| r.m as i128).sum()))),
+        ("SELECT SUM(m + 1) FROM t", one(sum(&|r| r.m + 1))),
+        ("SELECT SUM(m) FROM t WHERE g = 0", one(rs.iter().filter(|r| r.g == 0).map(|r| r.m as i128).sum())),
+        ("SELECT AVG(m) FROM t", vec![vec![E::F(sum(&|r| r.m) as f64 / n as f64)]]),
         // + - *
         ("SELECT w + 1 FROM t LIMIT 6", first(&|r| r.w + 1)),
         ("SELECT w - g FROM t LIMIT 6", first(&|r| r.w - r.g)),
