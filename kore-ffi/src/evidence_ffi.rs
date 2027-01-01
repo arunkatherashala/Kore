@@ -124,9 +124,9 @@ fn opt_flags(s: &TableSource) -> i32 { s.option("flags").and_then(|f| f.parse().
 
 /// Re-run `rec` in a fresh context loaded from the recorded sources only. Returns the new result hash.
 pub fn replay_evidence(rec: &EvidenceRecord) -> Result<String, String> {
-    // a changed v2 record is not replayed; with KORE_EVIDENCE_KEY set it must also carry a matching MAC.
-    // v1 records have nothing to check (the caller sees "record_version": 1).
-    if rec.version != 1 { rec.verify(evidence::env_key().as_deref()).map_err(|e| format!("{e}"))?; }
+    // a changed v2 record is not replayed. With KORE_EVIDENCE_KEY set the record must carry a matching MAC, so an
+    // unsigned or v1 record is refused; without a key a v1 record replays (the caller sees "record_version": 1).
+    rec.verify(evidence::env_key().as_deref()).map_err(|e| format!("{e}"))?;
     let mut ctx = KqlContext::new();
     for part in rec.dialect.split(';') {
         match part { "dquote=string" => ctx.set_dquote_strings(true), "sf=on" => ctx.set_sf_dialect(true), _ => {} }
