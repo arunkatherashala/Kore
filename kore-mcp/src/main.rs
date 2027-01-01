@@ -619,6 +619,15 @@ fn http_reply(s: &mut std::net::TcpStream, status: &str, body: &str) -> std::io:
     s.flush()
 }
 
+/// Constant-time comparison of the Authorization header with `Bearer <token>`.
+fn token_matches(header: &str, token: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    let got = Sha256::digest(header.as_bytes());
+    let want = Sha256::digest(format!("Bearer {token}").as_bytes());
+    got.ct_eq(&want).into()
+}
+
 fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, token: &Option<String>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut reader = std::io::BufReader::new(stream.try_clone()?);
@@ -638,7 +647,7 @@ fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, toke
         }
     }
     if let Some(t) = token {
-        if auth != format!("Bearer {t}") {
+        if !token_matches(&auth, t) {
             return http_reply(&mut stream, "401 Unauthorized", &rpc_error(&Value::Null, -32001, "Unauthorized").to_string());
         }
     }

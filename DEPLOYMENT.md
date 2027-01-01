@@ -21,7 +21,7 @@ git clone <repo-url> && cd kore
 cargo build --release
 
 # Run the coordinator
-./target/release/kore-coord --port 9090
+./target/release/kore-coord 127.0.0.1:9090   # no authentication; see docs/NETWORK_SECURITY.md
 
 # In another terminal, run a worker
 ./target/release/kore-worker --id worker-1 --master 127.0.0.1:9090

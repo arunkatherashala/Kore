@@ -123,13 +123,13 @@ MessagePack, LZ4-compressed by default (`KORE_WIRE=binary`, `binary-raw` or `jso
 | Variable | Default | Purpose |
 |---|---|---|
 | `KORE_COORD_BIND` | `127.0.0.1:7878` | coordinator listen address |
-| `KORE_WORKER_BIND` | `0.0.0.0:0` | worker task listener (all interfaces) |
+| `KORE_WORKER_BIND` | `127.0.0.1:0` | worker task listener |
 | `KORE_WORKER_ADVERTISE` | `127.0.0.1` | address workers advertise |
 | `KORE_CLUSTER_LOCAL` | on | use worker-local tables |
 | `KORE_NET_SHUFFLE` | off | worker-to-worker shuffle |
 | `KORE_WIRE` | `binary` | wire format |
-| `KORE_AUTH_REQUIRED` | off | require tokens |
-| `KORE_CLIENT_TOKEN`, `KORE_WORKER_TOKEN` | none | tokens |
+| `KORE_AUTH_REQUIRED` | off | coordinator token check (see section 6) |
+| `KORE_CLIENT_TOKEN`, `KORE_WORKER_TOKEN` | none | tokens sent by clients and workers |
 
 ## 5. Storage and connectors
 
@@ -143,5 +143,11 @@ MessagePack, LZ4-compressed by default (`KORE_WIRE=binary`, `binary-raw` or `jso
 
 ## 6. Security
 
-Not ready for a networked deployment. `kore-api` binds `0.0.0.0`; `/auth/login` issues a token from a username alone;
-its LDAP code is a mock with fixed credentials. Coordinator authentication is off by default.
+Listeners bind to `127.0.0.1` by default. `kore-server` and `kore-api` refuse to start without a credential unless
+`--insecure-no-auth` is given, which is accepted on loopback only. There is no LDAP support and no TLS on these two.
+
+**The cluster is not ready for an untrusted network.** `kore-coord` and `kore-worker` have no usable authentication:
+`KORE_AUTH_REQUIRED=1` makes the coordinator check tokens, but the `kore-coord` binary has no way to issue one to a
+client or worker. Bind them beyond loopback only on a firewalled network.
+
+Settings and breaking changes: [`NETWORK_SECURITY.md`](NETWORK_SECURITY.md).

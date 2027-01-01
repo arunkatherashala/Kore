@@ -1,3 +1,9 @@
+{{- if not .Values.allowUnauthenticatedCluster }}
+{{- fail "KORE coordinator and workers have no authentication. Read docs/NETWORK_SECURITY.md, then set allowUnauthenticatedCluster=true." }}
+{{- end }}
+{{- if ne .Values.coordinator.service.type "ClusterIP" }}
+{{- fail "coordinator.service.type must be ClusterIP: the coordinator has no authentication." }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +29,6 @@ spec:
           imagePullPolicy: {{ .Values.coordinator.image.pullPolicy }}
           command: ["kore-coord"]
           args:
-            - "--bind"
             - "0.0.0.0:{{ .Values.coordinator.service.port }}"
           ports:
             - name: coord
@@ -49,3 +54,50 @@ spec:
   selector:
     app: kore-coordinator
     release: {{ .Release.Name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-coordinator
+spec:
+  podSelector:
+    matchLabels:
+      app: kore-coordinator
+      release: {{ .Release.Name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kore-worker
+              release: {{ .Release.Name }}
+        - podSelector:
+            matchLabels:
+              kore-client: "true"
+      ports:
+        - port: {{ .Values.coordinator.service.port }}
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-worker
+spec:
+  podSelector:
+    matchLabels:
+      app: kore-worker
+      release: {{ .Release.Name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kore-coordinator
+              release: {{ .Release.Name }}
+        - podSelector:
+            matchLabels:
+              app: kore-worker
+              release: {{ .Release.Name }}
+      ports:
+        - port: {{ .Values.worker.port }}
+          protocol: TCP

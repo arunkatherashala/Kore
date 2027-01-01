@@ -24,8 +24,21 @@ spec:
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
           command: ["kore-worker"]
           args:
-            - "--coordinator"
             - "{{ .Release.Name }}-coordinator:{{ .Values.coordinator.service.port }}"
+            - "$(POD_NAME)"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: KORE_WORKER_BIND
+              value: "0.0.0.0:{{ .Values.worker.port }}"
+            - name: KORE_WORKER_ADVERTISE
+              value: "$(POD_IP)"
           ports:
             - name: worker
               containerPort: {{ .Values.worker.port }}

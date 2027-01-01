@@ -2,14 +2,11 @@
 //!
 //! Features:
 //! - JWT token generation and validation
-//! - LDAP user authentication
 //! - Role-Based Access Control (RBAC)
-//! - Rate limiting per user/IP
 
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 /// JWT claims structure
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -109,34 +106,6 @@ impl TokenManager {
         )
         .map(|data| data.claims)
         .map_err(|e| format!("Token validation failed: {}", e))
-    }
-}
-
-/// LDAP authentication (stub for integration)
-pub struct LdapAuth {
-    server_url: String,
-}
-
-impl LdapAuth {
-    pub fn new(server_url: &str) -> Self {
-        Self {
-            server_url: server_url.to_string(),
-        }
-    }
-
-    /// Authenticate user with LDAP (stub: would connect to real LDAP server)
-    pub async fn authenticate(&self, username: &str, password: &str) -> Result<Role, String> {
-        // In production: connect to LDAP server at self.server_url
-        // For now: mock authentication
-        if username == "admin" && password == "admin_pass" {
-            Ok(Role::Admin)
-        } else if username == "user" && password == "user_pass" {
-            Ok(Role::User)
-        } else if username == "viewer" && password == "viewer_pass" {
-            Ok(Role::Viewer)
-        } else {
-            Err("Invalid credentials".to_string())
-        }
     }
 }
 

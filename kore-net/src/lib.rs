@@ -345,9 +345,10 @@ pub fn network_shuffle_enabled() -> bool {
     }
 }
 
-/// Worker task listener bind (default all interfaces).
+/// Worker task listener bind (default loopback). The task protocol has no
+/// authentication: set `KORE_WORKER_BIND` only on a trusted network.
 pub fn worker_bind_addr() -> String {
-    std::env::var("KORE_WORKER_BIND").unwrap_or_else(|_| "0.0.0.0:0".into())
+    std::env::var("KORE_WORKER_BIND").unwrap_or_else(|_| "127.0.0.1:0".into())
 }
 
 /// Address workers advertise to coordinator (`host:port`). Falls back to listener local addr.

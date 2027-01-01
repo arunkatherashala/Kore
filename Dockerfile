@@ -71,17 +71,23 @@ ENTRYPOINT ["kore-coord"]
 # Build image:
 #   docker build -t kore-engine:1.8.0 .
 # 
+# WARNING: the coordinator and workers have no authentication and no TLS.
+# They listen on 127.0.0.1 inside the container unless told otherwise. Do not
+# publish their ports; use a private Docker network.
+#
+#   docker network create --internal kore-net
+#
 # Run as coordinator:
-#   docker run -d --name kore-coord \
-#     -p 9876:9876 \
-#     -p 9877:9877 \
+#   docker run -d --name kore-coord --network kore-net \
+#     -e KORE_COORD_BIND=0.0.0.0:9876 \
 #     -v kore-data:/app/data \
 #     kore-engine:1.8.0
 #
 # Run as worker (connect to coordinator):
-#   docker run -d --name kore-worker \
-#     kore-engine:1.8.0 \
-#     kore-worker --coordinator kore-coord:9876
+#   docker run -d --name kore-worker --network kore-net \
+#     -e KORE_WORKER_BIND=0.0.0.0:9877 -e KORE_WORKER_ADVERTISE=kore-worker \
+#     --entrypoint kore-worker \
+#     kore-engine:1.8.0 kore-coord:9876 worker-1
 #
 # Run CLI (one-shot query):
 #   docker run --rm kore-engine:1.8.0 \
