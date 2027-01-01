@@ -128,6 +128,11 @@ fn ungrouped_projection(s: &SelectStmt) -> bool {
 /// range (2^53) on this block, so it has to run in the general path, which works on the integers themselves.
 /// One pass per referenced column; the bound is deliberately loose.
 pub fn big_int_agg(s: &SelectStmt, block: &DataBlock) -> bool {
+    big_int_exprs(&s.projections, s.having.as_ref(), block)
+}
+
+/// `big_int_agg` for a select list and HAVING whose column names are those of `block`.
+pub fn big_int_exprs(projections: &[Projection], having: Option<&Expr>, block: &DataBlock) -> bool {
     const EXACT: f64 = 9_007_199_254_740_992.0;
     let risky = |e: &Expr| any_node(e, &|x| {
         let Expr::Agg { func, expr } = x else { return false };
@@ -141,8 +146,7 @@ pub fn big_int_agg(s: &SelectStmt, block: &DataBlock) -> bool {
         };
         int_bound(expr, &|c| column_bound(block, c)).is_some_and(|b| b * rows >= EXACT)
     });
-    s.projections.iter().any(|p| matches!(p, Projection::Expr { expr, .. } if risky(expr)))
-        || s.having.as_ref().is_some_and(|h| risky(h))
+    projections.iter().any(|p| matches!(p, Projection::Expr { expr, .. } if risky(expr))) || having.is_some_and(|h| risky(h))
 }
 
 /// True when `+ - *` in an inner-join ON predicate could leave BIGINT. Such a predicate must not move to WHERE:
@@ -169,7 +173,11 @@ pub fn on_may_overflow(s: &SelectStmt, ctx: &KqlContext) -> bool {
 fn column_bound(block: &DataBlock, e: &Expr) -> Option<f64> {
     let name = match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => return None };
     match &crate::executor::find_col(block, &name)?.data {
-        ColumnData::Int64(v) => Some(v.iter().fold(0u64, |m, x| m.max(x.unwrap_or(0).unsigned_abs())) as f64),
+        ColumnData::Int64(v) => {
+            use rayon::prelude::*;
+            let top = |c: &[Option<i64>]| c.iter().fold(0u64, |m, x| m.max(x.unwrap_or(0).unsigned_abs()));
+            Some(v.par_chunks(65_536).map(top).reduce(|| 0, u64::max) as f64)
+        }
         _ => None,
     }
 }

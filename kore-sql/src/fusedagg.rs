@@ -2052,6 +2052,9 @@ fn try_fused_impl(stmt: &SelectStmt, src: &DataBlock, alias: &str, conjuncts: &[
         columns: src.columns.iter().map(|c| Column { name: format!("{alias}.{}", c.name), data: c.data.take_rows_compact(&(0..64.min(src.num_rows)).collect::<Vec<_>>()) }).collect(),
     };
     if crate::general::block_needs_general(stmt, &sample) { return None; }
+    // the sample gives the column types; how large the integers are takes the whole column
+    let having = match &stmt.having { Some(h) => Some(unq(h, alias)?), None => None };
+    if crate::general::big_int_exprs(&projections, having.as_ref(), src) { return None; }
     run(Request { block: src, pred: pred.as_ref(), group_cols: &group_cols, projections: &projections, key_prefix: Some(alias), having: having_hint_for(stmt) })
 }
 
