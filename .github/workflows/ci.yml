@@ -39,6 +39,8 @@ jobs:
             packages: -p kore-ffi
           - group: io
             packages: -p kore-parquet -p kore-io -p kore-delta -p kore-iceberg -p kore-object-store -p kore-spill -p kore-catalog -p kore-mcp
+          - group: servers
+            packages: -p kore-api -p kore-server
           - group: other
             packages: -p kore-jit -p kore-mlx -p kore-kafka -p kore-node -p kore-dist-net -p kore-compress
     steps:

@@ -11,6 +11,15 @@ use tokio::sync::RwLock;
 use kore_core::{ColumnData, DataBlock, DataType};
 use kore_sql::KqlContext;
 
+pub mod config;
+use config::Auth;
+
+// Limits on attacker-controlled message lengths.
+const MAX_STARTUP_LEN: i32 = 10_000;
+const MAX_PASSWORD_LEN: i32 = 4_096;
+const MAX_MESSAGE_LEN: i32 = 16 * 1024 * 1024;
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 // ─── PG type OIDs ───────────────────────────────────────────────────────────
 
 const PG_TYPE_BOOL: i32 = 16;
@@ -77,10 +86,11 @@ pub struct PgWireCodec;
 impl PgWireCodec {
     /// Read the startup message (no leading type byte).
     pub async fn read_startup(stream: &mut TcpStream) -> std::io::Result<StartupParams> {
-        let len = Self::read_i32(stream).await? as usize;
-        if len < 8 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "startup too short"));
+        let len = Self::read_i32(stream).await?;
+        if !(8..=MAX_STARTUP_LEN).contains(&len) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad startup length"));
         }
+        let len = len as usize;
         let version = Self::read_i32(stream).await?;
         let version_major = (version >> 16) as u16;
         let version_minor = (version & 0xFFFF) as u16;
@@ -97,8 +107,11 @@ impl PgWireCodec {
     pub async fn read_message(stream: &mut TcpStream) -> std::io::Result<PgMessage> {
         let mut tag = [0u8; 1];
         stream.read_exact(&mut tag).await?;
-        let len = Self::read_i32(stream).await? as usize;
-        let body_len = if len >= 4 { len - 4 } else { 0 };
+        let len = Self::read_i32(stream).await?;
+        if !(4..=MAX_MESSAGE_LEN).contains(&len) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bad message length"));
+        }
+        let body_len = len as usize - 4;
         let mut body = vec![0u8; body_len];
         if body_len > 0 {
             stream.read_exact(&mut body).await?;
@@ -369,6 +382,7 @@ pub struct KoreServer {
     #[allow(dead_code)]
     addr: String,
     ctx: Arc<RwLock<KqlContext>>,
+    auth: Auth,
 }
 
 impl KoreServer {
@@ -376,14 +390,45 @@ impl KoreServer {
         Self {
             addr: addr.to_string(),
             ctx: Arc::new(RwLock::new(KqlContext::new())),
+            auth: Auth::Unconfigured,
         }
+    }
+
+    pub fn with_auth(mut self, auth: Auth) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Require a password; `user` also restricts the user name.
+    pub fn with_password(self, user: Option<&str>, password: &str) -> Self {
+        self.with_auth(Auth::password(user, password))
+    }
+
+    /// Serve without a password. `serve` still insists on a loopback listener.
+    pub fn allow_no_auth(self) -> Self {
+        self.with_auth(Auth::Disabled)
     }
 
     pub async fn register_table(&self, name: &str, block: DataBlock) {
         self.ctx.write().await.register(name, block);
     }
 
-    pub async fn serve(&self, listener: TcpListener) {
+    /// Accept connections forever. Returns an error without accepting anything
+    /// if no authentication was chosen, or if it is disabled on a listener that
+    /// is not loopback.
+    pub async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
+        let refuse = |m: &str| {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string()))
+        };
+        match self.auth {
+            Auth::Unconfigured => {
+                return refuse("no authentication configured: call with_password or allow_no_auth")
+            }
+            Auth::Disabled if !listener.local_addr()?.ip().is_loopback() => {
+                return refuse("authentication may only be disabled on a loopback listener")
+            }
+            _ => {}
+        }
         loop {
             let (stream, peer) = match listener.accept().await {
                 Ok(conn) => conn,
@@ -394,27 +439,70 @@ impl KoreServer {
             };
             eprintln!("[kore-server] connection from {peer}");
             let ctx = Arc::clone(&self.ctx);
+            let auth = self.auth.clone();
             tokio::spawn(async move {
-                if let Err(e) = Self::handle_connection(stream, ctx).await {
+                if let Err(e) = Self::handle_connection(stream, ctx, auth).await {
                     eprintln!("[kore-server] connection error: {e}");
                 }
             });
         }
     }
 
+    /// Startup (declining SSL / GSS encryption) and password exchange.
+    /// `Ok(false)` means the client was rejected.
+    async fn handshake(stream: &mut TcpStream, auth: &Auth) -> std::io::Result<bool> {
+        let mut startup = PgWireCodec::read_startup(stream).await?;
+        // SSLRequest / GSSENCRequest: answer 'N' and read the real startup.
+        for _ in 0..2 {
+            if startup.version_major != 1234 || !matches!(startup.version_minor, 5679 | 5680) {
+                break;
+            }
+            stream.write_all(b"N").await?;
+            startup = PgWireCodec::read_startup(stream).await?;
+        }
+        if startup.version_major != 3 {
+            return Ok(false);
+        }
+        eprintln!("[kore-server] startup v{}.{}", startup.version_major, startup.version_minor);
+
+        if !matches!(auth, Auth::Password { .. }) {
+            return Ok(matches!(auth, Auth::Disabled));
+        }
+        let user = startup.params.iter().find(|(k, _)| k == "user").map_or("", |(_, v)| v.as_str());
+
+        // AuthenticationCleartextPassword
+        stream.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 3]).await?;
+        let mut tag = [0u8; 1];
+        stream.read_exact(&mut tag).await?;
+        let len = PgWireCodec::read_i32(stream).await?;
+        let mut ok = false;
+        if tag[0] == b'p' && (5..=MAX_PASSWORD_LEN).contains(&len) {
+            let mut body = vec![0u8; len as usize - 4];
+            stream.read_exact(&mut body).await?;
+            ok = body.pop() == Some(0) && auth.verify(user, &body);
+        }
+        if !ok {
+            PgWireCodec::write_response(stream, &PgResponse::ErrorResponse {
+                severity: "FATAL".into(),
+                message: "password authentication failed".into(),
+                code: "28P01".into(),
+            }).await?;
+            stream.shutdown().await?;
+        }
+        Ok(ok)
+    }
+
     async fn handle_connection(
         mut stream: TcpStream,
         ctx: Arc<RwLock<KqlContext>>,
+        auth: Auth,
     ) -> std::io::Result<()> {
-        // 1. Startup handshake
-        let startup = PgWireCodec::read_startup(&mut stream).await?;
-        eprintln!("[kore-server] startup v{}.{} params={:?}",
-            startup.version_major, startup.version_minor, startup.params);
-
-        // SSL request (80877103) — reject with 'N' and re-read the real startup
-        if startup.version_major == 1234 && startup.version_minor == 5679 {
-            stream.write_all(b"N").await?;
-            return Box::pin(Self::handle_connection(stream, ctx)).await;
+        // 1. Startup handshake and authentication
+        let accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, Self::handshake(&mut stream, &auth))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "handshake timed out"))??;
+        if !accepted {
+            return Ok(());
         }
 
         PgWireCodec::write_response(&mut stream, &PgResponse::AuthOk).await?;

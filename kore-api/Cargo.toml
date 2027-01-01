@@ -3,6 +3,9 @@ name    = "kore-api"
 version = "2.0.0"
 edition = "2021"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "kore-api"
 path = "src/main.rs"
@@ -23,10 +26,9 @@ serde_json    = { workspace = true }
 thiserror     = { workspace = true }
 # Phase 2E: Security & Authentication
 jsonwebtoken  = "9.2"
-ldap3         = "0.11"
 governor      = "0.7"
-axum-server   = { version = "0.6", features = ["tls-rustls"] }
-rustls-pemfile = "2.0"
+sha2          = "0.10"
+subtle        = "2"
 uuid          = { workspace = true }
 chrono        = "0.4"
 

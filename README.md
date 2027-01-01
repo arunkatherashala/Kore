@@ -67,9 +67,10 @@ Known correctness and security risks are in the [audit of 2026-12-24](docs/revie
 - **No JIT compiler.** `kore-jit` is hand-specialised Rust with no code generation at run time, used only by `kore-tpch`.
 - **SIMD is limited.** One AVX-512 path in `kore-sql` (run-time detected). The rest is ordinary Rust.
   `kore-simd` is not used by the SQL engine.
-- **No enterprise security.** The LDAP code in `kore-api` is a mock with fixed test credentials, `/auth/login`
-  issues a token from a username alone, and `kore-api` binds `0.0.0.0`. Do not expose it to a network. Coordinator
-  authentication is off by default.
+- **No enterprise security.** There is no LDAP and `kore-server` and `kore-api` have no TLS. Both bind to
+  `127.0.0.1` and need a configured password or token to start. The cluster (`kore-coord`, `kore-worker`) has no
+  usable authentication: run it only on loopback or a firewalled network. See
+  [`docs/NETWORK_SECURITY.md`](docs/NETWORK_SECURITY.md).
 - `kore-self` (the Digital Life tools) and `kore-orc` are **not in this branch**.
 
 ## Quick start

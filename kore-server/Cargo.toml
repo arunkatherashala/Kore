@@ -15,4 +15,6 @@ kore-core = { workspace = true }
 kore-sql = { path = "../kore-sql" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.10"
+subtle = "2"
 

@@ -2,21 +2,21 @@
 //!
 //! Provides per-user and per-IP rate limiting using token bucket algorithm
 
-use governor::{Quota, RateLimiter};
+use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::Mutex;
 
 /// Rate limiter for API endpoints
 pub struct RateLimitManager {
     // Per-user limiters
-    user_limiters: Mutex<HashMap<String, RateLimiter>>,
+    user_limiters: Mutex<HashMap<String, DefaultDirectRateLimiter>>,
     // Per-IP limiters
-    ip_limiters: Mutex<HashMap<String, RateLimiter>>,
+    ip_limiters: Mutex<HashMap<String, DefaultDirectRateLimiter>>,
     // Default quota: 1000 requests per second
     default_quota: Quota,
 }
 
+#[allow(dead_code)] // only login limiting is wired up
 impl RateLimitManager {
     /// Create new rate limit manager
     pub fn new() -> Self {

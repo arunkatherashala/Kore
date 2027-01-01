@@ -32,6 +32,8 @@ switch ($Role) {
     }
     "worker" {
         $env:KORE_WORKER_ADVERTISE = $LanIp
+        # Worker default is loopback; listen on the LAN address only (no authentication).
+        $env:KORE_WORKER_BIND = "${LanIp}:0"
         Write-Host "[LAN] Worker -> coord $coord advertise $LanIp"
         & $exeWorker $coord "worker-$LanIp"
     }

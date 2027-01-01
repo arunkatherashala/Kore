@@ -323,27 +323,20 @@ result = session.query("""
 
 ### Setup Cluster
 
-**1. Start Coordinator (Master)**
+**Warning:** the coordinator and workers have no authentication and no TLS. They listen on `127.0.0.1` by default.
+Listen on another address only on a trusted, firewalled network. See `docs/NETWORK_SECURITY.md`.
+Multi-machine operation is not proven.
+
+**1. Start Coordinator**
 ```bash
-kore-coordinator \
-  --bind 0.0.0.0:9999 \
-  --workers 2 \
-  --shuffle-store /data/shuffle
+KORE_COORD_BIND=192.168.1.100:9999 kore-coord
 ```
 
-**2. Start Workers (Slave Nodes)**
+**2. Start Workers**
 ```bash
-# Worker 1
-kore-worker \
-  --id worker1 \
-  --bind 0.0.0.0:9998 \
-  --coordinator 192.168.1.100:9999
-
-# Worker 2
-kore-worker \
-  --id worker2 \
-  --bind 0.0.0.0:9998 \
-  --coordinator 192.168.1.100:9999
+# on 192.168.1.101
+KORE_WORKER_BIND=192.168.1.101:9998 KORE_WORKER_ADVERTISE=192.168.1.101 \
+  kore-worker 192.168.1.100:9999 worker1
 ```
 
 **3. Connect Python Client**
@@ -605,8 +598,9 @@ cargo run --release -p kore-tpch
 kore-cli
 
 # Start HTTP server
-kore-server --bind 0.0.0.0:8080
-# Then: curl -X POST http://localhost:8080/sql -d "SELECT 1"
+# PostgreSQL wire protocol on 127.0.0.1:5433 (see docs/NETWORK_SECURITY.md)
+KORE_SERVER_PASSWORD=<choose-one> kore-server
+# Then: psql "host=127.0.0.1 port=5433 sslmode=disable"
 ```
 
 ### Get Help

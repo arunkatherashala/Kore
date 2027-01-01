@@ -1,3 +1,8 @@
+# WARNING: the coordinator and workers have NO authentication and NO TLS. Anyone who can reach
+# their ports can run queries. Set to true only if the pod network is trusted and NetworkPolicy
+# is enforced. The chart does not render while this is false.
+allowUnauthenticatedCluster: false
+
 coordinator:
   replicas: 1
   image:
