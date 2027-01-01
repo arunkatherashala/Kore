@@ -1,10 +1,13 @@
 name: Publish to PyPI
 
+# Manual only. A tag push no longer publishes; the run must be started by hand with the word "publish".
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type publish to upload to PyPI'
+        required: true
+        default: ''
 
 permissions:
   contents: read
@@ -12,6 +15,7 @@ permissions:
 jobs:
   build-and-publish:
     name: Build and publish Python wheel
+    if: ${{ inputs.confirm == 'publish' }}
     runs-on: ubuntu-latest
 
     steps:
