@@ -4,14 +4,16 @@
 //! reference path (every fast path switched off, `testing::run_reference`) and the two answers are
 //! compared: same column count, same row count, same rows (in order only when the statement has an ORDER BY),
 //! numbers within a relative tolerance of 1e-9, NULL equal to NULL. On a mismatch the REFERENCE answer is returned
-//! and an entry is recorded (`KqlContext::verify_log`, SQL `SELECT * FROM kore_verify_log()`).
+//! and an entry is recorded (`KqlContext::verify_log`, SQL `SELECT * FROM kore_verify_log()`). When the reference
+//! path fails (error or panic) the statement FAILS with a "not verified" error: a picked statement is never
+//! answered unchecked (docs/VERIFY_EVIDENCE.md).
 //!
 //! The switches are off for the reference run only (kore-join `switches`): queries running at the same moment are not
 //! affected, and verified queries may run at the same time (docs/VERIFY_RACE.md).
 //! Sampling is deterministic: query number `n` (counted per context) is checked when
 //! `splitmix64(seed ^ n ^ fnv(sql)) / 2^64 < p` (`SET verify_seed = <u64>`, default 0).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
@@ -49,8 +51,8 @@ impl VerifyMode {
 pub struct VerifyEntry {
     /// Number of the query in this context's verified sequence.
     pub seq: u64,
-    /// `mismatch` (the reference answer was returned) or `reference_error` (the reference path failed; the fast
-    /// answer was returned unchecked).
+    /// `mismatch` (the reference answer was returned) or `reference_error` (the reference path failed; the
+    /// statement returned an error).
     pub kind: String,
     pub query: String,
     /// Plan / switch summary of the fast run.
@@ -103,7 +105,18 @@ pub struct VerifyStats {
 
 const LOG_MAX: usize = 1000;
 
-thread_local! { static IN_VERIFY: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static IN_VERIFY: Cell<bool> = const { Cell::new(false) };
+    static OUTCOME: Cell<&'static str> = const { Cell::new("not_verified_off") };
+    static FAIL_REFERENCE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// What `run` did with the last statement of this thread (evidence records; an outer statement writes last).
+pub(crate) fn last_outcome() -> &'static str { OUTCOME.with(Cell::get) }
+
+/// TEST ONLY: make the reference path of statements run on this thread fail with this message (`"panic"` = panic).
+#[doc(hidden)]
+pub fn fail_reference_for_test(message: Option<&str>) { FAIL_REFERENCE.with(|f| *f.borrow_mut() = message.map(String::from)); }
 
 fn splitmix64(mut z: u64) -> u64 {
     z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -194,7 +207,16 @@ pub(crate) fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
 /// Run `fast` (the normal query), and when this statement is picked, the same query on the reference path;
 /// compare and return the reference answer on a mismatch.
 pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<DataBlock, KoreError> + Sync) -> Result<DataBlock, KoreError> {
-    let Some(seq) = ctx.verify_state().pick(sql) else { return fast() };
+    let Some(seq) = ctx.verify_state().pick(sql) else {
+        let why = match ctx.verify_state().mode() {
+            VerifyMode::Off => "not_verified_off",
+            _ if !eligible(sql) => "not_verified_ineligible",
+            _ => "not_verified_not_sampled",
+        };
+        let r = fast();
+        OUTCOME.with(|o| o.set(why));
+        return r;
+    };
     IN_VERIFY.with(|c| c.set(true));
     struct Reset;
     impl Drop for Reset {
@@ -205,7 +227,12 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<
     let Ok(fblock) = fres else { return fres };
     // the switches are off for this run only (never process-wide: other queries may be running, docs/VERIFY_RACE.md);
     // a panic on the reference path is a reference failure, not the caller's
-    let rres = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::testing::run_reference(&fast)))
+    let injected = FAIL_REFERENCE.with(|f| f.borrow().clone());
+    let rres = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match injected {
+        Some(m) if m == "panic" => panic!("injected reference panic"),
+        Some(m) => Ok(Err(KoreError::InvalidArgument(m))),
+        None => crate::testing::run_reference(&fast),
+    }))
         .unwrap_or_else(|_| Err("reference path panicked".into()))
         .unwrap_or_else(|e| Err(KoreError::InvalidArgument(e)));
     let fast_plan = format!("fast paths on (default switches){}", ctx.plan_summary(sql));
@@ -218,18 +245,20 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<
         Err(e) => {
             st.record(VerifyEntry { seq, kind: "reference_error".into(), query: sql.to_string(), fast_plan, reference_plan,
                 fast_rows: fblock.num_rows, reference_rows: 0, first_diff: format!("reference failed: {e}") });
-            return Ok(fblock);
+            return Err(KoreError::InvalidArgument(format!("verify: not verified, the reference path failed, so no answer is returned: {e}")));
         }
     };
     let (ordered, shape_only) = order_shape(sql, ctx);
     match compare(&fblock, &rblock, ordered, shape_only) {
         None => {
             if trace() { eprintln!("[verify] ok seq={seq} rows={}", fblock.num_rows); }
+            OUTCOME.with(|o| o.set(if shape_only { "shape_only" } else { "verified" }));
             Ok(fblock)
         }
         Some(diff) => {
             st.record(VerifyEntry { seq, kind: "mismatch".into(), query: sql.to_string(), fast_plan, reference_plan,
                 fast_rows: fblock.num_rows, reference_rows: rblock.num_rows, first_diff: diff });
+            OUTCOME.with(|o| o.set("mismatch_reference_returned"));
             Ok(rblock)
         }
     }

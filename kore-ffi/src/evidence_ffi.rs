@@ -124,6 +124,9 @@ fn opt_flags(s: &TableSource) -> i32 { s.option("flags").and_then(|f| f.parse().
 
 /// Re-run `rec` in a fresh context loaded from the recorded sources only. Returns the new result hash.
 pub fn replay_evidence(rec: &EvidenceRecord) -> Result<String, String> {
+    // a changed v2 record is not replayed; with KORE_EVIDENCE_KEY set it must also carry a matching MAC.
+    // v1 records have nothing to check (the caller sees "record_version": 1).
+    if rec.version != 1 { rec.verify(evidence::env_key().as_deref()).map_err(|e| format!("{e}"))?; }
     let mut ctx = KqlContext::new();
     for part in rec.dialect.split(';') {
         match part { "dquote=string" => ctx.set_dquote_strings(true), "sf=on" => ctx.set_sf_dialect(true), _ => {} }
@@ -164,7 +167,7 @@ pub fn replay_evidence(rec: &EvidenceRecord) -> Result<String, String> {
             }
         }
         let b = ctx.get(t).ok_or_else(|| format!("input {t} did not load"))?;
-        let h = evidence::content_hash(b);
+        let h = evidence::content_hash_for(rec.version, b);
         if h != inp.content_hash { return Err(format!("input {t}: content hash {h} differs from the recorded {}", inp.content_hash)); }
     }
     let want: Vec<&str> = rec.switches.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
@@ -176,7 +179,7 @@ pub fn replay_evidence(rec: &EvidenceRecord) -> Result<String, String> {
     // only this replay runs with the recorded switches, not other sessions of the process (docs/VERIFY_RACE.md)
     let run = || ctx.query(&rec.sql).map_err(|e| format!("{e}"));
     let b = if want.is_empty() { run()? } else { kore_sql::testing::run_with_switches(&want, run)?? };
-    Ok(evidence::result_hash(&b, rec.ordered))
+    Ok(evidence::result_hash_for(rec.version, &b, rec.ordered))
 }
 
 /// Write the session's last evidence record as a `.kore` table. 0 on success, -1 on error (kore_last_error()).
@@ -189,7 +192,7 @@ pub unsafe extern "C" fn kore_session_save_evidence(sess: *const KoreSession, pa
 
 /// Replay the evidence record stored in the `.kore` file `path` (written by `SET evidence_dir` or
 /// kore_session_save_evidence) in a fresh session. Returns a JSON object (free with kore_free_string):
-/// `{"recorded": hash, "replayed": hash, "same": bool, "inputs": n}`; NULL on error (kore_last_error()),
+/// `{"recorded": hash, "replayed": hash, "same": bool, "inputs": n, "record_version": 1|2, "signed": bool}`; NULL on error (kore_last_error()),
 /// e.g. when an input's files or content differ from the record.
 #[no_mangle]
 pub unsafe extern "C" fn kore_evidence_replay(path: *const c_char) -> *mut c_char {
@@ -197,7 +200,8 @@ pub unsafe extern "C" fn kore_evidence_replay(path: *const c_char) -> *mut c_cha
     let rec = match evidence::load(std::path::Path::new(p)) { Ok(r) => r, Err(e) => { set_error(format!("{e}")); return std::ptr::null_mut(); } };
     match replay_evidence(&rec) {
         Ok(h) => {
-            let json = serde_json::json!({"recorded": rec.result_hash, "replayed": h, "same": h == rec.result_hash, "inputs": rec.inputs.len()}).to_string();
+            let json = serde_json::json!({"recorded": rec.result_hash, "replayed": h, "same": h == rec.result_hash, "inputs": rec.inputs.len(), "record_version": rec.version,
+                "signed": rec.signature.starts_with("hmac-sha256:")}).to_string();
             CString::new(json).map(|c| c.into_raw()).unwrap_or(std::ptr::null_mut())
         }
         Err(e) => { set_error(e); std::ptr::null_mut() }

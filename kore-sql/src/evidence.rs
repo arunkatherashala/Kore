@@ -8,16 +8,25 @@
 //! Replaying a record (load the recorded inputs again, check their files and content hashes, run the SQL, hash) lives
 //! where the loaders are: `kore_evidence_replay` in kore-ffi.
 //!
-//! Result hash (encoding `v1`): every cell is encoded canonically (NULL; integers, and floats that hold an integer
-//! below 2^53, as the integer; other floats with 13 significant digits, so the last bits of a parallel sum do not
-//! change it; booleans; text as UTF-8), rows are hashed, and the row hashes are combined in order when the statement
-//! has a top-level ORDER BY, else as a multiset (sum and xor of mixed row hashes). Column count and row count are
-//! part of the hash; column names are not.
+//! Hashes (record format `v2`): SHA-256 over an exact encoding. Per column: name (length prefixed) and type tag
+//! (int, float, bool, text; dictionary text is text). Per cell: a NULL tag, or a value tag and the value: integers
+//! and floats as 8 bytes (floats by their bits, with -0.0 stored as 0.0 and every NaN as one NaN), text length
+//! prefixed. Rows are hashed one by one; the row digests are fed into the result hash in order when the statement
+//! has a top-level ORDER BY, else sorted (a multiset: duplicates count). A float that differs in its last bit (a
+//! parallel sum can) gives a different hash.
+//!
+//! A `v2` record also carries `record_hash` (SHA-256 over all its other fields) and `signature`: `unsigned`, or
+//! `hmac-sha256:<hex>` when a key was given (`KqlContext::set_evidence_key`, else the `KORE_EVIDENCE_KEY`
+//! environment variable). No key is ever generated, stored or logged. `EvidenceRecord::verify` checks both; `v1`
+//! records are still read (`version == 1`, old hashes via `result_hash_for`, no integrity check).
+//! What this proves and what it does not: docs/VERIFY_EVIDENCE.md.
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 /// Engine id written into records: `git <sha>` when built with `KORE_GIT_SHA` set, else the crate version.
@@ -72,6 +81,8 @@ pub struct InputEvidence {
 /// The evidence of one statement.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EvidenceRecord {
+    /// Record format: 2 (current) or 1 (old, read only).
+    pub version: u32,
     pub engine: String,
     pub switches: String,
     pub verify: String,
@@ -82,6 +93,39 @@ pub struct EvidenceRecord {
     pub result_cols: u64,
     pub result_hash: String,
     pub inputs: Vec<InputEvidence>,
+    /// What the self-checking mode did for this result (v2): `verified`, `shape_only` (LIMIT without ORDER BY: row
+    /// values not compared), `mismatch_reference_returned`, `not_verified_off`, `not_verified_not_sampled`,
+    /// `not_verified_ineligible`.
+    pub verification: String,
+    /// SHA-256 over every other field except `signature` (v2).
+    pub record_hash: String,
+    /// `unsigned` or `hmac-sha256:<hex>`.
+    pub signature: String,
+}
+
+/// Whether the MAC of a record was checked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SignatureStatus {
+    /// The record carries no MAC.
+    Unsigned,
+    /// The MAC matches the key.
+    Valid,
+    /// The record carries a MAC but no key was given, so it was not checked.
+    NotChecked,
+}
+
+/// Outcome of `EvidenceRecord::verify`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Verification {
+    pub version: u32,
+    /// `record_hash` was present and matches (never for v1).
+    pub integrity: bool,
+    pub signature: SignatureStatus,
+}
+
+/// `KORE_EVIDENCE_KEY`, when set and not empty.
+pub fn env_key() -> Option<Vec<u8>> {
+    std::env::var_os("KORE_EVIDENCE_KEY").map(|v| v.into_encoded_bytes()).filter(|v| !v.is_empty())
 }
 
 // ---- hashing ----
@@ -93,6 +137,7 @@ fn splitmix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+// v1 hashes: kept only to read and re-check old records (not cryptographic).
 struct Fnv(u64);
 impl Fnv {
     fn new() -> Self { Fnv(0xcbf2_9ce4_8422_2325) }
@@ -128,8 +173,7 @@ fn row_hashes(b: &DataBlock) -> Vec<u64> {
     }).collect()
 }
 
-/// Result hash of `b` (encoding v1, see the module comment): 32 hex digits.
-pub fn result_hash(b: &DataBlock, ordered: bool) -> String {
+fn result_hash_v1(b: &DataBlock, ordered: bool) -> String {
     let rh = row_hashes(b);
     let (x, y) = if ordered {
         let mut a = 0x1234_5678_9abc_def0u64;
@@ -148,13 +192,74 @@ pub fn result_hash(b: &DataBlock, ordered: bool) -> String {
     format!("{a:016x}{c:016x}")
 }
 
-/// Content hash of a registered table: column names and every row, in order.
-pub fn content_hash(b: &DataBlock) -> String {
+fn content_hash_v1(b: &DataBlock) -> String {
     let mut h = Fnv::new();
     for c in &b.columns { h.bytes(c.name.to_ascii_lowercase().as_bytes()); h.bytes(b"\0"); }
     let names = splitmix64(h.0);
-    let r = result_hash(b, true);
+    let r = result_hash_v1(b, true);
     format!("{}{:016x}", &r[..16], splitmix64(names ^ u64::from_str_radix(&r[16..], 16).unwrap_or(0)))
+}
+
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
+fn put_bytes(h: &mut Sha256, b: &[u8]) {
+    h.update((b.len() as u64).to_le_bytes());
+    h.update(b);
+}
+
+fn type_tag(c: &ColumnData) -> u8 {
+    match c { ColumnData::Int64(_) => b'i', ColumnData::Float64(_) => b'f', ColumnData::Bool(_) => b'b', _ => b's' }
+}
+
+fn put_cell(h: &mut Sha256, c: &ColumnData, r: usize) {
+    const NULL: [u8; 1] = [0];
+    const VALUE: [u8; 1] = [1];
+    match c {
+        ColumnData::Int64(v) => match v[r] { Some(i) => { h.update(VALUE); h.update(i.to_le_bytes()); } None => h.update(NULL) },
+        ColumnData::Float64(v) => match v[r] {
+            Some(f) => {
+                let bits = if f.is_nan() { 0x7ff8_0000_0000_0000 } else if f == 0.0 { 0 } else { f.to_bits() };
+                h.update(VALUE);
+                h.update(bits.to_le_bytes());
+            }
+            None => h.update(NULL),
+        },
+        ColumnData::Bool(v) => match v[r] { Some(b) => { h.update(VALUE); h.update([b as u8]); } None => h.update(NULL) },
+        _ => match c.get_str(r) { Some(s) => { h.update(VALUE); put_bytes(h, s.as_bytes()); } None => h.update(NULL) },
+    }
+}
+
+fn table_hash(domain: &str, b: &DataBlock, ordered: bool) -> String {
+    let mut rows: Vec<[u8; 32]> = (0..b.num_rows).map(|r| {
+        let mut h = Sha256::new();
+        for c in &b.columns { put_cell(&mut h, &c.data, r); }
+        h.finalize().into()
+    }).collect();
+    if !ordered { rows.sort_unstable(); }
+    let mut h = Sha256::new();
+    put_bytes(&mut h, domain.as_bytes());
+    h.update([ordered as u8]);
+    h.update((b.columns.len() as u64).to_le_bytes());
+    h.update((b.num_rows as u64).to_le_bytes());
+    for c in &b.columns { put_bytes(&mut h, c.name.as_bytes()); h.update([type_tag(&c.data)]); }
+    for r in &rows { h.update(r); }
+    hex(&h.finalize())
+}
+
+/// Result hash of `b` (v2, see the module comment): 64 hex digits.
+pub fn result_hash(b: &DataBlock, ordered: bool) -> String { table_hash("kore-evidence/v2/result", b, ordered) }
+
+/// Content hash of a registered table (v2): column names, types and every row, in order.
+pub fn content_hash(b: &DataBlock) -> String { table_hash("kore-evidence/v2/content", b, true) }
+
+/// `result_hash` as a record of format `version` computes it.
+pub fn result_hash_for(version: u32, b: &DataBlock, ordered: bool) -> String {
+    if version == 1 { result_hash_v1(b, ordered) } else { result_hash(b, ordered) }
+}
+
+/// `content_hash` as a record of format `version` computes it.
+pub fn content_hash_for(version: u32, b: &DataBlock) -> String {
+    if version == 1 { content_hash_v1(b) } else { content_hash(b) }
 }
 
 // ---- state ----
@@ -173,6 +278,18 @@ pub struct EvidenceState {
     last: Mutex<Option<EvidenceRecord>>,
     /// table name -> (Arc address, rows, content hash)
     hashes: Mutex<HashMap<String, (usize, usize, String)>>,
+    /// signing key given by the caller (never written anywhere)
+    key: Mutex<Option<Vec<u8>>>,
+}
+
+impl crate::KqlContext {
+    /// Key used to sign evidence records with HMAC-SHA256; `None` = fall back to `KORE_EVIDENCE_KEY`, else records
+    /// are `unsigned`. An empty key is an error. Deliberately not a SQL `SET`: statement text is recorded.
+    pub fn set_evidence_key(&self, key: Option<&[u8]>) -> Result<(), KoreError> {
+        if key.is_some_and(|k| k.is_empty()) { return Err(KoreError::InvalidArgument("evidence key is empty".into())); }
+        *self.evidence_state().key.lock().unwrap() = key.map(<[u8]>::to_vec);
+        Ok(())
+    }
 }
 
 impl EvidenceState {
@@ -218,7 +335,8 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, force: bool, run: impl FnO
     let down = Down;
     let res = run();
     drop(down);
-    let block = res?;
+    // a failed statement has no evidence: the previous record must not pass for its own
+    let block = res.inspect_err(|_| *st.last.lock().unwrap() = None)?;
     let rec = build(ctx, sql, &block);
     if let Some(dir) = st.dir() {
         let n = st.seq.fetch_add(1, Ordering::Relaxed);
@@ -287,7 +405,8 @@ fn build(ctx: &crate::KqlContext, sql: &str, block: &DataBlock) -> EvidenceRecor
         let source = ctx.table_source(&t).cloned().unwrap_or_else(|| TableSource::new("memory", ""));
         inputs.push(InputEvidence { table: t, source, rows: arc.num_rows as u64, content_hash: h });
     }
-    EvidenceRecord {
+    let mut rec = EvidenceRecord {
+        version: 2,
         engine: engine_id(),
         switches: crate::testing::active_switches(),
         verify: ctx.verify_mode().label(),
@@ -298,17 +417,23 @@ fn build(ctx: &crate::KqlContext, sql: &str, block: &DataBlock) -> EvidenceRecor
         result_cols: block.columns.len() as u64,
         result_hash: result_hash(block, ordered),
         inputs,
-    }
+        verification: crate::selfcheck::last_outcome().into(),
+        record_hash: String::new(),
+        signature: String::new(),
+    };
+    let key = st.key.lock().unwrap().clone().or_else(env_key);
+    rec.seal(key.as_deref());
+    rec
 }
 
 // ---- record <-> table ----
 
 impl EvidenceRecord {
-    /// The record as a table: columns `section`, `item`, `key`, `value` (all text).
-    pub fn to_block(&self) -> Result<DataBlock, KoreError> {
+    fn rows(&self) -> Vec<[String; 4]> {
+        let old = self.version == 1;
         let mut rows: Vec<[String; 4]> = Vec::new();
         let mut put = |s: &str, i: &str, k: &str, v: String| rows.push([s.into(), i.into(), k.into(), v]);
-        put("record", "", "format", "kore-evidence v1".into());
+        put("record", "", "format", if old { "kore-evidence v1" } else { "kore-evidence v2" }.into());
         put("record", "", "engine", self.engine.clone());
         put("record", "", "switches", self.switches.clone());
         put("record", "", "verify", self.verify.clone());
@@ -317,8 +442,13 @@ impl EvidenceRecord {
         put("record", "", "ordered", self.ordered.to_string());
         put("record", "", "result_rows", self.result_rows.to_string());
         put("record", "", "result_cols", self.result_cols.to_string());
-        put("record", "", "hash_encoding", "v1".into());
+        put("record", "", "hash_encoding", if old { "v1" } else { "v2" }.into());
         put("record", "", "result_hash", self.result_hash.clone());
+        if !old {
+            put("record", "", "verification", self.verification.clone());
+            put("record", "", "record_hash", self.record_hash.clone());
+            put("record", "", "signature", self.signature.clone());
+        }
         for inp in &self.inputs {
             let t = inp.table.as_str();
             let s = &inp.source;
@@ -338,18 +468,88 @@ impl EvidenceRecord {
             }
             for d in &s.delete_files { put("delete_file", t, d, String::new()); }
         }
+        rows
+    }
+
+    /// The record as a table: columns `section`, `item`, `key`, `value` (all text).
+    pub fn to_block(&self) -> Result<DataBlock, KoreError> {
+        let rows = self.rows();
         let col = |i: usize, name: &str| Column { name: name.into(), data: ColumnData::Str(rows.iter().map(|r| Some(r[i].clone())).collect()) };
         DataBlock::new(vec![col(0, "section"), col(1, "item"), col(2, "key"), col(3, "value")])
     }
 
-    /// Read a record back from its table (`to_block`).
+    /// Every field except `record_hash` and `signature`, each string length prefixed.
+    fn canonical(&self) -> Vec<u8> {
+        let rows: Vec<[String; 4]> = self.rows().into_iter()
+            .filter(|r| !(r[0] == "record" && (r[2] == "record_hash" || r[2] == "signature"))).collect();
+        let mut out = b"kore-evidence/v2/record".to_vec();
+        out.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+        for s in rows.iter().flatten() {
+            out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
+        out
+    }
+
+    /// Set `record_hash` and `signature` from the current fields (v2; a v1 record has neither).
+    pub fn seal(&mut self, key: Option<&[u8]>) {
+        if self.version == 1 { return; }
+        let bytes = self.canonical();
+        self.record_hash = hex(&Sha256::digest(&bytes));
+        self.signature = match key.filter(|k| !k.is_empty()) {
+            Some(k) => format!("hmac-sha256:{}", hex(&mac(k, &bytes).finalize().into_bytes())),
+            None => "unsigned".into(),
+        };
+    }
+
+    /// Check the record itself (not the result: `verify_result`). With a key, the record must carry a MAC made
+    /// with it; unsigned and v1 records are rejected.
+    pub fn verify(&self, key: Option<&[u8]>) -> Result<Verification, KoreError> {
+        let bad = |m: &str| KoreError::InvalidArgument(format!("evidence verification failed: {m}"));
+        if key.is_some_and(|k| k.is_empty()) { return Err(bad("the key is empty")); }
+        match self.version {
+            1 if key.is_some() => Err(bad("a v1 record cannot be signed, and a key was given")),
+            1 => Ok(Verification { version: 1, integrity: false, signature: SignatureStatus::Unsigned }),
+            2 => {
+                let bytes = self.canonical();
+                if hex(&Sha256::digest(&bytes)) != self.record_hash { return Err(bad("record hash differs: the record was changed")); }
+                let signature = if self.signature == "unsigned" {
+                    if key.is_some() { return Err(bad("the record is unsigned and a key was given")); }
+                    SignatureStatus::Unsigned
+                } else {
+                    let tag = self.signature.strip_prefix("hmac-sha256:").and_then(unhex32).ok_or_else(|| bad("malformed signature"))?;
+                    match key {
+                        Some(k) => { mac(k, &bytes).verify_slice(&tag).map_err(|_| bad("signature does not match"))?; SignatureStatus::Valid }
+                        None => SignatureStatus::NotChecked,
+                    }
+                };
+                Ok(Verification { version: 2, integrity: true, signature })
+            }
+            v => Err(bad(&format!("unknown record version {v}"))),
+        }
+    }
+
+    /// Check that `block` is the result this record describes.
+    pub fn verify_result(&self, block: &DataBlock) -> Result<(), KoreError> {
+        if block.num_rows as u64 != self.result_rows || block.columns.len() as u64 != self.result_cols
+            || result_hash_for(self.version, block, self.ordered) != self.result_hash {
+            return Err(KoreError::InvalidArgument("evidence verification failed: the result differs from the record".into()));
+        }
+        Ok(())
+    }
+
+    /// Read a record back from its table (`to_block`). A v2 table must be exactly what `to_block` writes.
     pub fn from_block(b: &DataBlock) -> Result<EvidenceRecord, KoreError> {
         let bad = |m: String| KoreError::InvalidArgument(format!("evidence record: {m}"));
         let col = |n: &str| b.columns.iter().find(|c| c.name == n).ok_or_else(|| bad(format!("no column {n}")));
         let (cs, ci, ck, cv) = (col("section")?, col("item")?, col("key")?, col("value")?);
         let g = |c: &Column, r: usize| c.data.get_str(r).unwrap_or("").to_string();
         let mut rec = EvidenceRecord::default();
-        let mut format_ok = false;
+        rec.version = match (0..b.num_rows).find(|&r| g(cs, r) == "record" && g(ck, r) == "format").map(|r| g(cv, r)).as_deref() {
+            Some("kore-evidence v1") => 1,
+            Some("kore-evidence v2") => 2,
+            other => return Err(bad(format!("not a kore-evidence v1 or v2 table (format {other:?})"))),
+        };
         let num = |v: &str| v.parse::<u64>().map_err(|_| bad(format!("not a number: {v}")));
         for r in 0..b.num_rows {
             let (s, i, k, v) = (g(cs, r), g(ci, r), g(ck, r), g(cv, r));
@@ -360,7 +560,12 @@ impl EvidenceRecord {
             };
             match s.as_str() {
                 "record" => match k.as_str() {
-                    "format" => format_ok = v == "kore-evidence v1",
+                    // a v2 record relabelled as v1 must not pass as an old one
+                    "verification" | "record_hash" | "signature" if rec.version == 1 => return Err(bad(format!("v1 record with v2 field {k}"))),
+                    "hash_encoding" if rec.version == 1 && v != "v1" => return Err(bad(format!("v1 record with hash encoding {v}"))),
+                    "verification" => rec.verification = v,
+                    "record_hash" => rec.record_hash = v,
+                    "signature" => rec.signature = v,
                     "engine" => rec.engine = v,
                     "switches" => rec.switches = v,
                     "verify" => rec.verify = v,
@@ -402,9 +607,31 @@ impl EvidenceRecord {
                 _ => {}
             }
         }
-        if !format_ok { return Err(bad("not a kore-evidence v1 table".into())); }
+        if rec.version == 1 {
+            rec.signature = "unsigned".into();
+        } else {
+            // unknown, repeated, reordered or derived rows that were edited would otherwise be ignored
+            let want = rec.to_block()?;
+            let same = b.num_rows == want.num_rows && b.columns.len() == want.columns.len()
+                && b.columns.iter().zip(&want.columns).all(|(x, y)| x.name == y.name && (0..b.num_rows).all(|r| x.data.get_str(r) == y.data.get_str(r)));
+            if !same { return Err(bad("the table was changed (it is not what the record writes)".into())); }
+        }
         Ok(rec)
     }
+}
+
+fn mac(key: &[u8], bytes: &[u8]) -> Hmac<Sha256> {
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
+    m.update(bytes);
+    m
+}
+
+/// 64 lower-case hex digits.
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() { *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?; }
+    Some(out)
 }
 
 /// Write `rec` as a `.kore` table.
