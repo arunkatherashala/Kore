@@ -37,7 +37,8 @@ fn par_filter_errors() {
         for q in QS {
             // serial reference on a small table: must be an error
             let small = run(1000, Some(999), q);
-            if q.contains("CAST") { assert!(small.is_err(), "serial path should fail (switches={on}): {q}: {small:?}"); } else { eprintln!("a+b serial (switches={on}): {small:?}"); }
+            // casts of bad text and BIGINT overflow must fail; 10 / 0 is NULL, so that query succeeds
+            assert_eq!(small.is_err(), q.contains("CAST") || q.contains("a + b"), "serial outcome (switches={on}): {q}: {small:?}");
             // parallel: bad row in the last chunk, and one in the middle
             for n in [150_000usize, 1_000_000] {
                 for at in [n - 1, n / 2] {
