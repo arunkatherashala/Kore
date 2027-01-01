@@ -4899,7 +4899,20 @@ fn filter_block_rows(block: DataBlock, pred: &Expr, ctx: &KqlContext) -> Result<
         crate::general::filter_rows_with_subqueries(&block, pred, ctx)?
     } else if n >= 100_000 {
         use rayon::prelude::*;
-        (0..n).into_par_iter().map(|r| eval_bool_ctx(pred, &block, r, ctx)).collect()
+        // scalar failures live in a per-thread slot: collect them per chunk on the worker, re-raise on this thread in chunk order
+        const CHUNK: usize = 16_384;
+        let prior = crate::scalar::take_error();
+        let parts: Vec<(Vec<bool>, Option<String>)> = (0..n.div_ceil(CHUNK)).into_par_iter().map(|c| {
+            let v: Vec<bool> = (c * CHUNK..((c + 1) * CHUNK).min(n)).map(|r| eval_bool_ctx(pred, &block, r, ctx)).collect();
+            (v, crate::scalar::take_error())
+        }).collect();
+        if let Some(p) = prior { crate::scalar::set_error(p); }
+        let mut out = Vec::with_capacity(n);
+        for (v, e) in parts {
+            if let Some(e) = e { crate::scalar::set_error(e); }
+            out.extend(v);
+        }
+        out
     } else {
         (0..n).map(|r| eval_bool_ctx(pred, &block, r, ctx)).collect()
     };
