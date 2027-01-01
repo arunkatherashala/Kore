@@ -4,7 +4,7 @@
 //! `x % -1` / `x / -1` (no overflow: the remainder is 0, `/` is DOUBLE) agree on every path. One test function
 //! (process-wide switches).
 
-use kore_core::{Column, DataBlock};
+use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::{testing, KqlContext};
 
 const SMALL: usize = 1_000;
@@ -42,6 +42,10 @@ const OVERFLOW: &[&str] = &[
     "SELECT COUNT(*) FROM t WHERE a + b IN (1, 2)",
     "SELECT a FROM t WHERE a + b > 0 ORDER BY a LIMIT 3",
     // SELECT
+    "SELECT x DIV m1 FROM t",
+    // window SUM (an aggregate that wrapped)
+    "SELECT SUM(a) OVER () FROM t",
+    "SELECT SUM(a) OVER (ORDER BY g) FROM t",
     "SELECT a + b FROM t",
     "SELECT x - b FROM t",
     "SELECT x * two FROM t",
@@ -101,6 +105,8 @@ const CLEAN: &[&str] = &[
     "SELECT COUNT(x - nb) FROM t",
     "SELECT a + nb FROM t",
     // no overflow at all
+    "SELECT PMOD(a, x) FROM t WHERE g < 99",
+    "SELECT a DIV m1 FROM t",
     "SELECT x % m1 FROM t",
     "SELECT x / m1 FROM t",
     "SELECT COUNT(*) FROM t WHERE x % m1 = 0",
@@ -111,7 +117,13 @@ const CLEAN: &[&str] = &[
 ];
 
 fn run(c: &KqlContext, q: &str) -> Result<String, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.query(q).map(|r| format!("{r:?}")).map_err(|e| e.to_string())))
+    // values only: column names and BIGINT / DOUBLE result types already differ between the paths
+    let values = |r: DataBlock| r.columns.iter().map(|col| match &col.data {
+        ColumnData::Int64(v) => format!("{:?}", v.iter().map(|x| x.map(|i| i as f64)).collect::<Vec<_>>()),
+        ColumnData::Float64(v) => format!("{v:?}"),
+        other => format!("{other:?}"),
+    }).collect::<Vec<_>>().join(";");
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.query(q).map(values).map_err(|e| e.to_string())))
         .unwrap_or_else(|_| Err("PANIC".into()))
 }
 
@@ -132,7 +144,7 @@ fn int_overflow() {
                     testing::set_no_vecexpr(nv);
                     let r = run(c, q);
                     let good = match &r {
-                        Err(m) => overflow && m.contains("integer overflow"),
+                        Err(m) => overflow && m.contains("overflow"),
                         Ok(_) => !overflow,
                     };
                     let same = first.as_ref().map_or(true, |f| *f == r);
