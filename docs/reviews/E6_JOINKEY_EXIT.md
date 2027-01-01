@@ -18,3 +18,6 @@ Exit tests (all must pass after the fix):
 Before the first commit, after one red run: two expectations were moved out of `join_agrees_with_where` into a
 test that pins them, because the column-to-column predicate (not the join) is what differs: it says NaN <> NaN
 and 2^53+1 = 2^53.0 (spec J5 asks to pin current predicate behaviour; changing it is E7/E8).
+
+Correction (2027-01-01): a plain column filter `WHERE a = b` still treats NaN as unequal, so NaN equality matches
+GROUP BY and DISTINCT but not WHERE. Open item: make WHERE agree.
