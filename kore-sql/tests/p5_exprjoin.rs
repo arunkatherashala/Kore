@@ -147,8 +147,8 @@ fn comma_joins_with_offsets() {
     ] { check(&c, q, "comma"); }
 }
 
-/// Keys above 2^53 / wrapping arithmetic: the old evaluators compare through f64 there, so the reference is computed
-/// here with the row evaluator's semantics (exact integers, wrapping).
+/// Keys above 2^53: the reference is computed here with exact integers. A key expression that leaves BIGINT for any
+/// row is an overflow error (round E7b; it used to wrap).
 #[test]
 fn keys_above_2_pow_53_are_exact() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -162,23 +162,32 @@ fn keys_above_2_pow_53_are_exact() {
     let mut c = KqlContext::new();
     c.register("ta", ta);
     c.register("tb", tb);
-    type F = fn(i64, i64) -> bool;
+    /// None: the key expression overflows BIGINT
+    type F = fn(i64, i64) -> Option<bool>;
     let cases: [(&str, usize, F); 7] = [
-        ("a.big = b.big + 1", 0, |x, y| x == y.wrapping_add(1)),
-        ("a.big + 1 = b.big", 0, |x, y| x.wrapping_add(1) == y),
-        ("a.big = b.big - 3", 0, |x, y| x == y.wrapping_sub(3)),
-        ("a.ed = b.ed + 1", 1, |x, y| x == y.wrapping_add(1)),
-        ("a.ed + 1 = b.ed", 1, |x, y| x.wrapping_add(1) == y),
-        ("a.ed * 2 = b.ed", 1, |x, y| x.wrapping_mul(2) == y),
-        ("a.ed = b.ed * 2 + 1", 1, |x, y| x == y.wrapping_mul(2).wrapping_add(1)),
+        ("a.big = b.big + 1", 0, |x, y| y.checked_add(1).map(|k| x == k)),
+        ("a.big + 1 = b.big", 0, |x, y| x.checked_add(1).map(|k| k == y)),
+        ("a.big = b.big - 3", 0, |x, y| y.checked_sub(3).map(|k| x == k)),
+        ("a.ed = b.ed + 1", 1, |x, y| y.checked_add(1).map(|k| x == k)),
+        ("a.ed + 1 = b.ed", 1, |x, y| x.checked_add(1).map(|k| k == y)),
+        ("a.ed * 2 = b.ed", 1, |x, y| x.checked_mul(2).map(|k| k == y)),
+        ("a.ed = b.ed * 2 + 1", 1, |x, y| y.checked_mul(2).and_then(|k| k.checked_add(1)).map(|k| x == k)),
     ];
     for (cond, ci, f) in cases {
         let (xs, ys) = &cols[ci];
-        let mut want = 0i64;
-        for x in xs.iter().flatten() { for y in ys.iter().flatten() { if f(*x, *y) { want += 1; } } }
+        let (mut want, mut overflow) = (0i64, false);
+        for x in xs.iter().flatten() { for y in ys.iter().flatten() {
+            match f(*x, *y) { Some(true) => want += 1, Some(false) => {}, None => overflow = true }
+        } }
         for kind in ["JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"] {
             // matched pairs only: count rows with both sides present
-            let got = c.query(&format!("SELECT COUNT(*) AS n FROM ta a {kind} tb b ON {cond} WHERE a.v IS NOT NULL AND b.v IS NOT NULL")).unwrap();
+            let got = c.query(&format!("SELECT COUNT(*) AS n FROM ta a {kind} tb b ON {cond} WHERE a.v IS NOT NULL AND b.v IS NOT NULL"));
+            if overflow {
+                let e = got.map(|_| ()).expect_err(cond).to_string();
+                assert!(e.contains("overflow"), "{kind}: {cond}: {e}");
+                continue;
+            }
+            let got = got.unwrap();
             match got.columns[0].data.get_value(0) { kore_core::Value::Int(n) => assert_eq!(n, want, "{kind}: {cond}"), v => panic!("{v:?}") }
         }
     }
