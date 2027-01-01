@@ -4,84 +4,68 @@
 //! Handles many-to-many by buffering equal-key groups.
 
 use std::cmp::Ordering;
-use kore_core::{compare_join_keys, DataBlock, JoinType, KoreError};
-use crate::{hash_join::build_result, JoinConfig};
+use rayon::prelude::*;
+use kore_core::{DataBlock, JoinType, KoreError};
+use crate::{hash_join::build_result, join_keys, JoinConfig, JoinKey};
 
 pub struct SortMergeJoin;
 
+/// Row keys in key order (ties in row order).
+fn sorted_keys(block: &DataBlock, col: &str) -> Result<Vec<(JoinKey, usize)>, KoreError> {
+    let mut v: Vec<(JoinKey, usize)> = join_keys(block, col)?.into_iter().zip(0..).collect();
+    v.par_sort_unstable();
+    Ok(v)
+}
+
 impl SortMergeJoin {
+    /// Output rows are in key order: unmatched NULL keys first, NaN last.
     pub fn join(
         left:  &DataBlock,
         right: &DataBlock,
         cfg:   &JoinConfig,
     ) -> Result<DataBlock, KoreError> {
-        let left_s  = left.sort_by(&cfg.left_key,  true)?;
-        let right_s = right.sort_by(&cfg.right_key, true)?;
+        let ls = sorted_keys(left, &cfg.left_key)?;
+        let rs = sorted_keys(right, &cfg.right_key)?;
+        let keep_left = matches!(cfg.join_type, JoinType::Left | JoinType::Full);
+        let keep_right = matches!(cfg.join_type, JoinType::Right | JoinType::Full);
 
         let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-        let mut right_matched = vec![false; right_s.num_rows];
+        let (mut l, mut r) = (0usize, 0usize);
 
-        let mut l = 0usize;
-        let mut r = 0usize;
-
-        while l < left_s.num_rows && r < right_s.num_rows {
-            let lk = left_s.join_key(l, &cfg.left_key)?;
-            let rk = right_s.join_key(r, &cfg.right_key)?;
-
-            match compare_join_keys(&lk, &rk) {
-                Ordering::Equal => {
-                    // Buffer all left rows with this key
-                    let l_start = l;
-                    let lk_ref  = lk.clone();
-                    while l < left_s.num_rows && left_s.join_key(l, &cfg.left_key)? == lk_ref {
-                        l += 1;
-                    }
-                    // Buffer all right rows with this key
-                    let r_start = r;
-                    let rk_ref  = rk.clone();
-                    while r < right_s.num_rows && right_s.join_key(r, &cfg.right_key)? == rk_ref {
-                        right_matched[r] = true;
-                        r += 1;
-                    }
-                    // Cross-product of matching groups
-                    for li in l_start..l {
-                        for ri in r_start..r {
-                            pairs.push((Some(li), Some(ri)));
-                        }
-                    }
-                }
+        while l < ls.len() || r < rs.len() {
+            let ord = match (ls.get(l), rs.get(r)) {
+                // a NULL key is passed over one row at a time: it matches nothing
+                (Some((a, _)), Some((b, _))) => match a.cmp(b) {
+                    Ordering::Equal if a.is_null() => Ordering::Less,
+                    o => o,
+                },
+                (Some(_), None) => Ordering::Less,
+                _ => Ordering::Greater,
+            };
+            match ord {
                 Ordering::Less => {
-                    if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
-                        pairs.push((Some(l), None));
-                    }
+                    if keep_left { pairs.push((Some(ls[l].1), None)); }
                     l += 1;
                 }
                 Ordering::Greater => {
-                    if matches!(cfg.join_type, JoinType::Right | JoinType::Full) {
-                        pairs.push((None, Some(r)));
-                    }
-                    right_matched[r] = true;
+                    if keep_right { pairs.push((None, Some(rs[r].1))); }
                     r += 1;
+                }
+                Ordering::Equal => {
+                    let key = &ls[l].0;
+                    let l_end = l + ls[l..].iter().take_while(|x| x.0 == *key).count();
+                    let r_end = r + rs[r..].iter().take_while(|x| x.0 == *key).count();
+                    for &(_, li) in &ls[l..l_end] {
+                        for &(_, ri) in &rs[r..r_end] {
+                            pairs.push((Some(li), Some(ri)));
+                        }
+                    }
+                    (l, r) = (l_end, r_end);
                 }
             }
         }
 
-        // Remaining left rows (LEFT / FULL)
-        while l < left_s.num_rows {
-            if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
-                pairs.push((Some(l), None));
-            }
-            l += 1;
-        }
-        // Remaining right rows (RIGHT / FULL)
-        while r < right_s.num_rows {
-            if matches!(cfg.join_type, JoinType::Right | JoinType::Full) {
-                pairs.push((None, Some(r)));
-            }
-            r += 1;
-        }
-
-        build_result(&left_s, &right_s, &pairs)
+        build_result(left, right, &pairs)
     }
 }
 

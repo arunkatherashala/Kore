@@ -4108,7 +4108,7 @@ fn jhash(c: JCell<'_>) -> u64 {
         JCell::I(i) if i.unsigned_abs() > (1u64 << 53) => (i as u64) ^ 0x4444,
         JCell::F(f) if f.is_finite() && f.fract() == 0.0 && f.abs() > BIG && f.abs() < 9.2e18 => (f as i64 as u64) ^ 0x4444,
         JCell::I(i) => (i as f64).to_bits(),
-        JCell::F(f) => (if f == 0.0 { 0.0f64 } else { f }).to_bits(),
+        JCell::F(f) => float_key(f),
         JCell::B(b) => 0x5555 + b as u64,
         JCell::S(s) => { let mut h = 0xcbf2_9ce4_8422_2325u64; for b in s.bytes() { h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3); } h ^ (s.len() as u64).rotate_left(40) }
     }
@@ -4122,7 +4122,7 @@ fn jeq(a: JCell<'_>, b: JCell<'_>) -> bool {
     }
     match (a, b) {
         (JCell::I(x), JCell::I(y)) => x == y,
-        (JCell::F(x), JCell::F(y)) => x == y,
+        (JCell::F(x), JCell::F(y)) => x == y || (x.is_nan() && y.is_nan()),
         (JCell::I(i), JCell::F(f)) | (JCell::F(f), JCell::I(i)) => int_float(i, f),
         (JCell::S(x), JCell::S(y)) => x == y,
         (JCell::B(x), JCell::B(y)) => x == y,
@@ -4353,7 +4353,7 @@ fn key_bytes(vals: &[ExprVal], out: &mut Vec<u8>) -> bool {
             ExprVal::Int(i) if i.unsigned_abs() > (1u64 << 53) => { out.push(4); out.extend_from_slice(&i.to_le_bytes()); }
             ExprVal::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() > 9007199254740992.0 && f.abs() < 9.2e18 => { out.push(4); out.extend_from_slice(&(*f as i64).to_le_bytes()); }
             ExprVal::Int(i)   => { out.push(1); out.extend_from_slice(&(*i as f64).to_bits().to_le_bytes()); }
-            ExprVal::Float(f) => { out.push(1); out.extend_from_slice(&(if *f == 0.0 { 0.0f64 } else { *f }).to_bits().to_le_bytes()); }
+            ExprVal::Float(f) => { out.push(1); out.extend_from_slice(&float_key(*f).to_le_bytes()); }
             ExprVal::Str(s)   => { out.push(2); out.extend_from_slice(&(s.len() as u32).to_le_bytes()); out.extend_from_slice(s.as_bytes()); }
             ExprVal::Bool(b)  => { out.push(3); out.push(*b as u8); }
             ExprVal::Null     => return false,

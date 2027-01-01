@@ -3413,6 +3413,7 @@ name = "kore-sortmerge"
 version = "1.0.0"
 dependencies = [
  "kore-core",
+ "kore-join",
  "rayon",
 ]
 

@@ -1,7 +1,8 @@
 //! KORE Layer 71 — Sort-merge join + broadcast join with auto strategy selection.
 
 use std::collections::HashMap;
-use kore_core::{Column, DataBlock, JoinKey, compare_join_keys};
+use kore_core::{Column, DataBlock};
+use kore_join::JoinKey;
 use rayon::prelude::*;
 
 // ─── Join strategy ────────────────────────────────────────────────────────────
@@ -97,8 +98,11 @@ pub fn sort_merge_join(
         .map(|i| (col_key(right_col, i), i))
         .collect();
 
-    left_pairs.par_sort_unstable_by(|(a, _), (b, _)| compare_join_keys(a, b));
-    right_pairs.par_sort_unstable_by(|(a, _), (b, _)| compare_join_keys(a, b));
+    // NULL keys match nothing (inner join), so they never enter the merge
+    left_pairs.retain(|(k, _)| !k.is_null());
+    right_pairs.retain(|(k, _)| !k.is_null());
+    left_pairs.par_sort_unstable();
+    right_pairs.par_sort_unstable();
 
     // 2. Two-pointer merge
     let mut left_idx  = Vec::new();
@@ -108,7 +112,7 @@ pub fn sort_merge_join(
     let mut ri = 0usize;
 
     while li < left_pairs.len() && ri < right_pairs.len() {
-        match compare_join_keys(&left_pairs[li].0, &right_pairs[ri].0) {
+        match left_pairs[li].0.cmp(&right_pairs[ri].0) {
             std::cmp::Ordering::Less    => { li += 1; }
             std::cmp::Ordering::Greater => { ri += 1; }
             std::cmp::Ordering::Equal   => {
@@ -148,7 +152,8 @@ pub fn broadcast_join(
     let small_col = small.column(small_key).expect("small key column");
     let mut hmap: HashMap<JoinKey, Vec<usize>> = HashMap::with_capacity(small.num_rows);
     for r in 0..small.num_rows {
-        hmap.entry(col_key(small_col, r)).or_default().push(r);
+        let k = col_key(small_col, r);
+        if !k.is_null() { hmap.entry(k).or_default().push(r); }
     }
 
     let large_col = large.column(large_key).expect("large key column");
@@ -237,7 +242,7 @@ pub fn nested_loop_join(
     for l in 0..left.num_rows {
         let lk = col_key(lc, l);
         for r in 0..right.num_rows {
-            if lk == col_key(rc, r) {
+            if lk.matches(&col_key(rc, r)) {
                 li.push(l);
                 ri.push(r);
             }

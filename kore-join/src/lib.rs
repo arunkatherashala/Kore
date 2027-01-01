@@ -5,6 +5,7 @@
 //!   • Broadcast Join   — broadcast the smaller side; ideal when one side fits in memory
 //!   • Sort-Merge Join  — O(n log n + m log m); handles arbitrarily large tables
 
+pub mod key;
 pub mod hash_join;
 pub mod broadcast_join;
 pub mod sort_merge_join;
@@ -12,6 +13,7 @@ pub mod typed_keys;
 pub mod switches;
 
 pub use hash_join::{HashJoin, gather_rows, clone_column, take_rows_par, set_serial_join, serial_join, is_identity, set_no_identity_gather, text_keys, join_text_row_ids, set_no_text_join, text_join_on, set_no_dict_gather};
+pub use key::{join_keys, JoinKey};
 pub use broadcast_join::BroadcastJoin;
 pub use sort_merge_join::SortMergeJoin;
 

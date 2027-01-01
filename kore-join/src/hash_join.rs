@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use rayon::prelude::*;
-use kore_core::{Column, DataBlock, JoinKey, JoinType, KoreError};
+use kore_core::{Column, DataBlock, JoinType, KoreError};
 
-use crate::JoinConfig;
+use crate::{join_keys, JoinConfig, JoinKey};
 use std::sync::atomic::Ordering;
 
 static SERIAL: crate::switches::Switch = crate::switches::Switch::new(0);
@@ -84,14 +84,14 @@ impl HashJoin {
 
         // ── Fallback: generic JoinKey path (handles Str/Bool/Null keys) ────────
         let mut table: HashMap<JoinKey, Vec<usize>> = HashMap::with_capacity(right.num_rows);
-        for i in 0..right.num_rows {
-            let key = join_key(right, i, &cfg.right_key)?;
+        for (i, key) in join_keys(right, &cfg.right_key)?.into_iter().enumerate() {
             // a NULL key equals nothing, not even another NULL
-            if key == JoinKey::Null { continue; }
+            if key.is_null() { continue; }
             table.entry(key).or_default().push(i);
         }
         let table = Arc::new(table);
 
+        let left_keys = join_keys(left, &cfg.left_key)?;
         let n_left = left.num_rows;
         let n_threads = rayon::current_num_threads();
         let chunk_sz = ((n_left + n_threads - 1) / n_threads).max(1);
@@ -104,13 +104,12 @@ impl HashJoin {
                 if start >= end { return vec![]; }
                 let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
                 for l in start..end {
-                    if let Ok(key) = join_key(left, l, &cfg.left_key) {
-                        let hit = if key == JoinKey::Null { None } else { table.get(&key) };
-                        if let Some(right_rows) = hit {
-                            for &r in right_rows { pairs.push((Some(l), Some(r))); }
-                        } else if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
-                            pairs.push((Some(l), None));
-                        }
+                    let key = &left_keys[l];
+                    let hit = if key.is_null() { None } else { table.get(key) };
+                    if let Some(right_rows) = hit {
+                        for &r in right_rows { pairs.push((Some(l), Some(r))); }
+                    } else if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
+                        pairs.push((Some(l), None));
                     }
                 }
                 pairs
@@ -687,20 +686,6 @@ pub fn take_rows_par(src: &kore_core::ColumnData, idx: &[usize]) -> kore_core::C
     let n = src.len();
     let ix: Vec<u32> = idx.par_iter().map(|&i| if i < n { i as u32 } else { u32::MAX }).collect();
     gather(src, &ix)
-}
-
-/// Join key of a cell. Floats are comparable (an integral float equals the same integer, so a DOUBLE key can
-/// join a BIGINT key); NULL stays `JoinKey::Null`, which never matches.
-fn join_key(block: &DataBlock, row: usize, col: &str) -> Result<JoinKey, KoreError> {
-    let c = block.column(col).ok_or_else(|| KoreError::ColumnNotFound(col.into()))?;
-    Ok(match c.data.get_value(row) {
-        kore_core::Value::Float(f) => {
-            if f.is_nan() { JoinKey::Null }
-            else if f.fract() == 0.0 && f.abs() < 9.0e15 { JoinKey::Int(f as i64) }
-            else { JoinKey::Str(format!("float#{:?}", f)) }
-        }
-        v => JoinKey::from(&v),
-    })
 }
 
 /// Materialise a DataBlock from (left_idx | None, right_idx | None) pairs.

@@ -326,8 +326,8 @@ pub(crate) fn partitioned_group_by(
 // ─── Grace-hash JOIN ─────────────────────────────────────────────────────────
 
 fn join_key_hash(data: &ColumnData, row: usize) -> u64 {
-    // Mirrors kore_core::JoinKey equality: Int / Bool / Str; everything else (NULL,
-    // Float64) is the single "Null" key.  Equal keys MUST hash equally on both sides.
+    // Mirrors kore_join::JoinKey equality: keys that match MUST hash equally on both sides,
+    // so a float with an exact integer value hashes as that integer.
     let mut h = DefaultHasher::new();
     match data {
         ColumnData::Int64(v) => match v[row] {
@@ -342,7 +342,11 @@ fn join_key_hash(data: &ColumnData, row: usize) -> u64 {
             Some(s) => { 2u8.hash(&mut h); s.hash(&mut h); }
             None    => 3u8.hash(&mut h),
         },
-        ColumnData::Float64(_) => 3u8.hash(&mut h),
+        ColumnData::Float64(v) => match v[row].map(kore_join::JoinKey::from_f64) {
+            Some(kore_join::JoinKey::Int(i)) => { 0u8.hash(&mut h); i.hash(&mut h); }
+            Some(kore_join::JoinKey::Float(b)) => { 4u8.hash(&mut h); b.hash(&mut h); }
+            _ => 3u8.hash(&mut h),
+        },
     }
     mix(h.finish())
 }

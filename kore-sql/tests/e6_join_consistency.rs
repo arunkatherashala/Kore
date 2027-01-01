@@ -82,3 +82,21 @@ fn group_by_has_one_nan_group() {
     ctx.register("t", DataBlock::new(vec![Column::float64("k", vec![Some(f64::NAN), Some(other_nan), Some(0.0), Some(-0.0)])]).unwrap());
     assert_eq!(ctx.query("SELECT k, COUNT(*) FROM t GROUP BY k").unwrap().num_rows, 2);
 }
+
+/// Grace-hash join with every row on one key: one partitioning pass (no recursion), at most 64 files per side,
+/// and each input row written once.
+#[test]
+fn one_shared_key_spills_a_bounded_amount() {
+    const N: usize = 3000;
+    for (key, want) in [(None, 0), (Some(f64::NAN), 2 * N as i64), (Some(1.5), 2 * N as i64)] {
+        let mut ctx = KqlContext::new();
+        ctx.register("l", DataBlock::new(vec![Column::float64("a", vec![key; N])]).unwrap());
+        ctx.register("r", DataBlock::new(vec![Column::float64("b", vec![key; 2])]).unwrap());
+        ctx.set_memory_limit(1);
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM l JOIN r ON l.a = r.b"), want, "{key:?}");
+        let st = ctx.spill_stats();
+        assert_eq!(st.join_spills, 1, "{key:?}");
+        assert!(st.files_created <= 128, "{key:?}: {} files", st.files_created);
+        assert!(st.bytes_written < 1 << 20, "{key:?}: {} bytes", st.bytes_written);
+    }
+}
