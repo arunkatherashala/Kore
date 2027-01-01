@@ -178,6 +178,11 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                 if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum()) }
             }
         }
+        "AVG" if !live.is_empty() && live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) => {
+            // exact integer total, rounded once
+            let total: i128 = live.iter().map(|&r| if let V::Int(i) = arg(0, r) { *i as i128 } else { 0 }).sum();
+            V::Float(total as f64 / live.len() as f64)
+        }
         "AVG" => { let xs = floats(&live); if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum::<f64>() / xs.len() as f64) } }
         "MIN" | "MAX" => {
             // exact decimals too wide for a double are text, but compare as numbers

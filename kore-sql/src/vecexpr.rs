@@ -753,6 +753,29 @@ fn filter_idx_with(pred: &Expr, block: &DataBlock, sets: Option<&[(&[Option<i64>
     Some(out)
 }
 
+/// May `e` be BIGINT-valued? Integer `+ - * %` is exact (and reports overflow) in the row interpreter; the f64
+/// kernels here and in `fusedagg` may stand in for it only while every operand and result stays below 2^53.
+pub(crate) fn int_like(e: &Expr, block: &DataBlock) -> bool {
+    match e {
+        Expr::Int(_) | Expr::Null => true,
+        Expr::Col(_) | Expr::QualCol(..) => matches!(col_of(e, block), Some(ColumnData::Int64(_))),
+        Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Mod, left, right } => int_like(left, block) && int_like(right, block),
+        Expr::Case { branches, else_val, .. } => branches.iter().any(|(_, v)| int_like(v, block)) || else_val.as_deref().is_some_and(|v| int_like(v, block)),
+        Expr::FuncCall { name, args } if name.eq_ignore_ascii_case("COALESCE") || name.eq_ignore_ascii_case("NVL") || name.eq_ignore_ascii_case("IFNULL") =>
+            args.iter().any(|a| int_like(a, block)),
+        _ => false,
+    }
+}
+
+/// True when some value is too large for f64 integer arithmetic to be trusted (accumulated, no early exit).
+#[inline]
+pub(crate) fn inexact(n: usize, a: impl Fn(usize) -> Option<f64>, b: impl Fn(usize) -> Option<f64>, out: &[Option<f64>]) -> bool {
+    (0..n).fold(false, |bad, i| bad | too_big(a(i)) | too_big(b(i)) | too_big(out[i]))
+}
+
+#[inline]
+pub(crate) fn too_big(x: Option<f64>) -> bool { x.unwrap_or(0.0).abs() >= 9_007_199_254_740_992.0 }
+
 fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<f64>>> {
     let n = w.len();
     match e {
@@ -766,7 +789,7 @@ fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<
         },
         Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Mod), left, right } => {
             let (l, r) = (num_win(left, block, w, c)?, num_win(right, block, w, c)?);
-            Some(l.iter().zip(&r).map(|(a, b)| match (a, b) {
+            let out: Vec<Option<f64>> = l.iter().zip(&r).map(|(a, b)| match (a, b) {
                 // x / 0 and x % 0 are NULL (Spark semantics), not inf / NaN
                 (Some(_), Some(b)) if *b == 0.0 && matches!(op, BinOpKind::Div | BinOpKind::Mod) => None,
                 (Some(a), Some(b)) => Some(match op {
@@ -777,7 +800,10 @@ fn num_win(e: &Expr, block: &DataBlock, w: Win, c: &Cache) -> Option<Vec<Option<
                     _ => a % b,
                 }),
                 _ => None,
-            }).collect())
+            }).collect();
+            // decline: the row interpreter computes exactly, and raises overflow only for rows it really evaluates
+            if !matches!(op, BinOpKind::Div) && int_like(e, block) && inexact(n, |i| l[i], |i| r[i], &out) { return None; }
+            Some(out)
         }
         Expr::Case { operand: None, branches, else_val } => {
             let mut out: Vec<Option<f64>> = vec![None; n];

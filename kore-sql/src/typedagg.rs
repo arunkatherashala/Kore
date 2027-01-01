@@ -219,7 +219,12 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Result<Vec<V>, kore_co
             let mut s = vec![z; ng];
             let mut c = vec![0i64; ng];
             match a.col {
-                Some(ColumnData::Int64(v)) => for r in 0..n { if let Some(x) = v[r] { let g = gid[r] as usize; s[g] += x as f64; c[g] += 1; } },
+                // exact integer totals, rounded once
+                Some(ColumnData::Int64(v)) => {
+                    let mut t = vec![0i128; ng];
+                    for r in 0..n { if let Some(x) = v[r] { let g = gid[r] as usize; t[g] += x as i128; c[g] += 1; } }
+                    for (s, t) in s.iter_mut().zip(t) { *s = t as f64; }
+                }
                 Some(ColumnData::Float64(v)) => for r in 0..n { if let Some(x) = v[r] { let g = gid[r] as usize; s[g] += x; c[g] += 1; } },
                 _ => unreachable!("covers() checked the type"),
             }

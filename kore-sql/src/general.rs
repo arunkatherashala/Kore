@@ -124,9 +124,78 @@ fn ungrouped_projection(s: &SelectStmt) -> bool {
     false
 }
 
+/// The classic and fused aggregators add up in f64. True when an integer aggregate of `s` can leave the exact
+/// range (2^53) on this block, so it has to run in the general path, which works on the integers themselves.
+/// One pass per referenced column; the bound is deliberately loose.
+pub fn big_int_agg(s: &SelectStmt, block: &DataBlock) -> bool {
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let risky = |e: &Expr| any_node(e, &|x| {
+        let Expr::Agg { func, expr } = x else { return false };
+        let plain = matches!(expr.as_ref(), Expr::Col(_) | Expr::QualCol(..));
+        let rows = match func {
+            // plain-column SUM / MIN / MAX already reduce the integers
+            AggFunc::Avg => block.num_rows as f64,
+            AggFunc::Sum if !plain => block.num_rows as f64,
+            AggFunc::Min | AggFunc::Max if !plain => 1.0,
+            _ => return false,
+        };
+        int_bound(expr, &|c| column_bound(block, c)).is_some_and(|b| b * rows >= EXACT)
+    });
+    s.projections.iter().any(|p| matches!(p, Projection::Expr { expr, .. } if risky(expr)))
+        || s.having.as_ref().is_some_and(|h| risky(h))
+}
+
+/// True when `+ - *` in an inner-join ON predicate could leave BIGINT. Such a predicate must not move to WHERE:
+/// there it would also run on rows that never join.
+pub fn on_may_overflow(s: &SelectStmt, ctx: &KqlContext) -> bool {
+    let column = |e: &Expr| -> Option<f64> {
+        let (tab, name) = match e {
+            Expr::Col(c) => match c.split_once('.') { Some((t, c)) => (Some(t), c), None => (None, c.as_str()) },
+            Expr::QualCol(t, c) => (Some(t.as_str()), c.as_str()),
+            _ => return None,
+        };
+        std::iter::once(&s.from).chain(s.joins.iter().map(|j| &j.table))
+            .filter(|t| tab.map_or(true, |x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
+            .filter_map(|t| ctx.get(&t.name))
+            .filter_map(|b| column_bound(b, &Expr::Col(name.to_string())))
+            .reduce(f64::max)
+    };
+    s.joins.iter().filter_map(|j| j.on.expr.as_ref()).any(|on| any_node(on, &|x| {
+        matches!(x, Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul, .. })
+            && int_bound(x, &column).is_some_and(|b| b >= i64::MAX as f64)
+    }))
+}
+
+fn column_bound(block: &DataBlock, e: &Expr) -> Option<f64> {
+    let name = match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => return None };
+    match &crate::executor::find_col(block, &name)?.data {
+        ColumnData::Int64(v) => Some(v.iter().fold(0u64, |m, x| m.max(x.unwrap_or(0).unsigned_abs())) as f64),
+        _ => None,
+    }
+}
+
+/// Largest magnitude an integer-valued `e` can take; None when `e` is not integer arithmetic.
+fn int_bound(e: &Expr, column: &dyn Fn(&Expr) -> Option<f64>) -> Option<f64> {
+    let max = |xs: &mut dyn Iterator<Item = &Expr>| xs.filter_map(|x| int_bound(x, column)).reduce(f64::max);
+    match e {
+        Expr::Int(i) => Some((*i as f64).abs()),
+        Expr::Null => Some(0.0),
+        Expr::Col(_) | Expr::QualCol(..) => column(e),
+        Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Mod), left, right } => {
+            let (a, b) = (int_bound(left, column)?, int_bound(right, column)?);
+            Some(match op { BinOpKind::Mul => a * b, BinOpKind::Mod => b, _ => a + b })
+        }
+        Expr::Case { branches, else_val, .. } => max(&mut branches.iter().map(|(_, v)| &**v).chain(else_val.as_deref())),
+        Expr::FuncCall { name, args } if name.eq_ignore_ascii_case("COALESCE") || name.eq_ignore_ascii_case("NVL") || name.eq_ignore_ascii_case("IFNULL") =>
+            max(&mut args.iter()),
+        _ => None,
+    }
+}
+
 /// Needs the general path because of the column types the classic numeric aggregators cannot handle
 /// (MIN / MAX / DISTINCT / SUM over text or boolean columns).
 pub fn block_needs_general(s: &SelectStmt, block: &DataBlock) -> bool {
+    if big_int_agg(s, block) { return true; }
     // a select item that refers to an alias defined earlier in the same list (and is not an input column)
     {
         let mut seen: Vec<&String> = Vec::new();

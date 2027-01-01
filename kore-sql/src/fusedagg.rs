@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use kore_core::{Column, ColumnData, DataBlock};
 use crate::ast::*;
 use crate::executor::{find_col, is_null_at, FxHasher};
-use crate::vecexpr::{num_window, tri_window, WinCtx};
+use crate::vecexpr::{inexact, num_window, too_big, tri_window, WinCtx};
 
 const WIN: usize = 8192;
 const PART_BITS: u32 = 6;
@@ -233,7 +233,8 @@ fn key_hash(k: &Key) -> u64 {
 // ─── expression plan with shared sub-expressions ───────────────────────────────────────────────
 
 enum PN<'a> {
-    ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), Const(f64), Bin(BinOpKind, usize, usize), Opaque(&'a Expr),
+    ColF(&'a [Option<f64>]), ColI(&'a [Option<i64>]), Const(f64), /// the flag: BIGINT arithmetic (see `vecexpr::int_like`)
+    Bin(BinOpKind, usize, usize, bool), Opaque(&'a Expr),
     /// LN (true) / EXP (false) of a node, as `vecexpr::num_win` computes them (LN of x <= 0 is NULL)
     Un(bool, usize),
     /// `CASE WHEN c1 THEN n1 .. [ELSE ne] END`: the first TRUE condition's node, else `ne` (or NULL)
@@ -271,7 +272,8 @@ impl<'a> Plan<'a> {
             }
             Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Mod), left, right } => {
                 let (a, b) = (self.intern(left, block)?, self.intern(right, block)?);
-                (format!("b:{op:?}:{a}:{b}"), PN::Bin(op.clone(), a, b))
+                let int = !matches!(op, BinOpKind::Div) && crate::vecexpr::int_like(e, block);
+                (format!("b:{op:?}:{a}:{b}:{int}"), PN::Bin(op.clone(), a, b, int))
             }
             Expr::FuncCall { name, args } if args.len() == 1 && !crate::testing::no_vec_math() && !crate::testing::no_fused_case()
                 && (name.eq_ignore_ascii_case("LN") || name.eq_ignore_ascii_case("EXP")) => {
@@ -348,17 +350,21 @@ fn bin(op: &BinOpKind, a: &R, b: &R, n: usize) -> Vec<Option<f64>> {
 }
 
 /// Value of plan node `k` at row `r` (no Opaque nodes): the same arithmetic as `eval_nodes`, one row at a time.
-fn node_at(nodes: &[PN<'_>], k: usize, r: usize) -> Option<f64> {
+fn node_at(nodes: &[PN<'_>], k: usize, r: usize, bad: &std::cell::Cell<bool>) -> Option<f64> {
     match &nodes[k] {
         PN::ColF(v) => v[r],
         PN::ColI(v) => v[r].map(|i| i as f64),
         PN::Const(c) => Some(*c),
-        PN::Bin(op, a, b) => match (node_at(nodes, *a, r), node_at(nodes, *b, r)) {
-            (Some(x), Some(y)) => apply(op, x, y),
+        PN::Bin(op, a, b, int) => match (node_at(nodes, *a, r, bad), node_at(nodes, *b, r, bad)) {
+            (Some(x), Some(y)) => {
+                let out = apply(op, x, y);
+                if *int { bad.set(bad.get() | too_big(Some(x)) | too_big(Some(y)) | too_big(out)); }
+                out
+            }
             _ => None,
         },
-        PN::Un(ln, a) => node_at(nodes, *a, r).and_then(|x| if *ln { if x <= 0.0 { None } else { Some(ln_of(x)) } } else { Some(x.exp()) }),
-        PN::Coalesce(ks) => ks.iter().find_map(|&k| node_at(nodes, k, r)),
+        PN::Un(ln, a) => node_at(nodes, *a, r, bad).and_then(|x| if *ln { if x <= 0.0 { None } else { Some(ln_of(x)) } } else { Some(x.exp()) }),
+        PN::Coalesce(ks) => ks.iter().find_map(|&k| node_at(nodes, k, r, bad)),
         PN::Opaque(_) | PN::Case(..) => None,
     }
 }
@@ -474,7 +480,11 @@ fn eval_nodes_c<'a>(nodes: &[PN<'a>], skip: &[bool], block: &DataBlock, lo: usiz
             PN::ColF(v) => R::B(&v[lo..hi]),
             PN::ColI(v) => { let mut o = node_buf(); o.extend(v[lo..hi].iter().map(|x| x.map(|i| i as f64))); R::O(o) }
             PN::Const(c) => R::C(*c),
-            PN::Bin(op, a, b) => R::O(bin(op, &res[*a], &res[*b], n)),
+            PN::Bin(op, a, b, int) => {
+                let out = bin(op, &res[*a], &res[*b], n);
+                if *int && inexact(n, |i| res[*a].at(i), |i| res[*b].at(i), &out) { return None; }
+                R::O(out)
+            }
             PN::Opaque(e) => R::O(num_window(e, block, lo, hi, wc)?),
             PN::Un(ln, a) => {
                 let x = &res[*a];
@@ -512,7 +522,7 @@ fn direct_cases(nodes: &[PN<'_>]) -> Vec<bool> {
     let mut used = vec![false; nodes.len()];
     for nd in nodes {
         match nd {
-            PN::Bin(_, a, b) => { used[*a] = true; used[*b] = true; }
+            PN::Bin(_, a, b, _) => { used[*a] = true; used[*b] = true; }
             PN::Un(_, a) => used[*a] = true,
             PN::Case(bs, el) => { for (_, k) in bs { used[*k] = true; } if let Some(k) = el { used[*k] = true; } }
             PN::Coalesce(ks) => for k in ks { used[*k] = true; },
@@ -910,6 +920,7 @@ impl<'a> Job<'a> {
     fn window(&self, lo: usize, hi: usize, wc: &WinCtx, l: &mut Local, sel: &mut Vec<u32>, gid: &mut Vec<u32>) -> Option<()> {
         self.select(lo, hi, wc, sel)?;
         if sel.is_empty() { return Some(()); }
+        let bad = std::cell::Cell::new(false);
         gid.clear();
         let global = self.parts.is_empty() && !crate::testing::no_dense_agg();
         if self.parts.is_empty() {
@@ -1079,7 +1090,7 @@ impl<'a> Job<'a> {
                     Src::NonNull(c) => cnt[0] += sel.iter().filter(|&&i| !is_null_at(c, lo + i as usize)).count() as u64,
                     Src::ColF(v) => { let v = &v[lo..hi]; accum_global(s.func, sel, |i| v[i], acc, cnt) }
                     Src::ColI(v) => { let v = &v[lo..hi]; accum_global(s.func, sel, |i| v[i].map(|x| x as f64), acc, cnt) }
-                    Src::Node(k) if sparse => { let k = *k; accum_global(s.func, sel, |i| node_at(&self.nodes, k, lo + i), acc, cnt) }
+                    Src::Node(k) if sparse => { let k = *k; accum_global(s.func, sel, |i| node_at(&self.nodes, k, lo + i, &bad), acc, cnt) }
                     Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
                         let PN::Case(bs, _) = &self.nodes[*k] else { return None };
                         let (c, vk) = bs[0];
@@ -1109,7 +1120,7 @@ impl<'a> Job<'a> {
                 Src::NonNull(c) => for (j, &i) in sel.iter().enumerate() { if !is_null_at(c, lo + i as usize) { cnt[gid[j] as usize] += 1; } },
                 Src::ColF(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i], acc, cnt, long_runs) }
                 Src::ColI(v) => { let v = &v[lo..hi]; accum(s.func, sel, gid, |i| v[i].map(|x| x as f64), acc, cnt, long_runs) }
-                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i), acc, cnt, long_runs) }
+                Src::Node(k) if sparse => { let k = *k; accum(s.func, sel, gid, |i| node_at(&self.nodes, k, lo + i, &bad), acc, cnt, long_runs) }
                 Src::Node(k) if self.direct.get(*k).copied().unwrap_or(false) => {
                     let PN::Case(bs, _) = &self.nodes[*k] else { return None };
                     let (c, vk) = bs[0];
@@ -1127,6 +1138,7 @@ impl<'a> Job<'a> {
                 },
             }
         }
+        if bad.get() { return None; }
         Some(())
     }
 }
@@ -1317,12 +1329,13 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 pos[p] += 1;
             }
             // values of the computed aggregate inputs, one per selected row in `rows` order (not per window row)
+            let bad = std::cell::Cell::new(false);
             let sparse = !crate::testing::no_fused_sparse() && sel.len() * 4 < hi - lo && !job.nodes.iter().any(|nd| matches!(nd, PN::Opaque(_) | PN::Case(..)));
             let vals = if node_specs.is_empty() || sel.is_empty() { vec![Vec::new(); node_specs.len()] } else if sparse {
                 // few rows pass the filter: evaluate the expression for those rows only
                 node_specs.iter().map(|&si| {
                     let Src::Node(k) = job.specs[si].src else { unreachable!() };
-                    rows.iter().map(|&r| node_at(&job.nodes, k, r as usize)).collect()
+                    rows.iter().map(|&r| node_at(&job.nodes, k, r as usize, &bad)).collect()
                 }).collect()
             } else {
                 let res = eval_nodes(&job.nodes, job.block, lo, hi, wc)?;
@@ -1333,6 +1346,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 if !crate::testing::no_pooled_nodes() && !crate::testing::no_fused_case_fast() { give_back(res); }
                 vals
             };
+            if bad.get() { return None; }
             let (mut key1, mut keym) = (Vec::new(), Vec::new());
             if part_keys {
                 match single_int {
