@@ -277,9 +277,13 @@ fn v_http_token_required_when_given() {
     let none = http_post(&addr, None, &body).0;
     let bad = http_post(&addr, Some("wrong"), &body).0;
     let good = http_post(&addr, Some("s3cret-test"), &body).0;
+    // the refusal must arrive even when the server has not read the body (no connection reset)
+    let big = "x".repeat(300_000);
+    let refused: Vec<String> = (0..20).map(|_| http_post(&addr, Some("wrong"), &big).0).collect();
     let _ = child.kill();
     let _ = child.wait();
     assert!(none.contains("401") && bad.contains("401"), "{none} / {bad}");
+    assert!(refused.iter().all(|r| r.contains("401")), "{refused:?}");
     assert!(good.contains("200"), "{good}");
 }
 

@@ -15,29 +15,13 @@
 //! - Kafka backend: 500K+ events/sec
 //! - Kinesis backend: 250K+ events/sec
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 // ─── Stream Source/Sink Connectors ─────────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum StreamSource {
-    Kafka { broker: String, topic: String, partitions: usize },
-    Kinesis { stream: String, shards: usize },
-    PubSub { project: String, subscription: String },
-    HttpWebhook { endpoint: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum StreamSink {
-    Kafka { broker: String, topic: String },
-    Kinesis { stream: String },
-    PubSub { topic: String },
-    S3 { bucket: String, prefix: String },
-    Database { connection_string: String, table: String },
-}
 
 // ─── Event Model ───────────────────────────────────────────────────────────
 
@@ -51,13 +35,14 @@ pub struct Event {
     pub watermark: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StreamEvent {
-    pub timestamp: u64,
-    pub key: String,
-    pub value: serde_json::Value,
-}
-    
+#[async_trait]
+pub trait StreamSource: Send + Sync {
+    /// Read up to `batch_size` events
+    async fn read_batch(&mut self, batch_size: usize) -> Result<Vec<StreamEvent>, String>;
+
+    /// Record the offset reached
+    async fn checkpoint(&self, offset: u64) -> Result<(), String>;
+
     /// Get source name
     fn name(&self) -> &str;
 }

@@ -619,6 +619,21 @@ fn http_reply(s: &mut std::net::TcpStream, status: &str, body: &str) -> std::io:
     s.flush()
 }
 
+/// Reply to a request whose body was not read, then discard the body. Closing a socket with unread data makes
+/// the OS reset the connection, and the client could lose the reply.
+fn http_reject(s: &mut std::net::TcpStream, reader: &mut impl std::io::Read, unread: usize, status: &str, body: &str) -> std::io::Result<()> {
+    http_reply(s, status, body)?;
+    s.shutdown(std::net::Shutdown::Write)?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let (mut left, mut buf) = (unread.min(MAX_BODY), [0u8; 8192]);
+    while left > 0 && std::time::Instant::now() < deadline {
+        let want = left.min(buf.len());
+        match reader.read(&mut buf[..want]) { Ok(n) if n > 0 => left -= n, _ => break }
+    }
+    Ok(())
+}
+
 /// Constant-time comparison of the Authorization header with `Bearer <token>`.
 fn token_matches(header: &str, token: &str) -> bool {
     use sha2::{Digest, Sha256};
@@ -648,14 +663,14 @@ fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, toke
     }
     if let Some(t) = token {
         if !token_matches(&auth, t) {
-            return http_reply(&mut stream, "401 Unauthorized", &rpc_error(&Value::Null, -32001, "Unauthorized").to_string());
+            return http_reject(&mut stream, &mut reader, content_length, "401 Unauthorized", &rpc_error(&Value::Null, -32001, "Unauthorized").to_string());
         }
     }
     if !request_line.starts_with("POST ") {
-        return http_reply(&mut stream, "405 Method Not Allowed", &rpc_error(&Value::Null, -32600, "POST a JSON-RPC message").to_string());
+        return http_reject(&mut stream, &mut reader, content_length, "405 Method Not Allowed", &rpc_error(&Value::Null, -32600, "POST a JSON-RPC message").to_string());
     }
     if content_length > MAX_BODY {
-        return http_reply(&mut stream, "413 Payload Too Large", &rpc_error(&Value::Null, -32600, "Body too large").to_string());
+        return http_reject(&mut stream, &mut reader, content_length, "413 Payload Too Large", &rpc_error(&Value::Null, -32600, "Body too large").to_string());
     }
     let mut body = vec![0u8; content_length];
     std::io::Read::read_exact(&mut reader, &mut body)?;

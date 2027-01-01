@@ -121,10 +121,11 @@ impl PolicyGradientAgent {
 
     /// Compute policy (softmax)
     pub fn policy(&self, state: &[f32]) -> Vec<f32> {
-        let mut logits = vec![0.0; self.policy_weights.len() / state.len()];
+        let actions = self.policy_weights.len() / state.len();
+        let mut logits = vec![0.0; actions];
         // Simplified: compute linear policy
         for (i, &w) in self.policy_weights.iter().enumerate() {
-            logits[i % logits.len()] += w;
+            logits[i % actions] += w;
         }
 
         // Softmax
