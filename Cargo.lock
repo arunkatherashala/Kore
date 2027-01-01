@@ -3572,6 +3572,7 @@ dependencies = [
  "criterion",
  "ndarray",
  "ndarray-linalg",
+ "rand",
  "serde",
  "serde_json",
  "tokio",

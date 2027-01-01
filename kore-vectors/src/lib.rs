@@ -57,7 +57,7 @@ impl DistanceMetric {
             DistanceMetric::Hamming => {
                 a.iter()
                     .zip(b.iter())
-                    .filter(|(x, y)| (x as *const f32) != (y as *const f32))
+                    .filter(|(x, y)| x != y)
                     .count() as f32
             }
         }

@@ -100,7 +100,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"   # kore-pyo3 (PyO3 0.23) supports up to 3.13
-      - run: cargo build --release --locked --workspace
+      - run: cargo build --release --locked --workspace --keep-going
 
   python:
     name: Python bindings
