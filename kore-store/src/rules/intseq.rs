@@ -226,7 +226,7 @@ pub fn decode(rd: &mut Rd, m: usize) -> Result<Vec<i64>, KoreError> {
             if out.len() + l > m {
                 return Err(bad("run lengths exceed the row count"));
             }
-            out.extend(std::iter::repeat(prev).take(l));
+            out.extend(std::iter::repeat_n(prev, l));
         }
         if out.len() != m {
             return Err(bad("run lengths do not cover the row count"));

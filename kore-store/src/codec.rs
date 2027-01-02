@@ -226,7 +226,7 @@ fn get_nulls<'a>(d: &'a [u8], pos: &mut usize, n: usize) -> Result<(Option<&'a [
             let end = pos.checked_add(len).filter(|&e| e <= d.len()).ok_or_else(|| bad("truncated null bitmap"))?;
             let bm = &d[*pos..end];
             *pos = end;
-            if n % 8 != 0 && bm.last().map_or(false, |&b| b >> (n % 8) != 0) {
+            if !n.is_multiple_of(8) && bm.last().is_some_and(|&b| b >> (n % 8) != 0) {
                 return Err(bad("stray bits in null bitmap"));
             }
             let nulls: usize = bm.iter().map(|b| b.count_ones() as usize).sum();
@@ -237,7 +237,7 @@ fn get_nulls<'a>(d: &'a [u8], pos: &mut usize, n: usize) -> Result<(Option<&'a [
 }
 
 fn is_null(bm: Option<&[u8]>, i: usize) -> bool {
-    bm.map_or(false, |b| b[i / 8] >> (i % 8) & 1 == 1)
+    bm.is_some_and(|b| b[i / 8] >> (i % 8) & 1 == 1)
 }
 
 // ── transforms: encode ───────────────────────────────────────────────────────
@@ -684,7 +684,7 @@ pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -
             let w =
                 u16::from_le_bytes(d.get(pos..pos + 2).ok_or_else(|| bad("truncated"))?.try_into().unwrap()) as usize;
             pos += 2;
-            if w % 2 != 0 || (w == 0 && nn > 0) {
+            if !w.is_multiple_of(2) || (w == 0 && nn > 0) {
                 return Err(bad("bad hex width"));
             }
             if d.len() - pos != nn.checked_mul(w / 2).ok_or_else(|| bad("overflow"))? {
@@ -735,7 +735,7 @@ pub fn decode_transform(d: &[u8], dtype: crate::DType, t: Transform, n: usize) -
                 total = total.checked_add(l).ok_or_else(|| bad("overflow"))?;
                 lens.push(l);
             }
-            if pos.checked_add(total).map_or(true, |e| e > d.len()) {
+            if pos.checked_add(total).is_none_or(|e| e > d.len()) {
                 return Err(bad("truncated token dictionary"));
             }
             let mut dict: Vec<&str> = Vec::with_capacity(count);
@@ -790,7 +790,7 @@ fn nonnull_before(bm: Option<&[u8]>, i: usize) -> usize {
         None => i,
         Some(b) => {
             let full: usize = b[..i / 8].iter().map(|x| x.count_ones() as usize).sum();
-            let part = if i % 8 == 0 { 0 } else { (b[i / 8] & ((1u8 << (i % 8)) - 1)).count_ones() as usize };
+            let part = if i.is_multiple_of(8) { 0 } else { (b[i / 8] & ((1u8 << (i % 8)) - 1)).count_ones() as usize };
             i - full - part
         }
     }
@@ -986,7 +986,7 @@ pub fn decode_transform_rows(
             let w =
                 u16::from_le_bytes(d.get(pos..pos + 2).ok_or_else(|| bad("truncated"))?.try_into().unwrap()) as usize;
             pos += 2;
-            if w % 2 != 0 || (w == 0 && nn > 0) {
+            if !w.is_multiple_of(2) || (w == 0 && nn > 0) {
                 return Err(bad("bad hex width"));
             }
             if d.len() - pos != nn.checked_mul(w / 2).ok_or_else(|| bad("overflow"))? {
@@ -1048,7 +1048,7 @@ pub fn decode_transform_rows(
                 total = total.checked_add(l).ok_or_else(|| bad("overflow"))?;
                 lens.push(l);
             }
-            if pos.checked_add(total).map_or(true, |e| e > d.len()) {
+            if pos.checked_add(total).is_none_or(|e| e > d.len()) {
                 return Err(bad("truncated token dictionary"));
             }
             let mut dict: Vec<&str> = Vec::with_capacity(count);
@@ -1159,7 +1159,7 @@ fn candidate_transforms(data: &ColumnData) -> Vec<Transform> {
             if v.len() >= 2 && dict_build(v, v.len() / 2).is_some() {
                 c.push(Transform::Dict);
             }
-            if hex_width(v).map_or(false, |w| w > 0) {
+            if hex_width(v).is_some_and(|w| w > 0) {
                 c.push(Transform::HexFixed);
             }
             c
@@ -1200,7 +1200,7 @@ pub fn encode_column(data: &ColumnData, codec: ColumnCodec) -> Result<(u8, u8, V
                 win = i;
             }
         }
-        if best.as_ref().map_or(true, |b| size_of(&staged[win]) < b.2.len()) {
+        if best.as_ref().is_none_or(|b| size_of(&staged[win]) < b.2.len()) {
             let (s, p) = staged.into_iter().nth(win).unwrap();
             best = Some((t.id().unwrap(), s.id().unwrap(), p.unwrap_or(raw)));
         }

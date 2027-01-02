@@ -14,6 +14,11 @@
 //! dtype:  1=i64  2=f64  3=bool  4=str
 //! compression:  0=raw  1=rle  2=delta (i64 only)
 
+// Style only: the encode and decode loops index parallel buffers; they are left as written.
+#![allow(clippy::needless_range_loop)]
+// Style only: the tuple types describe on-disk records next to the code that reads them.
+#![allow(clippy::type_complexity)]
+
 pub mod codec;
 pub mod compress;
 pub mod dict;

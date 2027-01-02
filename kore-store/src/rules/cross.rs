@@ -90,7 +90,7 @@ fn int_body(t: &[Option<i64>], a: &[Option<i64>], b: Option<&[Option<i64>]>, op:
     let mut r = Vec::with_capacity(t.len() * 2);
     for i in 0..t.len() {
         if let Some(x) = t[i] {
-            put_zz(&mut r, x.wrapping_sub(ipred(op, a[i], b.map_or(None, |b| b[i]))));
+            put_zz(&mut r, x.wrapping_sub(ipred(op, a[i], b.and_then(|b| b[i]))));
         }
     }
     stream::put_stream(&mut out, &r, lv);
@@ -125,7 +125,7 @@ fn int_decode(rd: &mut Rd, n: usize, deps: &[&ColumnData]) -> Result<ColumnData,
                 if nulls[i] {
                     None
                 } else {
-                    let x = ipred(op, a[i], b.map_or(None, |b| b[i])).wrapping_add(r[k]);
+                    let x = ipred(op, a[i], b.and_then(|b| b[i])).wrapping_add(r[k]);
                     k += 1;
                     Some(x)
                 }
@@ -893,7 +893,7 @@ pub fn search(cols: &[&ColumnData], lv: Levels) -> Vec<Cand> {
                             let mut best: Option<(f64, u8)> = None;
                             for &rd in &rounds {
                                 let h = hit_rate(&rows, |i| tv[i].map(|z| z.to_bits() == fpred(op, rd, a[i], b[i])));
-                                if h >= 0.5 && best.map_or(true, |(bh, _)| h > bh) {
+                                if h >= 0.5 && best.is_none_or(|(bh, _)| h > bh) {
                                     best = Some((h, rd));
                                 }
                             }
@@ -954,11 +954,11 @@ pub fn search(cols: &[&ColumnData], lv: Levels) -> Vec<Cand> {
                             let trial: Vec<i64> = acc.iter().zip(&su[x]).map(|(a, b)| a.wrapping_add(*b)).collect();
                             let sc2 = score(&trial);
                             if sc2.0 > cur.0
-                                && by_hits.map_or(true, |(p, _)| sc2.0 > p.0 || (sc2.0 == p.0 && sc2.1 < p.1))
+                                && by_hits.is_none_or(|(p, _)| sc2.0 > p.0 || (sc2.0 == p.0 && sc2.1 < p.1))
                             {
                                 by_hits = Some((sc2, x));
                             }
-                            if sc2.1 < cur.1 && by_err.map_or(true, |(p, _)| sc2.1 < p.1) {
+                            if sc2.1 < cur.1 && by_err.is_none_or(|(p, _)| sc2.1 < p.1) {
                                 by_err = Some((sc2, x));
                             }
                         }
@@ -972,7 +972,7 @@ pub fn search(cols: &[&ColumnData], lv: Levels) -> Vec<Cand> {
                             let refs: Vec<&Vec<Option<f64>>> = chosen.iter().map(|&x| &fv[x]).collect();
                             for rd in [sc, 0xFF] {
                                 let h = hit_rate(&rows, |i| tv[i].map(|z| z.to_bits() == sum_pred(&refs, rd, i)));
-                                if h >= 0.5 && best_sum.as_ref().map_or(true, |(bh, _, _)| h > *bh) {
+                                if h >= 0.5 && best_sum.as_ref().is_none_or(|(bh, _, _)| h > *bh) {
                                     best_sum = Some((h, chosen.clone(), rd));
                                 }
                             }

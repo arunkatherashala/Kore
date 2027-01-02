@@ -230,11 +230,11 @@ impl DictSet {
             Err(_) => return Ok(s),
         };
         let mut paths: Vec<_> =
-            rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |e| e == "kdic")).collect();
+            rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "kdic")).collect();
         paths.sort();
         for p in paths {
             let d = SharedDict::read_file(&p)?;
-            if p.file_stem().map_or(true, |st| st.to_string_lossy() != d.id_hex()) {
+            if p.file_stem().is_none_or(|st| st.to_string_lossy() != d.id_hex()) {
                 return Err(bad(format!("dictionary file {} does not match its id {}", p.display(), d.id_hex())));
             }
             s.add(d);

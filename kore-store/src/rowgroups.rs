@@ -242,7 +242,7 @@ fn may_overlap(stat: Stat, lo: Option<f64>, hi: Option<f64>) -> bool {
         }
         Stat::F64 { min, max } => (min, max, 0.0),
     };
-    !(lo.map_or(false, |l| b + slack < l) || hi.map_or(false, |h| a - slack > h))
+    !(lo.is_some_and(|l| b + slack < l) || hi.is_some_and(|h| a - slack > h))
 }
 
 /// Indexes of groups that may contain rows inside `range`.

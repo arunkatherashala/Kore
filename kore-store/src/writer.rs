@@ -77,8 +77,9 @@ fn try_best_compression(comp: Compression, data: Vec<u8>) -> (Compression, Vec<u
         Compression::NanRaw => 8,
         _ => 0,
     };
-    let try_shuffle =
-        stride > 0 && data.len() % stride == 0 && std::env::var("KORE_SHUFFLE").map(|v| v == "1").unwrap_or(false);
+    let try_shuffle = stride > 0
+        && data.len().is_multiple_of(stride)
+        && std::env::var("KORE_SHUFFLE").map(|v| v == "1").unwrap_or(false);
 
     let (lz4, (zstd, shuffled)) = rayon::join(
         || lz4_flex::compress_prepend_size(&data),
@@ -123,6 +124,9 @@ fn compute_col_stats(data: &ColumnData) -> compress::ColStats {
     }
 }
 
+// Not called yet. Writer side of planned footer metadata (bloom filters, column ids for schema
+// evolution, partition spec, delete vector); `compress` has encoders and `reader` partial lookups.
+#[allow(dead_code)]
 /// Generate bloom filter for string columns (for fast cardinality checks).
 fn generate_bloom_filter(data: &ColumnData, fpp: f64) -> Option<compress::BloomFilter> {
     match data {
@@ -148,6 +152,7 @@ fn generate_bloom_filter(data: &ColumnData, fpp: f64) -> Option<compress::BloomF
     }
 }
 
+#[allow(dead_code)] // planned footer metadata, see generate_bloom_filter
 /// Assign unique column IDs for schema evolution tracking.
 fn generate_column_ids(num_cols: usize) -> Vec<u32> {
     (0..num_cols as u32).collect()
@@ -169,11 +174,13 @@ fn create_version_snapshot(version_id: u32, row_count: u64, block_offset: u64) -
     crate::VersionSnapshot { version_id, timestamp, block_offset, row_count, prev_version: None }
 }
 
+#[allow(dead_code)] // planned footer metadata, see generate_bloom_filter
 /// Create default partition spec (no partitioning).
 fn create_default_partition_spec() -> crate::PartitionSpec {
     crate::PartitionSpec { spec_id: 0, columns: vec![], transforms: vec![], parent_spec_id: None }
 }
 
+#[allow(dead_code)] // planned footer metadata, see generate_bloom_filter
 /// Check if any rows are deleted (placeholder for future delete tracking).
 fn get_delete_vector(_num_rows: usize) -> Option<crate::DeleteVector> {
     // In future: track which rows have been soft-deleted
@@ -436,11 +443,7 @@ fn render_readable_trailer(block: &DataBlock, mode: ReadableMode, preview_cap: u
         out.push('\n');
     }
 
-    if mode == ReadableMode::Preview && block.num_rows > preview_rows {
-        out.push_str(&format!("preview_rows={} of {}\n", preview_rows, block.num_rows));
-    } else {
-        out.push_str(&format!("preview_rows={} of {}\n", preview_rows, block.num_rows));
-    }
+    out.push_str(&format!("preview_rows={} of {}\n", preview_rows, block.num_rows));
     out.push_str(READABLE_TRAILER_END);
     out
 }

@@ -38,6 +38,8 @@ impl Hasher for StrHasher {
         let h = self.0;
         (h ^ (h >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (h >> 32)
     }
+    // hash loop kept as written; `unknown_lints` because older Clippy does not have this lint
+    #[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         const K: u64 = 0x9e37_79b9_7f4a_7c15;

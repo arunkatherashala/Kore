@@ -39,7 +39,7 @@ pub(crate) fn varint_len(v: u64) -> usize {
     if v == 0 {
         1
     } else {
-        (64 - v.leading_zeros() as usize + 6) / 7
+        (64 - v.leading_zeros() as usize).div_ceil(7)
     }
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn get_nulls(rd: &mut Rd, n: usize) -> Result<Vec<bool>, KoreError> {
             if bm.len() != n.div_ceil(8) {
                 return Err(bad("null bitmap length mismatch"));
             }
-            if n % 8 != 0 && bm.last().map_or(false, |&b| b >> (n % 8) != 0) {
+            if !n.is_multiple_of(8) && bm.last().is_some_and(|&b| b >> (n % 8) != 0) {
                 return Err(bad("stray bits in null bitmap"));
             }
             Ok((0..n).map(|i| bm[i / 8] >> (i % 8) & 1 == 1).collect())
@@ -384,6 +384,7 @@ pub(crate) fn get_u64_stream(rd: &mut Rd, n: usize) -> Result<Vec<u64>, KoreErro
 
 /// Sample windows over `0..m` used for scoring: the whole range if short, else three windows of `w`
 /// (start, middle, end).
+#[allow(clippy::single_range_in_vec_init)] // one window that is the whole range
 pub(crate) fn windows(m: usize, w: usize) -> Vec<std::ops::Range<usize>> {
     if m <= 3 * w {
         return vec![0..m];

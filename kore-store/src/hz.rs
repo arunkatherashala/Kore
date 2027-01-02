@@ -176,7 +176,7 @@ fn code_lengths(freq: &[u32]) -> Vec<u8> {
         }
         for x in f.iter_mut() {
             if *x > 0 {
-                *x = (*x + 1) / 2;
+                *x = (*x).div_ceil(2);
             }
         }
     }

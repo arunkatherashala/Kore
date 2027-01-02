@@ -1,3 +1,6 @@
+// Style only: indexed loops over parallel row/column buffers read better than iterator chains.
+#![allow(clippy::needless_range_loop)]
+
 pub mod dict;
 pub mod error;
 pub mod traits;

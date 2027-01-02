@@ -264,7 +264,7 @@ impl KoreReader {
                 }
             }
         }
-        let keep = |name: &str| wanted.map_or(true, |w| w.iter().any(|x| *x == name));
+        let keep = |name: &str| wanted.is_none_or(|w| w.contains(&name));
 
         // Per-column CRC32 from the stats section the writer appends after the column data. Skipped
         // when the section is absent or not exactly parseable (older files).
@@ -320,7 +320,7 @@ impl KoreReader {
         let kept_bytes: usize = work.iter().map(|(_, c, _)| c.raw.len()).sum();
         let parallel = work.len() > 1 && kept_bytes >= PAR_MIN_BYTES;
         let one = |(i, chunk, expected): (usize, ColChunk, Option<u32>)| -> Res {
-            if expected.map_or(false, |e| compress::crc32(chunk.raw) != e) {
+            if expected.is_some_and(|e| compress::crc32(chunk.raw) != e) {
                 return Res::Crc(chunk.name);
             }
             match decode_column(chunk.raw, chunk.dtype, chunk.comp, num_rows) {
@@ -341,7 +341,7 @@ impl KoreReader {
                 Res::Crc(_) => unreachable!(),
             })
             .collect();
-        let mut columns = columns.map_err(|e| KoreError::InvalidArgument(e))?;
+        let mut columns = columns.map_err(KoreError::InvalidArgument)?;
 
         if let Some(w) = wanted {
             // requested order; a name listed twice yields one column
@@ -371,7 +371,7 @@ impl KoreReader {
     /// small file costs more than reading it); larger ones are memory-mapped so that only the parts a
     /// read touches (one version of a log, some columns) are loaded.
     pub fn read_file(path: &std::path::Path) -> Result<DataBlock, KoreError> {
-        with_file_bytes(path, |d| Self::from_bytes(d))
+        with_file_bytes(path, Self::from_bytes)
     }
 
     /// File read of selected columns only (see `from_bytes_columns` and `read_file`).
@@ -394,7 +394,7 @@ impl KoreReader {
     }
 
     /// Get partition specification (for partition-aware queries).
-    pub fn get_partition_spec(data: &[u8]) -> Option<crate::PartitionSpec> {
+    pub fn get_partition_spec(_data: &[u8]) -> Option<crate::PartitionSpec> {
         // Extract partition spec from footer metadata
         // For now: return default (unpartitioned)
         Some(crate::PartitionSpec { spec_id: 0, columns: vec![], transforms: vec![], parent_spec_id: None })

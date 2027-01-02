@@ -68,6 +68,8 @@ fn bad(m: impl Into<String>) -> KoreError {
 }
 
 /// The KH64 hash of a key (see the module documentation).
+// hash/decode loop kept as written; `unknown_lints` because older Clippy does not have this lint
+#[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 pub fn kh64(key: &[u8]) -> u64 {
     let mut h: u64 = 0x9E37_79B9_7F4A_7C15 ^ (key.len() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     let mut chunks = key.chunks_exact(8);
@@ -531,7 +533,7 @@ impl KeyIndex {
             let mut last = None;
             let mut err = None;
             let end = self.decode_block(b, rice, |v, _| {
-                if v > limit || prev.map_or(false, |p| v < p) {
+                if v > limit || prev.is_some_and(|p| v < p) {
                     err = Some(bad("key index hashes out of order"));
                     return false;
                 }
@@ -549,12 +551,12 @@ impl KeyIndex {
             return Err(bad("key index Rice stream length mismatch"));
         }
         // padding bits must be zero (every byte is significant)
-        if expect_off % 8 != 0 && (rice[rice.len() - 1] >> (expect_off % 8)) != 0 {
+        if !expect_off.is_multiple_of(8) && (rice[rice.len() - 1] >> (expect_off % 8)) != 0 {
             return Err(bad("key index padding is not zero"));
         }
         let ids = self.ids();
         let nbits = self.num_keys * self.file_bits as u64;
-        if nbits % 8 != 0 && (ids[ids.len() - 1] >> (nbits % 8)) != 0 {
+        if !nbits.is_multiple_of(8) && (ids[ids.len() - 1] >> (nbits % 8)) != 0 {
             return Err(bad("key index padding is not zero"));
         }
         for i in 0..self.num_keys {

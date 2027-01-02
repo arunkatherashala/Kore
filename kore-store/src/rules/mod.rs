@@ -677,7 +677,7 @@ fn read_inner(data: &[u8], wanted: Option<&[&str]>, dicts: &DictSet) -> Result<D
             }
         }
     }
-    let keep: Vec<bool> = dir.iter().map(|r| wanted.map_or(true, |w| w.iter().any(|x| *x == r.name))).collect();
+    let keep: Vec<bool> = dir.iter().map(|r| wanted.is_none_or(|w| w.iter().any(|x| *x == r.name))).collect();
     // the kept columns and, transitively, their rule sources (a rule header is read only after its CRC)
     let mut deps: Vec<Vec<usize>> = vec![vec![]; ncols];
     let mut need = vec![false; ncols];

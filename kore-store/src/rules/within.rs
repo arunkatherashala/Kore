@@ -155,6 +155,8 @@ pub fn describe(family: u8, rd: &mut Rd, n: usize) -> String {
 
 // ── float: decimal scale ─────────────────────────────────────────────────────
 
+// `!(.. < ..)` on purpose: anything not provably below the bound, NaN included, is refused
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn dec_k(x: f64, p: f64) -> Option<i64> {
     if !x.is_finite() {
         return None;
@@ -420,6 +422,7 @@ fn template(vals: &[&str], nulls: &[bool], lv: Levels) -> Option<Vec<u8>> {
     Some(b)
 }
 
+#[allow(clippy::explicit_counter_loop)] // decode loop kept as written
 fn template_decode(rd: &mut Rd, m: usize) -> Result<Vec<String>, KoreError> {
     let sks = match stream::get_v4col(rd, DType::Str, m)? {
         ColumnData::Str(v) => v,

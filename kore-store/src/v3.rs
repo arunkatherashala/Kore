@@ -166,7 +166,7 @@ fn read_inner(data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreErr
             }
         }
     }
-    let keep = |name: &str| wanted.map_or(true, |w| w.iter().any(|x| *x == name));
+    let keep = |name: &str| wanted.is_none_or(|w| w.contains(&name));
 
     use rayon::prelude::*;
     let cols: Result<Vec<Column>, KoreError> = entries

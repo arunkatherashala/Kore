@@ -154,7 +154,7 @@ fn candidate_transforms(data: &ColumnData) -> Vec<Transform> {
             if v.len() >= 2 && dict_probe(v, v.len() / 2) {
                 c.push(Transform::Dict);
             }
-            if codec::hex_width(v).map_or(false, |w| w > 0) {
+            if codec::hex_width(v).is_some_and(|w| w > 0) {
                 c.push(Transform::HexFixed);
             }
             c
@@ -375,7 +375,7 @@ pub(crate) fn encode_column(
                 win = i;
             }
         }
-        if best.as_ref().map_or(true, |b| size_of(&staged[win]) < b.3.len()) {
+        if best.as_ref().is_none_or(|b| size_of(&staged[win]) < b.3.len()) {
             let (s, p) = staged.into_iter().nth(win).unwrap();
             best = Some((t.id().unwrap(), s, s == STAGE_ZSTD_DICT, p.unwrap_or(raw)));
         }
@@ -643,7 +643,7 @@ fn encode_column_quick(
         }
     }
     let (t, raw, z1) = scored.swap_remove(win);
-    let incompressible = z1.map_or(false, |z| z >= raw.len());
+    let incompressible = z1.is_some_and(|z| z >= raw.len());
     let mut stages = vec![0u8];
     if !incompressible && (dict.is_none() || raw.len() < SMALL) && may_win(3, raw.len()) {
         stages.push(3);
@@ -1112,7 +1112,7 @@ fn read_inner(data: &[u8], wanted: Option<&[&str]>, dicts: &DictSet) -> Result<D
             }
         }
     }
-    let keep = |name: &str| wanted.map_or(true, |w| w.iter().any(|x| *x == name));
+    let keep = |name: &str| wanted.is_none_or(|w| w.contains(&name));
     // resolve the dictionaries of the kept columns only (a projection that avoids them needs none)
     let mut resolved: Vec<Option<&SharedDict>> = vec![None; dict_list.len()];
     for e in entries.iter().filter(|e| keep(&e.name) && e.dict != NO_DICT) {
@@ -1250,7 +1250,7 @@ fn read_rows_inner(
     if lo > hi || hi > num_rows {
         return Err(bad(format!("rows {lo}..{hi} out of range: the file has {num_rows} rows")));
     }
-    let keep = |name: &str| wanted.map_or(true, |w| w.iter().any(|x| *x == name));
+    let keep = |name: &str| wanted.is_none_or(|w| w.contains(&name));
     let mut resolved: Vec<Option<&SharedDict>> = vec![None; dict_list.len()];
     for e in entries.iter().filter(|e| keep(&e.name) && e.dict != NO_DICT) {
         let (id, len) = dict_list[e.dict as usize];

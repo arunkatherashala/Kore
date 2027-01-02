@@ -33,7 +33,7 @@ pub fn rle_decode_i64(data: &[u8], n: usize) -> Vec<Option<i64>> {
         i += 4;
         let v = if is_null == 1 { None } else { Some(val) };
         let count = run.min(n - out.len());
-        out.extend(std::iter::repeat(v).take(count));
+        out.extend(std::iter::repeat_n(v, count));
     }
     out
 }
@@ -298,6 +298,8 @@ pub fn nan_encode_f64(vals: &[Option<f64>]) -> Vec<u8> {
     out
 }
 
+// hash/decode loop kept as written; `unknown_lints` because older Clippy does not have this lint
+#[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 pub fn nan_decode_f64(data: &[u8], n: usize) -> Vec<Option<f64>> {
     let mut out = Vec::with_capacity(n.min(data.len() / 8 + 1));
     for chunk in data.chunks_exact(8).take(n) {
@@ -656,7 +658,7 @@ impl BloomFilter {
     pub fn new(expected_items: usize, fpp: f64) -> Self {
         let m = ((expected_items as f64 * fpp.ln()) / (2f64 * (2f64.ln()).powi(2))).ceil() as usize;
         let k = ((m as f64 / expected_items as f64) * 2f64.ln()).ceil() as u8;
-        BloomFilter { bits: vec![0; (m + 7) / 8], num_hash_fns: k }
+        BloomFilter { bits: vec![0; m.div_ceil(8)], num_hash_fns: k }
     }
 
     pub fn insert(&mut self, data: &[u8]) {
