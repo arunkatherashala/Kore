@@ -707,10 +707,15 @@ impl NdJsonReader {
         let reader = BufReader::new(file);
         let records: Vec<serde_json::Value> = reader
             .lines()
-            .filter_map(|l| l.ok())
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(&l))
-            .collect::<serde_json::Result<_>>()?;
+            // A line that is not UTF-8 is skipped. Any other read error ends the load: it can repeat
+            // on every call (a directory on Linux), so skipping it would loop forever.
+            .filter_map(|l| match l {
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
+                other => Some(other),
+            })
+            .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
+            .map(|l| Ok(serde_json::from_str(&l?)?))
+            .collect::<Result<_, IoError>>()?;
 
         if records.is_empty() {
             return Ok(DataBlock::empty());
@@ -841,6 +846,16 @@ mod tests {
             Column::str_col("name", vec![Some("Alice".into()), Some("Bob".into()), Some("Carol".into())]),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn ndjson_skips_non_utf8_lines_and_ends_on_read_errors() {
+        let path = std::env::temp_dir().join(format!("kore_io_ndjson_{}.ndjson", std::process::id()));
+        std::fs::write(&path, b"{\"a\":1}\n\xff\n\n{\"a\":2}\n").unwrap();
+        assert_eq!(NdJsonReader::new(&path).read().unwrap().num_rows, 2);
+        std::fs::remove_file(&path).unwrap();
+        // a directory opens on Linux and then fails on every read
+        assert!(NdJsonReader::new(std::env::temp_dir()).read().is_err());
     }
 
     #[test]
