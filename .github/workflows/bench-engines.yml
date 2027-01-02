@@ -1,0 +1,185 @@
+name: Engine benchmark
+
+# Method: docs/BENCH_ENGINES.md. Harness: benchmarks/engines/.
+on:
+  push:
+    branches: [bench-engines]
+  workflow_dispatch:
+    inputs:
+      kore_ref:
+        description: KORE commit measured as "kore"
+        default: "25d0a870"
+      kore_old_ref:
+        description: KORE commit measured as "kore-old"
+        default: "ab0964f4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-engines-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHON_VERSION: "3.13"
+  JAVA_VERSION: "21"
+  # inputs are empty on push
+  KORE_REF: ${{ inputs.kore_ref || '25d0a870' }}
+  KORE_OLD_REF: ${{ inputs.kore_old_ref || 'ab0964f4' }}
+
+jobs:
+  build:
+    name: Build KORE
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check out the two KORE commits
+        run: |
+          mkdir -p libs
+          git worktree add --detach kore-new "$KORE_REF"
+          git worktree add --detach kore-old "$KORE_OLD_REF" || echo "::warning::cannot check out $KORE_OLD_REF"
+          echo "KORE_COMMIT=$(git -C kore-new rev-parse --short=8 HEAD)" >> libs/commits.env
+          if [ -d kore-old ]; then echo "KORE_OLD_COMMIT=$(git -C kore-old rev-parse --short=8 HEAD)" >> libs/commits.env; fi
+          cat libs/commits.env
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench
+          workspaces: |
+            kore-new
+            kore-old
+      - name: Build KORE
+        run: |
+          rustc -V
+          cd kore-new && cargo build --release --locked -p kore-ffi
+          cp target/release/libkore_ffi.so ../libs/kore.so
+      - name: Build KORE before the fixes
+        continue-on-error: true
+        run: |
+          cd kore-old && cargo build --release --locked -p kore-ffi
+          cp target/release/libkore_ffi.so ../libs/kore-old.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kore-libs
+          path: libs/
+
+  selftest:
+    name: Self-test
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - run: pip install -r benchmarks/engines/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-libs
+          path: libs
+      - name: Validator self-test
+        run: python benchmarks/engines/selftest.py
+      - name: Every engine on tiny data
+        env:
+          BENCH_REQUIRE_TPCH: "1"
+        run: |
+          set -a; . libs/commits.env; set +a
+          for suite in tpch groupby; do
+            for mode in memory file; do
+              python benchmarks/engines/run.py --fast --require-ok --suite $suite --mode $mode \
+                --out fast/$suite-$mode/out --data fast/data \
+                --kore-lib libs/kore.so --kore-old-lib libs/kore-old.so \
+                --kore-commit "$KORE_COMMIT" --kore-old-commit "${KORE_OLD_COMMIT:-none}"
+            done
+          done
+          python benchmarks/engines/run.py --fast --suite groupby --mode memory --engines duckdb --data fast/data \
+            --out fast/inject/out --inject-wrong duckdb:g1
+          grep -q ',duckdb,0,g1,wrong,' fast/inject/out/timings.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: fast/*/out/
+
+  bench:
+    name: ${{ matrix.suite }} (${{ matrix.mode }})
+    needs: [build, selftest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tpch, groupby]
+        mode: [memory, file]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - run: pip install -r benchmarks/engines/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: kore-libs
+          path: libs
+      - name: Machine and versions
+        run: |
+          lscpu; nproc; free -h; df -h .
+          java -version
+          pip freeze
+          cat libs/commits.env
+      - name: Benchmark
+        timeout-minutes: 330
+        env:
+          BENCH_REQUIRE_TPCH: "1"
+        run: |
+          set -a; . libs/commits.env; set +a
+          python benchmarks/engines/run.py --suite ${{ matrix.suite }} --mode ${{ matrix.mode }} \
+            --out bench/out --data bench/data --budget-min 270 \
+            --kore-lib libs/kore.so --kore-old-lib libs/kore-old.so \
+            --kore-commit "$KORE_COMMIT" --kore-old-commit "${KORE_OLD_COMMIT:-none}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.suite }}-${{ matrix.mode }}
+          path: bench/out/
+
+  report:
+    name: Report
+    needs: bench
+    if: ${{ !cancelled() && needs.bench.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: results
+      - name: Render
+        run: |
+          python benchmarks/engines/report.py results/bench-* > report.md
+          head -c 1000000 report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-report
+          path: |
+            report.md
+            results/

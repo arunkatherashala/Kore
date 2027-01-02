@@ -3,6 +3,10 @@
 Written and committed before any benchmark result existed. The exit rules below are not changed after results are seen.
 If a rule turns out to be wrong, the results produced under it are kept and the change is recorded in a new section.
 
+Amended once before any result existed (no KORE run, no CI run): the current KORE commit moved from 0644589f to
+25d0a870 (NaN fix), the two KORE commits became workflow inputs, and "What cannot be measured evenly" was added.
+Only self-test smoke runs of other engines at tiny scale had been made.
+
 KORE may lose. The report shows losses, failures and KORE's slowest queries as plainly as its wins.
 
 ## Where it runs
@@ -18,8 +22,8 @@ compared across engines.
 
 | Engine | Version | Interface |
 |---|---|---|
-| KORE | commit 0644589f, release build | SQL through the C API (`kore-ffi`) |
-| KORE before the correctness fixes (`kore-old`) | commit ab0964f4, release build, same toolchain | same |
+| KORE | commit 25d0a870 (workflow input `kore_ref`), release build | SQL through the C API (`kore-ffi`) |
+| KORE before the correctness fixes (`kore-old`) | commit ab0964f4 (input `kore_old_ref`), same toolchain | same |
 | DuckDB | 2.0.1 | SQL |
 | Apache Spark | PySpark 4.3.0, local mode, Temurin 21 | Spark SQL |
 | Polars | 2.2.0 | Suite A: SQL interface. Suite B: lazy DataFrame API |
@@ -27,7 +31,9 @@ compared across engines.
 | pandas | 3.1.2 | Suite B only: it has no SQL engine |
 
 Also pinned: Python 3.13, pyarrow 27.0.0, numpy 2.6.0, psutil 7.2.2. These were the latest releases found on the
-projects' release pages on 2027-01-02. The versions actually installed are printed in the report.
+projects' release pages on 2027-01-02. Each job records CPU model, RAM, thread count and free disk, and the report
+prints them with the engine versions actually loaded and the KORE commits actually built. A rerun with other
+`kore_ref` values uses the same rules, and the report names the commits.
 
 **Polars in Suite A runs through its SQL interface. Its DataFrame API may be faster**, and may run queries the SQL
 interface rejects.
@@ -44,7 +50,7 @@ interface rejects.
 
 ### Dialect rewrites
 
-Every engine is first given the original text. Only if it raises an error is the query retried with the textual
+Every engine is first given the original text, with only the trailing semicolon removed. Only if it raises an error is the query retried with the textual
 rewrites below, applied cumulatively. The same rules are available to every engine, KORE included. Each use is recorded
 per engine and query, with the original error. No other rewrite is made.
 
@@ -103,14 +109,29 @@ DuckDB's external file cache, which can help its file mode).
 * In each process, each query gets one untimed warm-up and then one timed run. So every (engine, query, mode) has one
   timed run per round.
 * A query that fails (any status other than `ok`) is not retried in later rounds.
-* Limits: 300 s without finishing a query (warm-up, timed run and export together) and 1800 s to load. A job stops
-  starting new rounds after its time budget; the report then states how many runs each number has.
+* A job always completes at least 5 rounds unless GitHub's time limit stops it; only rounds beyond 5 are skipped when
+  the time budget runs out. A number from fewer than 5 runs is marked `(n=k)` and does not meet this method's bar.
+* Limits: 300 s without finishing a query (warm-up, timed run and export together) and 1800 s to load.
 
 ## Metrics
 
 Per engine, query and mode: median, minimum, spread (maximum minus minimum) of the timed runs in milliseconds, and peak
 resident memory in MB of the engine's process tree during the query (on Linux: the sum of `VmHWM` after resetting it
 before the run; it includes loaded tables and memory the allocator kept from earlier queries).
+
+## What cannot be measured evenly
+
+* **Result hand-over.** KORE's C API returns rows only as JSON. The main KORE number excludes that, the `+ JSON export`
+  number includes it; neither is exactly what the other engines do (they build Arrow or DataFrames).
+* **File mode.** KORE reads all columns of the named tables, the others can skip columns and row groups. This is what
+  each offers through the interface used, so the gap is real for a user, but it is not the same work.
+* **Peak memory.** It is the resident size of the process tree, not the memory a query needs. It includes the language
+  runtime, loaded tables and freed memory not yet returned to the system. Spark's figure follows its JVM heap setting
+  and garbage collector more than the query. Compare it only roughly.
+* **Start-up.** Spark's is a JVM launch; the others' is a library import. It is reported, never added to query times.
+* **Threads.** N limits each engine's query workers, not every helper thread (JVM garbage collector, async runtimes).
+* **pandas** is single-threaded for computation; it is not a parallel engine and is shown as it is.
+* **A shared runner** can be slowed by neighbours. Rotation and the spread make this visible but cannot remove it.
 
 ## Validation
 
