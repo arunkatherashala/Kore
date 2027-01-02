@@ -166,7 +166,7 @@ Reference: DuckDB's result on the same data. Columns are compared by position, n
 
 ## KORE before and after the correctness fixes
 
-`kore-old` (ab0964f4) and `kore` (0644589f) run in the same job under the same rules. Per query, the tie rule above
+`kore-old` (ab0964f4) and `kore` (25d0a870) run in the same job under the same rules. Per query, the tie rule above
 decides "slower", "faster" or "no measurable change". If ab0964f4 cannot be built, the report says so.
 
 ## Self-test
