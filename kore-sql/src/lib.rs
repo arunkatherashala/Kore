@@ -26,6 +26,7 @@ pub(crate) mod bind;
 pub(crate) mod casecol;
 pub(crate) mod dateaccel;
 pub mod datetime;
+pub(crate) mod deckeys;
 pub mod desugar;
 pub(crate) mod distinctfast;
 pub mod dml;

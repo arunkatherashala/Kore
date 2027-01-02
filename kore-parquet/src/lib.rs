@@ -1319,6 +1319,24 @@ pub fn meta(path: impl AsRef<Path>) -> Result<(i64, Vec<(String, String)>), Parq
     Ok((rows, fields))
 }
 
+/// Names of the columns the file declares as DECIMAL (plain or dictionary-encoded). `read` gives them as exact
+/// fixed-scale text; `KqlContext::mark_decimal_columns` keeps them numbers for ORDER BY.
+pub fn decimal_columns(path: impl AsRef<Path>) -> Result<Vec<String>, ParquetError> {
+    fn decimal(t: &ArrowType) -> bool {
+        match t {
+            ArrowType::Decimal32(..)
+            | ArrowType::Decimal64(..)
+            | ArrowType::Decimal128(..)
+            | ArrowType::Decimal256(..) => true,
+            ArrowType::Dictionary(_, v) => decimal(v),
+            _ => false,
+        }
+    }
+    let file = File::open(path.as_ref())?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    Ok(builder.schema().fields().iter().filter(|f| decimal(f.data_type())).map(|f| f.name().clone()).collect())
+}
+
 /// Read a Parquet file batch by batch (at most `batch` rows each), handing every batch to `f` as a DataBlock,
 /// and stop with an error before decoding past `max_rows` rows (the footer's row count is checked first).
 /// Unlike `read`, timestamp columns are kept: they become Int64 in the column's own unit (see `meta` for the
@@ -2140,6 +2158,11 @@ mod tests {
         w.write(&batch).unwrap();
         w.close().unwrap();
         let b = ParquetReader::from_bytes(buf.clone()).read().unwrap();
+        // the session is told which columns were DECIMAL (ORDER BY by value)
+        let path = std::env::temp_dir().join(format!("kore_deccols_{}.parquet", std::process::id()));
+        std::fs::write(&path, &buf).unwrap();
+        assert_eq!(decimal_columns(&path).unwrap(), ["dec128", "dec256"]);
+        std::fs::remove_file(&path).ok();
         // the ranged reader takes the same schema-rewrite path
         let (rb, _) = read_ranged(
             buf.len() as u64,

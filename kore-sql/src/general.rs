@@ -362,7 +362,7 @@ pub fn block_needs_general(s: &SelectStmt, block: &DataBlock) -> bool {
             if matches!(func, AggFunc::Count) {
                 return;
             }
-            if textual(expr) {
+            if textual(expr) || (matches!(func, AggFunc::Sum | AggFunc::Avg) && decimal_text_arith(expr, block)) {
                 hit = true;
             }
         }
@@ -376,6 +376,28 @@ pub fn block_needs_general(s: &SelectStmt, block: &DataBlock) -> bool {
         walk_expr(h, false, &mut check);
     }
     hit
+}
+
+/// `+ - *` over a DECIMAL (decimal text) column somewhere in `e`. A SUM / AVG around it is exact only in
+/// `aggs::aggregate`; the numeric fast paths would read the text as doubles (`1193053.2252999984`).
+pub(crate) fn decimal_text_arith(e: &Expr, block: &DataBlock) -> bool {
+    let decimal_col = |x: &Expr| {
+        let i = match x {
+            Expr::Col(c) => find_col_idx(block, c),
+            Expr::QualCol(t, c) => find_col_idx(block, &format!("{t}.{c}")).or_else(|| find_col_idx(block, c)),
+            _ => None,
+        };
+        let Some(i) = i else { return false };
+        let d = &block.columns[i].data;
+        matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. })
+            && (0..block.num_rows)
+                .find_map(|r| d.get_str(r))
+                .map_or(false, |s| s.contains('.') && crate::scalar::ExactDec::looks_decimal(s))
+    };
+    any_node(e, &|x| {
+        matches!(x, Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul, left, right }
+            if any_node(left, &decimal_col) || any_node(right, &decimal_col))
+    })
 }
 
 // ─── values <-> columns ───────────────────────────────────────────────────────
@@ -2534,7 +2556,7 @@ pub fn order_limit(
                 }
                 other => (0..n).map(|r| eval_expr(other, &block, r)).collect(),
             };
-            keys.push(window::numeric_keys(k));
+            keys.push(window::numeric_keys(k, o));
         }
         order.sort_by(|&a, &b| {
             for (k, item) in order_by.iter().enumerate() {

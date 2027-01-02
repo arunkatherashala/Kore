@@ -2600,6 +2600,14 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         return None;
     }
 
+    // SUM / AVG of decimal arithmetic is exact only on the general path
+    if req
+        .projections
+        .iter()
+        .any(|p| matches!(p, Projection::Expr { expr, .. } if crate::general::decimal_text_arith(expr, block)))
+    {
+        return None;
+    }
     // key columns, read in place (strings are interned to ids once)
     let mut key_cols: Vec<&Column> = Vec::new();
     for g in req.group_cols {

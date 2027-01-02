@@ -57,20 +57,20 @@ pub fn cmp_keys(a: &V, b: &V, item: &OrderByItem) -> Ordering {
 }
 
 /// Ranks (0 for NULL) of text sort keys that are exact decimals too wide for a double; `None` for other keys.
-fn wide_keys(k: &[V]) -> Option<Vec<i64>> {
-    if !k.iter().any(|v| matches!(v, V::Str(s) if crate::scalar::may_be_wide_decimal(s))) {
+fn wide_keys(k: &[V], item: &OrderByItem) -> Option<Vec<i64>> {
+    if !k.iter().any(|v| matches!(v, V::Str(_))) {
         return None;
     }
     let col = kore_core::ColumnData::Str(k.iter().map(crate::scalar::to_str).collect());
-    match crate::scalar::wide_decimal_ranks(&col) {
+    match crate::deckeys::sort_ranks(&col, crate::deckeys::item_name(item)) {
         Some(kore_core::ColumnData::Int64(r)) => Some(r.into_iter().map(|x| x.unwrap_or(0)).collect()),
         _ => None,
     }
 }
 
 /// Sort-key values with such decimals replaced by their rank (they compare as numbers).
-pub(crate) fn numeric_keys(k: Vec<V>) -> Vec<V> {
-    match wide_keys(&k) {
+pub(crate) fn numeric_keys(k: Vec<V>, item: &OrderByItem) -> Vec<V> {
+    match wide_keys(&k, item) {
         Some(r) => k.iter().zip(r).map(|(v, r)| if matches!(v, V::Null) { V::Null } else { V::Int(r) }).collect(),
         None => k,
     }
@@ -118,7 +118,7 @@ fn evaluate_slow(
 
     // ── ordering ──
     let okeys: Vec<Vec<V>> = spec.order_by.iter().map(|o| (0..n).map(|r| ev(&o.expr, r)).collect()).collect();
-    let skeys: Vec<Vec<V>> = okeys.iter().map(|k| numeric_keys(k.clone())).collect();
+    let skeys: Vec<Vec<V>> = okeys.iter().zip(&spec.order_by).map(|(k, o)| numeric_keys(k.clone(), o)).collect();
     let cmp_rows = |a: usize, b: usize| -> Ordering {
         for (k, item) in spec.order_by.iter().enumerate() {
             let o = cmp_keys(&skeys[k][a], &skeys[k][b], item);
@@ -767,7 +767,7 @@ impl<'a> KCol<'a> {
             KData::Int(col.iter().map(|v| if let V::Int(i) = v { *i } else { 0 }).collect())
         } else if all_flt {
             KData::Flt(col.iter().map(|v| if let V::Float(f) = v { *f } else { 0.0 }).collect())
-        } else if let Some(ranks) = all_txt.then_some(()).and_then(|_| wide_keys(col)) {
+        } else if let Some(ranks) = all_txt.then_some(()).and_then(|_| wide_keys(col, item)) {
             KData::Int(ranks)
         } else if all_txt {
             KData::Txt(col.iter().map(|v| if let V::Str(s) = v { s.as_str() } else { "" }).collect())
@@ -783,7 +783,7 @@ impl<'a> KCol<'a> {
             return None;
         }
         let nulls_first = item.nulls_first.unwrap_or(!item.desc);
-        let wide = crate::scalar::wide_decimal_ranks(c);
+        let wide = crate::deckeys::sort_ranks(c, crate::deckeys::item_name(item));
         let (d, nulls): (KData<'a>, Vec<bool>) = match c {
             // read in place (docs/SYNTH_SPEED.md): NULL placement and DESC as in `cmp`
             ColumnData::Int64(v) if !crate::testing::no_window_cols() => {
@@ -933,7 +933,7 @@ pub(crate) fn sort_rows_in(order: &mut [usize], keys: &[KeyIn], items: &[OrderBy
 
 pub(crate) fn sort_rows(order: &mut [usize], keys: &[Vec<V>], items: &[OrderByItem]) {
     if crate::testing::no_typed_sort() {
-        let ranked: Vec<Vec<V>> = keys.iter().map(|k| numeric_keys(k.clone())).collect();
+        let ranked: Vec<Vec<V>> = keys.iter().zip(items).map(|(k, o)| numeric_keys(k.clone(), o)).collect();
         let keys = &ranked;
         order.sort_by(|&a, &b| {
             for (k, item) in items.iter().enumerate() {

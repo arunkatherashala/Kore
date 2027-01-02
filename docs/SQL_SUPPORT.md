@@ -115,7 +115,7 @@ engine does not make) still prunes float groups by statistics that leave NaN out
 
 ## Known semantic differences (accepted, so be aware)
 
-* There is no DECIMAL column type: a decimal is a double when that is exact at its scale, otherwise exact decimal text. Literals, `+ - *`, SUM / AVG and CAST are exact; DOUBLE columns stay IEEE.
+* There is no DECIMAL column type: a decimal is a double when that is exact at its scale, otherwise exact decimal text. Literals, `+ - *`, SUM / AVG and CAST are exact; DOUBLE columns stay IEEE. Columns declared DECIMAL in a Parquet file loaded with `kore_session_load_parquet` also ORDER BY as numbers (docs/reviews/DECIMAL_TYPE_PLAN.md lists where this is not yet carried).
 * Date / timestamp / string comparisons are promoted by the shape of the text (see above), not by a declared column type.
 * Window / unordered query output order is deterministic here and unspecified in Spark.
 * `EXPLAIN` / `DESCRIBE` / `SHOW` output formats differ from Spark's.

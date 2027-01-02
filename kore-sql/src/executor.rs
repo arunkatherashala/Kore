@@ -1671,6 +1671,7 @@ pub fn execute_query(query: &Query, ctx: &KqlContext) -> Result<DataBlock, KoreE
         crate::testing::SEMI_CTE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let query = semi.as_ref().unwrap_or(query);
+    let _decimals = crate::deckeys::enter(query, &ctx.tables, &ctx.decimal_columns);
     // 1. Register CTEs in an extended context. Cloning the context copies every registered table,
     // so only do it when the query actually defines CTEs.
     let extended;
@@ -3516,7 +3517,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             // The external sort orders NULLs by sentinel values; the in-memory sort follows SQL (NULLS FIRST
             // ascending, LAST descending), so key columns holding NULLs stay on the in-memory path.
             let null_free = keys.iter().all(|&(i, _)| {
-                crate::scalar::wide_decimal_ranks(&result.columns[i].data).is_none()
+                crate::deckeys::sort_ranks(&result.columns[i].data, &result.columns[i].name).is_none()
                     && (0..result.num_rows).all(|r| !is_null_at(&result.columns[i], r))
             });
             if keys.len() == stmt.order_by.len() && null_free {
@@ -9605,7 +9606,7 @@ fn sort_block_nulls(
 
     // decimals too wide for a double: ordered by value (docs/SUM_TEXT_NUMERIC.md)
     if let Some(ranks) =
-        block.columns.iter().find(|c| c.name == col_name).and_then(|c| crate::scalar::wide_decimal_ranks(&c.data))
+        block.columns.iter().find(|c| c.name == col_name).and_then(|c| crate::deckeys::sort_ranks(&c.data, &c.name))
     {
         let mut block = block;
         block.columns.push(Column { name: "__wide_rank__".into(), data: ranks });
@@ -9713,7 +9714,10 @@ fn top_n_indices_ex(
     allow_nulls: bool,
 ) -> Option<Vec<usize>> {
     use rayon::prelude::*;
-    if keys.iter().any(|&(c, _, _)| crate::scalar::wide_decimal_ranks(&block.columns[c].data).is_some()) {
+    if keys
+        .iter()
+        .any(|&(c, _, _)| crate::deckeys::sort_ranks(&block.columns[c].data, &block.columns[c].name).is_some())
+    {
         return None;
     }
     use std::cmp::Ordering;

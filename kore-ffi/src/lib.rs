@@ -464,6 +464,9 @@ pub unsafe extern "C" fn kore_session_load_parquet(
     match kore_parquet::ParquetReader::new(s.1).read() {
         Ok(block) => {
             evidence_ffi::register_file(&mut (*sess).ctx, s.0, "parquet_file", s.1, block, Vec::new());
+            if let Ok(cols) = kore_parquet::decimal_columns(s.1) {
+                (*sess).ctx.mark_decimal_columns(s.0, &cols);
+            }
             0
         }
         Err(e) => {

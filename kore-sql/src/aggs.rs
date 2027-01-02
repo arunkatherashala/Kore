@@ -641,7 +641,8 @@ pub fn prepare_cols(
                 vals.push(v);
             } else {
                 // SUM / AVG take decimal arithmetic as exact text (a DECIMAL expression), not as its double
-                let exact = matches!(name.as_str(), "SUM" | "AVG") && matches!(a, Expr::BinOp { .. });
+                let exact =
+                    matches!(name.as_str(), "SUM" | "AVG") && matches!(a, Expr::BinOp { .. } | Expr::Case { .. });
                 let was = crate::executor::keep_decimal_text(exact);
                 vals.push((0..n).map(|r| ev(a, r)).collect());
                 crate::executor::keep_decimal_text(was);
