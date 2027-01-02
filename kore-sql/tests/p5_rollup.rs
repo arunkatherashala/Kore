@@ -4,9 +4,9 @@
 //! grouped output, COUNT(DISTINCT) and other non-mergeable aggregates, empty input.
 //! Own test binary because the switch is process-wide; tests inside serialise on a lock.
 
-use std::sync::Mutex;
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::{testing, KqlContext};
+use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static OK_PAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -18,7 +18,9 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
 }
 
 fn cell(c: &Column, r: usize) -> String {
@@ -26,7 +28,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -46,10 +54,18 @@ fn same(ctx: &KqlContext, q: &str, ordered: bool) {
         (Ok(mut a), Ok(mut b)) => {
             assert_eq!(a.len(), b.len(), "row count differs for {q}");
             OK_PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if !ordered { a.sort(); b.sort(); }
-            for (i, (x, y)) in a.iter().zip(&b).enumerate() { assert_eq!(x, y, "row {i} differs for {q}"); }
+            if !ordered {
+                a.sort();
+                b.sort();
+            }
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert_eq!(x, y, "row {i} differs for {q}");
+            }
         }
-        (Err(e1), Err(_)) => { ERR_PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let _ = e1; }
+        (Err(e1), Err(_)) => {
+            ERR_PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = e1;
+        }
         (a, b) => panic!("one path failed for {q}: old ok={} new ok={}", a.is_ok(), b.is_ok()),
     }
 }
@@ -57,19 +73,30 @@ fn same(ctx: &KqlContext, q: &str, ordered: bool) {
 fn table(n: usize, seed: u64) -> DataBlock {
     let mut r = Rng(seed);
     let a: Vec<Option<i64>> = (0..n).map(|_| if r.below(8) == 0 { None } else { Some(r.below(4) as i64) }).collect();
-    let b: Vec<Option<String>> = (0..n).map(|_| if r.below(8) == 0 { None } else { Some(format!("b{}", r.below(3))) }).collect();
+    let b: Vec<Option<String>> =
+        (0..n).map(|_| if r.below(8) == 0 { None } else { Some(format!("b{}", r.below(3))) }).collect();
     let c: Vec<Option<i64>> = (0..n).map(|_| if r.below(10) == 0 { None } else { Some(r.below(3) as i64) }).collect();
-    let d: Vec<Option<f64>> = (0..n).map(|_| if r.below(6) == 0 { None } else { Some(r.below(3) as f64 + 0.5 * r.below(2) as f64) }).collect();
-    let v: Vec<Option<i64>> = (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(200) as i64 - 50) }).collect();
-    let w: Vec<Option<f64>> = (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(10_000) as f64 / 100.0) }).collect();
+    let d: Vec<Option<f64>> = (0..n)
+        .map(|_| if r.below(6) == 0 { None } else { Some(r.below(3) as f64 + 0.5 * r.below(2) as f64) })
+        .collect();
+    let v: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(200) as i64 - 50) }).collect();
+    let w: Vec<Option<f64>> =
+        (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(10_000) as f64 / 100.0) }).collect();
     DataBlock::new(vec![
-        Column::int64("a", a), Column::str_col("b", b), Column::int64("c", c), Column::float64("d", d),
-        Column::int64("v", v), Column::float64("w", w),
-    ]).unwrap()
+        Column::int64("a", a),
+        Column::str_col("b", b),
+        Column::int64("c", c),
+        Column::float64("d", d),
+        Column::int64("v", v),
+        Column::float64("w", w),
+    ])
+    .unwrap()
 }
 
 const KEYS: [&str; 4] = ["a", "b", "c", "d"];
-const AGGS: [&str; 9] = ["sum(v)", "avg(v)", "count(*)", "count(v)", "min(v)", "max(w)", "sum(w)", "avg(w)", "count(distinct c)"];
+const AGGS: [&str; 9] =
+    ["sum(v)", "avg(v)", "count(*)", "count(v)", "min(v)", "max(w)", "sum(w)", "avg(w)", "count(distinct c)"];
 
 fn ctx_for(n: usize, seed: u64) -> KqlContext {
     let mut ctx = KqlContext::new();
@@ -88,15 +115,31 @@ fn rollup_and_cube_random() {
             let keys = &KEYS[..nk];
             let na = 1 + r.below(4);
             let mut aggs: Vec<String> = Vec::new();
-            while aggs.len() < na { let a = AGGS[r.below(AGGS.len())]; if !aggs.iter().any(|x| x.starts_with(a)) { aggs.push(format!("{a} as a{}", aggs.len())); } }
+            while aggs.len() < na {
+                let a = AGGS[r.below(AGGS.len())];
+                if !aggs.iter().any(|x| x.starts_with(a)) {
+                    aggs.push(format!("{a} as a{}", aggs.len()));
+                }
+            }
             let kind = if r.below(2) == 0 { "rollup" } else { "cube" };
             let having = ["", "", "having count(*) > 2", "having sum(v) > 100"][r.below(4)];
             let gcols: Vec<String> = keys.iter().map(|k| format!("grouping({k}) as g_{k}")).collect();
-            let q = format!("select {}, {}, {} from t group by {kind}({}) {having}", keys.join(", "), gcols.join(", "), aggs.join(", "), keys.join(", "));
+            let q = format!(
+                "select {}, {}, {} from t group by {kind}({}) {having}",
+                keys.join(", "),
+                gcols.join(", "),
+                aggs.join(", "),
+                keys.join(", ")
+            );
             same(&ctx, &q, false);
             // without grouping() in the select list, with ORDER BY over every key and LIMIT
-            let q2_nolimit = format!("select {}, {} from t group by {kind}({}) {having} order by {}", keys.join(", "), aggs.join(", "), keys.join(", "),
-                keys.iter().map(|k| format!("{k} nulls first")).collect::<Vec<_>>().join(", "));
+            let q2_nolimit = format!(
+                "select {}, {} from t group by {kind}({}) {having} order by {}",
+                keys.join(", "),
+                aggs.join(", "),
+                keys.join(", "),
+                keys.iter().map(|k| format!("{k} nulls first")).collect::<Vec<_>>().join(", ")
+            );
             same(&ctx, &q2_nolimit, false);
         }
     }
@@ -144,10 +187,14 @@ fn shared_matches_known_answer() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     testing::set_no_gs_shared(false);
     let mut ctx = KqlContext::new();
-    ctx.register("t", DataBlock::new(vec![
-        Column::int64("a", vec![Some(1), Some(1), None, Some(2)]),
-        Column::int64("v", vec![Some(10), Some(20), Some(30), None]),
-    ]).unwrap());
+    ctx.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("a", vec![Some(1), Some(1), None, Some(2)]),
+            Column::int64("v", vec![Some(10), Some(20), Some(30), None]),
+        ])
+        .unwrap(),
+    );
     let got = rows(&ctx, "select a, sum(v) as s, avg(v) as m, count(*) as c, grouping(a) as g from t group by rollup(a) order by g, a nulls first").unwrap();
     assert_eq!(got, vec!["NULL|30|3.000000e1|1|0", "1|30|1.500000e1|2|0", "2|NULL|NULL|1|0", "NULL|60|2.000000e1|4|1"]);
 }

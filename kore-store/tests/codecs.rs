@@ -18,16 +18,19 @@ fn fixture(name: &str) -> Vec<u8> {
 fn same_col(a: &ColumnData, b: &ColumnData) -> bool {
     match (a, b) {
         (ColumnData::Float64(x), ColumnData::Float64(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| match (p, q) {
-                (None, None) => true,
-                (Some(p), Some(q)) => p.to_bits() == q.to_bits() || (p.is_nan() && q.is_nan()),
-                _ => false,
-            })
+            x.len() == y.len()
+                && x.iter().zip(y).all(|(p, q)| match (p, q) {
+                    (None, None) => true,
+                    (Some(p), Some(q)) => p.to_bits() == q.to_bits() || (p.is_nan() && q.is_nan()),
+                    _ => false,
+                })
         }
         (ColumnData::Int64(x), ColumnData::Int64(y)) => x == y,
         (ColumnData::Bool(x), ColumnData::Bool(y)) => x == y,
         (ColumnData::Str(x), ColumnData::Str(y)) => x == y,
-        (ColumnData::StrDict { codes: c1, dict: d1 }, ColumnData::StrDict { codes: c2, dict: d2 }) => c1 == c2 && d1 == d2,
+        (ColumnData::StrDict { codes: c1, dict: d1 }, ColumnData::StrDict { codes: c2, dict: d2 }) => {
+            c1 == c2 && d1 == d2
+        }
         _ => false,
     }
 }
@@ -47,7 +50,12 @@ fn assert_same(a: &DataBlock, b: &DataBlock) {
 fn as_strs(c: &ColumnData) -> Option<Vec<Option<String>>> {
     match c {
         ColumnData::Str(v) => Some(v.clone()),
-        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) }).collect()),
+        ColumnData::StrDict { codes, dict } => Some(
+            codes
+                .iter()
+                .map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) })
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -118,28 +126,54 @@ fn v2_files_are_still_version_2_and_v3_is_only_opt_in() {
 // ── round trips ──────────────────────────────────────────────────────────────
 
 fn ints() -> Vec<Option<i64>> {
-    let mut v = vec![Some(i64::MIN), Some(i64::MAX), Some(0), None, Some(-1), Some(1), None, Some(i64::MAX), Some(i64::MIN)];
+    let mut v =
+        vec![Some(i64::MIN), Some(i64::MAX), Some(0), None, Some(-1), Some(1), None, Some(i64::MAX), Some(i64::MIN)];
     v.extend((0..500).map(|k| if k % 9 == 4 { None } else { Some(1_700_000_000_000 + k * 1000 + (k % 7)) }));
     v
 }
 fn floats() -> Vec<Option<f64>> {
-    let mut v = vec![Some(0.0), Some(-0.0), Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), None, Some(f64::MIN_POSITIVE), Some(f64::from_bits(0x7ff8_0000_0000_0001))];
+    let mut v = vec![
+        Some(0.0),
+        Some(-0.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        None,
+        Some(f64::MIN_POSITIVE),
+        Some(f64::from_bits(0x7ff8_0000_0000_0001)),
+    ];
     v.extend((0..300).map(|k| if k % 13 == 2 { None } else { Some(k as f64 / 7.0) }));
     v
 }
-fn bools() -> Vec<Option<bool>> { (0..333).map(|k| if k % 7 == 0 { None } else { Some(k % 3 == 0) }).collect() }
+fn bools() -> Vec<Option<bool>> {
+    (0..333).map(|k| if k % 7 == 0 { None } else { Some(k % 3 == 0) }).collect()
+}
 fn strs() -> Vec<Option<String>> {
-    (0..400).map(|k| match k % 6 {
-        0 => None,
-        1 => Some(String::new()),
-        2 => Some(format!("caf\u{e9} \u{1f600} {k}")),
-        _ => Some(["alpha", "beta", "gamma"][k % 3].to_string()),
-    }).collect()
+    (0..400)
+        .map(|k| match k % 6 {
+            0 => None,
+            1 => Some(String::new()),
+            2 => Some(format!("caf\u{e9} \u{1f600} {k}")),
+            _ => Some(["alpha", "beta", "gamma"][k % 3].to_string()),
+        })
+        .collect()
 }
 fn hexes(n: usize, nulls: bool) -> Vec<Option<String>> {
-    (0..n).map(|k| if nulls && k % 5 == 3 { None } else {
-        Some(format!("{:016x}{:016x}{:016x}{:016x}", (k as u64).wrapping_mul(0x9E3779B97F4A7C15), k as u64 ^ 0xdead, (k as u64).wrapping_mul(31), !(k as u64)))
-    }).collect()
+    (0..n)
+        .map(|k| {
+            if nulls && k % 5 == 3 {
+                None
+            } else {
+                Some(format!(
+                    "{:016x}{:016x}{:016x}{:016x}",
+                    (k as u64).wrapping_mul(0x9E3779B97F4A7C15),
+                    k as u64 ^ 0xdead,
+                    (k as u64).wrapping_mul(31),
+                    !(k as u64)
+                ))
+            }
+        })
+        .collect()
 }
 
 fn one(name: &str, data: ColumnData) -> DataBlock {
@@ -155,19 +189,31 @@ fn every_valid_transform_and_stage_round_trips() {
         (ColumnData::Float64(floats()), vec![Transform::Plain, Transform::Auto]),
         (ColumnData::Bool(bools()), vec![Transform::Plain, Transform::Auto]),
         (ColumnData::Str(strs()), vec![Transform::Plain, Transform::Dict, Transform::Auto]),
-        (ColumnData::Str(hexes(300, true)), vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto]),
-        (ColumnData::StrDict { codes: (0..100).map(|k| if k % 4 == 0 { kore_core::DICT_NULL } else { (k % 3) as u32 }).collect(),
-                               dict: vec!["a".into(), "bb".into(), "".into()] }, vec![Transform::Plain, Transform::Auto]),
+        (
+            ColumnData::Str(hexes(300, true)),
+            vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto],
+        ),
+        (
+            ColumnData::StrDict {
+                codes: (0..100).map(|k| if k % 4 == 0 { kore_core::DICT_NULL } else { (k % 3) as u32 }).collect(),
+                dict: vec!["a".into(), "bb".into(), "".into()],
+            },
+            vec![Transform::Plain, Transform::Auto],
+        ),
         (ColumnData::Int64(vec![]), vec![Transform::Plain, Transform::Delta, Transform::Auto]),
-        (ColumnData::Str(vec![None, None, None]), vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto]),
+        (
+            ColumnData::Str(vec![None, None, None]),
+            vec![Transform::Plain, Transform::Dict, Transform::HexFixed, Transform::Auto],
+        ),
         (ColumnData::Int64(vec![None, None]), vec![Transform::Delta]),
     ];
     for (data, transforms) in cases {
         for t in transforms {
             for s in STAGES {
                 let block = one("c", data.clone());
-                let bytes = KoreWriter::to_bytes_with(&block, &WriteOptions::plain().with_column("c", ColumnCodec::new(t, s)))
-                    .unwrap_or_else(|e| panic!("{t:?}/{s:?}: {e}"));
+                let bytes =
+                    KoreWriter::to_bytes_with(&block, &WriteOptions::plain().with_column("c", ColumnCodec::new(t, s)))
+                        .unwrap_or_else(|e| panic!("{t:?}/{s:?}: {e}"));
                 let back = KoreReader::from_bytes(&bytes).unwrap_or_else(|e| panic!("{t:?}/{s:?}: {e}"));
                 assert_same(&back, &block);
             }
@@ -177,11 +223,19 @@ fn every_valid_transform_and_stage_round_trips() {
 
 #[test]
 fn invalid_codec_requests_are_errors_not_silent_fallbacks() {
-    let w = |data: ColumnData, t| KoreWriter::to_bytes_with(&one("c", data), &WriteOptions::plain().with_column("c", ColumnCodec::new(t, Stage::None)));
+    let w = |data: ColumnData, t| {
+        KoreWriter::to_bytes_with(
+            &one("c", data),
+            &WriteOptions::plain().with_column("c", ColumnCodec::new(t, Stage::None)),
+        )
+    };
     assert!(w(ColumnData::Float64(floats()), Transform::Delta).is_err());
     assert!(w(ColumnData::Int64(ints()), Transform::Dict).is_err());
     assert!(w(ColumnData::Str(strs()), Transform::HexFixed).is_err());
-    assert!(w(ColumnData::Str(vec![Some("ABCD".into())]), Transform::HexFixed).is_err(), "uppercase hex would not round trip");
+    assert!(
+        w(ColumnData::Str(vec![Some("ABCD".into())]), Transform::HexFixed).is_err(),
+        "uppercase hex would not round trip"
+    );
     assert!(w(ColumnData::Str(vec![Some("abcd".into()), Some("abcdef".into())]), Transform::HexFixed).is_err());
     assert!(w(ColumnData::Str(vec![Some("abc".into())]), Transform::HexFixed).is_err(), "odd length");
     let block = one("c", ColumnData::Int64(vec![Some(1)]));
@@ -191,17 +245,29 @@ fn invalid_codec_requests_are_errors_not_silent_fallbacks() {
 #[test]
 fn auto_picks_the_intended_codecs() {
     let n = 5000;
-    let block = DataBlock { num_rows: n, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Str(hexes(n, false)) },
-        Column { name: "ts".into(), data: ColumnData::Int64((0..n as i64).map(|k| Some(1_700_000_000_000 + k * 1000 + k % 7)).collect()) },
-        Column { name: "tag".into(), data: ColumnData::Str((0..n).map(|k| Some(format!("tag{}", k % 12))).collect()) },
-    ] };
-    let (t_id, _, p_id) = codec::encode_column(&block.columns[0].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
+    let block = DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Str(hexes(n, false)) },
+            Column {
+                name: "ts".into(),
+                data: ColumnData::Int64((0..n as i64).map(|k| Some(1_700_000_000_000 + k * 1000 + k % 7)).collect()),
+            },
+            Column {
+                name: "tag".into(),
+                data: ColumnData::Str((0..n).map(|k| Some(format!("tag{}", k % 12))).collect()),
+            },
+        ],
+    };
+    let (t_id, _, p_id) =
+        codec::encode_column(&block.columns[0].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
     assert_eq!(t_id, Transform::HexFixed.id().unwrap());
     assert!(p_id.len() < n * 33, "hex ids must be stored at about half size, got {}", p_id.len());
-    let (t_ts, _, _) = codec::encode_column(&block.columns[1].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
+    let (t_ts, _, _) =
+        codec::encode_column(&block.columns[1].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
     assert_eq!(t_ts, Transform::Delta.id().unwrap());
-    let (t_tag, _, _) = codec::encode_column(&block.columns[2].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
+    let (t_tag, _, _) =
+        codec::encode_column(&block.columns[2].data, ColumnCodec::new(Transform::Auto, Stage::None)).unwrap();
     assert_eq!(t_tag, Transform::Dict.id().unwrap());
     let bytes = KoreWriter::to_bytes_with(&block, &WriteOptions::auto()).unwrap();
     assert!(bytes.len() < KoreWriter::to_bytes(&block).len(), "auto v3 should not be larger than v2 here");
@@ -242,19 +308,40 @@ fn v3_text_containing_the_readable_footer_marker_is_not_truncated() {
 // ── determinism ──────────────────────────────────────────────────────────────
 
 fn realistic(n: usize) -> DataBlock {
-    let sentences = ["the build finished without errors", "connection reset by peer while syncing the index", "user opened the settings page", "retrying request after timeout"];
-    let text = (0..n).map(|k| {
-        let mut s = String::new();
-        let reps = 1 + (k * 7919) % 40;
-        for j in 0..reps { s.push_str(sentences[(k + j * 3) % 4]); s.push(' '); s.push_str(&(k * j).to_string()); s.push_str(". "); }
-        Some(s)
-    }).collect();
-    DataBlock { num_rows: n, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Str(hexes(n, false)) },
-        Column { name: "ts".into(), data: ColumnData::Int64((0..n as i64).map(|k| Some(1_700_000_000_000 + k * 37 + k % 5)).collect()) },
-        Column { name: "kind".into(), data: ColumnData::Str((0..n).map(|k| Some(["a", "b", "c"][k % 3].to_string())).collect()) },
-        Column { name: "text".into(), data: ColumnData::Str(text) },
-    ] }
+    let sentences = [
+        "the build finished without errors",
+        "connection reset by peer while syncing the index",
+        "user opened the settings page",
+        "retrying request after timeout",
+    ];
+    let text = (0..n)
+        .map(|k| {
+            let mut s = String::new();
+            let reps = 1 + (k * 7919) % 40;
+            for j in 0..reps {
+                s.push_str(sentences[(k + j * 3) % 4]);
+                s.push(' ');
+                s.push_str(&(k * j).to_string());
+                s.push_str(". ");
+            }
+            Some(s)
+        })
+        .collect();
+    DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Str(hexes(n, false)) },
+            Column {
+                name: "ts".into(),
+                data: ColumnData::Int64((0..n as i64).map(|k| Some(1_700_000_000_000 + k * 37 + k % 5)).collect()),
+            },
+            Column {
+                name: "kind".into(),
+                data: ColumnData::Str((0..n).map(|k| Some(["a", "b", "c"][k % 3].to_string())).collect()),
+            },
+            Column { name: "text".into(), data: ColumnData::Str(text) },
+        ],
+    }
 }
 
 #[test]
@@ -272,21 +359,42 @@ fn output_is_deterministic_across_runs_and_thread_counts() {
     let o2 = WriteOptions::plain().with_column("text", ColumnCodec::new(Transform::Plain, Stage::Hz));
     assert_eq!(KoreWriter::to_bytes_with(&block, &o2).unwrap(), KoreWriter::to_bytes_with(&block, &o2).unwrap());
     // and the file really is smaller than the legacy encoding
-    assert!(first.len() < KoreWriter::to_bytes(&block).len(), "v3 {} vs v2 {}", first.len(), KoreWriter::to_bytes(&block).len());
+    assert!(
+        first.len() < KoreWriter::to_bytes(&block).len(),
+        "v3 {} vs v2 {}",
+        first.len(),
+        KoreWriter::to_bytes(&block).len()
+    );
 }
 
 // ── tamper detection ─────────────────────────────────────────────────────────
 
 fn small_v3() -> (DataBlock, Vec<u8>) {
     let n = 40;
-    let block = DataBlock { num_rows: n, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Str(hexes(n, true)) },
-        Column { name: "ts".into(), data: ColumnData::Int64((0..n as i64).map(|k| if k == 7 { None } else { Some(1_000 + k * 10) }).collect()) },
-        Column { name: "tag".into(), data: ColumnData::Str((0..n).map(|k| Some(["x", "yy", "zzz"][k % 3].to_string())).collect()) },
-        Column { name: "msg".into(), data: ColumnData::Str((0..n).map(|k| Some(format!("event number {k} happened, event number {k} again"))).collect()) },
-        Column { name: "f".into(), data: ColumnData::Float64((0..n).map(|k| Some(k as f64 * 0.5)).collect()) },
-        Column { name: "b".into(), data: ColumnData::Bool((0..n).map(|k| Some(k % 2 == 0)).collect()) },
-    ] };
+    let block = DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Str(hexes(n, true)) },
+            Column {
+                name: "ts".into(),
+                data: ColumnData::Int64(
+                    (0..n as i64).map(|k| if k == 7 { None } else { Some(1_000 + k * 10) }).collect(),
+                ),
+            },
+            Column {
+                name: "tag".into(),
+                data: ColumnData::Str((0..n).map(|k| Some(["x", "yy", "zzz"][k % 3].to_string())).collect()),
+            },
+            Column {
+                name: "msg".into(),
+                data: ColumnData::Str(
+                    (0..n).map(|k| Some(format!("event number {k} happened, event number {k} again"))).collect(),
+                ),
+            },
+            Column { name: "f".into(), data: ColumnData::Float64((0..n).map(|k| Some(k as f64 * 0.5)).collect()) },
+            Column { name: "b".into(), data: ColumnData::Bool((0..n).map(|k| Some(k % 2 == 0)).collect()) },
+        ],
+    };
     let opts = WriteOptions::auto().with_column("msg", ColumnCodec::new(Transform::Plain, Stage::Hz));
     let bytes = KoreWriter::to_bytes_with(&block, &opts).unwrap();
     (block, bytes)
@@ -313,7 +421,9 @@ fn tamper_at_every_byte_is_detected() {
 #[test]
 fn truncation_and_trailing_bytes_are_detected() {
     let (_, bytes) = small_v3();
-    for cut in 0..bytes.len() { assert!(KoreReader::from_bytes(&bytes[..cut]).is_err(), "cut at {cut}"); }
+    for cut in 0..bytes.len() {
+        assert!(KoreReader::from_bytes(&bytes[..cut]).is_err(), "cut at {cut}");
+    }
     let mut ext = bytes.clone();
     ext.push(0);
     assert!(KoreReader::from_bytes(&ext).is_err());
@@ -325,22 +435,48 @@ fn consistent_checksums_over_garbage_payloads_still_fail_cleanly() {
     // without panicking or allocating from unchecked lengths.
     let (block, _) = small_v3();
     let mut seed = 0x1234_5678_9abc_def0u64;
-    let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
     for col in &block.columns {
         let dtype = codec::dtype_of(&col.data);
         for t in 0..5u8 {
             for s in 0..4u8 {
-                let (tid, sid, good) = match codec::encode_column(&col.data, ColumnCodec::new(Transform::from_id(t).unwrap(), Stage::from_id(s).unwrap())) {
-                    Ok(x) => x, Err(_) => continue,
+                let (tid, sid, good) = match codec::encode_column(
+                    &col.data,
+                    ColumnCodec::new(Transform::from_id(t).unwrap(), Stage::from_id(s).unwrap()),
+                ) {
+                    Ok(x) => x,
+                    Err(_) => continue,
                 };
                 for round in 0..60 {
                     let mut p = good.clone();
                     match round % 3 {
-                        0 => { if !p.is_empty() { let i = (rnd() as usize) % p.len(); p[i] = rnd() as u8; } }
-                        1 => { let cut = (rnd() as usize) % (p.len() + 1); p.truncate(cut); }
-                        _ => { for _ in 0..4 { if !p.is_empty() { let i = (rnd() as usize) % p.len(); p[i] ^= 1 << (rnd() % 8); } } }
+                        0 => {
+                            if !p.is_empty() {
+                                let i = (rnd() as usize) % p.len();
+                                p[i] = rnd() as u8;
+                            }
+                        }
+                        1 => {
+                            let cut = (rnd() as usize) % (p.len() + 1);
+                            p.truncate(cut);
+                        }
+                        _ => {
+                            for _ in 0..4 {
+                                if !p.is_empty() {
+                                    let i = (rnd() as usize) % p.len();
+                                    p[i] ^= 1 << (rnd() % 8);
+                                }
+                            }
+                        }
                     }
-                    let r = std::panic::catch_unwind(|| { let _ = codec::decode_column(&p, dtype, tid, sid, block.num_rows); });
+                    let r = std::panic::catch_unwind(|| {
+                        let _ = codec::decode_column(&p, dtype, tid, sid, block.num_rows);
+                    });
                     assert!(r.is_ok(), "decoder panicked for {dtype:?} t{tid} s{sid}");
                 }
             }

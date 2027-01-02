@@ -5,11 +5,17 @@ use kore_core::{Column, ColumnData, DataBlock, DICT_NULL};
 use kore_sql::KqlContext;
 
 /// Deterministic scramble so that codes (first-seen order) differ from the text order.
-fn mix(i: u64) -> u64 { let mut x = i.wrapping_mul(0x9e37_79b9_7f4a_7c15); x ^= x >> 29; x.wrapping_mul(0xbf58_476d_1ce4_e5b9) }
+fn mix(i: u64) -> u64 {
+    let mut x = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x ^= x >> 29;
+    x.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+}
 
 /// Text values: `distinct` values over `n` rows, every 101st row NULL.
 fn values(n: usize, distinct: usize, tag: &str) -> Vec<Option<String>> {
-    (0..n).map(|i| if i % 101 == 7 { None } else { Some(format!("{tag}{:06}", mix(i as u64) % distinct as u64)) }).collect()
+    (0..n)
+        .map(|i| if i % 101 == 7 { None } else { Some(format!("{tag}{:06}", mix(i as u64) % distinct as u64)) })
+        .collect()
 }
 
 fn as_dict(v: &[Option<String>]) -> ColumnData {
@@ -26,30 +32,52 @@ fn block(cols: Vec<(&str, ColumnData)>) -> DataBlock {
 
 /// Result table as text cells; integers and floats with the same value print the same.
 fn cells(b: &DataBlock) -> Vec<Vec<String>> {
-    (0..b.num_rows).map(|r| b.columns.iter().map(|c| match &c.data {
-        ColumnData::Int64(v) => v[r].map(|x| format!("{}", x as f64)).unwrap_or_else(|| "NULL".into()),
-        ColumnData::Float64(v) => v[r].map(|x| format!("{x}")).unwrap_or_else(|| "NULL".into()),
-        ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or_else(|| "NULL".into()),
-        d => d.get_str(r).map(|s| format!("'{s}'")).unwrap_or_else(|| "NULL".into()),
-    }).collect()).collect()
+    (0..b.num_rows)
+        .map(|r| {
+            b.columns
+                .iter()
+                .map(|c| match &c.data {
+                    ColumnData::Int64(v) => v[r].map(|x| format!("{}", x as f64)).unwrap_or_else(|| "NULL".into()),
+                    ColumnData::Float64(v) => v[r].map(|x| format!("{x}")).unwrap_or_else(|| "NULL".into()),
+                    ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or_else(|| "NULL".into()),
+                    d => d.get_str(r).map(|s| format!("'{s}'")).unwrap_or_else(|| "NULL".into()),
+                })
+                .collect()
+        })
+        .collect()
 }
 
-struct Pair { dict: KqlContext, plain: KqlContext }
+struct Pair {
+    dict: KqlContext,
+    plain: KqlContext,
+}
 
 /// Tables `t(id, k, kn, v)` and `d(k, label)`; `k`, `kn` (numeric text) and `d.k` are dictionaries in one
 /// context and plain text in the other.
 fn setup(n: usize, distinct: usize) -> Pair {
     let k = values(n, distinct, "acct");
-    let kn: Vec<Option<String>> = (0..n).map(|i| if i % 97 == 3 { None } else { Some(format!("{}", mix(i as u64 + 7) % distinct as u64)) }).collect();
+    let kn: Vec<Option<String>> = (0..n)
+        .map(|i| if i % 97 == 3 { None } else { Some(format!("{}", mix(i as u64 + 7) % distinct as u64)) })
+        .collect();
     let id: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
-    let v: Vec<Option<i64>> = (0..n).map(|i| if i % 53 == 1 { None } else { Some((mix(i as u64 + 1) % 1000) as i64 - 300) }).collect();
+    let v: Vec<Option<i64>> =
+        (0..n).map(|i| if i % 53 == 1 { None } else { Some((mix(i as u64 + 1) % 1000) as i64 - 300) }).collect();
     // dimension: every third key, plus keys that are not in t; its own dictionary (different codes)
-    let dk: Vec<Option<String>> = (0..distinct + 400).rev().filter(|j| j % 3 == 0).map(|j| Some(format!("acct{j:06}"))).collect();
+    let dk: Vec<Option<String>> =
+        (0..distinct + 400).rev().filter(|j| j % 3 == 0).map(|j| Some(format!("acct{j:06}"))).collect();
     let label: Vec<Option<String>> = (0..dk.len()).map(|j| Some(format!("L{}", j % 7))).collect();
     let mk = |dict: bool| {
         let s = |x: &Vec<Option<String>>| if dict { as_dict(x) } else { ColumnData::Str(x.clone()) };
         let mut ctx = KqlContext::new();
-        ctx.register("t", block(vec![("id", ColumnData::Int64(id.clone())), ("k", s(&k)), ("kn", s(&kn)), ("v", ColumnData::Int64(v.clone()))]));
+        ctx.register(
+            "t",
+            block(vec![
+                ("id", ColumnData::Int64(id.clone())),
+                ("k", s(&k)),
+                ("kn", s(&kn)),
+                ("v", ColumnData::Int64(v.clone())),
+            ]),
+        );
         ctx.register("d", block(vec![("k", s(&dk)), ("label", ColumnData::Str(label.clone()))]));
         // plain-text copy of the dimension, for a dictionary-to-plain join
         ctx.register("dp", block(vec![("k", ColumnData::Str(dk.clone())), ("label", ColumnData::Str(label.clone()))]));
@@ -124,10 +152,17 @@ fn check(n: usize, distinct: usize) {
         let (ca, cb) = (cells(&a), cells(&b));
         if ca != cb {
             let first = ca.iter().zip(&cb).position(|(x, y)| x != y);
-            panic!("{q}: dictionary and plain differ (rows {} vs {}, first differing row {first:?}: {:?} vs {:?})",
-                ca.len(), cb.len(), first.map(|i| &ca[i]), first.map(|i| &cb[i]));
+            panic!(
+                "{q}: dictionary and plain differ (rows {} vs {}, first differing row {first:?}: {:?} vs {:?})",
+                ca.len(),
+                cb.len(),
+                first.map(|i| &ca[i]),
+                first.map(|i| &cb[i])
+            );
         }
-        if !ca.is_empty() { nonempty += 1; }
+        if !ca.is_empty() {
+            nonempty += 1;
+        }
     }
     assert!(nonempty >= 35, "too many empty results: {nonempty}");
     // independent check of a few answers
@@ -138,10 +173,14 @@ fn check(n: usize, distinct: usize) {
 }
 
 #[test]
-fn text_storage_x2_dict_5000_same_as_plain() { check(60_000, 5_000); }
+fn text_storage_x2_dict_5000_same_as_plain() {
+    check(60_000, 5_000);
+}
 
 #[test]
-fn text_storage_x2_dict_70000_same_as_plain() { check(160_000, 70_000); }
+fn text_storage_x2_dict_70000_same_as_plain() {
+    check(160_000, 70_000);
+}
 
 /// A CSV text column with 70,000 distinct values over 160,000 rows loads as a dictionary (CsvReader and
 /// COPY) and gives the same answers as the plain column.
@@ -150,23 +189,31 @@ fn text_storage_x2_csv_wide_dictionary() {
     let (n, distinct) = (160_000usize, 70_000usize);
     let k = values(n, distinct, "acct");
     let mut csv = String::from("id,k,v\n");
-    for (i, x) in k.iter().enumerate() { csv.push_str(&format!("{i},{},{}\n", x.as_deref().unwrap_or(""), i % 17)); }
+    for (i, x) in k.iter().enumerate() {
+        csv.push_str(&format!("{i},{},{}\n", x.as_deref().unwrap_or(""), i % 17));
+    }
     let dir = std::env::temp_dir().join("kore_sql_text_storage_csv");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("t.csv");
     std::fs::write(&path, &csv).unwrap();
     let ps = path.to_string_lossy().replace('\\', "/");
     let blk = kore_io::CsvReader::new(&ps).read().unwrap();
-    assert!(matches!(&blk.columns[1].data, ColumnData::StrDict { dict, .. } if dict.len() > 60_000), "k should be a wide dictionary");
+    assert!(
+        matches!(&blk.columns[1].data, ColumnData::StrDict { dict, .. } if dict.len() > 60_000),
+        "k should be a wide dictionary"
+    );
     let mut copy = KqlContext::new();
     copy.execute_dml(&format!("COPY t FROM '{ps}'")).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     let mut plain = KqlContext::new();
-    plain.register("t", block(vec![
-        ("id", ColumnData::Int64((0..n as i64).map(Some).collect())),
-        ("k", ColumnData::Str(k.clone())),
-        ("v", ColumnData::Int64((0..n).map(|i| Some((i % 17) as i64)).collect())),
-    ]));
+    plain.register(
+        "t",
+        block(vec![
+            ("id", ColumnData::Int64((0..n as i64).map(Some).collect())),
+            ("k", ColumnData::Str(k.clone())),
+            ("v", ColumnData::Int64((0..n).map(|i| Some((i % 17) as i64)).collect())),
+        ]),
+    );
     for q in [
         "SELECT COUNT(*), COUNT(k), COUNT(DISTINCT k) FROM t",
         "SELECT k, COUNT(*), SUM(v) FROM t GROUP BY k ORDER BY k",

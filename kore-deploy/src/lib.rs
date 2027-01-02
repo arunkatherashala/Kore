@@ -86,12 +86,7 @@ impl StandaloneManager {
         for host_cfg in &self.hosts {
             let ssh_command = format!(
                 "ssh -p {} {}@{} '{} --coordinator {} --cores {}'",
-                host_cfg.port,
-                host_cfg.user,
-                host_cfg.host,
-                host_cfg.worker_binary,
-                coord_addr,
-                host_cfg.cores,
+                host_cfg.port, host_cfg.user, host_cfg.host, host_cfg.worker_binary, coord_addr, host_cfg.cores,
             );
 
             handles.push(WorkerHandle {
@@ -111,10 +106,7 @@ impl StandaloneManager {
         for handle in handles {
             if let Some(pid) = handle.pid {
                 if let Some(host_cfg) = self.hosts.iter().find(|h| h.host == handle.host) {
-                    let cmd = format!(
-                        "ssh -p {} {}@{} 'kill {}'",
-                        host_cfg.port, host_cfg.user, host_cfg.host, pid
-                    );
+                    let cmd = format!("ssh -p {} {}@{} 'kill {}'", host_cfg.port, host_cfg.user, host_cfg.host, pid);
                     kill_commands.push(cmd);
                 }
             }
@@ -145,11 +137,7 @@ pub struct K8sManager {
 
 impl K8sManager {
     pub fn new(namespace: String, image: String, replicas: usize) -> Self {
-        Self {
-            namespace,
-            image,
-            replicas,
-        }
+        Self { namespace, image, replicas }
     }
 
     /// Generates Pod specs as JSON for worker deployment.
@@ -266,23 +254,17 @@ impl ClusterConfig {
 
     fn validate(&self) -> Result<(), KoreError> {
         if self.coordinator_addr.is_empty() {
-            return Err(KoreError::Config(
-                "coordinator_addr must not be empty".to_string(),
-            ));
+            return Err(KoreError::Config("coordinator_addr must not be empty".to_string()));
         }
         match self.mode {
             DeployMode::Standalone => {
                 if self.hosts.as_ref().map_or(true, |h| h.is_empty()) {
-                    return Err(KoreError::Config(
-                        "Standalone mode requires at least one host".to_string(),
-                    ));
+                    return Err(KoreError::Config("Standalone mode requires at least one host".to_string()));
                 }
             }
             DeployMode::Kubernetes => {
                 if self.k8s_namespace.is_none() || self.k8s_image.is_none() {
-                    return Err(KoreError::Config(
-                        "Kubernetes mode requires namespace and image".to_string(),
-                    ));
+                    return Err(KoreError::Config("Kubernetes mode requires namespace and image".to_string()));
                 }
             }
         }

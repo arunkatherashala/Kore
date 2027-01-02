@@ -25,7 +25,9 @@ fn count_panics() {
         let prev = std::panic::take_hook();
         // only panics raised inside the library (test assertions live in tests/)
         std::panic::set_hook(Box::new(move |i| {
-            if i.location().map_or(true, |l| !l.file().replace('\\', "/").contains("tests/")) { PANICS.fetch_add(1, Ordering::SeqCst); }
+            if i.location().map_or(true, |l| !l.file().replace('\\', "/").contains("tests/")) {
+                PANICS.fetch_add(1, Ordering::SeqCst);
+            }
             prev(i)
         }));
     });
@@ -40,13 +42,21 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
-    fn below(&mut self, n: usize) -> usize { if n == 0 { 0 } else { (self.next() % n as u64) as usize } }
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
 }
 
 fn cell(d: &ColumnData, i: usize) -> String {
     match d {
         ColumnData::Float64(v) => format!("{:?}", v[i].map(f64::to_bits)),
-        ColumnData::StrDict { codes, dict } => format!("{:?}", if codes[i] == kore_core::DICT_NULL { None } else { dict.get(codes[i] as usize) }),
+        ColumnData::StrDict { codes, dict } => {
+            format!("{:?}", if codes[i] == kore_core::DICT_NULL { None } else { dict.get(codes[i] as usize) })
+        }
         _ => format!("{:?}", d.get_value(i)),
     }
 }
@@ -66,9 +76,20 @@ fn assert_rows(full: &DataBlock, part: &DataBlock, r: &Range<usize>, what: &str)
 
 fn ranges(n: usize, rng: &mut Rng) -> Vec<Range<usize>> {
     let mut v = vec![0..n, 0..0, n..n];
-    if n <= 64 { v.extend((0..n).map(|i| i..i + 1)); } else { v.extend([0..1, n - 1..n, n / 2..n / 2 + 1]); }
-    for _ in 0..12 { let a = rng.below(n + 1); let b = rng.below(n + 1); v.push(a.min(b)..a.max(b)); }
-    for _ in 0..8 { let a = rng.below(n.max(1)); v.push(a..(a + 1).min(n)); }
+    if n <= 64 {
+        v.extend((0..n).map(|i| i..i + 1));
+    } else {
+        v.extend([0..1, n - 1..n, n / 2..n / 2 + 1]);
+    }
+    for _ in 0..12 {
+        let a = rng.below(n + 1);
+        let b = rng.below(n + 1);
+        v.push(a.min(b)..a.max(b));
+    }
+    for _ in 0..8 {
+        let a = rng.below(n.max(1));
+        v.push(a..(a + 1).min(n));
+    }
     v
 }
 
@@ -81,20 +102,29 @@ fn check_file(data: &[u8], dicts: &DictSet, wanted: Option<&[&str]>, rng: &mut R
     let full = match full {
         Ok(f) => f,
         Err(_) => {
-            for r in [0..0, 0..1] { assert!(KoreReader::from_bytes_rows_with_dicts(data, wanted, r, dicts).is_err(), "{what}: partial Ok where full failed"); }
+            for r in [0..0, 0..1] {
+                assert!(
+                    KoreReader::from_bytes_rows_with_dicts(data, wanted, r, dicts).is_err(),
+                    "{what}: partial Ok where full failed"
+                );
+            }
             return false;
         }
     };
     let n = full.num_rows;
     for r in ranges(n, rng) {
-        let p = KoreReader::from_bytes_rows_with_dicts(data, wanted, r.clone(), dicts).unwrap_or_else(|e| panic!("{what} rows {r:?}: {e}"));
+        let p = KoreReader::from_bytes_rows_with_dicts(data, wanted, r.clone(), dicts)
+            .unwrap_or_else(|e| panic!("{what} rows {r:?}: {e}"));
         assert_rows(&full, &p, &r, what);
         if v4::is_compact(data) {
             let p = v4::read_rows(data, wanted, r.clone(), dicts).unwrap();
             assert_rows(&full, &p, &r, what);
         }
     }
-    assert!(KoreReader::from_bytes_rows_with_dicts(data, wanted, 0..n + 1, dicts).is_err(), "{what}: out of range accepted");
+    assert!(
+        KoreReader::from_bytes_rows_with_dicts(data, wanted, 0..n + 1, dicts).is_err(),
+        "{what}: out of range accepted"
+    );
     #[allow(clippy::reversed_empty_ranges)]
     let backwards = 1..0;
     assert!(n == 0 || KoreReader::from_bytes_rows_with_dicts(data, wanted, backwards, dicts).is_err());
@@ -104,17 +134,30 @@ fn check_file(data: &[u8], dicts: &DictSet, wanted: Option<&[&str]>, rng: &mut R
 fn fixtures() -> (Vec<(String, Vec<u8>)>, DictSet) {
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut out = vec![];
-    for dir in [base.join("tests").join("fixtures"), base.join("tests").join("fixtures").join("dl_log4"), base.join("..").join("conformance")] {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |e| e == "kore")).collect();
+    for dir in [
+        base.join("tests").join("fixtures"),
+        base.join("tests").join("fixtures").join("dl_log4"),
+        base.join("..").join("conformance"),
+    ] {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().map_or(false, |e| e == "kore"))
+            .collect();
         files.sort();
-        for f in files { out.push((f.display().to_string(), std::fs::read(&f).unwrap())); }
+        for f in files {
+            out.push((f.display().to_string(), std::fs::read(&f).unwrap()));
+        }
     }
     let dicts = DictSet::load_dir(&base.join("tests").join("fixtures").join("dl_log4")).unwrap();
     (out, dicts)
 }
 
 fn col_names(data: &[u8], dicts: &DictSet) -> Vec<String> {
-    KoreReader::from_bytes_with_dicts(data, dicts).map(|b| b.columns.into_iter().map(|c| c.name).collect()).unwrap_or_default()
+    KoreReader::from_bytes_with_dicts(data, dicts)
+        .map(|b| b.columns.into_iter().map(|c| c.name).collect())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -125,10 +168,16 @@ fn partial_equals_full_on_every_fixture() {
     let mut rng = Rng(1);
     let (mut ok, mut v4n) = (0, 0);
     for (name, data) in &files {
-        if v4::is_v4(data) { v4n += 1; }
-        if check_file(data, &dicts, None, &mut rng, name) { ok += 1; }
+        if v4::is_v4(data) {
+            v4n += 1;
+        }
+        if check_file(data, &dicts, None, &mut rng, name) {
+            ok += 1;
+        }
         let cols = col_names(data, &dicts);
-        for c in &cols { check_file(data, &dicts, Some(&[c.as_str()]), &mut rng, &format!("{name} [{c}]")); }
+        for c in &cols {
+            check_file(data, &dicts, Some(&[c.as_str()]), &mut rng, &format!("{name} [{c}]"));
+        }
         if cols.len() >= 2 {
             let w = [cols[cols.len() - 1].as_str(), cols[0].as_str()];
             check_file(data, &dicts, Some(&w), &mut rng, &format!("{name} reversed"));
@@ -144,7 +193,9 @@ fn partial_equals_full_on_every_fixture() {
     assert_eq!(PANICS.load(Ordering::SeqCst), 0);
 }
 
-fn dicts_of(o: &CompactOptions) -> DictSet { o.dicts.iter().map(|(_, d)| d.clone()).collect() }
+fn dicts_of(o: &CompactOptions) -> DictSet {
+    o.dicts.iter().map(|(_, d)| d.clone()).collect()
+}
 
 #[test]
 fn partial_equals_full_on_writer_cases_v4_v5_quick() {
@@ -152,10 +203,20 @@ fn partial_equals_full_on_writer_cases_v4_v5_quick() {
     let mut rng = Rng(2);
     for (name, b, o) in v4_cases::cases() {
         let ds = dicts_of(&o);
-        for (label, opts) in [("v4", o.clone()), ("v5", o.clone().with_compact_directory(true)), ("quick", { let mut q = o.clone(); q.search = SearchMode::Quick; q })] {
+        for (label, opts) in [
+            ("v4", o.clone()),
+            ("v5", o.clone().with_compact_directory(true)),
+            ("quick", {
+                let mut q = o.clone();
+                q.search = SearchMode::Quick;
+                q
+            }),
+        ] {
             let f = v4::write(&b, &opts).unwrap();
             assert!(check_file(&f, &ds, None, &mut rng, &format!("{name} {label}")));
-            for c in &b.columns { check_file(&f, &ds, Some(&[c.name.as_str()]), &mut rng, &format!("{name} {label} [{}]", c.name)); }
+            for c in &b.columns {
+                check_file(&f, &ds, Some(&[c.name.as_str()]), &mut rng, &format!("{name} {label} [{}]", c.name));
+            }
         }
     }
     assert_eq!(PANICS.load(Ordering::SeqCst), 0);
@@ -166,7 +227,14 @@ fn partial_equals_full_on_writer_cases_v4_v5_quick() {
 fn random_str(rng: &mut Rng, kind: usize) -> String {
     match kind {
         0 => format!("{:016x}{:016x}", rng.next(), rng.next()),
-        1 => format!("2026-{:02}-{:02}T{:02}:{:02}:{:02}Z", 1 + rng.below(12), 1 + rng.below(28), rng.below(24), rng.below(60), rng.below(60)),
+        1 => format!(
+            "2026-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            1 + rng.below(12),
+            1 + rng.below(28),
+            rng.below(24),
+            rng.below(60),
+            rng.below(60)
+        ),
         2 => ["a", "bb", "", "ccc", "naïve", "日本"][rng.below(6)].to_string(),
         3 => (0..rng.below(4)).map(|_| format!("t{}", rng.below(9))).collect::<Vec<_>>().join(","),
         _ => (0..rng.below(30)).map(|_| ["the", "x", "é", "😀", " ", "long-word", ","][rng.below(7)]).collect(),
@@ -180,10 +248,37 @@ fn random_block(rng: &mut Rng, n: usize) -> DataBlock {
     for (c, kind) in (0..2 + rng.below(6)).map(|c| (c, rng.below(9))).collect::<Vec<_>>() {
         let name = format!("c{c}");
         let data = match kind {
-            0 => ColumnData::Int64((0..n).map(|i| if isnull(rng) { None } else { Some(match rng.below(3) { 0 => i as i64 * 3, 1 => rng.next() as i64, _ => -(rng.below(100) as i64) }) }).collect()),
-            1 => ColumnData::Float64((0..n).map(|_| if isnull(rng) { None } else { Some([f64::NAN, -0.0, 1.5, f64::INFINITY, rng.next() as f64 / 7.0][rng.below(5)]) }).collect()),
+            0 => ColumnData::Int64(
+                (0..n)
+                    .map(|i| {
+                        if isnull(rng) {
+                            None
+                        } else {
+                            Some(match rng.below(3) {
+                                0 => i as i64 * 3,
+                                1 => rng.next() as i64,
+                                _ => -(rng.below(100) as i64),
+                            })
+                        }
+                    })
+                    .collect(),
+            ),
+            1 => ColumnData::Float64(
+                (0..n)
+                    .map(|_| {
+                        if isnull(rng) {
+                            None
+                        } else {
+                            Some([f64::NAN, -0.0, 1.5, f64::INFINITY, rng.next() as f64 / 7.0][rng.below(5)])
+                        }
+                    })
+                    .collect(),
+            ),
             2 => ColumnData::Bool((0..n).map(|_| if isnull(rng) { None } else { Some(rng.below(2) == 0) }).collect()),
-            k => { let sk = k - 3; ColumnData::Str((0..n).map(|_| if isnull(rng) { None } else { Some(random_str(rng, sk)) }).collect()) }
+            k => {
+                let sk = k - 3;
+                ColumnData::Str((0..n).map(|_| if isnull(rng) { None } else { Some(random_str(rng, sk)) }).collect())
+            }
         };
         cols.push(Column { name, data });
     }
@@ -195,8 +290,15 @@ fn valid_transforms(d: &ColumnData) -> Vec<Transform> {
         ColumnData::Int64(_) => vec![Transform::Plain, Transform::Delta, Transform::Varint],
         ColumnData::Str(v) => {
             let mut t = vec![Transform::Plain, Transform::Dict, Transform::Tokens];
-            if codec::encode_transform(d, Transform::HexFixed).is_ok() { t.push(Transform::HexFixed); }
-            if v.iter().flatten().all(|s| codec::encode_transform(&ColumnData::Str(vec![Some(s.clone())]), Transform::TsText).is_ok()) { t.push(Transform::TsText); }
+            if codec::encode_transform(d, Transform::HexFixed).is_ok() {
+                t.push(Transform::HexFixed);
+            }
+            if v.iter()
+                .flatten()
+                .all(|s| codec::encode_transform(&ColumnData::Str(vec![Some(s.clone())]), Transform::TsText).is_ok())
+            {
+                t.push(Transform::TsText);
+            }
             t
         }
         _ => vec![Transform::Plain],
@@ -209,17 +311,29 @@ fn random_options(rng: &mut Rng, b: &DataBlock) -> CompactOptions {
         let ts = valid_transforms(&c.data);
         let t = if rng.below(2) == 0 { Transform::Auto } else { ts[rng.below(ts.len())] };
         let s = [Stage::Auto, Stage::Auto, Stage::None, Stage::Lz4, Stage::Hz, Stage::Zstd][rng.below(6)];
-        if t != Transform::Auto || s != Stage::Auto { o = o.with_column(&c.name, ColumnCodec::new(t, s)); }
+        if t != Transform::Auto || s != Stage::Auto {
+            o = o.with_column(&c.name, ColumnCodec::new(t, s));
+        }
         if matches!(c.data, ColumnData::Str(_)) && rng.below(3) == 0 {
             let mut content = vec![];
-            if let ColumnData::Str(v) = &c.data { for s in v.iter().flatten().take(50) { content.extend_from_slice(s.as_bytes()); } }
+            if let ColumnData::Str(v) = &c.data {
+                for s in v.iter().flatten().take(50) {
+                    content.extend_from_slice(s.as_bytes());
+                }
+            }
             content.extend_from_slice(b"dictionary seed text, tags t1,t2 2026-01-01T00:00:00Z");
             o = o.with_dict(&c.name, SharedDict::from_content(&content).unwrap());
         }
     }
-    if rng.below(3) == 0 { o.small_zstd_level = [1, 3, 19][rng.below(3)]; }
-    if rng.below(4) == 0 { o.search = SearchMode::Quick; }
-    if rng.below(2) == 0 { o.compact_directory = true; }
+    if rng.below(3) == 0 {
+        o.small_zstd_level = [1, 3, 19][rng.below(3)];
+    }
+    if rng.below(4) == 0 {
+        o.search = SearchMode::Quick;
+    }
+    if rng.below(2) == 0 {
+        o.compact_directory = true;
+    }
     o
 }
 
@@ -263,12 +377,32 @@ fn transform_rows_match_full_decoder_on_mutated_payloads() {
                     let mut nn = n;
                     match m % 8 {
                         0 => {}
-                        1 | 2 if !p.is_empty() => { let i = rng.below(p.len()); p[i] ^= 1 << rng.below(8); }
-                        3 if !p.is_empty() => { let i = rng.below(p.len()); p[i] = rng.next() as u8; }
-                        4 => { p.truncate(rng.below(p.len() + 1)); }
-                        5 => { let i = rng.below(p.len() + 1); p.insert(i, rng.next() as u8); }
-                        6 => { nn = if rng.below(2) == 0 { n + 1 } else { n.saturating_sub(1) }; }
-                        _ => { for _ in 0..3 { if !p.is_empty() { let i = rng.below(p.len()); p[i] = [0, 0x7f, 0x80, 0xff, 0xc3][rng.below(5)]; } } }
+                        1 | 2 if !p.is_empty() => {
+                            let i = rng.below(p.len());
+                            p[i] ^= 1 << rng.below(8);
+                        }
+                        3 if !p.is_empty() => {
+                            let i = rng.below(p.len());
+                            p[i] = rng.next() as u8;
+                        }
+                        4 => {
+                            p.truncate(rng.below(p.len() + 1));
+                        }
+                        5 => {
+                            let i = rng.below(p.len() + 1);
+                            p.insert(i, rng.next() as u8);
+                        }
+                        6 => {
+                            nn = if rng.below(2) == 0 { n + 1 } else { n.saturating_sub(1) };
+                        }
+                        _ => {
+                            for _ in 0..3 {
+                                if !p.is_empty() {
+                                    let i = rng.below(p.len());
+                                    p[i] = [0, 0x7f, 0x80, 0xff, 0xc3][rng.below(5)];
+                                }
+                            }
+                        }
                     }
                     let full = codec::decode_transform(&p, dt, t, nn);
                     for r in ranges(nn, &mut rng).into_iter().take(6) {
@@ -276,12 +410,22 @@ fn transform_rows_match_full_decoder_on_mutated_payloads() {
                         match (&full, part) {
                             (Ok(f), Ok(q)) => {
                                 both_ok += 1;
-                                let fb = DataBlock { num_rows: nn, columns: vec![Column { name: "x".into(), data: f.clone() }] };
-                                let pb = DataBlock { num_rows: r.end - r.start, columns: vec![Column { name: "x".into(), data: q }] };
+                                let fb = DataBlock {
+                                    num_rows: nn,
+                                    columns: vec![Column { name: "x".into(), data: f.clone() }],
+                                };
+                                let pb = DataBlock {
+                                    num_rows: r.end - r.start,
+                                    columns: vec![Column { name: "x".into(), data: q }],
+                                };
                                 assert_rows(&fb, &pb, &r, &format!("{t:?} mutation {m}"));
                             }
                             (Err(_), Err(_)) => both_err += 1,
-                            (f, q) => panic!("{t:?} {dt:?} mutation {m} n={nn} rows {r:?}: full {:?} partial {:?}", f.as_ref().map(|_| "ok"), q.as_ref().map(|_| "ok")),
+                            (f, q) => panic!(
+                                "{t:?} {dt:?} mutation {m} n={nn} rows {r:?}: full {:?} partial {:?}",
+                                f.as_ref().map(|_| "ok"),
+                                q.as_ref().map(|_| "ok")
+                            ),
                         }
                     }
                 }
@@ -303,20 +447,37 @@ fn corrupted_and_truncated_files_never_give_wrong_rows() {
     let ds = DictSet::new().with(d.clone());
     let mut files = vec![];
     for compact in [false, true] {
-        files.push(v4::write(&b, &CompactOptions::new().with_dict("text", d.clone()).with_compact_directory(compact)).unwrap());
+        files.push(
+            v4::write(&b, &CompactOptions::new().with_dict("text", d.clone()).with_compact_directory(compact)).unwrap(),
+        );
         files.push(v4::write(&b, &CompactOptions::new().with_compact_directory(compact)).unwrap());
     }
     let mut rng = Rng(5);
     for f in &files {
         let good = KoreReader::from_bytes_with_dicts(f, &ds).unwrap();
         let mut variants: Vec<Vec<u8>> = vec![];
-        for i in 0..f.len() { for mask in [0x01u8, 0x80, 0xff] { let mut g = f.clone(); g[i] ^= mask; variants.push(g); } }
-        for l in 0..f.len() { variants.push(f[..l].to_vec()); }
-        let mut g = f.clone(); g.push(0); variants.push(g);
+        for i in 0..f.len() {
+            for mask in [0x01u8, 0x80, 0xff] {
+                let mut g = f.clone();
+                g[i] ^= mask;
+                variants.push(g);
+            }
+        }
+        for l in 0..f.len() {
+            variants.push(f[..l].to_vec());
+        }
+        let mut g = f.clone();
+        g.push(0);
+        variants.push(g);
         for g in &variants {
             for wanted in [None, Some(&["text"][..]), Some(&["seq", "event_id"][..])] {
-                let full = match wanted { None => v4::read(g, None, &ds), Some(w) => v4::read(g, Some(w), &ds) };
-                if wanted.is_none() { assert!(full.is_err(), "a changed file read without error"); }
+                let full = match wanted {
+                    None => v4::read(g, None, &ds),
+                    Some(w) => v4::read(g, Some(w), &ds),
+                };
+                if wanted.is_none() {
+                    assert!(full.is_err(), "a changed file read without error");
+                }
                 for r in [0..1, 39..40, 5..25, 0..40] {
                     let part = v4::read_rows(g, wanted, r.clone(), &ds);
                     match (&full, part) {
@@ -364,8 +525,13 @@ fn refresh_crcs(g: &mut [u8], dir_end: usize) {
     let info = v4::info_unchecked(g).expect("directory");
     let mut at = dir_end;
     let mut crcs = vec![];
-    for c in &info { crcs.push(crc32(&g[at..at + c.1])); at += c.1; }
-    for (c, crc) in info.iter().zip(crcs) { g[c.0..c.0 + 4].copy_from_slice(&crc.to_le_bytes()); }
+    for c in &info {
+        crcs.push(crc32(&g[at..at + c.1]));
+        at += c.1;
+    }
+    for (c, crc) in info.iter().zip(crcs) {
+        g[c.0..c.0 + 4].copy_from_slice(&crc.to_le_bytes());
+    }
     let dc = crc32(&g[..dir_end - 4]);
     g[dir_end - 4..dir_end].copy_from_slice(&dc.to_le_bytes());
 }
@@ -403,7 +569,9 @@ fn stage_payload_lower_bounds_hold() {
         inputs.push(vec![0; len]);
         inputs.push(vec![b'a'; len]);
         inputs.push((0..len).map(|i| i as u8).collect());
-        for _ in 0..6 { inputs.push((0..len).map(|_| rng.next() as u8).collect()); }
+        for _ in 0..6 {
+            inputs.push((0..len).map(|_| rng.next() as u8).collect());
+        }
     }
     let mut min = std::collections::BTreeMap::new();
     for raw in &inputs {
@@ -413,10 +581,21 @@ fn stage_payload_lower_bounds_hold() {
         for &(stage, bound) in &v4::STAGE_MIN_PAYLOAD {
             for level in [1, 3, 9, 19] {
                 let mut payloads = vec![];
-                if stage == 4 { payloads.push(v4::stage_payload(raw, stage, level, Some(&d))); if let Some(t) = &t { payloads.push(v4::stage_payload(raw, stage, level, Some(t))); } }
-                else { payloads.push(v4::stage_payload(raw, stage, level, None)); }
+                if stage == 4 {
+                    payloads.push(v4::stage_payload(raw, stage, level, Some(&d)));
+                    if let Some(t) = &t {
+                        payloads.push(v4::stage_payload(raw, stage, level, Some(t)));
+                    }
+                } else {
+                    payloads.push(v4::stage_payload(raw, stage, level, None));
+                }
                 for p in payloads {
-                    assert!(p.len() >= bound, "stage {stage} level {level}: {} bytes for {} input bytes, bound {bound}", p.len(), raw.len());
+                    assert!(
+                        p.len() >= bound,
+                        "stage {stage} level {level}: {} bytes for {} input bytes, bound {bound}",
+                        p.len(),
+                        raw.len()
+                    );
                     let m = min.entry(stage).or_insert(usize::MAX);
                     *m = (*m).min(p.len());
                 }
@@ -444,14 +623,19 @@ fn quick_preset_is_explicit_and_round_trips() {
         assert_eq!(f, v4::write(&b, &oq).unwrap(), "{name}: deterministic");
         let back = KoreReader::from_bytes_with_dicts(&f, &dicts_of(&o)).unwrap();
         assert_rows(&b, &back, &(0..b.num_rows), &name);
-        if f != v4::write(&b, &o).unwrap() { differs += 1; }
+        if f != v4::write(&b, &o).unwrap() {
+            differs += 1;
+        }
     }
     assert!(differs > 10, "quick changes the bytes of most cases ({differs})");
 }
 
 // ── container version 5 ──────────────────────────────────────────────────────
 
-fn sha(b: &[u8]) -> String { use sha2::Digest; sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
+fn sha(b: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
 
 /// `tests/v5_writer_bytes.txt`: length and sha256 of every writer case as container version 5 (written
 /// by the commit that introduced it). Regenerate only for a deliberate format change:
@@ -470,13 +654,19 @@ fn v5_bytes_are_pinned_and_smaller_than_v4() {
         assert_eq!(i4.num_rows, i5.num_rows);
         assert_eq!(i4.dict_ids, i5.dict_ids);
         assert_eq!(format!("{:?}", i4.columns), format!("{:?}", i5.columns));
-        assert_eq!(f4[f4.len() - i4.columns.iter().map(|c| c.5).sum::<usize>()..], f5[f5.len() - i5.columns.iter().map(|c| c.5).sum::<usize>()..]);
+        assert_eq!(
+            f4[f4.len() - i4.columns.iter().map(|c| c.5).sum::<usize>()..],
+            f5[f5.len() - i5.columns.iter().map(|c| c.5).sum::<usize>()..]
+        );
         let back = KoreReader::from_bytes_with_dicts(&f5, &dicts_of(&o)).unwrap();
         assert_rows(&b, &back, &(0..b.num_rows), &name);
         lines.push(format!("{name} {} {}", f5.len(), sha(&f5)));
     }
-    if std::env::var("KORE_REGEN_V5").is_ok() { std::fs::write(&p, lines.join("\n") + "\n").unwrap(); }
-    let want: Vec<String> = std::fs::read_to_string(&p).unwrap().lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    if std::env::var("KORE_REGEN_V5").is_ok() {
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+    }
+    let want: Vec<String> =
+        std::fs::read_to_string(&p).unwrap().lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
     assert_eq!(lines, want);
 }
 
@@ -492,8 +682,20 @@ fn v5_is_refused_by_version_4_paths_and_strictly_parsed() {
     // the version-2 reader (what b44d2a91's KoreReader falls back to for an unknown version)
     // (version 6 is now rule mode, docs/kore_rule_mode.md: the next unassigned version is used for the
     // unknown-version check, and a version-5 directory relabelled 6 is refused by the rule-mode reader)
-    assert!(KoreReader::from_bytes(&{ let mut x = f5.clone(); x[4] = 7; x }).unwrap_err().to_string().contains("unsupported version 7"));
-    assert!(KoreReader::from_bytes(&{ let mut x = f5.clone(); x[4] = 6; x }).is_err());
+    assert!(KoreReader::from_bytes(&{
+        let mut x = f5.clone();
+        x[4] = 7;
+        x
+    })
+    .unwrap_err()
+    .to_string()
+    .contains("unsupported version 7"));
+    assert!(KoreReader::from_bytes(&{
+        let mut x = f5.clone();
+        x[4] = 6;
+        x
+    })
+    .is_err());
     // non-minimal varint (num_cols 0x05 -> 0x85 0x00) with a correct checksum: refused
     let info = v4::info(&f5).unwrap();
     let dir_end = f5.len() - info.columns.iter().map(|c| c.5).sum::<usize>();
@@ -531,7 +733,11 @@ fn dictset_iteration_and_hex_ids() {
     assert_eq!(t.ids(), s.ids());
     let blk = v4_cases::events(50, 5, 4);
     let mut content = vec![];
-    if let ColumnData::Str(v) = &blk.columns[4].data { for s in v.iter().flatten() { content.extend_from_slice(s.as_bytes()); } }
+    if let ColumnData::Str(v) = &blk.columns[4].data {
+        for s in v.iter().flatten() {
+            content.extend_from_slice(s.as_bytes());
+        }
+    }
     let a = SharedDict::from_content(&content).unwrap();
     let f = v4::write(&blk, &CompactOptions::new().with_dict("text", a.clone())).unwrap();
     let info = v4::info(&f).unwrap();
@@ -550,7 +756,9 @@ fn dtype_of_rows_api_matches_types() {
     for compact in [false, true] {
         let f = v4::write(&b, &CompactOptions::new().with_compact_directory(compact)).unwrap();
         let full = v4::read(&f, None, &DictSet::new()).unwrap();
-        for i in 0..30 { assert_rows(&full, &v4::read_row(&f, None, i, &DictSet::new()).unwrap(), &(i..i + 1), "str_dict"); }
+        for i in 0..30 {
+            assert_rows(&full, &v4::read_row(&f, None, i, &DictSet::new()).unwrap(), &(i..i + 1), "str_dict");
+        }
         assert_eq!(codec::dtype_of(&full.columns[0].data), DType::StrDict);
     }
 }

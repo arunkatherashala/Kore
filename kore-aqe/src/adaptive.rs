@@ -27,7 +27,9 @@ pub struct SkewSplitter {
 }
 
 impl SkewSplitter {
-    pub fn new(subparts: usize) -> Self { Self { subparts: subparts.max(2) } }
+    pub fn new(subparts: usize) -> Self {
+        Self { subparts: subparts.max(2) }
+    }
 
     /// Split `block` into `subparts` sub-blocks using a secondary hash of the
     /// key column with a per-block salt. Guarantees:
@@ -36,11 +38,12 @@ impl SkewSplitter {
     ///     (approximately — actual hash may skew a little)
     pub fn split(&self, block: &DataBlock, key: &str) -> Result<Vec<DataBlock>, KoreError> {
         let n = block.num_rows;
-        if n == 0 { return Ok(Vec::new()); }
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         let np = self.subparts;
         let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); np];
-        let col = block.column(key)
-            .ok_or_else(|| KoreError::ColumnNotFound(key.into()))?;
+        let col = block.column(key).ok_or_else(|| KoreError::ColumnNotFound(key.into()))?;
 
         for i in 0..n {
             // Salt with row index so heavy-hitter *identical* keys still
@@ -51,10 +54,8 @@ impl SkewSplitter {
             let h = secondary_hash(&col.data, i) ^ mix_index(i, np);
             buckets[(h as usize) % np].push(i);
         }
-        let parts: Vec<DataBlock> = buckets.iter()
-            .map(|idx| block.select_rows(idx))
-            .filter(|b| b.num_rows > 0)
-            .collect();
+        let parts: Vec<DataBlock> =
+            buckets.iter().map(|idx| block.select_rows(idx)).filter(|b| b.num_rows > 0).collect();
         Ok(parts)
     }
 }
@@ -76,17 +77,19 @@ fn secondary_hash(data: &ColumnData, row: usize) -> u64 {
     // so we don't just re-create the same buckets.
     let mut h: u64 = 0xdead_beef_cafe_babe;
     let bytes: Vec<u8> = match data {
-        ColumnData::Int64(v)   => v.get(row).and_then(|x| *x)
-            .map(|i| i.to_le_bytes().to_vec()).unwrap_or_default(),
-        ColumnData::Float64(v) => v.get(row).and_then(|x| *x)
-            .map(|f| f.to_bits().to_le_bytes().to_vec()).unwrap_or_default(),
-        ColumnData::Bool(v)    => v.get(row).and_then(|x| *x)
-            .map(|b| vec![b as u8]).unwrap_or_default(),
-        ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref())
-            .map(|s| s.as_bytes().to_vec()).unwrap_or_default(),
+        ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i.to_le_bytes().to_vec()).unwrap_or_default(),
+        ColumnData::Float64(v) => {
+            v.get(row).and_then(|x| *x).map(|f| f.to_bits().to_le_bytes().to_vec()).unwrap_or_default()
+        }
+        ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| vec![b as u8]).unwrap_or_default(),
+        ColumnData::Str(v) => v.get(row).and_then(|x| x.as_deref()).map(|s| s.as_bytes().to_vec()).unwrap_or_default(),
         ColumnData::StrDict { codes, dict } => {
             let c = codes.get(row).copied().unwrap_or(u32::MAX);
-            if c == u32::MAX { vec![] } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default() }
+            if c == u32::MAX {
+                vec![]
+            } else {
+                dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default()
+            }
         }
     };
     for b in bytes {
@@ -101,8 +104,8 @@ fn secondary_hash(data: &ColumnData, row: usize) -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CoalesceBucket {
     /// Original partition indices merged into this bucket.
-    pub sources:  Vec<usize>,
-    pub rows:     usize,
+    pub sources: Vec<usize>,
+    pub rows: usize,
 }
 
 /// Coalesce many tiny partitions into `target_rows`-sized buckets.
@@ -131,7 +134,9 @@ impl PartitionCoalescer {
             cur.sources.push(idx);
             cur.rows += rows;
         }
-        if !cur.sources.is_empty() { out.push(cur); }
+        if !cur.sources.is_empty() {
+            out.push(cur);
+        }
         out
     }
 }
@@ -151,25 +156,17 @@ pub struct ShufflePlan {
 }
 
 pub struct ShuffleAdvisor<'a> {
-    pub opt:      &'a AqeOptimizer,
+    pub opt: &'a AqeOptimizer,
     pub stage_id: &'a str,
 }
 
 impl<'a> ShuffleAdvisor<'a> {
     /// Build a runtime plan from map-side per-partition row counts.
-    pub fn advise(
-        &self,
-        partition_rows: &[usize],
-        coalesce_target: usize,
-    ) -> ShufflePlan {
+    pub fn advise(&self, partition_rows: &[usize], coalesce_target: usize) -> ShufflePlan {
         let skewed = self.opt.skewed_partitions(self.stage_id, partition_rows);
         let coalesced = PartitionCoalescer::new(coalesce_target).coalesce(partition_rows);
         let promote_broadcast = self.opt.should_broadcast(self.stage_id);
-        ShufflePlan {
-            split_partitions: skewed,
-            coalesced,
-            promote_broadcast,
-        }
+        ShufflePlan { split_partitions: skewed, coalesced, promote_broadcast }
     }
 }
 
@@ -200,9 +197,9 @@ mod tests {
         vals.extend((0..cold_rows).map(|i| Some(format!("k{i}"))));
         DataBlock::new(vec![
             Column::str_col("region", vals),
-            Column::float64("amount",
-                (0..(hot_rows + cold_rows)).map(|i| Some(i as f64)).collect()),
-        ]).unwrap()
+            Column::float64("amount", (0..(hot_rows + cold_rows)).map(|i| Some(i as f64)).collect()),
+        ])
+        .unwrap()
     }
 
     #[test]
@@ -224,8 +221,7 @@ mod tests {
         // must be well below the original 10k.
         assert!(parts.len() >= 2, "expected at least 2 sub-partitions, got {}", parts.len());
         let max_rows = parts.iter().map(|p| p.num_rows).max().unwrap_or(0);
-        assert!(max_rows < 10_000,
-            "expected split to reduce max partition below original, max={max_rows}");
+        assert!(max_rows < 10_000, "expected split to reduce max partition below original, max={max_rows}");
     }
 
     #[test]
@@ -258,9 +254,7 @@ mod tests {
         use crate::AqeOptimizer;
         let mut opt = AqeOptimizer::new();
         // Small stage → broadcast candidate.
-        let tiny = DataBlock::new(vec![
-            Column::int64("id", (0..8).map(Some).collect()),
-        ]).unwrap();
+        let tiny = DataBlock::new(vec![Column::int64("id", (0..8).map(Some).collect())]).unwrap();
         let stats = StageStats::collect("s1", &tiny, 4);
         opt.record(stats);
         // Partition histogram with a heavy hitter.

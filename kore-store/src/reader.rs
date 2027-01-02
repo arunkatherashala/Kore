@@ -1,9 +1,9 @@
 //! KoreReader — deserialize bytes / a file back into a DataBlock.
 
-use std::io::Read;
+use crate::{compress, Compression, DType, MAGIC};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
-use crate::{Compression, DType, MAGIC, compress};
 use memmap2::Mmap;
+use std::io::Read;
 
 const READABLE_FOOTER_PREFIX: &[u8] = b"KORE-READABLE-FOOTER trailer_len=";
 
@@ -47,12 +47,14 @@ impl KoreReader {
         }
         if crate::keyindex::is_key_index(data) {
             return Err(KoreError::InvalidArgument(
-                "this is a KORE key index object (.kidx), not a data file; open it with KeyIndex::from_bytes".into()));
+                "this is a KORE key index object (.kidx), not a data file; open it with KeyIndex::from_bytes".into(),
+            ));
         }
         // Check for encryption marker
         if data.len() >= 4 && &data[0..4] == b"KENC" {
             return Err(KoreError::InvalidArgument(
-                "encrypted .kore file — use from_bytes_decrypt(data, password)".into()));
+                "encrypted .kore file — use from_bytes_decrypt(data, password)".into(),
+            ));
         }
         let binary_data = strip_readable_trailer(data);
         Self::parse_binary(binary_data, wanted)
@@ -66,11 +68,19 @@ impl KoreReader {
 
     /// Column projection with shared dictionaries: only the dictionaries of the requested columns are
     /// needed.
-    pub fn from_bytes_columns_with_dicts(data: &[u8], columns: &[&str], dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+    pub fn from_bytes_columns_with_dicts(
+        data: &[u8],
+        columns: &[&str],
+        dicts: &crate::dict::DictSet,
+    ) -> Result<DataBlock, KoreError> {
         Self::from_bytes_columns_with_dicts_opt(data, Some(columns), dicts)
     }
 
-    fn from_bytes_columns_with_dicts_opt(data: &[u8], wanted: Option<&[&str]>, dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+    fn from_bytes_columns_with_dicts_opt(
+        data: &[u8],
+        wanted: Option<&[&str]>,
+        dicts: &crate::dict::DictSet,
+    ) -> Result<DataBlock, KoreError> {
         if crate::versioned::is_version_log(data) {
             let latest = crate::versioned::select_raw(data, u64::MAX)?;
             return Self::from_bytes_columns_with_dicts_opt(latest, wanted, dicts);
@@ -91,7 +101,12 @@ impl KoreReader {
     /// (`v4::read_rows`: the requested columns are verified and decompressed, only the requested rows
     /// are materialised); every other kind of file is read as by `from_bytes_columns_with_dicts` and then
     /// cut to `rows`. Same values as reading everything and keeping `rows`; same errors.
-    pub fn from_bytes_rows_with_dicts(data: &[u8], columns: Option<&[&str]>, rows: std::ops::Range<usize>, dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+    pub fn from_bytes_rows_with_dicts(
+        data: &[u8],
+        columns: Option<&[&str]>,
+        rows: std::ops::Range<usize>,
+        dicts: &crate::dict::DictSet,
+    ) -> Result<DataBlock, KoreError> {
         if crate::versioned::is_version_log(data) {
             let latest = crate::versioned::select_raw(data, u64::MAX)?;
             return Self::from_bytes_rows_with_dicts(latest, columns, rows, dicts);
@@ -104,7 +119,10 @@ impl KoreReader {
         }
         let b = Self::from_bytes_columns_with_dicts_opt(data, columns, dicts)?;
         if rows.start > rows.end || rows.end > b.num_rows {
-            return Err(KoreError::InvalidArgument(format!("rows {}..{} out of range: the file has {} rows", rows.start, rows.end, b.num_rows)));
+            return Err(KoreError::InvalidArgument(format!(
+                "rows {}..{} out of range: the file has {} rows",
+                rows.start, rows.end, b.num_rows
+            )));
         }
         Ok(slice_rows(b, rows))
     }
@@ -120,7 +138,9 @@ impl KoreReader {
 
     /// Inverse of `KoreWriter::encrypt_blob`. Never panics on malformed input.
     pub fn decrypt_blob(data: &[u8], password: &[u8]) -> Result<Vec<u8>, KoreError> {
-        fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+        fn bad(m: &str) -> KoreError {
+            KoreError::InvalidArgument(m.into())
+        }
         fn take<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], KoreError> {
             let end = pos.checked_add(n).filter(|&e| e <= data.len()).ok_or_else(|| bad("truncated encrypted blob"))?;
             let s = &data[*pos..end];
@@ -128,17 +148,22 @@ impl KoreReader {
             Ok(s)
         }
         let mut pos = 0;
-        if take(data, &mut pos, 4)? != b"KENC" { return Err(bad("not an encrypted blob (missing KENC marker)")); }
+        if take(data, &mut pos, 4)? != b"KENC" {
+            return Err(bad("not an encrypted blob (missing KENC marker)"));
+        }
         let salt_len = u16::from_le_bytes(take(data, &mut pos, 2)?.try_into().unwrap()) as usize;
         let salt = take(data, &mut pos, salt_len)?.to_vec();
         let nonce_len = u16::from_le_bytes(take(data, &mut pos, 2)?.try_into().unwrap()) as usize;
-        if nonce_len != 12 { return Err(bad("invalid nonce length")); }
+        if nonce_len != 12 {
+            return Err(bad("invalid nonce length"));
+        }
         let nonce = take(data, &mut pos, nonce_len)?.to_vec();
         let meta = crate::EncryptionMetadata {
             encrypted_cols: vec![],
             algorithm: "AES-256-GCM".into(),
             kdf: "PBKDF2".into(),
-            salt, nonce,
+            salt,
+            nonce,
         };
         crate::writer::decrypt_column(&data[pos..], password, &meta)
             .map_err(|e| KoreError::InvalidArgument(format!("decrypt failed: {e}")))
@@ -152,9 +177,9 @@ impl KoreReader {
             let vd = &data[pos + 4..];
             if vd.len() >= 28 {
                 return Some(crate::VersionSnapshot {
-                    version_id:   u32::from_le_bytes(vd[0..4].try_into().unwrap()),
-                    timestamp:    u64::from_le_bytes(vd[4..12].try_into().unwrap()),
-                    row_count:    u64::from_le_bytes(vd[12..20].try_into().unwrap()),
+                    version_id: u32::from_le_bytes(vd[0..4].try_into().unwrap()),
+                    timestamp: u64::from_le_bytes(vd[4..12].try_into().unwrap()),
+                    row_count: u64::from_le_bytes(vd[12..20].try_into().unwrap()),
                     block_offset: u64::from_le_bytes(vd[20..28].try_into().unwrap()),
                     prev_version: None,
                 });
@@ -172,7 +197,9 @@ impl KoreReader {
     }
 
     fn parse_binary_inner(binary_data: &[u8], wanted: Option<&[&str]>) -> Result<DataBlock, KoreError> {
-        fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+        fn bad(m: &str) -> KoreError {
+            KoreError::InvalidArgument(m.into())
+        }
         fn take<'a>(d: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], KoreError> {
             let end = pos.checked_add(n).filter(|&e| e <= d.len()).ok_or_else(|| bad("truncated .kore data"))?;
             let s = &d[*pos..end];
@@ -193,9 +220,13 @@ impl KoreReader {
         }
         let num_cols = u32::from_le_bytes(take(binary_data, &mut pos, 4)?.try_into().unwrap()) as usize;
         let num_rows = u64::from_le_bytes(take(binary_data, &mut pos, 8)?.try_into().unwrap()) as usize;
-        if num_rows > MAX_ROWS { return Err(bad("implausible row count")); }
+        if num_rows > MAX_ROWS {
+            return Err(bad("implausible row count"));
+        }
         // every column needs at least a name length, dtype byte, codec byte and length field
-        if num_cols > (binary_data.len() - pos) / 3 { return Err(bad("implausible column count")); }
+        if num_cols > (binary_data.len() - pos) / 3 {
+            return Err(bad("implausible column count"));
+        }
 
         // ── Schema ────────────────────────────────────────────────────────
         let mut schema: Vec<(String, DType)> = Vec::with_capacity(num_cols);
@@ -251,15 +282,28 @@ impl KoreReader {
                         sp += 6 + if has_stats == 1 { 16 } else { 0 };
                         (sp <= sec.len()).then_some(crc)
                     })();
-                    match entry { Some(c) => v.push(c), None => { ok = false; break; } }
+                    match entry {
+                        Some(c) => v.push(c),
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
                 }
-                if ok && sp == sec.len() { crcs = Some(v); }
+                if ok && sp == sec.len() {
+                    crcs = Some(v);
+                }
             }
         }
 
         // Kept columns: (position, chunk, expected crc).
-        let work: Vec<(usize, ColChunk, Option<u32>)> = chunks.into_iter().enumerate()
-            .map(|(i, c)| { let e = crcs.as_ref().map(|v| v[i]); (i, c, e) })
+        let work: Vec<(usize, ColChunk, Option<u32>)> = chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let e = crcs.as_ref().map(|v| v[i]);
+                (i, c, e)
+            })
             .filter(|(_, c, _)| keep(&c.name))
             .collect();
 
@@ -268,22 +312,34 @@ impl KoreReader {
         // damaged one in file order is reported as a checksum mismatch (and none of the damaged
         // columns is decoded); otherwise the first decode error in file order. Columns are handled in
         // parallel only when there is enough data to pay for the thread hand-off.
-        enum Res { Ok(Column), Crc(String), Dec(String) }
+        enum Res {
+            Ok(Column),
+            Crc(String),
+            Dec(String),
+        }
         let kept_bytes: usize = work.iter().map(|(_, c, _)| c.raw.len()).sum();
         let parallel = work.len() > 1 && kept_bytes >= PAR_MIN_BYTES;
         let one = |(i, chunk, expected): (usize, ColChunk, Option<u32>)| -> Res {
-            if expected.map_or(false, |e| compress::crc32(chunk.raw) != e) { return Res::Crc(chunk.name); }
+            if expected.map_or(false, |e| compress::crc32(chunk.raw) != e) {
+                return Res::Crc(chunk.name);
+            }
             match decode_column(chunk.raw, chunk.dtype, chunk.comp, num_rows) {
                 Ok(data) => Res::Ok(Column { name: chunk.name, data }),
                 Err(e) => Res::Dec(format!("col {}: {}", i, e)),
             }
         };
-        let results: Vec<Res> = if parallel { work.into_par_iter().map(one).collect() } else { work.into_iter().map(one).collect() };
+        let results: Vec<Res> =
+            if parallel { work.into_par_iter().map(one).collect() } else { work.into_iter().map(one).collect() };
         if let Some(name) = results.iter().find_map(|r| if let Res::Crc(n) = r { Some(n) } else { None }) {
             return Err(KoreError::InvalidArgument(format!("checksum mismatch in column '{name}'")));
         }
-        let columns: Result<Vec<Column>, String> = results.into_iter()
-            .map(|r| match r { Res::Ok(c) => Ok(c), Res::Dec(e) => Err(e), Res::Crc(_) => unreachable!() })
+        let columns: Result<Vec<Column>, String> = results
+            .into_iter()
+            .map(|r| match r {
+                Res::Ok(c) => Ok(c),
+                Res::Dec(e) => Err(e),
+                Res::Crc(_) => unreachable!(),
+            })
             .collect();
         let mut columns = columns.map_err(|e| KoreError::InvalidArgument(e))?;
 
@@ -291,7 +347,9 @@ impl KoreReader {
             // requested order; a name listed twice yields one column
             let mut ordered = Vec::with_capacity(w.len());
             for name in w {
-                if ordered.iter().any(|c: &Column| c.name == *name) { continue; }
+                if ordered.iter().any(|c: &Column| c.name == *name) {
+                    continue;
+                }
                 if let Some(pos) = columns.iter().position(|c| c.name == *name) {
                     ordered.push(columns.swap_remove(pos));
                 }
@@ -339,12 +397,7 @@ impl KoreReader {
     pub fn get_partition_spec(data: &[u8]) -> Option<crate::PartitionSpec> {
         // Extract partition spec from footer metadata
         // For now: return default (unpartitioned)
-        Some(crate::PartitionSpec {
-            spec_id: 0,
-            columns: vec![],
-            transforms: vec![],
-            parent_spec_id: None,
-        })
+        Some(crate::PartitionSpec { spec_id: 0, columns: vec![], transforms: vec![], parent_spec_id: None })
     }
 
     /// Get delete vector (for row-level soft deletes).
@@ -389,9 +442,8 @@ fn strip_readable_trailer(data: &[u8]) -> &[u8] {
             if digits_end > data.len() {
                 return data;
             }
-            let trailer_len = std::str::from_utf8(&data[digits_start..digits_end])
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok());
+            let trailer_len =
+                std::str::from_utf8(&data[digits_start..digits_end]).ok().and_then(|s| s.parse::<usize>().ok());
             match trailer_len.and_then(|len| footer_start.checked_sub(len)) {
                 Some(binary_end) => &data[..binary_end],
                 None => data,
@@ -413,48 +465,60 @@ fn find_footer_prefix(data: &[u8]) -> Option<usize> {
 fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Result<ColumnData, String> {
     // If LZ4-compressed: first byte is the original compression type, rest is LZ4 data
     let (raw, comp) = if comp == Compression::Lz4 {
-        if raw.is_empty() { return Err("empty LZ4 block".into()); }
-        let inner_comp = Compression::try_from(raw[0])
-            .map_err(|e| format!("LZ4 inner comp: {e}"))?;
+        if raw.is_empty() {
+            return Err("empty LZ4 block".into());
+        }
+        let inner_comp = Compression::try_from(raw[0]).map_err(|e| format!("LZ4 inner comp: {e}"))?;
         let body = &raw[1..];
-        if body.len() < 4 { return Err("truncated LZ4 block".into()); }
+        if body.len() < 4 {
+            return Err("truncated LZ4 block".into());
+        }
         let claimed = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
         // LZ4 cannot expand more than ~255:1; reject larger claims before allocating.
         if claimed > (body.len() - 4).saturating_mul(256) + 1024 {
             return Err("LZ4 block claims implausible decompressed size".into());
         }
-        let decompressed = lz4_flex::decompress_size_prepended(body)
-            .map_err(|e| format!("LZ4 decompress: {e}"))?;
+        let decompressed = lz4_flex::decompress_size_prepended(body).map_err(|e| format!("LZ4 decompress: {e}"))?;
         return decode_column(&decompressed, dtype, inner_comp, n);
     } else if comp == Compression::ZstdShuffle {
-        if raw.len() < 2 { return Err("truncated shuffled ZSTD block".into()); }
-        let inner_comp = Compression::try_from(raw[0])
-            .map_err(|e| format!("ZSTD-shuffle inner comp: {e}"))?;
+        if raw.len() < 2 {
+            return Err("truncated shuffled ZSTD block".into());
+        }
+        let inner_comp = Compression::try_from(raw[0]).map_err(|e| format!("ZSTD-shuffle inner comp: {e}"))?;
         if matches!(inner_comp, Compression::Lz4 | Compression::Zstd | Compression::ZstdShuffle) {
             return Err("invalid nested compression".into());
         }
         let stride = raw[1] as usize;
-        if !(2..=16).contains(&stride) { return Err("invalid shuffle stride".into()); }
+        if !(2..=16).contains(&stride) {
+            return Err("invalid shuffle stride".into());
+        }
         let planes = compress::zstd_decode_all(&raw[2..], decoded_size_hint(dtype, inner_comp, n))
             .map_err(|e| format!("ZSTD decompress: {e}"))?;
-        if planes.len() % stride != 0 { return Err("shuffled block length not a multiple of stride".into()); }
+        if planes.len() % stride != 0 {
+            return Err("shuffled block length not a multiple of stride".into());
+        }
         return decode_column(&compress::byte_unshuffle(&planes, stride), dtype, inner_comp, n);
     } else if comp == Compression::Zstd {
-        if raw.is_empty() { return Err("empty ZSTD block".into()); }
-        let inner_comp = Compression::try_from(raw[0])
-            .map_err(|e| format!("ZSTD inner comp: {e}"))?;
+        if raw.is_empty() {
+            return Err("empty ZSTD block".into());
+        }
+        let inner_comp = Compression::try_from(raw[0]).map_err(|e| format!("ZSTD inner comp: {e}"))?;
         let hint = decoded_size_hint(dtype, inner_comp, n);
         // Decompress into a per-thread scratch buffer (decoding copies everything out of it), so a
         // read does not allocate and fault in a fresh buffer per column. Busy buffer (nested codec in
         // a crafted file) or anything the fast path declines: the owned path below, as before.
         if let Some(r) = ZSTD_SCRATCH.with(|c| {
             let mut buf = c.try_borrow_mut().ok()?;
-            let r = compress::zstd_decode_into(&raw[1..], hint, &mut buf).then(|| decode_column(&buf, dtype, inner_comp, n));
-            if buf.capacity() > SCRATCH_KEEP_BYTES { *buf = Vec::new(); }
+            let r = compress::zstd_decode_into(&raw[1..], hint, &mut buf)
+                .then(|| decode_column(&buf, dtype, inner_comp, n));
+            if buf.capacity() > SCRATCH_KEEP_BYTES {
+                *buf = Vec::new();
+            }
             r
-        }) { return r; }
-        let decompressed = compress::zstd_decode_all(&raw[1..], hint)
-            .map_err(|e| format!("ZSTD decompress: {e}"))?;
+        }) {
+            return r;
+        }
+        let decompressed = compress::zstd_decode_all(&raw[1..], hint).map_err(|e| format!("ZSTD decompress: {e}"))?;
         return decode_column(&decompressed, dtype, inner_comp, n);
     } else {
         (raw, comp)
@@ -463,9 +527,9 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
     let col = match dtype {
         DType::I64 => {
             let vals = match comp {
-                Compression::Delta  => compress::delta_decode_i64(raw, n),
-                Compression::Rle    => compress::rle_decode_i64(raw, n),
-                _                   => {
+                Compression::Delta => compress::delta_decode_i64(raw, n),
+                Compression::Rle => compress::rle_decode_i64(raw, n),
+                _ => {
                     let mut out = Vec::with_capacity(n);
                     match n * 9 <= raw.len() {
                         true => {
@@ -473,7 +537,7 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
                             let mut i = 0;
                             while i + 9 <= raw.len() && out.len() < n {
                                 let is_null = raw[i];
-                                let v = i64::from_le_bytes(raw[i+1..i+9].try_into().unwrap());
+                                let v = i64::from_le_bytes(raw[i + 1..i + 9].try_into().unwrap());
                                 out.push(if is_null == 1 { None } else { Some(v) });
                                 i += 9;
                             }
@@ -482,8 +546,10 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
                             // Fallback for smaller/malformed blocks
                             let mut i = 0;
                             while i + 9 <= raw.len() && out.len() < n {
-                                let is_null = raw[i]; i += 1;
-                                let v = i64::from_le_bytes(raw[i..i+8].try_into().unwrap()); i += 8;
+                                let is_null = raw[i];
+                                i += 1;
+                                let v = i64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
+                                i += 8;
                                 out.push(if is_null == 1 { None } else { Some(v) });
                             }
                         }
@@ -494,12 +560,12 @@ fn decode_column(raw: &[u8], dtype: DType, comp: Compression, n: usize) -> Resul
             ColumnData::Int64(vals)
         }
         DType::F64 => ColumnData::Float64(match comp {
-            Compression::Dict   => compress::dict_decode_f64(raw, n),
+            Compression::Dict => compress::dict_decode_f64(raw, n),
             Compression::NanRaw => compress::nan_decode_f64(raw, n),
-            _                   => compress::raw_decode_f64(raw, n),
+            _ => compress::raw_decode_f64(raw, n),
         }),
-        DType::Bool    => ColumnData::Bool(compress::raw_decode_bool(raw, n)),
-        DType::Str     => {
+        DType::Bool => ColumnData::Bool(compress::raw_decode_bool(raw, n)),
+        DType::Str => {
             // If inner compression was Dict, it's strdict-encoded data
             if comp == Compression::Dict {
                 let (codes, dict) = compress::decode_strdict(raw, n);
@@ -571,36 +637,39 @@ mod tests {
         DataBlock {
             num_rows: 4,
             columns: vec![
-                Column { name: "id".into(),    data: ColumnData::Int64(vec![Some(1),Some(2),Some(3),Some(4)]) },
-                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(1.1),Some(2.2),None,Some(4.4)]) },
-                Column { name: "pass".into(),  data: ColumnData::Bool(vec![Some(true),Some(false),None,Some(true)]) },
-                Column { name: "name".into(),  data: ColumnData::Str(vec![Some("Alice".into()),Some("Bob".into()),None,Some("Dave".into())]) },
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3), Some(4)]) },
+                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(1.1), Some(2.2), None, Some(4.4)]) },
+                Column { name: "pass".into(), data: ColumnData::Bool(vec![Some(true), Some(false), None, Some(true)]) },
+                Column {
+                    name: "name".into(),
+                    data: ColumnData::Str(vec![Some("Alice".into()), Some("Bob".into()), None, Some("Dave".into())]),
+                },
             ],
         }
     }
 
     #[test]
     fn roundtrip_bytes() {
-        let orig  = sample_block();
+        let orig = sample_block();
         let bytes = KoreWriter::to_bytes(&orig);
-        let back  = KoreReader::from_bytes(&bytes).unwrap();
+        let back = KoreReader::from_bytes(&bytes).unwrap();
         assert_eq!(back.num_rows, orig.num_rows);
         assert_eq!(back.columns.len(), orig.columns.len());
         for (a, b) in orig.columns.iter().zip(back.columns.iter()) {
             assert_eq!(a.name, b.name, "column name mismatch");
             match (&a.data, &b.data) {
-                (ColumnData::Int64(av),   ColumnData::Int64(bv))   => assert_eq!(av, bv),
+                (ColumnData::Int64(av), ColumnData::Int64(bv)) => assert_eq!(av, bv),
                 (ColumnData::Float64(av), ColumnData::Float64(bv)) => {
                     for (x, y) in av.iter().zip(bv.iter()) {
                         match (x, y) {
-                            (None, None)         => {}
-                            (Some(a), Some(b))   => assert!((a - b).abs() < 1e-10),
+                            (None, None) => {}
+                            (Some(a), Some(b)) => assert!((a - b).abs() < 1e-10),
                             _ => panic!("null mismatch"),
                         }
                     }
                 }
                 (ColumnData::Bool(av), ColumnData::Bool(bv)) => assert_eq!(av, bv),
-                (ColumnData::Str(av),  ColumnData::Str(bv))  => assert_eq!(av, bv),
+                (ColumnData::Str(av), ColumnData::Str(bv)) => assert_eq!(av, bv),
                 _ => panic!("dtype mismatch"),
             }
         }
@@ -608,10 +677,10 @@ mod tests {
 
     #[test]
     fn roundtrip_file() {
-        let orig  = sample_block();
-        let path  = std::env::temp_dir().join("kore_test.kore");
+        let orig = sample_block();
+        let path = std::env::temp_dir().join("kore_test.kore");
         KoreWriter::write_file(&path, &orig).unwrap();
-        let back  = KoreReader::read_file(&path).unwrap();
+        let back = KoreReader::read_file(&path).unwrap();
         assert_eq!(back.num_rows, orig.num_rows);
         std::fs::remove_file(path).ok();
     }
@@ -626,5 +695,8 @@ pub(crate) fn slice_rows(b: DataBlock, r: std::ops::Range<usize>) -> DataBlock {
         ColumnData::Str(v) => ColumnData::Str(v[r.clone()].to_vec()),
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: codes[r.clone()].to_vec(), dict },
     };
-    DataBlock { num_rows: r.end - r.start, columns: b.columns.into_iter().map(|c| Column { name: c.name, data: cut(c.data) }).collect() }
+    DataBlock {
+        num_rows: r.end - r.start,
+        columns: b.columns.into_iter().map(|c| Column { name: c.name, data: cut(c.data) }).collect(),
+    }
 }

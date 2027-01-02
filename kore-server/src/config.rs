@@ -23,10 +23,7 @@ pub enum Auth {
 
 impl Auth {
     pub fn password(user: Option<&str>, password: &str) -> Self {
-        Auth::Password {
-            user: user.map(str::to_string),
-            digest: Sha256::digest(password.as_bytes()).into(),
-        }
+        Auth::Password { user: user.map(str::to_string), digest: Sha256::digest(password.as_bytes()).into() }
     }
 
     /// Constant-time check of the password (and user, when one is configured).
@@ -61,10 +58,7 @@ pub struct ServerConfig {
 
 impl ServerConfig {
     /// `args` excludes the program name; `env` looks up an environment variable.
-    pub fn from_sources(
-        args: &[String],
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, String> {
+    pub fn from_sources(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let mut bind = env("KORE_SERVER_ADDR").filter(|v| !v.is_empty());
         let mut no_auth = false;
         let mut it = args.iter();
@@ -84,19 +78,13 @@ impl ServerConfig {
         let password = env("KORE_SERVER_PASSWORD").filter(|v| !v.is_empty());
         let user = env("KORE_SERVER_USER").filter(|v| !v.is_empty());
         let auth = match (password, no_auth) {
-            (Some(_), true) => {
-                return Err("--insecure-no-auth conflicts with KORE_SERVER_PASSWORD".into())
-            }
+            (Some(_), true) => return Err("--insecure-no-auth conflicts with KORE_SERVER_PASSWORD".into()),
             (Some(p), false) => Auth::password(user.as_deref(), &p),
             (None, true) if !addr.ip().is_loopback() => {
-                return Err(format!(
-                    "--insecure-no-auth is loopback only, refusing {addr}; {HELP}"
-                ))
+                return Err(format!("--insecure-no-auth is loopback only, refusing {addr}; {HELP}"))
             }
             (None, true) => Auth::Disabled,
-            (None, false) => {
-                return Err(format!("no authentication configured for {addr}; {HELP}"))
-            }
+            (None, false) => return Err(format!("no authentication configured for {addr}; {HELP}")),
         };
         Ok(Self { addr, auth })
     }

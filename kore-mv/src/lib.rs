@@ -8,10 +8,10 @@
 //! The `ViewRegistry` manages multiple views and auto-refreshes them when
 //! their base tables are updated.
 
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use kore_core::{DataBlock, KoreError};
 use kore_sql::executor::KqlContext;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ─── View definition ──────────────────────────────────────────────────────────
 
@@ -28,11 +28,11 @@ pub enum RefreshMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewDef {
-    pub name:         String,
-    pub sql:          String,
-    pub base_tables:  Vec<String>,
+    pub name: String,
+    pub sql: String,
+    pub base_tables: Vec<String>,
     pub refresh_mode: RefreshMode,
-    pub created_at:   u64,
+    pub created_at: u64,
     pub refreshed_at: Option<u64>,
     /// For incremental mode: number of base rows seen at last refresh.
     pub last_row_counts: HashMap<String, usize>,
@@ -45,23 +45,19 @@ pub struct ViewRegistry {
 }
 
 impl ViewRegistry {
-    pub fn new() -> Self { Self { views: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { views: HashMap::new() }
+    }
 
     /// Register a new materialized view.  Does NOT execute it yet.
-    pub fn create_view(
-        &mut self,
-        name:        &str,
-        sql:         &str,
-        base_tables: Vec<String>,
-        mode:        RefreshMode,
-    ) {
+    pub fn create_view(&mut self, name: &str, sql: &str, base_tables: Vec<String>, mode: RefreshMode) {
         let def = ViewDef {
-            name:            name.to_string(),
-            sql:             sql.to_string(),
+            name: name.to_string(),
+            sql: sql.to_string(),
             base_tables,
-            refresh_mode:    mode,
-            created_at:      now_ms(),
-            refreshed_at:    None,
+            refresh_mode: mode,
+            created_at: now_ms(),
+            refreshed_at: None,
             last_row_counts: HashMap::new(),
         };
         self.views.insert(name.to_string(), (def, None));
@@ -69,8 +65,8 @@ impl ViewRegistry {
 
     /// Full refresh — re-execute the SQL and update the cached result.
     pub fn refresh(&mut self, name: &str, ctx: &KqlContext) -> Result<(), KoreError> {
-        let (def, cache) = self.views.get_mut(name)
-            .ok_or_else(|| KoreError::InvalidArgument(format!("view not found: {name}")))?;
+        let (def, cache) =
+            self.views.get_mut(name).ok_or_else(|| KoreError::InvalidArgument(format!("view not found: {name}")))?;
 
         let result = ctx.query(&def.sql)?;
 
@@ -87,13 +83,9 @@ impl ViewRegistry {
 
     /// Incremental refresh — process only new rows appended since last refresh.
     /// Falls back to full refresh for non-append-only workloads.
-    pub fn refresh_incremental(
-        &mut self,
-        name: &str,
-        ctx:  &KqlContext,
-    ) -> Result<RefreshOutcome, KoreError> {
-        let (def, cache) = self.views.get_mut(name)
-            .ok_or_else(|| KoreError::InvalidArgument(format!("view not found: {name}")))?;
+    pub fn refresh_incremental(&mut self, name: &str, ctx: &KqlContext) -> Result<RefreshOutcome, KoreError> {
+        let (def, cache) =
+            self.views.get_mut(name).ok_or_else(|| KoreError::InvalidArgument(format!("view not found: {name}")))?;
 
         // If not incremental mode or no previous result, fall back to full
         if def.refresh_mode != RefreshMode::Incremental || cache.is_none() {
@@ -115,7 +107,7 @@ impl ViewRegistry {
 
         for tbl in def.base_tables.clone() {
             let current = ctx.get(&tbl).map(|b| b.num_rows).unwrap_or(0);
-            let prev    = *def.last_row_counts.get(&tbl).unwrap_or(&0);
+            let prev = *def.last_row_counts.get(&tbl).unwrap_or(&0);
 
             if current > prev {
                 any_new = true;
@@ -141,7 +133,7 @@ impl ViewRegistry {
         } else {
             // Simple UNION of cached + new rows
             let existing = cache.as_ref().unwrap().clone();
-            let new_result = ctx.query(&def.sql)?;  // full re-execute for simplicity
+            let new_result = ctx.query(&def.sql)?; // full re-execute for simplicity
             drop(existing);
             new_result
         };
@@ -169,10 +161,10 @@ impl ViewRegistry {
     /// Auto-refresh all stale views that depend on `table_name`.
     /// Returns names of views that were refreshed.
     pub fn auto_refresh(&mut self, table_name: &str, ctx: &KqlContext) -> Vec<String> {
-        let stale: Vec<String> = self.views.iter()
-            .filter(|(_, (def, cache))| {
-                cache.is_none() && def.base_tables.contains(&table_name.to_string())
-            })
+        let stale: Vec<String> = self
+            .views
+            .iter()
+            .filter(|(_, (def, cache))| cache.is_none() && def.base_tables.contains(&table_name.to_string()))
             .map(|(n, _)| n.clone())
             .collect();
 
@@ -187,29 +179,36 @@ impl ViewRegistry {
 
     /// List all registered views with their status.
     pub fn list(&self) -> Vec<ViewStatus> {
-        self.views.iter().map(|(n, (def, cache))| ViewStatus {
-            name:          n.clone(),
-            sql:           def.sql.clone(),
-            base_tables:   def.base_tables.clone(),
-            is_cached:     cache.is_some(),
-            num_rows:      cache.as_ref().map(|b| b.num_rows),
-            refreshed_at:  def.refreshed_at,
-            refresh_mode:  def.refresh_mode.clone(),
-        }).collect()
+        self.views
+            .iter()
+            .map(|(n, (def, cache))| ViewStatus {
+                name: n.clone(),
+                sql: def.sql.clone(),
+                base_tables: def.base_tables.clone(),
+                is_cached: cache.is_some(),
+                num_rows: cache.as_ref().map(|b| b.num_rows),
+                refreshed_at: def.refreshed_at,
+                refresh_mode: def.refresh_mode.clone(),
+            })
+            .collect()
     }
 }
 
-impl Default for ViewRegistry { fn default() -> Self { Self::new() } }
+impl Default for ViewRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 // ─── Output types ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct ViewStatus {
-    pub name:         String,
-    pub sql:          String,
-    pub base_tables:  Vec<String>,
-    pub is_cached:    bool,
-    pub num_rows:     Option<usize>,
+    pub name: String,
+    pub sql: String,
+    pub base_tables: Vec<String>,
+    pub is_cached: bool,
+    pub num_rows: Option<usize>,
     pub refreshed_at: Option<u64>,
     pub refresh_mode: RefreshMode,
 }
@@ -222,10 +221,7 @@ pub enum RefreshOutcome {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -239,12 +235,14 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "region".into(), data: ColumnData::Str(
-                    (0..n).map(|i| Some(format!("R{}", i % 3))).collect()
-                )},
-                Column { name: "amount".into(), data: ColumnData::Float64(
-                    (0..n).map(|i| Some(i as f64 * 10.0)).collect()
-                )},
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..n).map(|i| Some(format!("R{}", i % 3))).collect()),
+                },
+                Column {
+                    name: "amount".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some(i as f64 * 10.0)).collect()),
+                },
             ],
         }
     }
@@ -271,12 +269,7 @@ mod tests {
     #[test]
     fn test_invalidate_and_auto_refresh() {
         let mut reg = ViewRegistry::new();
-        reg.create_view(
-            "mv_filter",
-            "SELECT * FROM sales WHERE amount > 20",
-            vec!["sales".into()],
-            RefreshMode::Full,
-        );
+        reg.create_view("mv_filter", "SELECT * FROM sales WHERE amount > 20", vec!["sales".into()], RefreshMode::Full);
 
         let mut ctx = KqlContext::new();
         ctx.register("sales", make_sales(6));

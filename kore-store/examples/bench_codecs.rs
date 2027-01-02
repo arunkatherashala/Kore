@@ -15,13 +15,57 @@ use std::time::Instant;
 
 struct Rng(u64);
 impl Rng {
-    fn next(&mut self) -> u64 { let mut x = self.0; x ^= x << 13; x ^= x >> 7; x ^= x << 17; self.0 = x; x }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
 }
 
-const WORDS: &[&str] = &["the", "request", "failed", "with", "status", "retrying", "after", "timeout", "user", "opened", "settings",
-    "index", "sync", "completed", "connection", "reset", "by", "peer", "worker", "queue", "backlog", "cache", "miss", "hit",
-    "session", "token", "expired", "refreshing", "schema", "migration", "applied", "to", "table", "events", "batch", "flush"];
+const WORDS: &[&str] = &[
+    "the",
+    "request",
+    "failed",
+    "with",
+    "status",
+    "retrying",
+    "after",
+    "timeout",
+    "user",
+    "opened",
+    "settings",
+    "index",
+    "sync",
+    "completed",
+    "connection",
+    "reset",
+    "by",
+    "peer",
+    "worker",
+    "queue",
+    "backlog",
+    "cache",
+    "miss",
+    "hit",
+    "session",
+    "token",
+    "expired",
+    "refreshing",
+    "schema",
+    "migration",
+    "applied",
+    "to",
+    "table",
+    "events",
+    "batch",
+    "flush",
+];
 
 pub fn generate(n: usize, seed: u64) -> DataBlock {
     let mut rng = Rng(seed | 1);
@@ -31,20 +75,38 @@ pub fn generate(n: usize, seed: u64) -> DataBlock {
         let l = 3 + rng.below(7);
         vocab.push((0..l).map(|_| (b'a' + rng.below(26) as u8) as char).collect());
     }
-    let pool: Vec<String> = (0..30000).map(|_| {
-        let len = 4 + rng.below(12);
-        let mut s = String::new();
-        for k in 0..len {
-            if k > 0 { s.push(' '); }
-            let a = rng.below(vocab.len() as u64); let b = rng.below(vocab.len() as u64);
-            s.push_str(&vocab[a.min(b) as usize]);
-        }
-        s.push('.');
-        s
-    }).collect();
+    let pool: Vec<String> = (0..30000)
+        .map(|_| {
+            let len = 4 + rng.below(12);
+            let mut s = String::new();
+            for k in 0..len {
+                if k > 0 {
+                    s.push(' ');
+                }
+                let a = rng.below(vocab.len() as u64);
+                let b = rng.below(vocab.len() as u64);
+                s.push_str(&vocab[a.min(b) as usize]);
+            }
+            s.push('.');
+            s
+        })
+        .collect();
     let tags: Vec<String> = (0..30).map(|i| format!("tag-{i}")).collect();
     let sources: Vec<&str> = vec!["cli", "daemon", "api", "scheduler", "ui", "importer", "agent", "hook"];
-    let kinds: Vec<&str> = vec!["message", "tool_call", "tool_result", "error", "note", "decision", "metric", "heartbeat", "summary", "plan", "reply", "trace"];
+    let kinds: Vec<&str> = vec![
+        "message",
+        "tool_call",
+        "tool_result",
+        "error",
+        "note",
+        "decision",
+        "metric",
+        "heartbeat",
+        "summary",
+        "plan",
+        "reply",
+        "trace",
+    ];
 
     let mut id = Vec::with_capacity(n);
     let mut ts = Vec::with_capacity(n);
@@ -58,7 +120,11 @@ pub fn generate(n: usize, seed: u64) -> DataBlock {
         t += 1 + rng.below(2000) as i64;
         ts.push(Some(t));
         // skewed pick: low indices more likely
-        let z = |r: &mut Rng, m: usize| { let a = r.below(m as u64); let b = r.below(m as u64); a.min(b) as usize };
+        let z = |r: &mut Rng, m: usize| {
+            let a = r.below(m as u64);
+            let b = r.below(m as u64);
+            a.min(b) as usize
+        };
         tag.push(Some(tags[z(&mut rng, tags.len())].clone()));
         source.push(Some(sources[z(&mut rng, sources.len())].to_string()));
         kind.push(Some(kinds[z(&mut rng, kinds.len())].to_string()));
@@ -69,21 +135,35 @@ pub fn generate(n: usize, seed: u64) -> DataBlock {
         while s.len() < target {
             let sent = &pool[z(&mut rng, pool.len())];
             s.push_str(sent);
-            if rng.below(2) == 0 { s.push_str(&format!(" [{}]", rng.below(1_000_000))); }
-            if rng.below(8) == 0 { s.push_str(&format!(" #{:08x}", rng.next() as u32)); }
+            if rng.below(2) == 0 {
+                s.push_str(&format!(" [{}]", rng.below(1_000_000)));
+            }
+            if rng.below(8) == 0 {
+                s.push_str(&format!(" #{:08x}", rng.next() as u32));
+            }
             s.push(' ');
         }
         s.truncate(target);
         text.push(Some(s));
     }
     let col = |name: &str, data| Column { name: name.into(), data };
-    DataBlock { num_rows: n, columns: vec![
-        col("id", ColumnData::Str(id)), col("ts", ColumnData::Int64(ts)), col("tag", ColumnData::Str(tag)),
-        col("source", ColumnData::Str(source)), col("kind", ColumnData::Str(kind)), col("text", ColumnData::Str(text)),
-    ] }
+    DataBlock {
+        num_rows: n,
+        columns: vec![
+            col("id", ColumnData::Str(id)),
+            col("ts", ColumnData::Int64(ts)),
+            col("tag", ColumnData::Str(tag)),
+            col("source", ColumnData::Str(source)),
+            col("kind", ColumnData::Str(kind)),
+            col("text", ColumnData::Str(text)),
+        ],
+    }
 }
 
-fn median(v: &mut Vec<f64>) -> f64 { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
+fn median(v: &mut Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
 
 fn main() {
     // the legacy writer appends a short text preview by default; switch it off so sizes are comparable
@@ -94,8 +174,15 @@ fn main() {
     let seed = args.get(3).and_then(|s| u64::from_str_radix(s, 16).ok()).unwrap_or(0x4B4F5245);
     let t0 = Instant::now();
     let block = generate(n, seed);
-    let raw_text: usize = match &block.columns[5].data { ColumnData::Str(v) => v.iter().flatten().map(|s| s.len()).sum(), _ => 0 };
-    println!("# rows={n} reps={reps} seed={seed:#x} generated in {:.1}s, text bytes={raw_text} (avg {:.0})", t0.elapsed().as_secs_f64(), raw_text as f64 / n as f64);
+    let raw_text: usize = match &block.columns[5].data {
+        ColumnData::Str(v) => v.iter().flatten().map(|s| s.len()).sum(),
+        _ => 0,
+    };
+    println!(
+        "# rows={n} reps={reps} seed={seed:#x} generated in {:.1}s, text bytes={raw_text} (avg {:.0})",
+        t0.elapsed().as_secs_f64(),
+        raw_text as f64 / n as f64
+    );
 
     let v3_auto = WriteOptions::auto();
     let v3_lz4 = WriteOptions { default: ColumnCodec::new(Transform::Auto, Stage::Lz4), columns: vec![] };
@@ -131,12 +218,19 @@ fn main() {
                 for (a, b) in back.columns.into_iter().zip(&block.columns) {
                     let strs = |c: &ColumnData| match c {
                         ColumnData::Str(v) => Some(v.clone()),
-                        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&x| if x == kore_core::DICT_NULL { None } else { Some(dict[x as usize].clone()) }).collect()),
+                        ColumnData::StrDict { codes, dict } => Some(
+                            codes
+                                .iter()
+                                .map(|&x| if x == kore_core::DICT_NULL { None } else { Some(dict[x as usize].clone()) })
+                                .collect(),
+                        ),
                         _ => None,
                     };
                     match (strs(&a.data), strs(&b.data)) {
                         (Some(x), Some(y)) => assert!(x == y, "{} mismatch in {}", writers[i].0, a.name),
-                        _ => assert!(matches!((&a.data, &b.data), (ColumnData::Int64(x), ColumnData::Int64(y)) if x == y)),
+                        _ => assert!(
+                            matches!((&a.data, &b.data), (ColumnData::Int64(x), ColumnData::Int64(y)) if x == y)
+                        ),
                     }
                 }
             }
@@ -149,8 +243,18 @@ fn main() {
         let (mut w, mut r) = (wt[i].clone(), rt[i].clone());
         let (wmin, wmax) = (w.iter().cloned().fold(f64::MAX, f64::min), w.iter().cloned().fold(0.0, f64::max));
         let (rmin, rmax) = (r.iter().cloned().fold(f64::MAX, f64::min), r.iter().cloned().fold(0.0, f64::max));
-        println!("| {} | {} | {:.1}% | {:.2} ({:.2}-{:.2}) | {:.2} ({:.2}-{:.2}) |", writers[i].0, sizes[i], 100.0 * sizes[i] as f64 / base,
-                 median(&mut w), wmin, wmax, median(&mut r), rmin, rmax);
+        println!(
+            "| {} | {} | {:.1}% | {:.2} ({:.2}-{:.2}) | {:.2} ({:.2}-{:.2}) |",
+            writers[i].0,
+            sizes[i],
+            100.0 * sizes[i] as f64 / base,
+            median(&mut w),
+            wmin,
+            wmax,
+            median(&mut r),
+            rmin,
+            rmax
+        );
     }
     // per-column sizes: encode each column alone
     println!("\n| column | v2 bytes | v3 auto bytes | v3 auto codec (transform/stage) |");
@@ -159,6 +263,13 @@ fn main() {
         let one = DataBlock { num_rows: n, columns: vec![c.clone()] };
         let v2 = KoreWriter::to_bytes(&one).len();
         let (t, s, p) = kore_store::codec::encode_column(&c.data, ColumnCodec::AUTO).unwrap();
-        println!("| {} | {} | {} | {:?}/{:?} |", c.name, v2, p.len(), Transform::from_id(t).unwrap(), Stage::from_id(s).unwrap());
+        println!(
+            "| {} | {} | {} | {:?}/{:?} |",
+            c.name,
+            v2,
+            p.len(),
+            Transform::from_id(t).unwrap(),
+            Stage::from_id(s).unwrap()
+        );
     }
 }

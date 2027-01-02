@@ -33,11 +33,7 @@ pub enum SubqueryResult {
 }
 
 /// Evaluate a subquery SQL string and return the appropriate result type.
-pub fn eval_subquery(
-    sql:  &str,
-    ctx:  &KqlContext,
-    kind: SubqueryKind,
-) -> Result<SubqueryResult, KoreError> {
+pub fn eval_subquery(sql: &str, ctx: &KqlContext, kind: SubqueryKind) -> Result<SubqueryResult, KoreError> {
     let result = ctx.query(sql)?;
     match kind {
         SubqueryKind::Scalar => {
@@ -52,19 +48,23 @@ pub fn eval_subquery(
                 return Ok(SubqueryResult::Set(vec![]));
             }
             let col = &result.columns[0];
-            let vals: Vec<String> = (0..result.num_rows).filter_map(|r| {
-                Some(match &col.data {
-                    kore_core::ColumnData::Int64(v)   => v.get(r).and_then(|x| *x)?.to_string(),
-                    kore_core::ColumnData::Float64(v) => v.get(r).and_then(|x| *x).map(|f| format!("{f:.10}"))?,
-                    kore_core::ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone())?,
-                    kore_core::ColumnData::Bool(v)    => v.get(r).and_then(|x| *x)?.to_string(),
-                    kore_core::ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(r).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { return None; }
-                        dict.get(c as usize)?.clone()
-                    }
+            let vals: Vec<String> = (0..result.num_rows)
+                .filter_map(|r| {
+                    Some(match &col.data {
+                        kore_core::ColumnData::Int64(v) => v.get(r).and_then(|x| *x)?.to_string(),
+                        kore_core::ColumnData::Float64(v) => v.get(r).and_then(|x| *x).map(|f| format!("{f:.10}"))?,
+                        kore_core::ColumnData::Str(v) => v.get(r).and_then(|x| x.clone())?,
+                        kore_core::ColumnData::Bool(v) => v.get(r).and_then(|x| *x)?.to_string(),
+                        kore_core::ColumnData::StrDict { codes, dict } => {
+                            let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                return None;
+                            }
+                            dict.get(c as usize)?.clone()
+                        }
+                    })
                 })
-            }).collect();
+                .collect();
             Ok(SubqueryResult::Set(vals))
         }
         SubqueryKind::Exists => Ok(SubqueryResult::Exists(result.num_rows > 0)),
@@ -108,7 +108,9 @@ pub struct SubqueryContext<'a> {
 }
 
 impl<'a> SubqueryContext<'a> {
-    pub fn new(ctx: &'a mut KqlContext) -> Self { Self { ctx } }
+    pub fn new(ctx: &'a mut KqlContext) -> Self {
+        Self { ctx }
+    }
 
     /// Register the result of a subquery as a named table so the outer
     /// query can reference it.
@@ -157,15 +159,19 @@ pub fn semi_join(block: &DataBlock, key_col: &str, set: &[String]) -> DataBlock 
     use std::collections::HashSet;
     let set_hs: HashSet<&str> = set.iter().map(|s| s.as_str()).collect();
     let indices: Vec<usize> = if let Some(col) = block.columns.iter().find(|c| c.name == key_col) {
-        (0..block.num_rows).filter(|&r| {
-            let k = match &col.data {
-                kore_core::ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
-                kore_core::ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone()),
-                _ => None,
-            };
-            k.map(|s| set_hs.contains(s.as_str())).unwrap_or(false)
-        }).collect()
-    } else { vec![] };
+        (0..block.num_rows)
+            .filter(|&r| {
+                let k = match &col.data {
+                    kore_core::ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
+                    kore_core::ColumnData::Str(v) => v.get(r).and_then(|x| x.clone()),
+                    _ => None,
+                };
+                k.map(|s| set_hs.contains(s.as_str())).unwrap_or(false)
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     block.select_rows(&indices)
 }
 
@@ -174,15 +180,19 @@ pub fn anti_join(block: &DataBlock, key_col: &str, set: &[String]) -> DataBlock 
     use std::collections::HashSet;
     let set_hs: HashSet<&str> = set.iter().map(|s| s.as_str()).collect();
     let indices: Vec<usize> = if let Some(col) = block.columns.iter().find(|c| c.name == key_col) {
-        (0..block.num_rows).filter(|&r| {
-            let k = match &col.data {
-                kore_core::ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
-                kore_core::ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone()),
-                _ => None,
-            };
-            k.map(|s| !set_hs.contains(s.as_str())).unwrap_or(true)
-        }).collect()
-    } else { (0..block.num_rows).collect() };
+        (0..block.num_rows)
+            .filter(|&r| {
+                let k = match &col.data {
+                    kore_core::ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
+                    kore_core::ColumnData::Str(v) => v.get(r).and_then(|x| x.clone()),
+                    _ => None,
+                };
+                k.map(|s| !set_hs.contains(s.as_str())).unwrap_or(true)
+            })
+            .collect()
+    } else {
+        (0..block.num_rows).collect()
+    };
     block.select_rows(&indices)
 }
 
@@ -198,8 +208,14 @@ mod tests {
         DataBlock {
             num_rows: 5,
             columns: vec![
-                Column { name: "id".into(),    data: ColumnData::Int64(vec![Some(1),Some(2),Some(3),Some(4),Some(5)]) },
-                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(10.0),Some(50.0),Some(30.0),Some(80.0),Some(20.0)]) },
+                Column {
+                    name: "id".into(),
+                    data: ColumnData::Int64(vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
+                },
+                Column {
+                    name: "score".into(),
+                    data: ColumnData::Float64(vec![Some(10.0), Some(50.0), Some(30.0), Some(80.0), Some(20.0)]),
+                },
             ],
         }
     }

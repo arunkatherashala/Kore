@@ -7,25 +7,40 @@ use std::sync::Mutex;
 
 /// `KORE_EVIDENCE_KEY` is process-wide: every test that records holds this.
 static SERIAL: Mutex<()> = Mutex::new(());
-fn serial() -> std::sync::MutexGuard<'static, ()> { SERIAL.lock().unwrap_or_else(|e| e.into_inner()) }
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 const KEY: &[u8] = b"test-only-evidence-key-0123456789";
 
-fn col(name: &str, data: ColumnData) -> Column { Column { name: name.into(), data } }
-fn one(name: &str, data: ColumnData) -> DataBlock { DataBlock::new(vec![col(name, data)]).unwrap() }
-fn ints(v: &[Option<i64>]) -> ColumnData { ColumnData::Int64(v.to_vec()) }
-fn floats(v: &[Option<f64>]) -> ColumnData { ColumnData::Float64(v.to_vec()) }
-fn strs(v: &[Option<&str>]) -> ColumnData { ColumnData::Str(v.iter().map(|s| s.map(String::from)).collect()) }
+fn col(name: &str, data: ColumnData) -> Column {
+    Column { name: name.into(), data }
+}
+fn one(name: &str, data: ColumnData) -> DataBlock {
+    DataBlock::new(vec![col(name, data)]).unwrap()
+}
+fn ints(v: &[Option<i64>]) -> ColumnData {
+    ColumnData::Int64(v.to_vec())
+}
+fn floats(v: &[Option<f64>]) -> ColumnData {
+    ColumnData::Float64(v.to_vec())
+}
+fn strs(v: &[Option<&str>]) -> ColumnData {
+    ColumnData::Str(v.iter().map(|s| s.map(String::from)).collect())
+}
 
 fn sample() -> DataBlock {
     DataBlock::new(vec![
         col("a", ints(&[Some(1), Some(2), None])),
         col("x", floats(&[Some(0.5), None, Some(-0.0)])),
         col("s", strs(&[Some("k"), Some(""), None])),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
-fn h(b: &DataBlock) -> String { result_hash(b, true) }
+fn h(b: &DataBlock) -> String {
+    result_hash(b, true)
+}
 
 #[test]
 fn h1_encoding_is_exact_and_unambiguous() {
@@ -43,9 +58,16 @@ fn h1_encoding_is_exact_and_unambiguous() {
         h(&DataBlock::new(vec![col("c", strs(&[Some("ab")])), col("d", strs(&[Some("c")]))]).unwrap()),
         h(&DataBlock::new(vec![col("c", strs(&[Some("a")])), col("d", strs(&[Some("bc")]))]).unwrap()),
     ];
-    for i in 0..all.len() { for j in 0..i { assert_ne!(all[i], all[j], "cases {i} and {j}"); } }
+    for i in 0..all.len() {
+        for j in 0..i {
+            assert_ne!(all[i], all[j], "cases {i} and {j}");
+        }
+    }
     assert_eq!(h(&one("c", floats(&[Some(-0.0)]))), h(&one("c", floats(&[Some(0.0)]))));
-    assert_eq!(h(&one("c", floats(&[Some(f64::NAN)]))), h(&one("c", floats(&[Some(f64::from_bits(0xfff8_0000_0000_0001))]))));
+    assert_eq!(
+        h(&one("c", floats(&[Some(f64::NAN)]))),
+        h(&one("c", floats(&[Some(f64::from_bits(0xfff8_0000_0000_0001))])))
+    );
     let m = |v: &[i64]| one("c", ints(&v.iter().map(|x| Some(*x)).collect::<Vec<_>>()));
     assert_eq!(result_hash(&m(&[1, 1, 2]), false), result_hash(&m(&[2, 1, 1]), false));
     assert_ne!(result_hash(&m(&[1, 1, 2]), false), result_hash(&m(&[1, 2, 2]), false));
@@ -59,7 +81,13 @@ fn context() -> KqlContext {
     let mut src = kore_sql::TableSource::new("csv", "C:/x/t.csv");
     src.options = vec![("strict".into(), "1".into())];
     src.snapshot_id = Some(7);
-    src.files.push(kore_sql::FileEvidence { key: "C:/x/t.csv".into(), size: 10, rows_read: 3, rows_out: 3, ..Default::default() });
+    src.files.push(kore_sql::FileEvidence {
+        key: "C:/x/t.csv".into(),
+        size: 10,
+        rows_read: 3,
+        rows_out: 3,
+        ..Default::default()
+    });
     src.delete_files = vec!["d.parquet".into()];
     c.set_table_source("t", src);
     c.set_evidence(true);
@@ -88,7 +116,11 @@ fn t1_any_changed_result_cell_fails() {
                 ColumnData::Float64(v) => v[r] = v[r].map_or(Some(0.0), |x| Some(f64::from_bits(x.to_bits() + 1))),
                 d => {
                     let mut v: Vec<Option<String>> = (0..b.num_rows).map(|i| d.get_str(i).map(String::from)).collect();
-                    v[r] = match &v[r] { None => Some(String::new()), Some(s) if s.is_empty() => None, Some(s) => Some(format!("{s}x")) };
+                    v[r] = match &v[r] {
+                        None => Some(String::new()),
+                        Some(s) if s.is_empty() => None,
+                        Some(s) => Some(format!("{s}x")),
+                    };
                     *d = ColumnData::Str(v);
                 }
             }
@@ -101,8 +133,14 @@ fn cells(b: &DataBlock) -> Vec<Vec<Option<String>>> {
     (0..b.num_rows).map(|r| b.columns.iter().map(|c| c.data.get_str(r).map(String::from)).collect()).collect()
 }
 fn table(rows: &[Vec<Option<String>>]) -> DataBlock {
-    DataBlock::new(["section", "item", "key", "value"].iter().enumerate()
-        .map(|(i, n)| col(n, ColumnData::Str(rows.iter().map(|r| r[i].clone()).collect()))).collect()).unwrap()
+    DataBlock::new(
+        ["section", "item", "key", "value"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| col(n, ColumnData::Str(rows.iter().map(|r| r[i].clone()).collect())))
+            .collect(),
+    )
+    .unwrap()
 }
 fn accepted(rows: &[Vec<Option<String>>], key: Option<&[u8]>) -> bool {
     EvidenceRecord::from_block(&table(rows)).and_then(|r| r.verify(key)).is_ok()
@@ -185,14 +223,30 @@ const V1_CONTENT: &str = "2a86352ab7c606c2e54ece79917a3bba";
 #[test]
 fn o1_old_records_are_readable_and_reported_old() {
     let rows: Vec<Vec<Option<String>>> = [
-        ["record", "", "format", "kore-evidence v1"], ["record", "", "engine", "old"], ["record", "", "switches", ""],
-        ["record", "", "verify", "off"], ["record", "", "dialect", "dquote=identifier;sf=off"], ["record", "", "sql", Q],
-        ["record", "", "ordered", "true"], ["record", "", "result_rows", "3"], ["record", "", "result_cols", "3"],
-        ["record", "", "hash_encoding", "v1"], ["record", "", "result_hash", V1_ORDERED],
-        ["input", "t", "kind", "memory"], ["input", "t", "location", ""], ["input", "t", "snapshot_id", ""],
-        ["input", "t", "rows", "3"], ["input", "t", "row_range", "0..3"], ["input", "t", "content_hash", V1_CONTENT],
-        ["input", "t", "rows_read", "0"], ["input", "t", "deleted_positions", "0"], ["input", "t", "delete_files", "0"],
-    ].iter().map(|r| r.iter().map(|v| Some(v.to_string())).collect()).collect();
+        ["record", "", "format", "kore-evidence v1"],
+        ["record", "", "engine", "old"],
+        ["record", "", "switches", ""],
+        ["record", "", "verify", "off"],
+        ["record", "", "dialect", "dquote=identifier;sf=off"],
+        ["record", "", "sql", Q],
+        ["record", "", "ordered", "true"],
+        ["record", "", "result_rows", "3"],
+        ["record", "", "result_cols", "3"],
+        ["record", "", "hash_encoding", "v1"],
+        ["record", "", "result_hash", V1_ORDERED],
+        ["input", "t", "kind", "memory"],
+        ["input", "t", "location", ""],
+        ["input", "t", "snapshot_id", ""],
+        ["input", "t", "rows", "3"],
+        ["input", "t", "row_range", "0..3"],
+        ["input", "t", "content_hash", V1_CONTENT],
+        ["input", "t", "rows_read", "0"],
+        ["input", "t", "deleted_positions", "0"],
+        ["input", "t", "delete_files", "0"],
+    ]
+    .iter()
+    .map(|r| r.iter().map(|v| Some(v.to_string())).collect())
+    .collect();
     let rec = EvidenceRecord::from_block(&table(&rows)).unwrap();
     assert_eq!((rec.version, rec.signature.as_str()), (1, "unsigned"));
     let v = rec.verify(None).unwrap();
@@ -222,12 +276,19 @@ fn f1_saved_file_round_trip() {
 fn r1_exact_hash_stability_of_a_parallel_float_sum() {
     let n = 400_000usize;
     let mut c = KqlContext::new();
-    c.register("f", DataBlock::new(vec![
-        col("g", ColumnData::Int64((0..n).map(|i| Some((i % 5) as i64)).collect())),
-        col("x", ColumnData::Float64((0..n).map(|i| Some(i as f64 * 0.1 + 1.0 / (i + 1) as f64)).collect())),
-    ]).unwrap());
-    for (label, q) in [("global", "SELECT SUM(x) AS s, AVG(x) AS a FROM f"), ("grouped", "SELECT g, SUM(x) AS s FROM f GROUP BY g")] {
-        let set: std::collections::HashSet<String> = (0..20).map(|_| result_hash(&c.query(q).unwrap(), false)).collect();
+    c.register(
+        "f",
+        DataBlock::new(vec![
+            col("g", ColumnData::Int64((0..n).map(|i| Some((i % 5) as i64)).collect())),
+            col("x", ColumnData::Float64((0..n).map(|i| Some(i as f64 * 0.1 + 1.0 / (i + 1) as f64)).collect())),
+        ])
+        .unwrap(),
+    );
+    for (label, q) in
+        [("global", "SELECT SUM(x) AS s, AVG(x) AS a FROM f"), ("grouped", "SELECT g, SUM(x) AS s FROM f GROUP BY g")]
+    {
+        let set: std::collections::HashSet<String> =
+            (0..20).map(|_| result_hash(&c.query(q).unwrap(), false)).collect();
         println!("R1 {label}: {} distinct hashes in 20 runs", set.len());
     }
 }

@@ -40,9 +40,7 @@ impl QuantumProcessor {
         let mut state = vec![Complex { real: 0.0, imag: 0.0 }; 1 << num_qubits];
         state[0] = Complex { real: 1.0, imag: 0.0 }; // |0⟩ state
 
-        QuantumProcessor {
-            simulator: QuantumSimulator { state_vector: state },
-        }
+        QuantumProcessor { simulator: QuantumSimulator { state_vector: state } }
     }
 
     pub fn execute_circuit(&mut self, _circuit: QuantumCircuit) -> Vec<f32> {
@@ -65,13 +63,7 @@ mod tests {
     fn test_quantum_circuit() {
         let circuit = QuantumCircuit {
             qubits: 2,
-            gates: vec![
-                QuantumGate::Hadamard { qubit: 0 },
-                QuantumGate::CNOT {
-                    control: 0,
-                    target: 1,
-                },
-            ],
+            gates: vec![QuantumGate::Hadamard { qubit: 0 }, QuantumGate::CNOT { control: 0, target: 1 }],
         };
         assert_eq!(circuit.qubits, 2);
     }

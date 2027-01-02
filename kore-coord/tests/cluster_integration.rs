@@ -1,10 +1,10 @@
 //! Multi-node cluster integration tests.
 
+use kore_coord::Coordinator;
+use kore_core::{Column, ColumnData, DataBlock};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, Duration};
-use kore_core::{Column, ColumnData, DataBlock};
-use kore_coord::Coordinator;
 
 async fn start_cluster(n_workers: usize) -> (Arc<Coordinator>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -22,11 +22,12 @@ async fn start_cluster(n_workers: usize) -> (Arc<Coordinator>, String) {
     }
 
     for _ in 0..50 {
-        if coord.worker_count() >= n_workers { break; }
+        if coord.worker_count() >= n_workers {
+            break;
+        }
         sleep(Duration::from_millis(50)).await;
     }
-    assert!(coord.worker_count() >= n_workers,
-        "only {} of {n_workers} workers registered", coord.worker_count());
+    assert!(coord.worker_count() >= n_workers, "only {} of {n_workers} workers registered", coord.worker_count());
     (coord, addr)
 }
 
@@ -35,8 +36,14 @@ fn test_data(n: usize) -> DataBlock {
         num_rows: n,
         columns: vec![
             Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
-            Column { name: "region".into(), data: ColumnData::Str((0..n).map(|i| Some(["US","EU","AP"][i%3].into())).collect()) },
-            Column { name: "amount".into(), data: ColumnData::Float64((0..n).map(|i| Some((i as f64) * 10.0 + 5.0)).collect()) },
+            Column {
+                name: "region".into(),
+                data: ColumnData::Str((0..n).map(|i| Some(["US", "EU", "AP"][i % 3].into())).collect()),
+            },
+            Column {
+                name: "amount".into(),
+                data: ColumnData::Float64((0..n).map(|i| Some((i as f64) * 10.0 + 5.0)).collect()),
+            },
         ],
     }
 }
@@ -48,17 +55,12 @@ async fn test_3_worker_filter() {
     let (coord, _addr) = start_cluster(3).await;
     let data = test_data(90);
 
-    let result = coord.execute_distributed(
-        "SELECT * FROM data WHERE amount > 500.0",
-        "data",
-        data,
-        None,
-    ).await.unwrap();
+    let result =
+        coord.execute_distributed("SELECT * FROM data WHERE amount > 500.0", "data", data, None).await.unwrap();
 
     // amount = i*10+5; amount > 500 when i*10+5 > 500 => i > 49.5 => i >= 50
     // So rows with id 50..89 → 40 rows
-    assert_eq!(result.num_rows, 40,
-        "filter should yield 40 rows (id 50..89), got {}", result.num_rows);
+    assert_eq!(result.num_rows, 40, "filter should yield 40 rows (id 50..89), got {}", result.num_rows);
 }
 
 // ─── Test 2: Distributed GROUP BY with reduce phase ──────────────────────────
@@ -68,15 +70,17 @@ async fn test_distributed_group_by() {
     let (coord, _addr) = start_cluster(3).await;
     let data = test_data(90);
 
-    let result = coord.execute_distributed(
-        "SELECT region, SUM(amount) AS total FROM data GROUP BY region",
-        "data",
-        data,
-        Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
-    ).await.unwrap();
+    let result = coord
+        .execute_distributed(
+            "SELECT region, SUM(amount) AS total FROM data GROUP BY region",
+            "data",
+            data,
+            Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
+        )
+        .await
+        .unwrap();
 
-    assert_eq!(result.num_rows, 3,
-        "GROUP BY region should produce 3 groups, got {}", result.num_rows);
+    assert_eq!(result.num_rows, 3, "GROUP BY region should produce 3 groups, got {}", result.num_rows);
 }
 
 // ─── Test 3: Broadcast join ──────────────────────────────────────────────────
@@ -89,14 +93,14 @@ async fn test_broadcast_join() {
     let dim = DataBlock {
         num_rows: 3,
         columns: vec![
-            Column { name: "region".into(),
-                data: ColumnData::Str(vec![
-                    Some("US".into()), Some("EU".into()), Some("AP".into()),
-                ]) },
-            Column { name: "manager".into(),
-                data: ColumnData::Str(vec![
-                    Some("Alice".into()), Some("Bob".into()), Some("Charlie".into()),
-                ]) },
+            Column {
+                name: "region".into(),
+                data: ColumnData::Str(vec![Some("US".into()), Some("EU".into()), Some("AP".into())]),
+            },
+            Column {
+                name: "manager".into(),
+                data: ColumnData::Str(vec![Some("Alice".into()), Some("Bob".into()), Some("Charlie".into())]),
+            },
         ],
     };
 
@@ -106,19 +110,24 @@ async fn test_broadcast_join() {
     let mut ctx = kore_sql::executor::KqlContext::new();
     ctx.register("fact", fact.clone());
     ctx.register("dim", dim.clone());
-    let expected = ctx.query(
-        "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region"
-    ).expect("local join");
+    let expected = ctx.query("SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region").expect("local join");
 
-    let result = coord.execute_broadcast_join(
-        "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region",
-        "fact", fact,
-        "dim", dim,
-    ).await.expect("broadcast join");
+    let result = coord
+        .execute_broadcast_join(
+            "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region",
+            "fact",
+            fact,
+            "dim",
+            dim,
+        )
+        .await
+        .expect("broadcast join");
 
-    assert_eq!(result.num_rows, expected.num_rows,
+    assert_eq!(
+        result.num_rows, expected.num_rows,
         "broadcast join ({}) should match local join ({})",
-        result.num_rows, expected.num_rows);
+        result.num_rows, expected.num_rows
+    );
     std::env::remove_var("KORE_CLUSTER_LOCAL");
 }
 
@@ -132,17 +141,20 @@ async fn test_dag_planned_execution() {
 
     // Verify DAG explain produces valid output
     coord.register_table_for_planning("items", data.clone());
-    let explain = coord.explain_dag("SELECT region, SUM(amount) AS total FROM items GROUP BY region")
-        .expect("dag explain");
+    let explain =
+        coord.explain_dag("SELECT region, SUM(amount) AS total FROM items GROUP BY region").expect("dag explain");
     assert!(explain.contains("Stage"), "DAG explain should contain stages: {explain}");
 
     // Test planned execution with single-table aggregation
-    let result = coord.execute_distributed(
-        "SELECT region, SUM(amount) AS total FROM items GROUP BY region",
-        "items",
-        data,
-        Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
-    ).await.expect("planned aggregation");
+    let result = coord
+        .execute_distributed(
+            "SELECT region, SUM(amount) AS total FROM items GROUP BY region",
+            "items",
+            data,
+            Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
+        )
+        .await
+        .expect("planned aggregation");
 
     assert_eq!(result.num_rows, 3, "should have 3 regions");
 }
@@ -162,25 +174,17 @@ async fn test_concurrent_queries() {
     let d3 = data.clone();
 
     let (r1, r2, r3) = tokio::join!(
-        async move {
-            c1.execute_distributed(
-                "SELECT * FROM data WHERE amount > 300.0",
-                "data", d1, None,
-            ).await
-        },
+        async move { c1.execute_distributed("SELECT * FROM data WHERE amount > 300.0", "data", d1, None,).await },
         async move {
             c2.execute_distributed(
                 "SELECT region, SUM(amount) AS total FROM data GROUP BY region",
-                "data", d2,
+                "data",
+                d2,
                 Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
-            ).await
+            )
+            .await
         },
-        async move {
-            c3.execute_distributed(
-                "SELECT * FROM data WHERE region = 'US'",
-                "data", d3, None,
-            ).await
-        },
+        async move { c3.execute_distributed("SELECT * FROM data WHERE region = 'US'", "data", d3, None,).await },
     );
 
     let r1 = r1.expect("query 1 (filter amount > 300)");
@@ -188,14 +192,11 @@ async fn test_concurrent_queries() {
     let r3 = r3.expect("query 3 (filter region=US)");
 
     // amount > 300: i*10+5 > 300 => i > 29.5 => i >= 30 → rows 30..59 → 30 rows
-    assert_eq!(r1.num_rows, 30,
-        "concurrent query 1: expected 30, got {}", r1.num_rows);
+    assert_eq!(r1.num_rows, 30, "concurrent query 1: expected 30, got {}", r1.num_rows);
     // 3 distinct regions
-    assert_eq!(r2.num_rows, 3,
-        "concurrent query 2: expected 3 groups, got {}", r2.num_rows);
+    assert_eq!(r2.num_rows, 3, "concurrent query 2: expected 3 groups, got {}", r2.num_rows);
     // region pattern: US at indices 0,3,6,9,... → 60/3 = 20 rows
-    assert_eq!(r3.num_rows, 20,
-        "concurrent query 3: expected 20 US rows, got {}", r3.num_rows);
+    assert_eq!(r3.num_rows, 20, "concurrent query 3: expected 20 US rows, got {}", r3.num_rows);
 }
 
 // ─── Test 6: Large data (100K rows) GROUP BY ────────────────────────────────
@@ -205,15 +206,17 @@ async fn test_large_data_100k() {
     let (coord, _addr) = start_cluster(3).await;
     let data = test_data(100_000);
 
-    let result = coord.execute_distributed(
-        "SELECT region, SUM(amount) AS total, COUNT(*) AS cnt FROM data GROUP BY region",
-        "data",
-        data,
-        Some("SELECT region, SUM(total) AS total, SUM(cnt) AS cnt FROM merged GROUP BY region"),
-    ).await.unwrap();
+    let result = coord
+        .execute_distributed(
+            "SELECT region, SUM(amount) AS total, COUNT(*) AS cnt FROM data GROUP BY region",
+            "data",
+            data,
+            Some("SELECT region, SUM(total) AS total, SUM(cnt) AS cnt FROM merged GROUP BY region"),
+        )
+        .await
+        .unwrap();
 
-    assert_eq!(result.num_rows, 3,
-        "100K rows GROUP BY region should produce 3 groups, got {}", result.num_rows);
+    assert_eq!(result.num_rows, 3, "100K rows GROUP BY region should produce 3 groups, got {}", result.num_rows);
 
     // Verify the count column sums to 100_000
     let cnt_col = result.columns.iter().find(|c| c.name == "cnt").expect("cnt column");
@@ -222,8 +225,7 @@ async fn test_large_data_100k() {
         ColumnData::Float64(vals) => vals.iter().filter_map(|v| *v).sum::<f64>() as i64,
         other => panic!("unexpected cnt column type: {:?}", other),
     };
-    assert_eq!(total_count, 100_000,
-        "total count across groups should be 100000, got {}", total_count);
+    assert_eq!(total_count, 100_000, "total count across groups should be 100000, got {}", total_count);
 }
 
 // ─── Test 7: Scaling from 1 to 4 workers ────────────────────────────────────
@@ -239,20 +241,18 @@ async fn test_scaling_1_to_4_workers() {
         let (coord, _addr) = start_cluster(n_workers).await;
         let data = test_data(120);
 
-        let result = coord.execute_distributed(
-            sql, "data", data, Some(reduce),
-        ).await.unwrap_or_else(|e| panic!("failed with {n_workers} workers: {e}"));
+        let result = coord
+            .execute_distributed(sql, "data", data, Some(reduce))
+            .await
+            .unwrap_or_else(|e| panic!("failed with {n_workers} workers: {e}"));
 
-        assert_eq!(result.num_rows, 3,
-            "with {n_workers} workers: expected 3 groups, got {}", result.num_rows);
+        assert_eq!(result.num_rows, 3, "with {n_workers} workers: expected 3 groups, got {}", result.num_rows);
         results.push(result);
     }
 
     // All configurations should produce the same totals
     let extract_totals = |block: &DataBlock| -> Vec<f64> {
-        let total_col = block.columns.iter()
-            .find(|c| c.name == "total")
-            .expect("total column");
+        let total_col = block.columns.iter().find(|c| c.name == "total").expect("total column");
         match &total_col.data {
             ColumnData::Float64(vals) => {
                 let mut v: Vec<f64> = vals.iter().filter_map(|x| *x).collect();
@@ -266,11 +266,9 @@ async fn test_scaling_1_to_4_workers() {
     let baseline = extract_totals(&results[0]);
     for (i, r) in results.iter().enumerate().skip(1) {
         let totals = extract_totals(r);
-        assert_eq!(totals.len(), baseline.len(),
-            "scaling test: result {i} group count mismatch");
+        assert_eq!(totals.len(), baseline.len(), "scaling test: result {i} group count mismatch");
         for (a, b) in baseline.iter().zip(totals.iter()) {
-            assert!((a - b).abs() < 0.01,
-                "scaling test: result {i} total mismatch {a} vs {b}");
+            assert!((a - b).abs() < 0.01, "scaling test: result {i} total mismatch {a} vs {b}");
         }
     }
 }

@@ -18,23 +18,15 @@ fn table(n: usize) -> DataBlock {
     DataBlock {
         num_rows: n,
         columns: vec![
-            Column {
-                name: "a".into(),
-                data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()),
-            },
+            Column { name: "a".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
             // 3 of every 5 rows have a date, the rest NULL (photo shape: 5 rows, 3 dates)
             Column {
                 name: "d".into(),
                 data: ColumnData::Str(
-                    (0..n)
-                        .map(|i| if i % 5 < 3 { Some(format!("2024-01-{:02}", i % 28 + 1)) } else { None })
-                        .collect(),
+                    (0..n).map(|i| if i % 5 < 3 { Some(format!("2024-01-{:02}", i % 28 + 1)) } else { None }).collect(),
                 ),
             },
-            Column {
-                name: "g".into(),
-                data: ColumnData::Str((0..n).map(|i| Some(format!("g{}", i % 50))).collect()),
-            },
+            Column { name: "g".into(), data: ColumnData::Str((0..n).map(|i| Some(format!("g{}", i % 50))).collect()) },
         ],
     }
 }
@@ -48,14 +40,8 @@ fn join_never_matches_null_null() {
         assert_eq!(count(&ctx, "SELECT COUNT(*) FROM t WHERE d IS NOT NULL"), non_null);
         // a is unique, so the self-join on (a, d) matches exactly the non-NULL-d rows;
         // NULL = NULL matching would return n instead.
-        assert_eq!(
-            count(&ctx, "SELECT COUNT(*) FROM t x JOIN t y ON x.a = y.a AND x.d = y.d"),
-            non_null
-        );
-        assert_eq!(
-            count(&ctx, "SELECT COUNT(*) FROM t x, t y WHERE x.a = y.a AND x.d = y.d"),
-            non_null
-        );
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM t x JOIN t y ON x.a = y.a AND x.d = y.d"), non_null);
+        assert_eq!(count(&ctx, "SELECT COUNT(*) FROM t x, t y WHERE x.a = y.a AND x.d = y.d"), non_null);
     }
     // all-NULL join key: zero matches, small and fast-path sizes
     for n in [5usize, 20_000] {
@@ -65,10 +51,7 @@ fn join_never_matches_null_null() {
             DataBlock {
                 num_rows: n,
                 columns: vec![
-                    Column {
-                        name: "a".into(),
-                        data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()),
-                    },
+                    Column { name: "a".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
                     Column { name: "d".into(), data: ColumnData::Str(vec![None; n]) },
                 ],
             },
@@ -84,17 +67,11 @@ fn subquery_in_from_as_join_input() {
         let mut ctx = KqlContext::new();
         ctx.register("v", table(n));
         assert_eq!(
-            count(
-                &ctx,
-                "SELECT COUNT(*) FROM v JOIN (SELECT g, COUNT(*) AS c FROM v GROUP BY g) pp ON v.g = pp.g"
-            ),
+            count(&ctx, "SELECT COUNT(*) FROM v JOIN (SELECT g, COUNT(*) AS c FROM v GROUP BY g) pp ON v.g = pp.g"),
             n as i64
         );
         assert_eq!(
-            count(
-                &ctx,
-                "SELECT COUNT(*) FROM (SELECT g, COUNT(*) AS c FROM v GROUP BY g) pp JOIN v ON v.g = pp.g"
-            ),
+            count(&ctx, "SELECT COUNT(*) FROM (SELECT g, COUNT(*) AS c FROM v GROUP BY g) pp JOIN v ON v.g = pp.g"),
             n as i64
         );
     }

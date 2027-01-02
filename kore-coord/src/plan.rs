@@ -46,28 +46,18 @@ pub enum Dispatch {
     /// Local scan / filter / projection — one map SQL, no shuffle.
     LocalTables { sql: String, table: String },
     /// Two-phase agg: map SQL on workers, final reduce after shuffle.
-    NetworkShuffle {
-        map_sql:    String,
-        reduce_sql: String,
-        table:      String,
-        keys:       Vec<String>,
-    },
+    NetworkShuffle { map_sql: String, reduce_sql: String, table: String, keys: Vec<String> },
     /// Broadcast the small side, join locally on the large side.
-    BroadcastJoin {
-        join_sql:      String,
-        large_table:   String,
-        small_table:   String,
-        small_rows:    usize,
-    },
+    BroadcastJoin { join_sql: String, large_table: String, small_table: String, small_rows: usize },
 }
 
 impl Dispatch {
     /// Human-readable one-line summary — printed inside EXPLAIN.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::LocalTables { .. }    => "LocalTables",
+            Self::LocalTables { .. } => "LocalTables",
             Self::NetworkShuffle { .. } => "NetworkShuffle",
-            Self::BroadcastJoin { .. }  => "BroadcastJoin",
+            Self::BroadcastJoin { .. } => "BroadcastJoin",
         }
     }
 }
@@ -81,11 +71,9 @@ impl Coordinator {
     /// This is deterministic and side-effect-free (does not talk to workers).
     /// Callers use it to log EXPLAIN output before actually executing.
     pub fn plan_sql(&self, sql: &str) -> Result<(PhysicalPlan, Dispatch), KoreError> {
-        let query = parse_query(sql)
-            .map_err(|e| KoreError::InvalidArgument(format!("parse: {e:?}")))?;
+        let query = parse_query(sql).map_err(|e| KoreError::InvalidArgument(format!("parse: {e:?}")))?;
         let catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
-        let plan = plan_query(&query, &catalog)
-            .ok_or_else(|| KoreError::InvalidArgument("empty query body".into()))?;
+        let plan = plan_query(&query, &catalog).ok_or_else(|| KoreError::InvalidArgument("empty query body".into()))?;
         drop(catalog); // release the lock before dispatch classification
         let dispatch = classify(&plan, sql);
         Ok((plan, dispatch))
@@ -113,35 +101,24 @@ impl Coordinator {
         match dispatch {
             Dispatch::LocalTables { sql, table } => {
                 let block = self.peek_registered(&table).ok_or_else(|| {
-                    KoreError::InvalidArgument(format!(
-                        "execute_planned: table '{table}' not registered"
-                    ))
+                    KoreError::InvalidArgument(format!("execute_planned: table '{table}' not registered"))
                 })?;
                 self.execute_distributed_v2(&sql, &table, block, None).await
             }
             Dispatch::NetworkShuffle { map_sql, reduce_sql, table, keys } => {
                 let block = self.peek_registered(&table).ok_or_else(|| {
-                    KoreError::InvalidArgument(format!(
-                        "execute_planned: table '{table}' not registered"
-                    ))
+                    KoreError::InvalidArgument(format!("execute_planned: table '{table}' not registered"))
                 })?;
                 self.execute_network_shuffle(&map_sql, &reduce_sql, &table, block, &keys).await
             }
             Dispatch::BroadcastJoin { join_sql, large_table, small_table, .. } => {
                 let large = self.peek_registered(&large_table).ok_or_else(|| {
-                    KoreError::InvalidArgument(format!(
-                        "execute_planned: large table '{large_table}' not registered"
-                    ))
+                    KoreError::InvalidArgument(format!("execute_planned: large table '{large_table}' not registered"))
                 })?;
                 let small = self.peek_registered(&small_table).ok_or_else(|| {
-                    KoreError::InvalidArgument(format!(
-                        "execute_planned: small table '{small_table}' not registered"
-                    ))
+                    KoreError::InvalidArgument(format!("execute_planned: small table '{small_table}' not registered"))
                 })?;
-                self.execute_broadcast_join(
-                    &join_sql, &large_table, large, &small_table, small,
-                )
-                .await
+                self.execute_broadcast_join(&join_sql, &large_table, large, &small_table, small).await
             }
         }
     }
@@ -161,12 +138,8 @@ fn classify(plan: &PhysicalPlan, original_sql: &str) -> Dispatch {
     if let Some(d) = classify_shuffle_agg(plan, original_sql) {
         return d;
     }
-    let (table, _cols) = extract_scan(plan)
-        .unwrap_or_else(|| ("_unknown_".to_string(), None));
-    Dispatch::LocalTables {
-        sql:   original_sql.to_string(),
-        table,
-    }
+    let (table, _cols) = extract_scan(plan).unwrap_or_else(|| ("_unknown_".to_string(), None));
+    Dispatch::LocalTables { sql: original_sql.to_string(), table }
 }
 
 /// If the plan root is a broadcast-hash join, extract the table names and
@@ -191,24 +164,16 @@ fn classify_broadcast_join(plan: &PhysicalPlan, original_sql: &str) -> Option<Di
         return None;
     }
 
-    let (left_tbl, _)  = extract_scan(left)?;
+    let (left_tbl, _) = extract_scan(left)?;
     let (right_tbl, _) = extract_scan(right)?;
-    let left_rows  = left.est_rows();
+    let left_rows = left.est_rows();
     let right_rows = right.est_rows();
 
     // Smaller side is the broadcast side.
-    let (large_table, small_table, small_rows) = if left_rows >= right_rows {
-        (left_tbl, right_tbl, right_rows)
-    } else {
-        (right_tbl, left_tbl, left_rows)
-    };
+    let (large_table, small_table, small_rows) =
+        if left_rows >= right_rows { (left_tbl, right_tbl, right_rows) } else { (right_tbl, left_tbl, left_rows) };
 
-    Some(Dispatch::BroadcastJoin {
-        join_sql: original_sql.to_string(),
-        large_table,
-        small_table,
-        small_rows,
-    })
+    Some(Dispatch::BroadcastJoin { join_sql: original_sql.to_string(), large_table, small_table, small_rows })
 }
 
 /// If the plan has `HashAggregate{Partial} → Exchange{HashBy} → HashAggregate{Final}`,
@@ -226,7 +191,9 @@ fn classify_shuffle_agg(plan: &PhysicalPlan, original_sql: &str) -> Option<Dispa
     loop {
         match cur {
             PhysicalPlan::HashAggregate { keys: k, input, .. } => {
-                if !k.is_empty() { keys = k.clone(); }
+                if !k.is_empty() {
+                    keys = k.clone();
+                }
                 cur = input;
             }
             PhysicalPlan::Exchange { input, .. } => {
@@ -234,9 +201,9 @@ fn classify_shuffle_agg(plan: &PhysicalPlan, original_sql: &str) -> Option<Dispa
                 cur = input;
             }
             PhysicalPlan::Project { input, .. }
-            | PhysicalPlan::Filter  { input, .. }
-            | PhysicalPlan::Sort    { input, .. }
-            | PhysicalPlan::Limit   { input, .. } => cur = input,
+            | PhysicalPlan::Filter { input, .. }
+            | PhysicalPlan::Sort { input, .. }
+            | PhysicalPlan::Limit { input, .. } => cur = input,
             _ => break,
         }
     }
@@ -246,12 +213,7 @@ fn classify_shuffle_agg(plan: &PhysicalPlan, original_sql: &str) -> Option<Dispa
 
     let (table, _cols) = extract_scan(cur)?;
     let reduce_sql = derive_reduce_sql(original_sql);
-    Some(Dispatch::NetworkShuffle {
-        map_sql:    original_sql.to_string(),
-        reduce_sql,
-        table,
-        keys,
-    })
+    Some(Dispatch::NetworkShuffle { map_sql: original_sql.to_string(), reduce_sql, table, keys })
 }
 
 /// Extract `(table_name, projected_cols)` from the leaf `Scan` of a plan.
@@ -266,7 +228,7 @@ fn extract_scan(plan: &PhysicalPlan) -> Option<(String, Option<Vec<String>>)> {
             | PhysicalPlan::Project { input, .. }
             | PhysicalPlan::HashAggregate { input, .. }
             | PhysicalPlan::Exchange { input, .. }
-            | PhysicalPlan::Sort  { input, .. }
+            | PhysicalPlan::Sort { input, .. }
             | PhysicalPlan::Limit { input, .. } => cur = input,
             PhysicalPlan::Join { left, .. } => cur = left,
             PhysicalPlan::Union { inputs } if !inputs.is_empty() => cur = &inputs[0],
@@ -298,7 +260,7 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),   data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
                 Column { name: "name".into(), data: ColumnData::Str((0..n).map(|i| Some(format!("d{i}"))).collect()) },
             ],
         }
@@ -308,7 +270,10 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "dim_id".into(), data: ColumnData::Int64((0..n).map(|i| Some((i % 10) as i64)).collect()) },
+                Column {
+                    name: "dim_id".into(),
+                    data: ColumnData::Int64((0..n).map(|i| Some((i % 10) as i64)).collect()),
+                },
                 Column { name: "amount".into(), data: ColumnData::Float64((0..n).map(|i| Some(i as f64)).collect()) },
             ],
         }
@@ -317,13 +282,13 @@ mod tests {
     #[test]
     fn explain_picks_broadcast_for_small_dim_x_large_fact() {
         let coord = Coordinator::new();
-        coord.register_table_for_planning("dim",  small_dim(10));
+        coord.register_table_for_planning("dim", small_dim(10));
         coord.register_table_for_planning("fact", large_fact(50_000));
 
         let sql = "SELECT * FROM fact JOIN dim ON fact.dim_id = dim.id";
         let out = coord.explain(sql).unwrap();
         assert!(out.contains("BroadcastHash"), "expected BroadcastHash in\n{out}");
-        assert!(out.contains("Dispatch"),      "explain output missing Dispatch section:\n{out}");
+        assert!(out.contains("Dispatch"), "explain output missing Dispatch section:\n{out}");
         assert!(out.contains("BroadcastJoin"), "expected BroadcastJoin dispatch:\n{out}");
     }
 
@@ -352,8 +317,8 @@ mod tests {
     #[test]
     fn dispatch_broadcast_picks_smaller_side() {
         let coord = Coordinator::new();
-        coord.register_table_for_planning("small_left",  small_dim(5));
-        coord.register_table_for_planning("big_right",   large_fact(100_000));
+        coord.register_table_for_planning("small_left", small_dim(5));
+        coord.register_table_for_planning("big_right", large_fact(100_000));
 
         let sql = "SELECT * FROM small_left JOIN big_right ON small_left.id = big_right.dim_id";
         let (_plan, dispatch) = coord.plan_sql(sql).unwrap();
@@ -371,7 +336,7 @@ mod tests {
     fn register_populates_catalog_stats() {
         let coord = Coordinator::new();
         coord.register_table_for_planning("fact", large_fact(1_000));
-        coord.register_table_for_planning("dim",  small_dim(10));
+        coord.register_table_for_planning("dim", small_dim(10));
 
         let sizes = coord.catalog_sizes();
         // catalog_sizes returns smallest first.

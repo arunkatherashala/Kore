@@ -43,11 +43,7 @@ fn format_table(block: &DataBlock) -> String {
         return "(empty)".to_string();
     }
 
-    let headers: Vec<String> = block
-        .columns
-        .iter()
-        .map(|c| strip_qualifier(&c.name).to_string())
-        .collect();
+    let headers: Vec<String> = block.columns.iter().map(|c| strip_qualifier(&c.name).to_string()).collect();
 
     let mut col_data: Vec<Vec<String>> = Vec::new();
     for col in &block.columns {
@@ -76,11 +72,7 @@ fn format_table(block: &DataBlock) -> String {
         .collect();
 
     let mut out = String::new();
-    let sep: String = widths
-        .iter()
-        .map(|w| "-".repeat(*w + 2))
-        .collect::<Vec<_>>()
-        .join("+");
+    let sep: String = widths.iter().map(|w| "-".repeat(*w + 2)).collect::<Vec<_>>().join("+");
 
     out.push('+');
     out.push_str(&sep);
@@ -99,11 +91,7 @@ fn format_table(block: &DataBlock) -> String {
     for r in 0..block.num_rows {
         out.push('|');
         for ci in 0..headers.len() {
-            out.push_str(&format!(
-                " {:>width$} |",
-                col_data[ci][r],
-                width = widths[ci]
-            ));
+            out.push_str(&format!(" {:>width$} |", col_data[ci][r], width = widths[ci]));
         }
         out.push('\n');
     }
@@ -149,24 +137,17 @@ fn build_sql(table_name: &str, operations: &[DfOp]) -> String {
             DfOp::Agg(pairs) => {
                 let agg_exprs: Vec<String> = pairs
                     .iter()
-                    .map(|(col, func)| {
-                        format!(
-                            "{func}({col}) AS {f}_{col}",
-                            f = func.to_lowercase()
-                        )
-                    })
+                    .map(|(col, func)| format!("{func}({col}) AS {f}_{col}", f = func.to_lowercase()))
                     .collect();
                 if group_parts.is_empty() {
                     select_clause = agg_exprs.join(", ");
                 } else {
-                    select_clause =
-                        format!("{}, {}", group_parts.join(", "), agg_exprs.join(", "));
+                    select_clause = format!("{}, {}", group_parts.join(", "), agg_exprs.join(", "));
                 }
             }
             DfOp::Join { other_table, on } => {
-                from_clause = format!(
-                    "{from_clause} INNER JOIN {other_table} ON {table_name}.{on} = {other_table}.{on}"
-                );
+                from_clause =
+                    format!("{from_clause} INNER JOIN {other_table} ON {table_name}.{on} = {other_table}.{on}");
             }
             DfOp::OrderBy(col, desc) => {
                 let dir = if *desc { "DESC" } else { "ASC" };
@@ -205,9 +186,7 @@ struct KoreSession {
 impl KoreSession {
     #[new]
     fn new() -> Self {
-        Self {
-            ctx: KqlContext::new(),
-        }
+        Self { ctx: KqlContext::new() }
     }
 
     fn load_csv(&mut self, path: &str, table_name: &str) -> PyResult<()> {
@@ -227,10 +206,8 @@ impl KoreSession {
     }
 
     fn sql(&self, py: Python<'_>, query: &str) -> PyResult<Vec<PyObject>> {
-        let block = self
-            .ctx
-            .query(query)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        let block =
+            self.ctx.query(query).map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         datablock_to_py_dicts(py, &block)
     }
 
@@ -238,23 +215,15 @@ impl KoreSession {
         {
             let session = slf.borrow();
             if session.ctx.get(name).is_none() {
-                return Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!(
-                    "Table not found: {name}"
-                )));
+                return Err(PyErr::new::<pyo3::exceptions::PyKeyError, _>(format!("Table not found: {name}")));
             }
         }
-        Ok(KoreDataFrame {
-            session: slf.clone().unbind(),
-            table_name: name.to_string(),
-            operations: Vec::new(),
-        })
+        Ok(KoreDataFrame { session: slf.clone().unbind(), table_name: name.to_string(), operations: Vec::new() })
     }
 
     fn write_parquet(&self, query: &str, path: &str) -> PyResult<()> {
-        let block = self
-            .ctx
-            .query(query)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
+        let block =
+            self.ctx.query(query).map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
         kore_parquet::ParquetWriter::write_file(&block, path)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
         Ok(())
@@ -278,20 +247,13 @@ impl KoreDataFrame {
     fn with_op(&self, py: Python<'_>, op: DfOp) -> Self {
         let mut ops = self.operations.clone();
         ops.push(op);
-        Self {
-            session: self.session.clone_ref(py),
-            table_name: self.table_name.clone(),
-            operations: ops,
-        }
+        Self { session: self.session.clone_ref(py), table_name: self.table_name.clone(), operations: ops }
     }
 
     fn execute(&self, py: Python<'_>) -> PyResult<DataBlock> {
         let sql = build_sql(&self.table_name, &self.operations);
         let session = self.session.borrow(py);
-        session
-            .ctx
-            .query(&sql)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
+        session.ctx.query(&sql).map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))
     }
 }
 
@@ -316,10 +278,7 @@ impl KoreDataFrame {
     }
 
     fn join(&self, py: Python<'_>, other: &KoreDataFrame, on: &str) -> Self {
-        self.with_op(py, DfOp::Join {
-            other_table: other.table_name.clone(),
-            on: on.to_string(),
-        })
+        self.with_op(py, DfOp::Join { other_table: other.table_name.clone(), on: on.to_string() })
     }
 
     #[pyo3(name = "orderBy")]
@@ -354,9 +313,7 @@ impl KoreDataFrame {
         let dict = PyDict::new(py);
         for col in &block.columns {
             let key = strip_qualifier(&col.name);
-            let values: Vec<PyObject> = (0..block.num_rows)
-                .map(|r| value_to_py(py, col.data.get_value(r)))
-                .collect();
+            let values: Vec<PyObject> = (0..block.num_rows).map(|r| value_to_py(py, col.data.get_value(r))).collect();
             dict.set_item(key, values)?;
         }
         let df = pandas.call_method1("DataFrame", (dict,))?;

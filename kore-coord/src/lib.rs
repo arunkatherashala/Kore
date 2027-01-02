@@ -11,40 +11,40 @@
 
 mod analyze;
 pub mod cloud;
-pub mod pushdown;
-pub mod scan;
-pub mod fileindex;
-pub mod iceberg;
-pub mod stats_prune;
-pub mod pageindex;
 pub mod dag;
 mod exec;
+pub mod fileindex;
+pub mod iceberg;
+pub mod pageindex;
 mod plan;
+pub mod pushdown;
+pub mod scan;
+pub mod stats_prune;
 
+pub use dag::{compile_dag, Stage, StageDAG};
 pub use plan::Dispatch;
-pub use dag::{StageDAG, Stage, compile_dag};
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use tokio::net::{TcpListener, TcpStream};
 use kore_catalog::Catalog;
 use kore_core::{DataBlock, KoreError};
 use kore_fault::TaskLineage;
 use kore_metrics::MetricsRegistry;
-use kore_net::{KoreFrame, KoreMsg, partition_block, now_ms};
+use kore_net::{now_ms, partition_block, KoreFrame, KoreMsg};
 use kore_security::SecurityManager;
 use kore_sql::executor::KqlContext;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::net::{TcpListener, TcpStream};
 
 // ─── Worker registry ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 struct WorkerInfo {
-    id:           String,
-    task_addr:    String,
-    cores:        usize,
-    memory_mb:    usize,
-    last_seen:    u64,
+    id: String,
+    task_addr: String,
+    cores: usize,
+    memory_mb: usize,
+    last_seen: u64,
     active_tasks: usize,
 }
 
@@ -56,7 +56,7 @@ struct WorkerInfo {
 /// the caller decides whether to drop them.
 #[derive(Debug, Clone)]
 pub struct RegisteredTable {
-    pub name:  String,
+    pub name: String,
     pub block: DataBlock,
 }
 
@@ -85,12 +85,12 @@ pub struct Coordinator {
 impl Coordinator {
     pub fn new() -> Self {
         Self {
-            workers:    Arc::new(Mutex::new(Vec::new())),
-            catalog:    Arc::new(Mutex::new(Catalog::new())),
+            workers: Arc::new(Mutex::new(Vec::new())),
+            catalog: Arc::new(Mutex::new(Catalog::new())),
             registered: Arc::new(Mutex::new(HashMap::new())),
-            lineage:    TaskLineage::new(),
-            metrics:    MetricsRegistry::new(),
-            security:   SecurityManager::new(),
+            lineage: TaskLineage::new(),
+            metrics: MetricsRegistry::new(),
+            security: SecurityManager::new(),
         }
     }
 
@@ -123,11 +123,7 @@ impl Coordinator {
     }
 
     /// Issue a cluster token for a worker or client.
-    pub fn issue_token(
-        &self,
-        owner: &str,
-        roles: Vec<kore_security::Role>,
-    ) -> kore_security::Token {
+    pub fn issue_token(&self, owner: &str, roles: Vec<kore_security::Role>) -> kore_security::Token {
         self.security.issue_token(owner, roles, None, vec![])
     }
 
@@ -203,9 +199,11 @@ impl Coordinator {
                                 "cluster",
                             ) {
                                 eprintln!("[coord] DENIED worker registration from {peer}: {reason}");
-                                let _ = KoreFrame::write(&mut stream, &KoreMsg::QueryError {
-                                    query_id: "auth".into(), message: reason,
-                                }).await;
+                                let _ = KoreFrame::write(
+                                    &mut stream,
+                                    &KoreMsg::QueryError { query_id: "auth".into(), message: reason },
+                                )
+                                .await;
                                 return;
                             }
                             eprintln!("[coord] worker registered: {id}  addr={task_addr} peer={peer}");
@@ -220,12 +218,7 @@ impl Coordinator {
                             w.lock().unwrap_or_else(|e| e.into_inner()).push(info);
                             let _ = KoreFrame::write(&mut stream, &KoreMsg::RegisterAck { worker_id: id }).await;
                         }
-                        Ok(KoreMsg::Heartbeat {
-                            worker_id,
-                            timestamp_ms,
-                            active_tasks,
-                            ..
-                        }) => {
+                        Ok(KoreMsg::Heartbeat { worker_id, timestamp_ms, active_tasks, .. }) => {
                             let mut ws = w.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(info) = ws.iter_mut().find(|wi| wi.id == worker_id) {
                                 info.last_seen = timestamp_ms;
@@ -248,41 +241,30 @@ impl Coordinator {
                                 &sql,
                             ) {
                                 eprintln!("[coord] DENIED query from {peer}: {reason}");
-                                let _ = KoreFrame::write(&mut stream, &KoreMsg::QueryError {
-                                    query_id, message: reason,
-                                }).await;
+                                let _ =
+                                    KoreFrame::write(&mut stream, &KoreMsg::QueryError { query_id, message: reason })
+                                        .await;
                                 return;
                             }
                             eprintln!("[coord] query {query_id} from {peer} local={local_tables}");
                             let reduce = reduce_sql.as_deref();
-                            let use_local =
-                                local_tables || kore_net::cluster_local_tables();
+                            let use_local = local_tables || kore_net::cluster_local_tables();
                             let resp = if use_local {
-                                match c
-                                    .execute_distributed_v2(&sql, &table_name, data, reduce)
-                                    .await
-                                {
+                                match c.execute_distributed_v2(&sql, &table_name, data, reduce).await {
                                     Ok(result) => KoreMsg::QueryResult { query_id, result },
-                                    Err(e) => KoreMsg::QueryError {
-                                        query_id,
-                                        message: e.to_string(),
-                                    },
+                                    Err(e) => KoreMsg::QueryError { query_id, message: e.to_string() },
                                 }
                             } else {
-                                match c
-                                    .execute_distributed(&sql, &table_name, data, reduce)
-                                    .await
-                                {
+                                match c.execute_distributed(&sql, &table_name, data, reduce).await {
                                     Ok(result) => KoreMsg::QueryResult { query_id, result },
-                                    Err(e) => KoreMsg::QueryError {
-                                        query_id,
-                                        message: e.to_string(),
-                                    },
+                                    Err(e) => KoreMsg::QueryError { query_id, message: e.to_string() },
                                 }
                             };
                             let _ = KoreFrame::write(&mut stream, &resp).await;
                         }
-                        Ok(KoreMsg::Ping) => { let _ = KoreFrame::write(&mut stream, &KoreMsg::Pong).await; }
+                        Ok(KoreMsg::Ping) => {
+                            let _ = KoreFrame::write(&mut stream, &KoreMsg::Pong).await;
+                        }
                         Ok(other) => {
                             eprintln!("[coord] unexpected message from {peer}: {:?}", other);
                         }
@@ -302,20 +284,24 @@ impl Coordinator {
         reduce_sql: Option<&str>,
     ) -> Result<DataBlock, KoreError> {
         let query_id = format!("q-{}", now_ms());
-        let mut stream = TcpStream::connect(coord_addr).await
+        let mut stream = TcpStream::connect(coord_addr)
+            .await
             .map_err(|e| KoreError::InvalidArgument(format!("connect coord: {e}")))?;
-        KoreFrame::write(&mut stream, &KoreMsg::SubmitQuery {
-            query_id: query_id.clone(),
-            sql: sql.to_string(),
-            table_name: table_name.to_string(),
-            data,
-            reduce_sql: reduce_sql.map(|s| s.to_string()),
-            local_tables: kore_net::cluster_local_tables(),
-            auth_token: std::env::var("KORE_CLIENT_TOKEN").ok(),
-        }).await
-            .map_err(|e| KoreError::InvalidArgument(format!("write query: {e}")))?;
-        match KoreFrame::read(&mut stream).await
-            .map_err(|e| KoreError::InvalidArgument(format!("read result: {e}")))? {
+        KoreFrame::write(
+            &mut stream,
+            &KoreMsg::SubmitQuery {
+                query_id: query_id.clone(),
+                sql: sql.to_string(),
+                table_name: table_name.to_string(),
+                data,
+                reduce_sql: reduce_sql.map(|s| s.to_string()),
+                local_tables: kore_net::cluster_local_tables(),
+                auth_token: std::env::var("KORE_CLIENT_TOKEN").ok(),
+            },
+        )
+        .await
+        .map_err(|e| KoreError::InvalidArgument(format!("write query: {e}")))?;
+        match KoreFrame::read(&mut stream).await.map_err(|e| KoreError::InvalidArgument(format!("read result: {e}")))? {
             KoreMsg::QueryResult { result, .. } => Ok(result),
             KoreMsg::QueryError { message, .. } => Err(KoreError::InvalidArgument(message)),
             other => Err(KoreError::InvalidArgument(format!("unexpected: {:?}", other))),
@@ -335,7 +321,7 @@ impl Coordinator {
         sql: &str,
         table_name: &str,
         data: DataBlock,
-        reduce_sql: Option<&str>,  // e.g. "SELECT region, SUM(total) AS total FROM merged GROUP BY region"
+        reduce_sql: Option<&str>, // e.g. "SELECT region, SUM(total) AS total FROM merged GROUP BY region"
     ) -> Result<DataBlock, KoreError> {
         let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if workers.is_empty() {
@@ -348,10 +334,10 @@ impl Coordinator {
         // Dispatch tasks in parallel
         let mut handles = Vec::new();
         for (i, partition) in partitions.into_iter().enumerate() {
-            let worker    = workers[i % n].clone();
-            let sql_copy  = sql.to_string();
-            let tname     = table_name.to_string();
-            let task_id   = format!("task-stage0-part{i}");
+            let worker = workers[i % n].clone();
+            let sql_copy = sql.to_string();
+            let tname = table_name.to_string();
+            let task_id = format!("task-stage0-part{i}");
 
             handles.push(tokio::spawn(async move {
                 send_task(&worker.task_addr, &task_id, 0, i, &sql_copy, &tname, partition).await
@@ -361,7 +347,8 @@ impl Coordinator {
         // Collect partial results
         let mut partials: Vec<DataBlock> = Vec::new();
         for h in handles {
-            let result = h.await
+            let result = h
+                .await
                 .map_err(|e| KoreError::InvalidArgument(format!("task panic: {e}")))?
                 .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
             partials.push(result);
@@ -388,7 +375,11 @@ impl Coordinator {
     }
 }
 
-impl Default for Coordinator { fn default() -> Self { Self::new() } }
+impl Default for Coordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 // ─── Task dispatch helper ─────────────────────────────────────────────────────
 
@@ -402,22 +393,23 @@ async fn send_task(
     data: DataBlock,
 ) -> Result<DataBlock, std::io::Error> {
     let mut conn = TcpStream::connect(addr).await?;
-    KoreFrame::write(&mut conn, &KoreMsg::AssignTask {
-        task_id:      task_id.to_string(),
-        stage_id,
-        partition_id,
-        sql:          sql.to_string(),
-        table_name:   table_name.to_string(),
-        data,
-    }).await?;
+    KoreFrame::write(
+        &mut conn,
+        &KoreMsg::AssignTask {
+            task_id: task_id.to_string(),
+            stage_id,
+            partition_id,
+            sql: sql.to_string(),
+            table_name: table_name.to_string(),
+            data,
+        },
+    )
+    .await?;
 
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::TaskResult { result, .. } => Ok(result),
-        KoreMsg::TaskError  { message, .. } =>
-            Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
-        other =>
-            Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                format!("unexpected: {:?}", other))),
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
+        other => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("unexpected: {:?}", other))),
     }
 }
 
@@ -426,9 +418,9 @@ async fn send_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kore_core::{Column, ColumnData, DataBlock};
     use tokio::net::TcpListener;
     use tokio::time::{sleep, Duration};
-    use kore_core::{Column, ColumnData, DataBlock};
 
     async fn start_worker(coord_addr: String) {
         let w = kore_worker::Worker::new(format!("w-{}", rand_id()));
@@ -436,26 +428,41 @@ mod tests {
     }
 
     fn rand_id() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos() as u64
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() as u64
     }
 
     fn sales_data() -> DataBlock {
         DataBlock {
             num_rows: 9,
             columns: vec![
-                Column { name: "region".into(), data: ColumnData::Str(vec![
-                    Some("EU".into()), Some("US".into()), Some("EU".into()),
-                    Some("US".into()), Some("AP".into()), Some("EU".into()),
-                    Some("US".into()), Some("AP".into()), Some("AP".into()),
-                ]) },
-                Column { name: "sales".into(), data: ColumnData::Float64(vec![
-                    Some(100.0), Some(200.0), Some(150.0),
-                    Some(300.0), Some(120.0), Some(80.0),
-                    Some(250.0), Some(90.0),  Some(110.0),
-                ]) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str(vec![
+                        Some("EU".into()),
+                        Some("US".into()),
+                        Some("EU".into()),
+                        Some("US".into()),
+                        Some("AP".into()),
+                        Some("EU".into()),
+                        Some("US".into()),
+                        Some("AP".into()),
+                        Some("AP".into()),
+                    ]),
+                },
+                Column {
+                    name: "sales".into(),
+                    data: ColumnData::Float64(vec![
+                        Some(100.0),
+                        Some(200.0),
+                        Some(150.0),
+                        Some(300.0),
+                        Some(120.0),
+                        Some(80.0),
+                        Some(250.0),
+                        Some(90.0),
+                        Some(110.0),
+                    ]),
+                },
             ],
         }
     }
@@ -477,7 +484,9 @@ mod tests {
 
         // Wait for both workers to register
         for _ in 0..20 {
-            if coord.worker_count() >= 2 { break; }
+            if coord.worker_count() >= 2 {
+                break;
+            }
             sleep(Duration::from_millis(50)).await;
         }
         assert!(coord.worker_count() >= 1, "no workers registered");
@@ -485,12 +494,8 @@ mod tests {
         let data = sales_data();
 
         // Distributed filter: sales > 150
-        let result = coord.execute_distributed(
-            "SELECT * FROM sales WHERE sales > 150",
-            "sales",
-            data,
-            None,
-        ).await.unwrap();
+        let result =
+            coord.execute_distributed("SELECT * FROM sales WHERE sales > 150", "sales", data, None).await.unwrap();
 
         // EU:100 EU:150 EU:80 AP:120 AP:90 AP:110  ← filtered out
         // US:200 US:300 US:250  ← kept (3 rows)
@@ -511,18 +516,23 @@ mod tests {
         }
 
         for _ in 0..30 {
-            if coord.worker_count() >= 1 { break; }
+            if coord.worker_count() >= 1 {
+                break;
+            }
             sleep(Duration::from_millis(50)).await;
         }
 
         let data = sales_data();
 
-        let result = coord.execute_distributed(
-            "SELECT region, SUM(sales) AS total FROM sales GROUP BY region",
-            "sales",
-            data,
-            Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
-        ).await.unwrap();
+        let result = coord
+            .execute_distributed(
+                "SELECT region, SUM(sales) AS total FROM sales GROUP BY region",
+                "sales",
+                data,
+                Some("SELECT region, SUM(total) AS total FROM merged GROUP BY region"),
+            )
+            .await
+            .unwrap();
 
         assert_eq!(result.num_rows, 3);
     }
@@ -547,7 +557,9 @@ mod tests {
             });
         }
         for _ in 0..40 {
-            if coord.worker_count() >= 2 { break; }
+            if coord.worker_count() >= 2 {
+                break;
+            }
             sleep(Duration::from_millis(50)).await;
         }
         assert!(coord.worker_count() >= 2, "workers didn't register");
@@ -556,14 +568,14 @@ mod tests {
         let dim = DataBlock {
             num_rows: 3,
             columns: vec![
-                Column { name: "region".into(),
-                    data: ColumnData::Str(vec![
-                        Some("EU".into()), Some("US".into()), Some("AP".into()),
-                    ]) },
-                Column { name: "region_mgr".into(),
-                    data: ColumnData::Str(vec![
-                        Some("Alice".into()), Some("Bob".into()), Some("Chi".into()),
-                    ]) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str(vec![Some("EU".into()), Some("US".into()), Some("AP".into())]),
+                },
+                Column {
+                    name: "region_mgr".into(),
+                    data: ColumnData::Str(vec![Some("Alice".into()), Some("Bob".into()), Some("Chi".into())]),
+                },
             ],
         };
 
@@ -571,39 +583,43 @@ mod tests {
         let fact = DataBlock {
             num_rows: 12,
             columns: vec![
-                Column { name: "region".into(),
-                    data: ColumnData::Str((0..12).map(|i| {
-                        Some(["EU","US","AP"][i % 3].to_string())
-                    }).collect()) },
-                Column { name: "amount".into(),
-                    data: ColumnData::Float64((0..12).map(|i| Some((i as f64) * 10.0)).collect()) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..12).map(|i| Some(["EU", "US", "AP"][i % 3].to_string())).collect()),
+                },
+                Column {
+                    name: "amount".into(),
+                    data: ColumnData::Float64((0..12).map(|i| Some((i as f64) * 10.0)).collect()),
+                },
             ],
         };
 
         // Local reference join (single-worker semantics via kore-sql).
         let mut ctx = KqlContext::new();
         ctx.register("fact", fact.clone());
-        ctx.register("dim",  dim.clone());
-        let expected = ctx.query(
-            "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region"
-        ).expect("local join");
+        ctx.register("dim", dim.clone());
+        let expected = ctx.query("SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region").expect("local join");
         let expected_rows = expected.num_rows;
-        assert_eq!(expected_rows, 12,
-            "reference local join: expected 12 rows, got {}", expected_rows);
+        assert_eq!(expected_rows, 12, "reference local join: expected 12 rows, got {}", expected_rows);
 
         // Distributed broadcast join through the cluster.
         let result = coord
             .execute_broadcast_join(
                 "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region",
-                "fact", fact,
-                "dim",  dim,
+                "fact",
+                fact,
+                "dim",
+                dim,
             )
             .await
             .expect("broadcast join");
 
-        assert_eq!(result.num_rows, expected_rows,
+        assert_eq!(
+            result.num_rows, expected_rows,
             "broadcast join should match local join row count \
-             ({} vs {})", result.num_rows, expected_rows);
+             ({} vs {})",
+            result.num_rows, expected_rows
+        );
     }
 
     #[tokio::test]
@@ -627,7 +643,9 @@ mod tests {
         }
 
         for _ in 0..40 {
-            if coord.worker_count() >= 3 { break; }
+            if coord.worker_count() >= 3 {
+                break;
+            }
             sleep(Duration::from_millis(50)).await;
         }
         assert!(coord.worker_count() >= 3, "workers didn't register");
@@ -643,8 +661,7 @@ mod tests {
             .await
             .expect("network shuffle query");
 
-        assert_eq!(result.num_rows, 3,
-            "expected 3 regions after network shuffle, got {}", result.num_rows);
+        assert_eq!(result.num_rows, 3, "expected 3 regions after network shuffle, got {}", result.num_rows);
 
         std::env::remove_var("KORE_NET_SHUFFLE");
     }
@@ -672,7 +689,9 @@ mod tests {
             });
         }
         for _ in 0..40 {
-            if coord.worker_count() >= 2 { break; }
+            if coord.worker_count() >= 2 {
+                break;
+            }
             sleep(Duration::from_millis(50)).await;
         }
         assert!(coord.worker_count() >= 2, "workers didn't register");
@@ -680,47 +699,46 @@ mod tests {
         let dim = DataBlock {
             num_rows: 3,
             columns: vec![
-                Column { name: "region".into(),
-                    data: ColumnData::Str(vec![
-                        Some("EU".into()), Some("US".into()), Some("AP".into()),
-                    ]) },
-                Column { name: "region_mgr".into(),
-                    data: ColumnData::Str(vec![
-                        Some("Alice".into()), Some("Bob".into()), Some("Chi".into()),
-                    ]) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str(vec![Some("EU".into()), Some("US".into()), Some("AP".into())]),
+                },
+                Column {
+                    name: "region_mgr".into(),
+                    data: ColumnData::Str(vec![Some("Alice".into()), Some("Bob".into()), Some("Chi".into())]),
+                },
             ],
         };
         let fact = DataBlock {
             num_rows: 12,
             columns: vec![
-                Column { name: "region".into(),
-                    data: ColumnData::Str((0..12).map(|i| {
-                        Some(["EU","US","AP"][i % 3].to_string())
-                    }).collect()) },
-                Column { name: "amount".into(),
-                    data: ColumnData::Float64((0..12).map(|i| Some((i as f64) * 10.0)).collect()) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..12).map(|i| Some(["EU", "US", "AP"][i % 3].to_string())).collect()),
+                },
+                Column {
+                    name: "amount".into(),
+                    data: ColumnData::Float64((0..12).map(|i| Some((i as f64) * 10.0)).collect()),
+                },
             ],
         };
 
         // Local reference — what execute_planned should return.
         let mut ctx = KqlContext::new();
         ctx.register("fact", fact.clone());
-        ctx.register("dim",  dim.clone());
-        let expected = ctx.query(
-            "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region"
-        ).expect("local reference");
+        ctx.register("dim", dim.clone());
+        let expected =
+            ctx.query("SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region").expect("local reference");
 
         // Register tables → catalog gets analyzed → planner sees real stats.
         coord.register_table_for_planning("fact", fact);
-        coord.register_table_for_planning("dim",  dim);
+        coord.register_table_for_planning("dim", dim);
 
         // (a) Explain should show BroadcastHash chosen from stats.
         let sql = "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region";
         let explain = coord.explain(sql).expect("explain");
-        assert!(explain.contains("BroadcastHash"),
-            "expected BroadcastHash in plan:\n{explain}");
-        assert!(explain.contains("BroadcastJoin"),
-            "expected BroadcastJoin dispatch:\n{explain}");
+        assert!(explain.contains("BroadcastHash"), "expected BroadcastHash in plan:\n{explain}");
+        assert!(explain.contains("BroadcastJoin"), "expected BroadcastJoin dispatch:\n{explain}");
 
         // (b) plan_sql should classify as BroadcastJoin with `dim` as small side.
         let (_plan, dispatch) = coord.plan_sql(sql).expect("plan");
@@ -734,9 +752,11 @@ mod tests {
 
         // (c) End-to-end: plan-driven execute matches local reference.
         let result = coord.execute_planned(sql).await.expect("execute_planned");
-        assert_eq!(result.num_rows, expected.num_rows,
+        assert_eq!(
+            result.num_rows, expected.num_rows,
             "planned execution should match local: {} vs {}",
-            result.num_rows, expected.num_rows);
+            result.num_rows, expected.num_rows
+        );
     }
 
     #[tokio::test]
@@ -761,15 +781,8 @@ mod tests {
         assert!(coord.worker_count() >= 1, "no workers registered");
 
         let data = sales_data();
-        let result = coord
-            .execute_distributed_v2(
-                "SELECT * FROM sales WHERE sales > 150",
-                "sales",
-                data,
-                None,
-            )
-            .await
-            .unwrap();
+        let result =
+            coord.execute_distributed_v2("SELECT * FROM sales WHERE sales > 150", "sales", data, None).await.unwrap();
 
         assert!(result.num_rows >= 3, "expected ≥3 rows, got {}", result.num_rows);
     }
@@ -783,7 +796,10 @@ mod tests {
             num_rows: 5,
             columns: vec![
                 Column { name: "id".into(), data: ColumnData::Int64((0..5).map(|i| Some(i as i64)).collect()) },
-                Column { name: "value".into(), data: ColumnData::Float64((0..5).map(|i| Some(i as f64 * 10.0)).collect()) },
+                Column {
+                    name: "value".into(),
+                    data: ColumnData::Float64((0..5).map(|i| Some(i as f64 * 10.0)).collect()),
+                },
             ],
         };
 
@@ -808,9 +824,7 @@ mod tests {
 
         let block = DataBlock {
             num_rows: 3,
-            columns: vec![
-                Column { name: "x".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) },
-            ],
+            columns: vec![Column { name: "x".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) }],
         };
 
         let path = dir.join("test.kore");
@@ -850,21 +864,13 @@ mod tests {
 
         // Issue a token and authenticate
         let token = coord.issue_token("test-client", vec![kore_security::Role::JobSubmitter]);
-        let allowed = coord.check_auth(
-            Some(&token.secret),
-            &kore_security::Permission::SubmitJob,
-            "127.0.0.1",
-            "SELECT 1",
-        );
+        let allowed =
+            coord.check_auth(Some(&token.secret), &kore_security::Permission::SubmitJob, "127.0.0.1", "SELECT 1");
         assert!(allowed.is_none());
 
         // Wrong permission → denied
-        let denied = coord.check_auth(
-            Some(&token.secret),
-            &kore_security::Permission::Admin,
-            "127.0.0.1",
-            "DROP TABLE",
-        );
+        let denied =
+            coord.check_auth(Some(&token.secret), &kore_security::Permission::Admin, "127.0.0.1", "DROP TABLE");
         assert!(denied.is_some());
 
         // Check audit log recorded the events

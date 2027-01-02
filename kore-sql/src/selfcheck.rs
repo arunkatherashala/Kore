@@ -13,9 +13,9 @@
 //! Sampling is deterministic: query number `n` (counted per context) is checked when
 //! `splitmix64(seed ^ n ^ fnv(sql)) / 2^64 < p` (`SET verify_seed = <u64>`, default 0).
 
+use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
-use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 /// What the self-checking mode does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,7 +26,11 @@ pub enum VerifyMode {
     Sample(f64),
 }
 
-impl Default for VerifyMode { fn default() -> Self { VerifyMode::Off } }
+impl Default for VerifyMode {
+    fn default() -> Self {
+        VerifyMode::Off
+    }
+}
 
 impl VerifyMode {
     /// `off`, `all`, `sample:<p>` (`p` in 0..=1).
@@ -37,12 +41,20 @@ impl VerifyMode {
             "all" | "on" | "true" | "1" => Some(VerifyMode::All),
             _ => {
                 let p: f64 = s.strip_prefix("sample:")?.trim().parse().ok()?;
-                if (0.0..=1.0).contains(&p) { Some(VerifyMode::Sample(p)) } else { None }
+                if (0.0..=1.0).contains(&p) {
+                    Some(VerifyMode::Sample(p))
+                } else {
+                    None
+                }
             }
         }
     }
     pub fn label(&self) -> String {
-        match self { VerifyMode::Off => "off".into(), VerifyMode::All => "all".into(), VerifyMode::Sample(p) => format!("sample:{p}") }
+        match self {
+            VerifyMode::Off => "off".into(),
+            VerifyMode::All => "all".into(),
+            VerifyMode::Sample(p) => format!("sample:{p}"),
+        }
     }
 }
 
@@ -91,7 +103,9 @@ fn trace() -> bool {
 }
 
 impl Default for VerifyState {
-    fn default() -> Self { VerifyState(Mutex::new(Inner { mode: env_mode(), ..Inner::default() })) }
+    fn default() -> Self {
+        VerifyState(Mutex::new(Inner { mode: env_mode(), ..Inner::default() }))
+    }
 }
 
 /// Counters of the self-checking mode.
@@ -112,11 +126,15 @@ thread_local! {
 }
 
 /// What `run` did with the last statement of this thread (evidence records; an outer statement writes last).
-pub(crate) fn last_outcome() -> &'static str { OUTCOME.with(Cell::get) }
+pub(crate) fn last_outcome() -> &'static str {
+    OUTCOME.with(Cell::get)
+}
 
 /// TEST ONLY: make the reference path of statements run on this thread fail with this message (`"panic"` = panic).
 #[doc(hidden)]
-pub fn fail_reference_for_test(message: Option<&str>) { FAIL_REFERENCE.with(|f| *f.borrow_mut() = message.map(String::from)); }
+pub fn fail_reference_for_test(message: Option<&str>) {
+    FAIL_REFERENCE.with(|f| *f.borrow_mut() = message.map(String::from));
+}
 
 fn splitmix64(mut z: u64) -> u64 {
     z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -130,13 +148,27 @@ fn fnv(s: &str) -> u64 {
 }
 
 impl VerifyState {
-    pub(crate) fn set_mode(&self, m: VerifyMode) { self.0.lock().unwrap().mode = m; }
-    pub(crate) fn mode(&self) -> VerifyMode { self.0.lock().unwrap().mode }
-    pub(crate) fn set_seed(&self, s: u64) { let mut g = self.0.lock().unwrap(); g.seed = s; g.seen = 0; }
-    pub(crate) fn log(&self) -> Vec<VerifyEntry> { self.0.lock().unwrap().log.clone() }
+    pub(crate) fn set_mode(&self, m: VerifyMode) {
+        self.0.lock().unwrap().mode = m;
+    }
+    pub(crate) fn mode(&self) -> VerifyMode {
+        self.0.lock().unwrap().mode
+    }
+    pub(crate) fn set_seed(&self, s: u64) {
+        let mut g = self.0.lock().unwrap();
+        g.seed = s;
+        g.seen = 0;
+    }
+    pub(crate) fn log(&self) -> Vec<VerifyEntry> {
+        self.0.lock().unwrap().log.clone()
+    }
     pub(crate) fn clear(&self) {
         let mut g = self.0.lock().unwrap();
-        g.log.clear(); g.checked = 0; g.mismatches = 0; g.ref_errors = 0; g.seen = 0;
+        g.log.clear();
+        g.checked = 0;
+        g.mismatches = 0;
+        g.ref_errors = 0;
+        g.seen = 0;
     }
     pub(crate) fn stats(&self) -> VerifyStats {
         let g = self.0.lock().unwrap();
@@ -146,41 +178,87 @@ impl VerifyState {
     /// not read-only or not deterministic are never checked.
     fn pick(&self, sql: &str) -> Option<u64> {
         let mode = self.mode();
-        if mode == VerifyMode::Off || IN_VERIFY.with(|c| c.get()) || crate::testing::in_reference() || !eligible(sql) { return None; }
+        if mode == VerifyMode::Off || IN_VERIFY.with(|c| c.get()) || crate::testing::in_reference() || !eligible(sql) {
+            return None;
+        }
         let mut g = self.0.lock().unwrap();
         let n = g.seen;
         g.seen += 1;
         let take = match mode {
             VerifyMode::Off => false,
             VerifyMode::All => true,
-            VerifyMode::Sample(p) => (splitmix64(g.seed ^ n.wrapping_mul(0x9E37_79B9) ^ fnv(sql)) as f64 / 18446744073709551616.0) < p,
+            VerifyMode::Sample(p) => {
+                (splitmix64(g.seed ^ n.wrapping_mul(0x9E37_79B9) ^ fnv(sql)) as f64 / 18446744073709551616.0) < p
+            }
         };
-        if take { Some(n) } else { None }
+        if take {
+            Some(n)
+        } else {
+            None
+        }
     }
     fn record(&self, e: VerifyEntry) {
-        if trace() { eprintln!("[verify] {} seq={} fast_rows={} reference_rows={} diff={} query={}", e.kind, e.seq, e.fast_rows, e.reference_rows, e.first_diff, e.query.split_whitespace().collect::<Vec<_>>().join(" ")); }
+        if trace() {
+            eprintln!(
+                "[verify] {} seq={} fast_rows={} reference_rows={} diff={} query={}",
+                e.kind,
+                e.seq,
+                e.fast_rows,
+                e.reference_rows,
+                e.first_diff,
+                e.query.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+        }
         let mut g = self.0.lock().unwrap();
-        if e.kind == "mismatch" { g.mismatches += 1 } else { g.ref_errors += 1 }
-        if g.log.len() < LOG_MAX { g.log.push(e); }
+        if e.kind == "mismatch" {
+            g.mismatches += 1
+        } else {
+            g.ref_errors += 1
+        }
+        if g.log.len() < LOG_MAX {
+            g.log.push(e);
+        }
     }
 }
 
 /// Read-only SELECT / WITH statements without non-deterministic functions.
 fn eligible(sql: &str) -> bool {
     let u = sql.trim_start().trim_start_matches('(').trim_start().to_ascii_uppercase();
-    if !(u.starts_with("SELECT") || u.starts_with("WITH")) { return false; }
+    if !(u.starts_with("SELECT") || u.starts_with("WITH")) {
+        return false;
+    }
     // non-deterministic functions, matched as whole words (`p_brand` is not RAND)
-    const NONDET: [&str; 16] = ["RAND", "RANDOM", "UUID", "UUID_STRING", "NOW", "CURRENT_TIMESTAMP", "CURRENT_TIME", "CURRENT_DATE",
-        "SYSDATE", "GETDATE", "LOCALTIMESTAMP", "SEQ1", "SEQ2", "SEQ4", "SEQ8", "KORE_VERIFY_LOG"];
+    const NONDET: [&str; 16] = [
+        "RAND",
+        "RANDOM",
+        "UUID",
+        "UUID_STRING",
+        "NOW",
+        "CURRENT_TIMESTAMP",
+        "CURRENT_TIME",
+        "CURRENT_DATE",
+        "SYSDATE",
+        "GETDATE",
+        "LOCALTIMESTAMP",
+        "SEQ1",
+        "SEQ2",
+        "SEQ4",
+        "SEQ8",
+        "KORE_VERIFY_LOG",
+    ];
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let b = u.as_bytes();
     let mut i = 0;
     while i < b.len() {
         if word(b[i]) {
             let j = (i..b.len()).find(|&j| !word(b[j])).unwrap_or(b.len());
-            if NONDET.contains(&&u[i..j]) { return false; }
+            if NONDET.contains(&&u[i..j]) {
+                return false;
+            }
             i = j;
-        } else { i += 1; }
+        } else {
+            i += 1;
+        }
     }
     // a WITH that ends in DML is not read-only
     !(u.starts_with("WITH") && ["INSERT ", "UPDATE ", "DELETE ", "MERGE "].iter().any(|w| u.contains(w)))
@@ -192,8 +270,10 @@ pub(crate) fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
     match crate::executor::parse_for_verify(sql, ctx) {
         Some(q) => {
             let body = q.body.as_ref();
-            let ordered = !q.order_by.is_empty() || (q.set_ops.is_empty() && body.is_some_and(|b| !b.order_by.is_empty()));
-            let limited = q.limit.is_some() || q.offset.is_some()
+            let ordered =
+                !q.order_by.is_empty() || (q.set_ops.is_empty() && body.is_some_and(|b| !b.order_by.is_empty()));
+            let limited = q.limit.is_some()
+                || q.offset.is_some()
                 || (q.set_ops.is_empty() && body.is_some_and(|b| b.limit.is_some() || b.offset.is_some()));
             (ordered, limited && !ordered)
         }
@@ -206,7 +286,11 @@ pub(crate) fn order_shape(sql: &str, ctx: &crate::KqlContext) -> (bool, bool) {
 
 /// Run `fast` (the normal query), and when this statement is picked, the same query on the reference path;
 /// compare and return the reference answer on a mismatch.
-pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<DataBlock, KoreError> + Sync) -> Result<DataBlock, KoreError> {
+pub(crate) fn run(
+    ctx: &crate::KqlContext,
+    sql: &str,
+    fast: impl Fn() -> Result<DataBlock, KoreError> + Sync,
+) -> Result<DataBlock, KoreError> {
     let Some(seq) = ctx.verify_state().pick(sql) else {
         let why = match ctx.verify_state().mode() {
             VerifyMode::Off => "not_verified_off",
@@ -220,7 +304,9 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<
     IN_VERIFY.with(|c| c.set(true));
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) { IN_VERIFY.with(|c| c.set(false)); }
+        fn drop(&mut self) {
+            IN_VERIFY.with(|c| c.set(false));
+        }
     }
     let _reset = Reset;
     let fres = fast();
@@ -233,31 +319,54 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<
         Some(m) => Ok(Err(KoreError::InvalidArgument(m))),
         None => crate::testing::run_reference(&fast),
     }))
-        .unwrap_or_else(|_| Err("reference path panicked".into()))
-        .unwrap_or_else(|e| Err(KoreError::InvalidArgument(e)));
+    .unwrap_or_else(|_| Err("reference path panicked".into()))
+    .unwrap_or_else(|e| Err(KoreError::InvalidArgument(e)));
     let fast_plan = format!("fast paths on (default switches){}", ctx.plan_summary(sql));
-    let reference_plan = format!("reference: all {} fast-path switches off ({})", crate::testing::FAST_PATH_SWITCHES.len(),
-        crate::testing::FAST_PATH_SWITCHES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(","));
+    let reference_plan = format!(
+        "reference: all {} fast-path switches off ({})",
+        crate::testing::FAST_PATH_SWITCHES.len(),
+        crate::testing::FAST_PATH_SWITCHES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(",")
+    );
     let st = ctx.verify_state();
     st.0.lock().unwrap().checked += 1;
     let rblock = match rres {
         Ok(b) => b,
         Err(e) => {
-            st.record(VerifyEntry { seq, kind: "reference_error".into(), query: sql.to_string(), fast_plan, reference_plan,
-                fast_rows: fblock.num_rows, reference_rows: 0, first_diff: format!("reference failed: {e}") });
-            return Err(KoreError::InvalidArgument(format!("verify: not verified, the reference path failed, so no answer is returned: {e}")));
+            st.record(VerifyEntry {
+                seq,
+                kind: "reference_error".into(),
+                query: sql.to_string(),
+                fast_plan,
+                reference_plan,
+                fast_rows: fblock.num_rows,
+                reference_rows: 0,
+                first_diff: format!("reference failed: {e}"),
+            });
+            return Err(KoreError::InvalidArgument(format!(
+                "verify: not verified, the reference path failed, so no answer is returned: {e}"
+            )));
         }
     };
     let (ordered, shape_only) = order_shape(sql, ctx);
     match compare(&fblock, &rblock, ordered, shape_only) {
         None => {
-            if trace() { eprintln!("[verify] ok seq={seq} rows={}", fblock.num_rows); }
+            if trace() {
+                eprintln!("[verify] ok seq={seq} rows={}", fblock.num_rows);
+            }
             OUTCOME.with(|o| o.set(if shape_only { "shape_only" } else { "verified" }));
             Ok(fblock)
         }
         Some(diff) => {
-            st.record(VerifyEntry { seq, kind: "mismatch".into(), query: sql.to_string(), fast_plan, reference_plan,
-                fast_rows: fblock.num_rows, reference_rows: rblock.num_rows, first_diff: diff });
+            st.record(VerifyEntry {
+                seq,
+                kind: "mismatch".into(),
+                query: sql.to_string(),
+                fast_plan,
+                reference_plan,
+                fast_rows: fblock.num_rows,
+                reference_rows: rblock.num_rows,
+                first_diff: diff,
+            });
             OUTCOME.with(|o| o.set("mismatch_reference_returned"));
             Ok(rblock)
         }
@@ -265,7 +374,13 @@ pub(crate) fn run(ctx: &crate::KqlContext, sql: &str, fast: impl Fn() -> Result<
 }
 
 #[derive(Clone, Debug)]
-enum V { Null, I(i64), F(f64), B(bool), S(String) }
+enum V {
+    Null,
+    I(i64),
+    F(f64),
+    B(bool),
+    S(String),
+}
 
 fn cell(c: &ColumnData, r: usize) -> V {
     match c {
@@ -305,8 +420,16 @@ fn v_key(v: &V) -> String {
 }
 
 fn show(row: &[V]) -> String {
-    row.iter().map(|v| match v { V::Null => "NULL".into(), V::I(x) => x.to_string(), V::F(x) => format!("{x:?}"),
-        V::B(x) => x.to_string(), V::S(s) => format!("'{s}'") }).collect::<Vec<_>>().join(" | ")
+    row.iter()
+        .map(|v| match v {
+            V::Null => "NULL".into(),
+            V::I(x) => x.to_string(),
+            V::F(x) => format!("{x:?}"),
+            V::B(x) => x.to_string(),
+            V::S(s) => format!("'{s}'"),
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// `None` when the answers agree, else a description of the first difference.
@@ -319,9 +442,15 @@ fn compare(f: &DataBlock, r: &DataBlock, ordered: bool, shape_only: bool) -> Opt
     if fnames.len() != rnames.len() {
         return Some(format!("column count differs: fast [{}] reference [{}]", fnames.join(", "), rnames.join(", ")));
     }
-    if f.num_rows != r.num_rows { return Some(format!("row count differs: fast {} reference {}", f.num_rows, r.num_rows)); }
-    if shape_only { return None; }
-    let rows = |b: &DataBlock| -> Vec<Vec<V>> { (0..b.num_rows).map(|i| b.columns.iter().map(|c| cell(&c.data, i)).collect()).collect() };
+    if f.num_rows != r.num_rows {
+        return Some(format!("row count differs: fast {} reference {}", f.num_rows, r.num_rows));
+    }
+    if shape_only {
+        return None;
+    }
+    let rows = |b: &DataBlock| -> Vec<Vec<V>> {
+        (0..b.num_rows).map(|i| b.columns.iter().map(|c| cell(&c.data, i)).collect()).collect()
+    };
     let (mut fr, mut rr) = (rows(f), rows(r));
     if !ordered {
         let sort = |v: &mut Vec<Vec<V>>| v.sort_by_cached_key(|row| row.iter().map(v_key).collect::<Vec<_>>());
@@ -330,7 +459,12 @@ fn compare(f: &DataBlock, r: &DataBlock, ordered: bool, shape_only: bool) -> Opt
     }
     for (i, (a, b)) in fr.iter().zip(&rr).enumerate() {
         if !a.iter().zip(b).all(|(x, y)| v_eq(x, y)) {
-            return Some(format!("{} row {i} differs: fast [{}] reference [{}]", if ordered { "ordered" } else { "sorted" }, show(a), show(b)));
+            return Some(format!(
+                "{} row {i} differs: fast [{}] reference [{}]",
+                if ordered { "ordered" } else { "sorted" },
+                show(a),
+                show(b)
+            ));
         }
     }
     None
@@ -340,8 +474,18 @@ fn compare(f: &DataBlock, r: &DataBlock, ordered: bool, shape_only: bool) -> Opt
 pub(crate) fn corrupt(b: &mut DataBlock) {
     for c in &mut b.columns {
         match &mut c.data {
-            ColumnData::Int64(v) => if let Some(x) = v.iter_mut().flatten().next() { *x += 1; return; },
-            ColumnData::Float64(v) => if let Some(x) = v.iter_mut().flatten().next() { *x = *x * 1.5 + 1.0; return; },
+            ColumnData::Int64(v) => {
+                if let Some(x) = v.iter_mut().flatten().next() {
+                    *x += 1;
+                    return;
+                }
+            }
+            ColumnData::Float64(v) => {
+                if let Some(x) = v.iter_mut().flatten().next() {
+                    *x = *x * 1.5 + 1.0;
+                    return;
+                }
+            }
             _ => {}
         }
     }
@@ -378,20 +522,41 @@ mod tests {
 
 #[cfg(test)]
 mod race_tests {
-    use crate::testing::{active_switches, in_reference, run_reference, run_with_switches, ALL_SWITCHES, FAST_PATH_SWITCHES};
+    use crate::testing::{
+        active_switches, in_reference, run_reference, run_with_switches, ALL_SWITCHES, FAST_PATH_SWITCHES,
+    };
     use rayon::prelude::*;
 
     /// docs/VERIFY_RACE.md E5
     #[test]
     fn reference_overlay_covers_every_switch_and_every_worker() {
         // semantic or test-only switches the reference leaves alone (see FAST_PATH_SWITCHES)
-        const KEPT: [&str; 11] = ["no_hash_residual", "dquote_string", "no_bind_check", "old_float_order", "no_local_recurse",
-            "no_sf_syntax", "no_merge_v2", "no_charindex_start", "no_sf_dialect", "break_fast_path", ""];
+        const KEPT: [&str; 11] = [
+            "no_hash_residual",
+            "dquote_string",
+            "no_bind_check",
+            "old_float_order",
+            "no_local_recurse",
+            "no_sf_syntax",
+            "no_merge_v2",
+            "no_charindex_start",
+            "no_sf_dialect",
+            "break_fast_path",
+            "",
+        ];
         let want: Vec<&str> = ALL_SWITCHES.iter().map(|(n, _)| *n).filter(|n| !KEPT.contains(n)).collect();
         let want = want.join(",");
         let (own, workers) = run_reference(|| {
-            (active_switches(), (0..512).into_par_iter().with_max_len(1).map(|_| (in_reference(), active_switches())).collect::<Vec<_>>())
-        }).unwrap();
+            (
+                active_switches(),
+                (0..512)
+                    .into_par_iter()
+                    .with_max_len(1)
+                    .map(|_| (in_reference(), active_switches()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
         assert_eq!(own, want);
         assert!(workers.iter().all(|(r, w)| *r && *w == want));
         assert!(!in_reference());

@@ -48,8 +48,7 @@ impl KoreSession {
     fn resolve(&self, path: &str) -> Result<std::path::PathBuf, String> {
         let p = std::path::Path::new(path);
         let joined = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
-        let canon = std::fs::canonicalize(&joined)
-            .map_err(|e| format!("Cannot read {path}: {e}"))?;
+        let canon = std::fs::canonicalize(&joined).map_err(|e| format!("Cannot read {path}: {e}"))?;
         if !canon.starts_with(&self.root) {
             return Err(format!("Path outside the allowed root is refused: {path}"));
         }
@@ -60,8 +59,8 @@ impl KoreSession {
 // ─── MCP protocol constants ───────────────────────────────────────────────────
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-const SERVER_NAME:      &str = "kore-mcp";
-const SERVER_VERSION:   &str = "0.1.0";
+const SERVER_NAME: &str = "kore-mcp";
+const SERVER_VERSION: &str = "0.1.0";
 
 // ─── Tool definitions ─────────────────────────────────────────────────────────
 
@@ -153,14 +152,14 @@ fn tool_list() -> Value {
 
 fn handle_tool(name: &str, args: &Value, session: &mut KoreSession) -> Value {
     match name {
-        "kore_query"      => tool_query(args, session),
-        "kore_load_csv"   => tool_load_csv(args, session),
-        "kore_load_ndjson"=> tool_load_ndjson(args, session),
-        "kore_list_tables"=> tool_list_tables(session),
-        "kore_schema"     => tool_schema(args, session),
-        "kore_sample"     => tool_sample(args, session),
-        "kore_benchmark"  => tool_benchmark(args, session),
-        _                 => error_text(&format!("Unknown tool: {name}")),
+        "kore_query" => tool_query(args, session),
+        "kore_load_csv" => tool_load_csv(args, session),
+        "kore_load_ndjson" => tool_load_ndjson(args, session),
+        "kore_list_tables" => tool_list_tables(session),
+        "kore_schema" => tool_schema(args, session),
+        "kore_sample" => tool_sample(args, session),
+        "kore_benchmark" => tool_benchmark(args, session),
+        _ => error_text(&format!("Unknown tool: {name}")),
     }
 }
 
@@ -169,7 +168,7 @@ fn handle_tool(name: &str, args: &Value, session: &mut KoreSession) -> Value {
 fn tool_query(args: &Value, session: &mut KoreSession) -> Value {
     let sql = match args["sql"].as_str() {
         Some(s) => s,
-        None    => return error_text("Missing argument: sql"),
+        None => return error_text("Missing argument: sql"),
     };
 
     let t0 = Instant::now();
@@ -195,35 +194,40 @@ fn tool_query(args: &Value, session: &mut KoreSession) -> Value {
 // ─── kore_load_csv ────────────────────────────────────────────────────────────
 
 fn tool_load_csv(args: &Value, session: &mut KoreSession) -> Value {
-    let path  = match args["path"].as_str()  { Some(s) => s, None => return error_text("Missing: path")  };
-    let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
+    let path = match args["path"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: path"),
+    };
+    let table = match args["table"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: table"),
+    };
 
     match session.resolve(path).and_then(|p| load_csv_to_block(&p.to_string_lossy())) {
         Ok(block) => {
             let rows = block.num_rows;
             let cols = block.columns.len();
             session.ctx.register(table, block);
-            ok_text(&json!({
-                "status":    "ok",
-                "table":     table,
-                "rows_loaded": rows,
-                "columns":   cols
-            }).to_string())
+            ok_text(
+                &json!({
+                    "status":    "ok",
+                    "table":     table,
+                    "rows_loaded": rows,
+                    "columns":   cols
+                })
+                .to_string(),
+            )
         }
         Err(e) => error_text(&format!("CSV load error: {e}")),
     }
 }
 
 fn load_csv_to_block(path: &str) -> Result<DataBlock, String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Cannot read {path}: {e}"))?;
+    let content = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {path}: {e}"))?;
     let mut lines = content.lines();
 
-    let header: Vec<String> = lines.next()
-        .ok_or("Empty CSV")?
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .collect();
+    let header: Vec<String> =
+        lines.next().ok_or("Empty CSV")?.split(',').map(|s| s.trim().trim_matches('"').to_string()).collect();
 
     let ncols = header.len();
     // Collect raw string values per column
@@ -231,7 +235,9 @@ fn load_csv_to_block(path: &str) -> Result<DataBlock, String> {
     let mut nrows = 0usize;
 
     for line in lines {
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let fields: Vec<&str> = csv_split(line);
         for (i, col) in raw.iter_mut().enumerate() {
             let val = fields.get(i).copied().unwrap_or("").trim().trim_matches('"');
@@ -241,24 +247,32 @@ fn load_csv_to_block(path: &str) -> Result<DataBlock, String> {
     }
 
     // Infer types and build columns
-    let columns: Vec<Column> = header.iter().zip(raw.into_iter()).map(|(name, vals)| {
-        // Try i64
-        let all_int = vals.iter().all(|v| v.as_deref().map(|s| s.parse::<i64>().is_ok()).unwrap_or(true));
-        if all_int {
-            return Column { name: name.clone(), data: ColumnData::Int64(
-                vals.into_iter().map(|v| v.and_then(|s| s.parse::<i64>().ok())).collect()
-            )};
-        }
-        // Try f64
-        let all_f64 = vals.iter().all(|v| v.as_deref().map(|s| s.parse::<f64>().is_ok()).unwrap_or(true));
-        if all_f64 {
-            return Column { name: name.clone(), data: ColumnData::Float64(
-                vals.into_iter().map(|v| v.and_then(|s| s.parse::<f64>().ok())).collect()
-            )};
-        }
-        // String
-        Column { name: name.clone(), data: ColumnData::Str(vals) }
-    }).collect();
+    let columns: Vec<Column> = header
+        .iter()
+        .zip(raw.into_iter())
+        .map(|(name, vals)| {
+            // Try i64
+            let all_int = vals.iter().all(|v| v.as_deref().map(|s| s.parse::<i64>().is_ok()).unwrap_or(true));
+            if all_int {
+                return Column {
+                    name: name.clone(),
+                    data: ColumnData::Int64(vals.into_iter().map(|v| v.and_then(|s| s.parse::<i64>().ok())).collect()),
+                };
+            }
+            // Try f64
+            let all_f64 = vals.iter().all(|v| v.as_deref().map(|s| s.parse::<f64>().is_ok()).unwrap_or(true));
+            if all_f64 {
+                return Column {
+                    name: name.clone(),
+                    data: ColumnData::Float64(
+                        vals.into_iter().map(|v| v.and_then(|s| s.parse::<f64>().ok())).collect(),
+                    ),
+                };
+            }
+            // String
+            Column { name: name.clone(), data: ColumnData::Str(vals) }
+        })
+        .collect();
 
     Ok(DataBlock { num_rows: nrows, columns })
 }
@@ -286,8 +300,14 @@ fn csv_split(line: &str) -> Vec<&str> {
 // ─── kore_load_ndjson ────────────────────────────────────────────────────────
 
 fn tool_load_ndjson(args: &Value, session: &mut KoreSession) -> Value {
-    let path  = match args["path"].as_str()  { Some(s) => s, None => return error_text("Missing: path")  };
-    let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
+    let path = match args["path"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: path"),
+    };
+    let table = match args["table"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: table"),
+    };
 
     match session.resolve(path).and_then(|p| load_ndjson_to_block(&p.to_string_lossy())) {
         Ok(block) => {
@@ -301,45 +321,54 @@ fn tool_load_ndjson(args: &Value, session: &mut KoreSession) -> Value {
 }
 
 fn load_ndjson_to_block(path: &str) -> Result<DataBlock, String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Cannot read {path}: {e}"))?;
+    let content = std::fs::read_to_string(path).map_err(|e| format!("Cannot read {path}: {e}"))?;
 
-    let rows: Vec<Value> = content.lines()
+    let rows: Vec<Value> = content
+        .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap_or(Value::Null))
         .filter(|v| v.is_object())
         .collect();
 
-    if rows.is_empty() { return Err("No valid JSON objects found".into()); }
+    if rows.is_empty() {
+        return Err("No valid JSON objects found".into());
+    }
 
     // Collect all keys from first row
     let keys: Vec<String> = rows[0].as_object().unwrap().keys().cloned().collect();
 
     let nrows = rows.len();
-    let columns = keys.iter().map(|key| {
-        let vals: Vec<Value> = rows.iter().map(|r| r[key].clone()).collect();
-        // Infer type
-        let all_int = vals.iter().all(|v| v.is_i64() || v.is_null());
-        if all_int {
-            return Column { name: key.clone(), data: ColumnData::Int64(
-                vals.into_iter().map(|v| v.as_i64()).collect()
-            )};
-        }
-        if vals.iter().all(|v| v.is_boolean() || v.is_null()) && vals.iter().any(|v| v.is_boolean()) {
-            return Column { name: key.clone(), data: ColumnData::Bool(
-                vals.into_iter().map(|v| v.as_bool()).collect()
-            )};
-        }
-        let all_f64 = vals.iter().all(|v| v.is_number() || v.is_null());
-        if all_f64 {
-            return Column { name: key.clone(), data: ColumnData::Float64(
-                vals.into_iter().map(|v| v.as_f64()).collect()
-            )};
-        }
-        Column { name: key.clone(), data: ColumnData::Str(
-            vals.into_iter().map(|v| v.as_str().map(|s| s.to_string())).collect()
-        )}
-    }).collect();
+    let columns = keys
+        .iter()
+        .map(|key| {
+            let vals: Vec<Value> = rows.iter().map(|r| r[key].clone()).collect();
+            // Infer type
+            let all_int = vals.iter().all(|v| v.is_i64() || v.is_null());
+            if all_int {
+                return Column {
+                    name: key.clone(),
+                    data: ColumnData::Int64(vals.into_iter().map(|v| v.as_i64()).collect()),
+                };
+            }
+            if vals.iter().all(|v| v.is_boolean() || v.is_null()) && vals.iter().any(|v| v.is_boolean()) {
+                return Column {
+                    name: key.clone(),
+                    data: ColumnData::Bool(vals.into_iter().map(|v| v.as_bool()).collect()),
+                };
+            }
+            let all_f64 = vals.iter().all(|v| v.is_number() || v.is_null());
+            if all_f64 {
+                return Column {
+                    name: key.clone(),
+                    data: ColumnData::Float64(vals.into_iter().map(|v| v.as_f64()).collect()),
+                };
+            }
+            Column {
+                name: key.clone(),
+                data: ColumnData::Str(vals.into_iter().map(|v| v.as_str().map(|s| s.to_string())).collect()),
+            }
+        })
+        .collect();
 
     Ok(DataBlock { num_rows: nrows, columns })
 }
@@ -348,10 +377,13 @@ fn load_ndjson_to_block(path: &str) -> Result<DataBlock, String> {
 
 fn tool_list_tables(session: &mut KoreSession) -> Value {
     let names = session.ctx.table_names();
-    let tables: Vec<Value> = names.iter().map(|name| {
-        let rows = session.ctx.get(name).map(|b| b.num_rows).unwrap_or(0);
-        json!({ "name": name, "rows": rows })
-    }).collect();
+    let tables: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let rows = session.ctx.get(name).map(|b| b.num_rows).unwrap_or(0);
+            json!({ "name": name, "rows": rows })
+        })
+        .collect();
     let count = tables.len();
     ok_text(&json!({ "tables": tables, "count": count }).to_string())
 }
@@ -359,26 +391,33 @@ fn tool_list_tables(session: &mut KoreSession) -> Value {
 // ─── kore_schema ─────────────────────────────────────────────────────────────
 
 fn tool_schema(args: &Value, session: &mut KoreSession) -> Value {
-    let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
+    let table = match args["table"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: table"),
+    };
     match session.ctx.get(table) {
         Some(block) => {
-            let cols: Vec<Value> = block.columns.iter().map(|c| {
-                let dtype = match &c.data {
-                    ColumnData::Int64(_)       => "Int64",
-                    ColumnData::Float64(_)     => "Float64",
-                    ColumnData::Bool(_)        => "Bool",
-                    ColumnData::Str(_)         => "Str",
-                    ColumnData::StrDict { .. } => "Str(Dict)",
-                };
-                let nulls = match &c.data {
-                    ColumnData::Int64(v)       => v.iter().filter(|x| x.is_none()).count(),
-                    ColumnData::Float64(v)     => v.iter().filter(|x| x.is_none()).count(),
-                    ColumnData::Bool(v)        => v.iter().filter(|x| x.is_none()).count(),
-                    ColumnData::Str(v)         => v.iter().filter(|x| x.is_none()).count(),
-                    ColumnData::StrDict { codes, .. } => codes.iter().filter(|&&c| c == u32::MAX).count(),
-                };
-                json!({ "name": c.name, "type": dtype, "nulls": nulls })
-            }).collect();
+            let cols: Vec<Value> = block
+                .columns
+                .iter()
+                .map(|c| {
+                    let dtype = match &c.data {
+                        ColumnData::Int64(_) => "Int64",
+                        ColumnData::Float64(_) => "Float64",
+                        ColumnData::Bool(_) => "Bool",
+                        ColumnData::Str(_) => "Str",
+                        ColumnData::StrDict { .. } => "Str(Dict)",
+                    };
+                    let nulls = match &c.data {
+                        ColumnData::Int64(v) => v.iter().filter(|x| x.is_none()).count(),
+                        ColumnData::Float64(v) => v.iter().filter(|x| x.is_none()).count(),
+                        ColumnData::Bool(v) => v.iter().filter(|x| x.is_none()).count(),
+                        ColumnData::Str(v) => v.iter().filter(|x| x.is_none()).count(),
+                        ColumnData::StrDict { codes, .. } => codes.iter().filter(|&&c| c == u32::MAX).count(),
+                    };
+                    json!({ "name": c.name, "type": dtype, "nulls": nulls })
+                })
+                .collect();
             let rows = block.num_rows;
             ok_text(&json!({ "table": table, "rows": rows, "columns": cols }).to_string())
         }
@@ -389,7 +428,10 @@ fn tool_schema(args: &Value, session: &mut KoreSession) -> Value {
 // ─── kore_sample ─────────────────────────────────────────────────────────────
 
 fn tool_sample(args: &Value, session: &mut KoreSession) -> Value {
-    let table = match args["table"].as_str() { Some(s) => s, None => return error_text("Missing: table") };
+    let table = match args["table"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: table"),
+    };
     let n = args["n"].as_u64().unwrap_or(10).min(1000) as usize;
 
     match session.ctx.get(table).cloned() {
@@ -415,7 +457,10 @@ fn tool_sample(args: &Value, session: &mut KoreSession) -> Value {
 // ─── kore_benchmark ──────────────────────────────────────────────────────────
 
 fn tool_benchmark(args: &Value, session: &mut KoreSession) -> Value {
-    let sql   = match args["sql"].as_str() { Some(s) => s, None => return error_text("Missing: sql") };
+    let sql = match args["sql"].as_str() {
+        Some(s) => s,
+        None => return error_text("Missing: sql"),
+    };
     let iters = args["iters"].as_u64().unwrap_or(3).min(20) as usize;
 
     let mut times: Vec<f64> = Vec::with_capacity(iters);
@@ -433,21 +478,24 @@ fn tool_benchmark(args: &Value, session: &mut KoreSession) -> Value {
     }
 
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let min    = times.first().copied().unwrap_or(0.0);
-    let max    = times.last().copied().unwrap_or(0.0);
+    let min = times.first().copied().unwrap_or(0.0);
+    let max = times.last().copied().unwrap_or(0.0);
     let median = times[times.len() / 2];
-    let mean   = times.iter().sum::<f64>() / times.len() as f64;
+    let mean = times.iter().sum::<f64>() / times.len() as f64;
 
-    ok_text(&json!({
-        "sql":       sql,
-        "iters":     iters,
-        "rows":      last_rows,
-        "min_ms":    (min * 100.0).round() / 100.0,
-        "median_ms": (median * 100.0).round() / 100.0,
-        "max_ms":    (max * 100.0).round() / 100.0,
-        "mean_ms":   (mean * 100.0).round() / 100.0,
-        "all_ms":    times.iter().map(|t| (t * 100.0).round() / 100.0).collect::<Vec<_>>()
-    }).to_string())
+    ok_text(
+        &json!({
+            "sql":       sql,
+            "iters":     iters,
+            "rows":      last_rows,
+            "min_ms":    (min * 100.0).round() / 100.0,
+            "median_ms": (median * 100.0).round() / 100.0,
+            "max_ms":    (max * 100.0).round() / 100.0,
+            "mean_ms":   (mean * 100.0).round() / 100.0,
+            "all_ms":    times.iter().map(|t| (t * 100.0).round() / 100.0).collect::<Vec<_>>()
+        })
+        .to_string(),
+    )
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -458,10 +506,14 @@ fn block_to_rows_capped(block: &DataBlock) -> (Vec<Vec<Value>>, bool) {
     let mut out: Vec<Vec<Value>> = Vec::new();
     let mut bytes = 0usize;
     for r in 0..block.num_rows {
-        if out.len() >= MAX_ROWS { return (out, true); }
+        if out.len() >= MAX_ROWS {
+            return (out, true);
+        }
         let row = row_values(block, r);
         bytes += Value::Array(row.clone()).to_string().len() + 1;
-        if bytes > MAX_BYTES && !out.is_empty() { return (out, true); }
+        if bytes > MAX_BYTES && !out.is_empty() {
+            return (out, true);
+        }
         out.push(row);
     }
     (out, false)
@@ -469,16 +521,24 @@ fn block_to_rows_capped(block: &DataBlock) -> (Vec<Vec<Value>>, bool) {
 
 fn row_values(block: &DataBlock, r: usize) -> Vec<Value> {
     {
-        block.columns.iter().map(|c| match &c.data {
-            ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| json!(i)).unwrap_or(Value::Null),
-            ColumnData::Float64(v) => v.get(r).and_then(|x| *x).map(|f| json!(f)).unwrap_or(Value::Null),
-            ColumnData::Bool(v)    => v.get(r).and_then(|x| *x).map(|b| json!(b)).unwrap_or(Value::Null),
-            ColumnData::Str(v)     => v.get(r).and_then(|x| x.as_deref()).map(|s| json!(s)).unwrap_or(Value::Null),
-            ColumnData::StrDict { codes, dict } => {
-                let code = codes.get(r).copied().unwrap_or(u32::MAX);
-                if code == u32::MAX { Value::Null } else { dict.get(code as usize).map(|s| json!(s)).unwrap_or(Value::Null) }
-            }
-        }).collect()
+        block
+            .columns
+            .iter()
+            .map(|c| match &c.data {
+                ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| json!(i)).unwrap_or(Value::Null),
+                ColumnData::Float64(v) => v.get(r).and_then(|x| *x).map(|f| json!(f)).unwrap_or(Value::Null),
+                ColumnData::Bool(v) => v.get(r).and_then(|x| *x).map(|b| json!(b)).unwrap_or(Value::Null),
+                ColumnData::Str(v) => v.get(r).and_then(|x| x.as_deref()).map(|s| json!(s)).unwrap_or(Value::Null),
+                ColumnData::StrDict { codes, dict } => {
+                    let code = codes.get(r).copied().unwrap_or(u32::MAX);
+                    if code == u32::MAX {
+                        Value::Null
+                    } else {
+                        dict.get(code as usize).map(|s| json!(s)).unwrap_or(Value::Null)
+                    }
+                }
+            })
+            .collect()
     }
 }
 
@@ -503,29 +563,37 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
 // ─── Message handling (shared by stdio and HTTP) ─────────────────────────────
 
 const KNOWN_TOOLS: [&str; 7] = [
-    "kore_query", "kore_load_csv", "kore_load_ndjson", "kore_list_tables",
-    "kore_schema", "kore_sample", "kore_benchmark",
+    "kore_query",
+    "kore_load_csv",
+    "kore_load_ndjson",
+    "kore_list_tables",
+    "kore_schema",
+    "kore_sample",
+    "kore_benchmark",
 ];
 
 /// Handle one JSON-RPC message. Returns None for notifications (no reply).
 fn handle_message(line: &str, session: &Mutex<KoreSession>) -> Option<Value> {
     let req: Value = match serde_json::from_str(line) {
-        Ok(v)  => v,
+        Ok(v) => v,
         Err(e) => return Some(rpc_error(&Value::Null, -32700, &format!("Parse error: {e}"))),
     };
     if !req.is_object() {
         return Some(rpc_error(&Value::Null, -32600, "Invalid Request: expected a JSON object"));
     }
     let is_notification = req.get("id").is_none();
-    let id     = req.get("id").cloned().unwrap_or(Value::Null);
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req["method"].as_str().unwrap_or("");
 
     let response = match method {
-        "initialize" => rpc_result(&id, json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
-        })),
+        "initialize" => rpc_result(
+            &id,
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
+            }),
+        ),
         "ping" => rpc_result(&id, json!({})),
         "tools/list" => rpc_result(&id, json!({ "tools": tool_list() })),
         "tools/call" => {
@@ -541,7 +609,7 @@ fn handle_message(line: &str, session: &Mutex<KoreSession>) -> Option<Value> {
                 }));
                 match r {
                     Ok(result) => rpc_result(&id, result),
-                    Err(_)     => rpc_result(&id, error_text("Internal error while running the tool")),
+                    Err(_) => rpc_result(&id, error_text("Internal error while running the tool")),
                 }
             }
         }
@@ -549,7 +617,11 @@ fn handle_message(line: &str, session: &Mutex<KoreSession>) -> Option<Value> {
         _ if is_notification => return None,
         _ => rpc_error(&id, -32601, &format!("Method not found: {method}")),
     };
-    if is_notification { None } else { Some(response) }
+    if is_notification {
+        None
+    } else {
+        Some(response)
+    }
 }
 
 // ─── Arguments ────────────────────────────────────────────────────────────────
@@ -568,16 +640,25 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     while i < args.len() {
         let val = |i: usize| args.get(i + 1).cloned().ok_or(format!("{} needs a value", args[i]));
         match args[i].as_str() {
-            "--root" => { root = Some(std::path::PathBuf::from(val(i)?)); i += 1; }
-            "--http" => { http_port = Some(val(i)?.parse::<u16>().map_err(|e| format!("bad --http port: {e}"))?); i += 1; }
-            "--bind" => { bind = Some(val(i)?); i += 1; }
-            other    => return Err(format!("unknown argument: {other}")),
+            "--root" => {
+                root = Some(std::path::PathBuf::from(val(i)?));
+                i += 1;
+            }
+            "--http" => {
+                http_port = Some(val(i)?.parse::<u16>().map_err(|e| format!("bad --http port: {e}"))?);
+                i += 1;
+            }
+            "--bind" => {
+                bind = Some(val(i)?);
+                i += 1;
+            }
+            other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
     }
     let root = match root {
         Some(r) => r,
-        None    => std::env::current_dir().map_err(|e| format!("cannot read cwd: {e}"))?,
+        None => std::env::current_dir().map_err(|e| format!("cannot read cwd: {e}"))?,
     };
     let root = std::fs::canonicalize(&root).map_err(|e| format!("bad --root: {e}"))?;
     Ok(Config { root, http_port, bind })
@@ -609,19 +690,31 @@ fn serve_http(addr: &str, session: Arc<Mutex<KoreSession>>, token: Option<String
         let Ok(stream) = conn else { continue };
         let session = session.clone();
         let token = token.clone();
-        std::thread::spawn(move || { let _ = http_conn(stream, &session, &token); });
+        std::thread::spawn(move || {
+            let _ = http_conn(stream, &session, &token);
+        });
     }
     Ok(())
 }
 
 fn http_reply(s: &mut std::net::TcpStream, status: &str, body: &str) -> std::io::Result<()> {
-    write!(s, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    write!(
+        s,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
     s.flush()
 }
 
 /// Reply to a request whose body was not read, then discard the body. Closing a socket with unread data makes
 /// the OS reset the connection, and the client could lose the reply.
-fn http_reject(s: &mut std::net::TcpStream, reader: &mut impl std::io::Read, unread: usize, status: &str, body: &str) -> std::io::Result<()> {
+fn http_reject(
+    s: &mut std::net::TcpStream,
+    reader: &mut impl std::io::Read,
+    unread: usize,
+    status: &str,
+    body: &str,
+) -> std::io::Result<()> {
     http_reply(s, status, body)?;
     s.shutdown(std::net::Shutdown::Write)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
@@ -629,7 +722,10 @@ fn http_reject(s: &mut std::net::TcpStream, reader: &mut impl std::io::Read, unr
     let (mut left, mut buf) = (unread.min(MAX_BODY), [0u8; 8192]);
     while left > 0 && std::time::Instant::now() < deadline {
         let want = left.min(buf.len());
-        match reader.read(&mut buf[..want]) { Ok(n) if n > 0 => left -= n, _ => break }
+        match reader.read(&mut buf[..want]) {
+            Ok(n) if n > 0 => left -= n,
+            _ => break,
+        }
     }
     Ok(())
 }
@@ -643,7 +739,11 @@ fn token_matches(header: &str, token: &str) -> bool {
     got.ct_eq(&want).into()
 }
 
-fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, token: &Option<String>) -> std::io::Result<()> {
+fn http_conn(
+    mut stream: std::net::TcpStream,
+    session: &Mutex<KoreSession>,
+    token: &Option<String>,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
     let mut reader = std::io::BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -652,32 +752,58 @@ fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, toke
     let mut auth = String::new();
     loop {
         let mut h = String::new();
-        if reader.read_line(&mut h)? == 0 { break; }
+        if reader.read_line(&mut h)? == 0 {
+            break;
+        }
         let h = h.trim_end();
-        if h.is_empty() { break; }
+        if h.is_empty() {
+            break;
+        }
         if let Some((k, v)) = h.split_once(':') {
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-            if k == "content-length" { content_length = v.parse().unwrap_or(0); }
-            if k == "authorization" { auth = v.to_string(); }
+            if k == "content-length" {
+                content_length = v.parse().unwrap_or(0);
+            }
+            if k == "authorization" {
+                auth = v.to_string();
+            }
         }
     }
     if let Some(t) = token {
         if !token_matches(&auth, t) {
-            return http_reject(&mut stream, &mut reader, content_length, "401 Unauthorized", &rpc_error(&Value::Null, -32001, "Unauthorized").to_string());
+            return http_reject(
+                &mut stream,
+                &mut reader,
+                content_length,
+                "401 Unauthorized",
+                &rpc_error(&Value::Null, -32001, "Unauthorized").to_string(),
+            );
         }
     }
     if !request_line.starts_with("POST ") {
-        return http_reject(&mut stream, &mut reader, content_length, "405 Method Not Allowed", &rpc_error(&Value::Null, -32600, "POST a JSON-RPC message").to_string());
+        return http_reject(
+            &mut stream,
+            &mut reader,
+            content_length,
+            "405 Method Not Allowed",
+            &rpc_error(&Value::Null, -32600, "POST a JSON-RPC message").to_string(),
+        );
     }
     if content_length > MAX_BODY {
-        return http_reject(&mut stream, &mut reader, content_length, "413 Payload Too Large", &rpc_error(&Value::Null, -32600, "Body too large").to_string());
+        return http_reject(
+            &mut stream,
+            &mut reader,
+            content_length,
+            "413 Payload Too Large",
+            &rpc_error(&Value::Null, -32600, "Body too large").to_string(),
+        );
     }
     let mut body = vec![0u8; content_length];
     std::io::Read::read_exact(&mut reader, &mut body)?;
     let text = String::from_utf8_lossy(&body);
     match handle_message(text.trim(), session) {
         Some(resp) => http_reply(&mut stream, "200 OK", &resp.to_string()),
-        None       => http_reply(&mut stream, "202 Accepted", "{}"),
+        None => http_reply(&mut stream, "202 Accepted", "{}"),
     }
 }
 
@@ -686,8 +812,11 @@ fn http_conn(mut stream: std::net::TcpStream, session: &Mutex<KoreSession>, toke
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cfg = match parse_args(&args) {
-        Ok(c)  => c,
-        Err(e) => { eprintln!("[kore-mcp] error: {e}"); std::process::exit(2); }
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[kore-mcp] error: {e}");
+            std::process::exit(2);
+        }
     };
     eprintln!("[kore-mcp] file root: {}", cfg.root.display());
     let session = Arc::new(Mutex::new(KoreSession::new(cfg.root.clone())));
@@ -695,8 +824,11 @@ fn main() {
     if let Some(port) = cfg.http_port {
         let token = std::env::var("KORE_MCP_TOKEN").ok().filter(|t| !t.is_empty());
         let host = match bind_address(&cfg.bind, &token) {
-            Ok(h)  => h,
-            Err(e) => { eprintln!("[kore-mcp] error: {e}"); std::process::exit(2); }
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("[kore-mcp] error: {e}");
+                std::process::exit(2);
+            }
         };
         let addr = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
         if let Err(e) = serve_http(&addr, session, token) {
@@ -710,14 +842,19 @@ fn main() {
         std::process::exit(2);
     }
 
-    let stdin  = std::io::stdin();
+    let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
 
     eprintln!("[kore-mcp] KORE MCP Server v{SERVER_VERSION} — stdio transport ready");
     for line in stdin.lock().lines() {
-        let line = match line { Ok(l) => l, Err(_) => break };
-        if line.trim().is_empty() { continue; }
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
         if let Some(resp) = handle_message(&line, &session) {
             let _ = writeln!(out, "{}", resp);
             let _ = out.flush();

@@ -17,19 +17,25 @@ fn lock() -> MutexGuard<'static, ()> {
 
 fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("k", vec![Some(1), Some(2), Some(2), Some(3), None]),
-        Column::int64("v", vec![Some(10), Some(20), Some(30), Some(40), Some(50)]),
-        Column::str_col("s", vec![Some("a".into()), Some("b".into()), Some("b".into()), None, Some("c".into())]),
-        Column::float64("f", vec![Some(1.5), Some(2.5), None, Some(4.5), Some(5.5)]),
-    ]).unwrap());
-    c.register("u", DataBlock::new(vec![
-        Column::int64("k", vec![Some(1), Some(2), Some(4)]),
-        Column::int64("w", vec![Some(100), Some(200), Some(400)]),
-    ]).unwrap());
-    c.register("Mixed", DataBlock::new(vec![
-        Column::int64("CamelCol", vec![Some(1), Some(2)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("k", vec![Some(1), Some(2), Some(2), Some(3), None]),
+            Column::int64("v", vec![Some(10), Some(20), Some(30), Some(40), Some(50)]),
+            Column::str_col("s", vec![Some("a".into()), Some("b".into()), Some("b".into()), None, Some("c".into())]),
+            Column::float64("f", vec![Some(1.5), Some(2.5), None, Some(4.5), Some(5.5)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "u",
+        DataBlock::new(vec![
+            Column::int64("k", vec![Some(1), Some(2), Some(4)]),
+            Column::int64("w", vec![Some(100), Some(200), Some(400)]),
+        ])
+        .unwrap(),
+    );
+    c.register("Mixed", DataBlock::new(vec![Column::int64("CamelCol", vec![Some(1), Some(2)])]).unwrap());
     c
 }
 
@@ -41,7 +47,10 @@ fn rows(b: &DataBlock) -> Vec<String> {
 
 /// The query must fail with `column not found` naming `name`.
 fn bad(c: &KqlContext, sql: &str, name: &str) {
-    let e = match c.query(sql) { Ok(_) => panic!("expected an error for: {sql}"), Err(e) => e.to_string() };
+    let e = match c.query(sql) {
+        Ok(_) => panic!("expected an error for: {sql}"),
+        Err(e) => e.to_string(),
+    };
     assert!(e.contains("column not found") && e.contains(name), "wrong error for `{sql}`: {e}");
 }
 
@@ -53,7 +62,10 @@ fn good(c: &KqlContext, sql: &str) {
     testing::set_no_bind_check(false);
     let off = off.unwrap_or_else(|e| panic!("check-off run failed: {sql}\n  {e}"));
     assert_eq!(rows(&on), rows(&off), "result changed by the bind check: {sql}");
-    assert_eq!(on.columns.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), off.columns.iter().map(|x| x.name.clone()).collect::<Vec<_>>());
+    assert_eq!(
+        on.columns.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
+        off.columns.iter().map(|x| x.name.clone()).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -139,10 +151,11 @@ fn unresolved_columns_are_errors() {
 fn dml_columns_are_checked() {
     let _g = lock();
     let mut c = KqlContext::new();
-    c.register_mut("m", DataBlock::new(vec![
-        Column::int64("k", vec![Some(1), Some(2)]),
-        Column::int64("v", vec![Some(10), Some(20)]),
-    ]).unwrap());
+    c.register_mut(
+        "m",
+        DataBlock::new(vec![Column::int64("k", vec![Some(1), Some(2)]), Column::int64("v", vec![Some(10), Some(20)])])
+            .unwrap(),
+    );
     let e = c.execute_dml("update m set v = nosuch + 1").unwrap_err().to_string();
     assert!(e.contains("column not found") && e.contains("nosuch"), "{e}");
     let e = c.execute_dml("update m set v = 1 where nosuch = 2").unwrap_err().to_string();
@@ -282,11 +295,16 @@ fn lenient_shapes_still_work() {
             Ok(_) => good(&c, sql),
             Err(e) => {
                 unsupported.push(format!("{sql} => {e}"));
-                assert!(!e.to_string().contains("column not found"), "valid query rejected by the bind check: {sql}\n  {e}");
+                assert!(
+                    !e.to_string().contains("column not found"),
+                    "valid query rejected by the bind check: {sql}\n  {e}"
+                );
             }
         }
     }
-    for u in &unsupported { eprintln!("engine-unsupported (not a bind error): {u}"); }
+    for u in &unsupported {
+        eprintln!("engine-unsupported (not a bind error): {u}");
+    }
     assert!(unsupported.len() <= 6, "too many queries failed for other reasons: {unsupported:?}");
 }
 
@@ -307,12 +325,69 @@ fn tpch_schema() -> Vec<(&'static str, Vec<&'static str>)> {
         ("region", vec!["r_regionkey", "r_name", "r_comment"]),
         ("nation", vec!["n_nationkey", "n_name", "n_regionkey", "n_comment"]),
         ("supplier", vec!["s_suppkey", "s_name", "s_address", "s_nationkey", "s_phone", "s_acctbal", "s_comment"]),
-        ("customer", vec!["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_mktsegment", "c_comment"]),
-        ("part", vec!["p_partkey", "p_name", "p_mfgr", "p_brand", "p_type", "p_size", "p_container", "p_retailprice", "p_comment"]),
+        (
+            "customer",
+            vec![
+                "c_custkey",
+                "c_name",
+                "c_address",
+                "c_nationkey",
+                "c_phone",
+                "c_acctbal",
+                "c_mktsegment",
+                "c_comment",
+            ],
+        ),
+        (
+            "part",
+            vec![
+                "p_partkey",
+                "p_name",
+                "p_mfgr",
+                "p_brand",
+                "p_type",
+                "p_size",
+                "p_container",
+                "p_retailprice",
+                "p_comment",
+            ],
+        ),
         ("partsupp", vec!["ps_partkey", "ps_suppkey", "ps_availqty", "ps_supplycost", "ps_comment"]),
-        ("orders", vec!["o_orderkey", "o_custkey", "o_orderstatus", "o_totalprice", "o_orderdate", "o_orderpriority", "o_clerk", "o_shippriority", "o_comment"]),
-        ("lineitem", vec!["l_orderkey", "l_partkey", "l_suppkey", "l_linenumber", "l_quantity", "l_extendedprice", "l_discount", "l_tax",
-            "l_returnflag", "l_linestatus", "l_shipdate", "l_commitdate", "l_receiptdate", "l_shipinstruct", "l_shipmode", "l_comment"]),
+        (
+            "orders",
+            vec![
+                "o_orderkey",
+                "o_custkey",
+                "o_orderstatus",
+                "o_totalprice",
+                "o_orderdate",
+                "o_orderpriority",
+                "o_clerk",
+                "o_shippriority",
+                "o_comment",
+            ],
+        ),
+        (
+            "lineitem",
+            vec![
+                "l_orderkey",
+                "l_partkey",
+                "l_suppkey",
+                "l_linenumber",
+                "l_quantity",
+                "l_extendedprice",
+                "l_discount",
+                "l_tax",
+                "l_returnflag",
+                "l_linestatus",
+                "l_shipdate",
+                "l_commitdate",
+                "l_receiptdate",
+                "l_shipinstruct",
+                "l_shipmode",
+                "l_comment",
+            ],
+        ),
     ]
 }
 
@@ -347,7 +422,8 @@ fn corpus(queries: &serde_json::Value, schema: &[(String, Vec<String>)]) -> usiz
 #[test]
 fn tpch_corpus_binds() {
     let _g = lock();
-    let schema: Vec<(String, Vec<String>)> = tpch_schema().into_iter().map(|(t, c)| (t.to_string(), c.into_iter().map(String::from).collect())).collect();
+    let schema: Vec<(String, Vec<String>)> =
+        tpch_schema().into_iter().map(|(t, c)| (t.to_string(), c.into_iter().map(String::from).collect())).collect();
     let n = corpus(&fixture("fixtures_tpch_queries.json"), &schema);
     assert_eq!(n, 22);
     // sanity: dropping one column from the schema makes some query fail (the check really looks at the names)
@@ -355,7 +431,8 @@ fn tpch_corpus_binds() {
     broken.iter_mut().find(|(t, _)| t == "lineitem").unwrap().1.retain(|c| c != "l_shipdate");
     let c = empty_ctx(&broken);
     let q = fixture("fixtures_tpch_queries.json");
-    let failures = q.as_object().unwrap().values().filter(|s| testing::bind_check(s.as_str().unwrap(), &c).is_err()).count();
+    let failures =
+        q.as_object().unwrap().values().filter(|s| testing::bind_check(s.as_str().unwrap(), &c).is_err()).count();
     assert!(failures >= 3, "only {failures} queries notice a missing l_shipdate");
 }
 
@@ -363,18 +440,29 @@ fn tpch_corpus_binds() {
 fn tpcds_corpus_binds() {
     let _g = lock();
     let sch = fixture("fixtures_tpcds_schema.json");
-    let schema: Vec<(String, Vec<String>)> = sch.as_object().unwrap().iter()
-        .map(|(t, cols)| (t.clone(), cols.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect())).collect();
+    let schema: Vec<(String, Vec<String>)> = sch
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(t, cols)| {
+            (t.clone(), cols.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect())
+        })
+        .collect();
     assert_eq!(schema.len(), 24);
     // the 99 queries live next to the benchmark runner
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("benchmarks").join("tpcds_honest").join("queries.json");
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("benchmarks")
+        .join("tpcds_honest")
+        .join("queries.json");
     let q: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     assert_eq!(corpus(&q, &schema), 99);
     // a dropped column is noticed
     let mut broken = schema.clone();
     broken.iter_mut().find(|(t, _)| t == "store_sales").unwrap().1.retain(|c| c != "ss_net_profit");
     let c = empty_ctx(&broken);
-    let failures = q.as_object().unwrap().values().filter(|s| testing::bind_check(s.as_str().unwrap(), &c).is_err()).count();
+    let failures =
+        q.as_object().unwrap().values().filter(|s| testing::bind_check(s.as_str().unwrap(), &c).is_err()).count();
     assert!(failures >= 3, "only {failures} queries notice a missing ss_net_profit");
 }
 
@@ -382,19 +470,37 @@ fn tpcds_corpus_binds() {
 fn check_costs_microseconds() {
     let _g = lock();
     let sch = fixture("fixtures_tpcds_schema.json");
-    let schema: Vec<(String, Vec<String>)> = sch.as_object().unwrap().iter()
-        .map(|(t, cols)| (t.clone(), cols.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect())).collect();
+    let schema: Vec<(String, Vec<String>)> = sch
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(t, cols)| {
+            (t.clone(), cols.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect())
+        })
+        .collect();
     let c = empty_ctx(&schema);
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("benchmarks").join("tpcds_honest").join("queries.json");
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("benchmarks")
+        .join("tpcds_honest")
+        .join("queries.json");
     let q: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     let parsed: Vec<String> = q.as_object().unwrap().values().map(|s| s.as_str().unwrap().to_string()).collect();
     let t0 = std::time::Instant::now();
-    for _ in 0..5 { for s in &parsed { testing::bind_check(s, &c).unwrap(); } }
+    for _ in 0..5 {
+        for s in &parsed {
+            testing::bind_check(s, &c).unwrap();
+        }
+    }
     // includes the parse of each query; the check alone is a small fraction of it
     let per = t0.elapsed().as_micros() as f64 / (5.0 * parsed.len() as f64);
     eprintln!("parse + bind check: {per:.0} us per TPC-DS query");
     let t1 = std::time::Instant::now();
-    for _ in 0..5 { for s in &parsed { kore_sql::parse_query(s.trim()).unwrap(); } }
+    for _ in 0..5 {
+        for s in &parsed {
+            kore_sql::parse_query(s.trim()).unwrap();
+        }
+    }
     let parse_only = t1.elapsed().as_micros() as f64 / (5.0 * parsed.len() as f64);
     eprintln!("parse only: {parse_only:.0} us; bind check alone: about {:.0} us per TPC-DS query", per - parse_only);
     assert!(per < 5_000.0, "binding is too slow: {per} us per query");

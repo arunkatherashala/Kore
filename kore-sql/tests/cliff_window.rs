@@ -18,28 +18,108 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
-    fn chance(&mut self, pct: usize) -> bool { self.below(100) < pct }
-    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T { &v[self.below(v.len())] }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, pct: usize) -> bool {
+        self.below(100) < pct
+    }
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.below(v.len())]
+    }
 }
 
-fn opt<T>(r: &mut Rng, pct_null: usize, v: T) -> Option<T> { if r.chance(pct_null) { None } else { Some(v) } }
+fn opt<T>(r: &mut Rng, pct_null: usize, v: T) -> Option<T> {
+    if r.chance(pct_null) {
+        None
+    } else {
+        Some(v)
+    }
+}
 
 /// `groups` distinct partition keys, `tspan` distinct order keys (small = many peers).
 fn table(r: &mut Rng, n: usize, groups: usize, tspan: usize) -> KqlContext {
     let strs = ["ab", "abc", "b", "", "Ab", "ba"];
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (1..=n as i64).map(Some).collect()),
-        Column::int64("g", (0..n).map(|_| { let v = r.below(groups) as i64; opt(r, 8, v) }).collect()),
-        Column::str_col("h", (0..n).map(|_| { let v = r.pick(&strs).to_string(); opt(r, 10, v) }).collect()),
-        Column::int64("t", (0..n).map(|_| { let v = r.below(tspan) as i64 - 2; opt(r, 8, v) }).collect()),
-        Column::float64("tf", (0..n).map(|_| { let v = r.below(tspan) as f64 * 0.5; opt(r, 8, v) }).collect()),
-        Column::str_col("d", (0..n).map(|_| { let v = format!("2024-{:02}-{:02}", 1 + r.below(12), 1 + r.below(28)); opt(r, 8, v) }).collect()),
-        Column::int64("v", (0..n).map(|_| { let v = r.below(50) as i64 - 10; opt(r, 20, v) }).collect()),
-        Column::float64("w", (0..n).map(|_| { let v = r.below(40) as f64 * 0.25 - 3.0; opt(r, 20, v) }).collect()),
-        Column::str_col("s", (0..n).map(|_| { let v = r.pick(&strs).to_string(); opt(r, 20, v) }).collect()),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (1..=n as i64).map(Some).collect()),
+            Column::int64(
+                "g",
+                (0..n)
+                    .map(|_| {
+                        let v = r.below(groups) as i64;
+                        opt(r, 8, v)
+                    })
+                    .collect(),
+            ),
+            Column::str_col(
+                "h",
+                (0..n)
+                    .map(|_| {
+                        let v = r.pick(&strs).to_string();
+                        opt(r, 10, v)
+                    })
+                    .collect(),
+            ),
+            Column::int64(
+                "t",
+                (0..n)
+                    .map(|_| {
+                        let v = r.below(tspan) as i64 - 2;
+                        opt(r, 8, v)
+                    })
+                    .collect(),
+            ),
+            Column::float64(
+                "tf",
+                (0..n)
+                    .map(|_| {
+                        let v = r.below(tspan) as f64 * 0.5;
+                        opt(r, 8, v)
+                    })
+                    .collect(),
+            ),
+            Column::str_col(
+                "d",
+                (0..n)
+                    .map(|_| {
+                        let v = format!("2024-{:02}-{:02}", 1 + r.below(12), 1 + r.below(28));
+                        opt(r, 8, v)
+                    })
+                    .collect(),
+            ),
+            Column::int64(
+                "v",
+                (0..n)
+                    .map(|_| {
+                        let v = r.below(50) as i64 - 10;
+                        opt(r, 20, v)
+                    })
+                    .collect(),
+            ),
+            Column::float64(
+                "w",
+                (0..n)
+                    .map(|_| {
+                        let v = r.below(40) as f64 * 0.25 - 3.0;
+                        opt(r, 20, v)
+                    })
+                    .collect(),
+            ),
+            Column::str_col(
+                "s",
+                (0..n)
+                    .map(|_| {
+                        let v = r.pick(&strs).to_string();
+                        opt(r, 20, v)
+                    })
+                    .collect(),
+            ),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -80,11 +160,17 @@ fn frame(r: &mut Rng, ord: &str) -> String {
         6 => format!(" rows between {} following and {} following", k, k + 2),
         7 => " range between unbounded preceding and current row".into(),
         8 => " range between current row and unbounded following".into(),
-        9 => if ord.contains("d ") || ord.starts_with("d") {
-            format!(" range between interval {} days preceding and interval {} days following", 1 + r.below(30), r.below(30))
-        } else {
-            format!(" range between {} preceding and {} following", off(r), off(r))
-        },
+        9 => {
+            if ord.contains("d ") || ord.starts_with("d") {
+                format!(
+                    " range between interval {} days preceding and interval {} days following",
+                    1 + r.below(30),
+                    r.below(30)
+                )
+            } else {
+                format!(" range between {} preceding and {} following", off(r), off(r))
+            }
+        }
         10 => format!(" groups between {} preceding and {} following", off(r), off(r)),
         _ => format!(" groups between {} following and unbounded following", off(r) % 2),
     }
@@ -92,7 +178,20 @@ fn frame(r: &mut Rng, ord: &str) -> String {
 
 fn window_query(r: &mut Rng, with_part: bool) -> String {
     let parts = ["g", "h", "g, h", "coalesce(g, 0) % 3"];
-    let ords = ["t", "t desc", "tf", "tf desc nulls first", "t nulls last", "d", "d desc", "s", "h, t", "t, v desc", "v", "w desc"];
+    let ords = [
+        "t",
+        "t desc",
+        "tf",
+        "tf desc nulls first",
+        "t nulls last",
+        "d",
+        "d desc",
+        "s",
+        "h, t",
+        "t, v desc",
+        "v",
+        "w desc",
+    ];
     let part = if with_part { format!("partition by {}", r.pick(&parts)) } else { String::new() };
     let ord = r.pick(&ords).to_string();
     let arg = r.pick(&["v", "w", "t", "s", "d", "h", "v + 1", "coalesce(v, 0)"]).to_string();
@@ -112,26 +211,76 @@ fn window_query(r: &mut Rng, with_part: bool) -> String {
         _ => (format!("nth_value({arg}, {})", 1 + r.below(3)), true),
     };
     let mut fr = if framed { frame(r, &ord) } else { String::new() };
-    if fr.contains("interval") && !(ord == "d" || ord == "d desc") { fr = " rows between 1 preceding and 1 following".into(); }
+    if fr.contains("interval") && !(ord == "d" || ord == "d desc") {
+        fr = " rows between 1 preceding and 1 following".into();
+    }
     // numeric RANGE offsets need one numeric key
-    if fr.contains("range") && fr.contains("preceding and") && fr.contains("following") && !fr.contains("interval")
-        && !matches!(ord.as_str(), "t" | "t desc" | "tf" | "tf desc nulls first" | "t nulls last" | "v" | "w desc") { fr = " rows between 1 preceding and current row".into(); }
+    if fr.contains("range")
+        && fr.contains("preceding and")
+        && fr.contains("following")
+        && !fr.contains("interval")
+        && !matches!(ord.as_str(), "t" | "t desc" | "tf" | "tf desc nulls first" | "t nulls last" | "v" | "w desc")
+    {
+        fr = " rows between 1 preceding and current row".into();
+    }
     format!("select id, {f} over ({part} order by {ord}{fr}) x from t")
 }
 
 fn agg_window_query(r: &mut Rng, with_part: bool) -> String {
-    let aggs_cheap = ["sum(v)", "sum(w)", "avg(v)", "avg(w)", "count(*)", "count(v)", "count(s)", "min(v)", "max(v)", "min(w)", "max(w)", "min(s)", "max(s)", "min(d)", "max(d)", "count(distinct v)", "count(distinct s)", "min(coalesce(v, 100))"];
-    let aggs_more = ["stddev(v)", "var_pop(w)", "median(v)", "string_agg(s, ',')", "bool_or(v > 3)", "any_value(v)", "first(v)", "last(v)", "max_by(v, w)", "sum(v) filter (where v > 5)"];
+    let aggs_cheap = [
+        "sum(v)",
+        "sum(w)",
+        "avg(v)",
+        "avg(w)",
+        "count(*)",
+        "count(v)",
+        "count(s)",
+        "min(v)",
+        "max(v)",
+        "min(w)",
+        "max(w)",
+        "min(s)",
+        "max(s)",
+        "min(d)",
+        "max(d)",
+        "count(distinct v)",
+        "count(distinct s)",
+        "min(coalesce(v, 100))",
+    ];
+    let aggs_more = [
+        "stddev(v)",
+        "var_pop(w)",
+        "median(v)",
+        "string_agg(s, ',')",
+        "bool_or(v > 3)",
+        "any_value(v)",
+        "first(v)",
+        "last(v)",
+        "max_by(v, w)",
+        "sum(v) filter (where v > 5)",
+    ];
     let a = if r.chance(80) { *r.pick(&aggs_cheap) } else { *r.pick(&aggs_more) };
     let parts = ["g", "h", "g, h", "coalesce(g, 0) % 3"];
     let part = if with_part { format!("partition by {}", r.pick(&parts)) } else { String::new() };
     let ordered = r.chance(75);
     let numeric = r.chance(40);
-    let ord = if numeric { r.pick(&["t", "t desc", "tf", "tf desc", "v", "w desc", "t nulls last"]).to_string() }
-        else { r.pick(&["t", "d", "d desc", "s", "h, t", "t, v desc"]).to_string() };
+    let ord = if numeric {
+        r.pick(&["t", "t desc", "tf", "tf desc", "v", "w desc", "t nulls last"]).to_string()
+    } else {
+        r.pick(&["t", "d", "d desc", "s", "h, t", "t, v desc"]).to_string()
+    };
     let mut fr = if ordered { frame(r, &ord) } else { String::new() };
-    if fr.contains("interval") && !(ord == "d" || ord == "d desc") { fr = " rows between 1 preceding and 1 following".into(); }
-    if fr.contains("range between") && fr.contains("following") && fr.contains("preceding and") && !fr.contains("interval") && !numeric { fr = " rows between 2 preceding and current row".into(); }
+    if fr.contains("interval") && !(ord == "d" || ord == "d desc") {
+        fr = " rows between 1 preceding and 1 following".into();
+    }
+    if fr.contains("range between")
+        && fr.contains("following")
+        && fr.contains("preceding and")
+        && !fr.contains("interval")
+        && !numeric
+    {
+        fr = " rows between 2 preceding and current row".into();
+    }
     // GROUPS with only-current style ok. Also allow naming a window
     let over = format!("over ({} {}{})", part, if ordered { format!("order by {ord}") } else { String::new() }, fr);
     format!("select id, {a} {over} x from t")
@@ -192,7 +341,9 @@ fn large_rows_many_partitions() {
         "select id, max(w) over (partition by g order by t rows between 5 preceding and 3 following) x from t",
         "select id, count(distinct s) over (partition by g order by t) x from t",
         "select id, last_value(v) ignore nulls over (partition by g order by t) x from t",
-    ] { ab(&ctx, q); }
+    ] {
+        ab(&ctx, q);
+    }
 }
 
 #[test]
@@ -217,7 +368,9 @@ fn named_windows_and_multiple_functions() {
         "select sum(v) over (order by t, id range between 1 preceding and current row) from t",
         "select sum(v) over (order by s range between 1 preceding and current row) from t",
         "select nth_value(v, 0) over (order by t) from t",
-    ] { ab(&ctx, q); }
+    ] {
+        ab(&ctx, q);
+    }
 }
 
 fn timed(ctx: &KqlContext, name: &str, sql: &str, slow: bool) -> f64 {
@@ -250,14 +403,20 @@ fn bench_window() {
         // few partitions (~100 groups): partitions are huge, the quadratic worst case
         let ctx = {
             let mut c = KqlContext::new();
-            c.register("t", DataBlock::new(vec![
-                Column::int64("g", (0..n).map(|_| Some(r.below(groups) as i64)).collect()),
-                Column::int64("t", (0..n).map(|_| Some(r.below(1_000_000) as i64)).collect()),
-                Column::int64("v", (0..n).map(|_| Some(r.below(10_000) as i64)).collect()),
-            ]).unwrap());
+            c.register(
+                "t",
+                DataBlock::new(vec![
+                    Column::int64("g", (0..n).map(|_| Some(r.below(groups) as i64)).collect()),
+                    Column::int64("t", (0..n).map(|_| Some(r.below(1_000_000) as i64)).collect()),
+                    Column::int64("v", (0..n).map(|_| Some(r.below(10_000) as i64)).collect()),
+                ])
+                .unwrap(),
+            );
             c
         };
         println!("== {n} rows ==");
-        for (name, sql) in &queries { timed(&ctx, name, sql, slow); }
+        for (name, sql) in &queries {
+            timed(&ctx, name, sql, slow);
+        }
     }
 }

@@ -29,8 +29,8 @@
 //! sdk_gen.publish_all()?;
 //! ```
 
-use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
@@ -140,8 +140,7 @@ impl SdkGenerator {
         eprintln!("[kore-sdk] Generating {:?} SDK (mode={:?})", lang, mode);
 
         let output_dir = self.output_base.join(format!("{:?}", lang).to_lowercase());
-        std::fs::create_dir_all(&output_dir)
-            .map_err(|e| format!("Failed to create output dir: {}", e))?;
+        std::fs::create_dir_all(&output_dir).map_err(|e| format!("Failed to create output dir: {}", e))?;
 
         match lang {
             Language::Python => self.generate_python(&output_dir, mode),
@@ -167,7 +166,7 @@ impl SdkGenerator {
     // ─── Python SDK ────────────────────────────────────────────────────────────
     fn generate_python(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Python package");
-        
+
         let setup_py = r#"
 from setuptools import setup, find_packages
 
@@ -186,7 +185,7 @@ setup(
     url="https://github.com/arunkatherashala/Kore",
 )
 "#;
-        
+
         std::fs::write(output_dir.join("setup.py"), setup_py)
             .map_err(|e| format!("Failed to write setup.py: {}", e))?;
 
@@ -235,7 +234,7 @@ class KoreClient:
     // ─── Java SDK ──────────────────────────────────────────────────────────────
     fn generate_java(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Java package");
-        
+
         let pom_xml = r#"
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -258,8 +257,7 @@ class KoreClient:
 </project>
 "#;
 
-        std::fs::write(output_dir.join("pom.xml"), pom_xml)
-            .map_err(|e| format!("Failed to write pom.xml: {}", e))?;
+        std::fs::write(output_dir.join("pom.xml"), pom_xml).map_err(|e| format!("Failed to write pom.xml: {}", e))?;
 
         let client_java = r#"
 package io.kore.sdk;
@@ -300,7 +298,7 @@ public class KoreClient {
     // ─── Go SDK ────────────────────────────────────────────────────────────────
     fn generate_go(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Go package");
-        
+
         let go_mod = r#"
 module github.com/arunkatherashala/kore-sdk-go
 
@@ -312,8 +310,7 @@ require (
 )
 "#;
 
-        std::fs::write(output_dir.join("go.mod"), go_mod)
-            .map_err(|e| format!("Failed to write go.mod: {}", e))?;
+        std::fs::write(output_dir.join("go.mod"), go_mod).map_err(|e| format!("Failed to write go.mod: {}", e))?;
 
         let client_go = r#"
 package kore
@@ -354,7 +351,7 @@ func (c *Client) Close() error {
     // ─── C# SDK ────────────────────────────────────────────────────────────────
     fn generate_csharp(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating C# package");
-        
+
         let csproj = r#"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -410,7 +407,7 @@ namespace Kore.SDK
     // ─── Ruby SDK ──────────────────────────────────────────────────────────────
     fn generate_ruby(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Ruby gem");
-        
+
         let gemspec = r#"
 Gem::Specification.new do |s|
   s.name        = 'kore-sdk'
@@ -457,7 +454,7 @@ end
     // ─── R SDK ────────────────────────────────────────────────────────────────
     fn generate_r(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating R package");
-        
+
         let description = r#"
 Package: kore
 Title: Kore Engine R Client
@@ -497,7 +494,7 @@ kore_connect <- function(host = 'localhost', port = 50051L) {
     // ─── Scala SDK ────────────────────────────────────────────────────────────
     fn generate_scala(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Scala package");
-        
+
         let build_sbt = r#"
 name := "kore-sdk"
 version := "1.0.0"
@@ -544,7 +541,7 @@ class KoreClient(host: String = "localhost", port: Int = 50051) {
     // ─── Node.js SDK ──────────────────────────────────────────────────────────
     fn generate_node(&self, output_dir: &Path, _mode: OutputMode) -> Result<SdkGenerationResult, String> {
         eprintln!("[kore-sdk] Generating Node.js package");
-        
+
         let package_json = r#"
 {
   "name": "kore-sdk",

@@ -10,22 +10,16 @@ use std::hash::Hash;
 
 pub struct LruCache<K, V> {
     capacity: usize,
-    clock:    u64,
-    map:      HashMap<K, (V, u64)>,
-    hits:     u64,
-    misses:   u64,
+    clock: u64,
+    map: HashMap<K, (V, u64)>,
+    hits: u64,
+    misses: u64,
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     pub fn new(capacity: usize) -> Self {
         assert!(capacity > 0, "capacity must be > 0");
-        Self {
-            capacity,
-            clock: 0,
-            map: HashMap::with_capacity(capacity + 1),
-            hits: 0,
-            misses: 0,
-        }
+        Self { capacity, clock: 0, map: HashMap::with_capacity(capacity + 1), hits: 0, misses: 0 }
     }
 
     /// Look up `key`; updates access time on hit.
@@ -51,14 +45,28 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.map.insert(key, (value, self.clock));
     }
 
-    pub fn contains(&self, key: &K) -> bool { self.map.contains_key(key) }
-    pub fn len(&self)      -> usize { self.map.len() }
-    pub fn is_empty(&self) -> bool  { self.map.is_empty() }
-    pub fn hits(&self)     -> u64   { self.hits }
-    pub fn misses(&self)   -> u64   { self.misses }
+    pub fn contains(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    pub fn hits(&self) -> u64 {
+        self.hits
+    }
+    pub fn misses(&self) -> u64 {
+        self.misses
+    }
     pub fn hit_rate(&self) -> f64 {
         let total = self.hits + self.misses;
-        if total == 0 { 0.0 } else { self.hits as f64 / total as f64 }
+        if total == 0 {
+            0.0
+        } else {
+            self.hits as f64 / total as f64
+        }
     }
 
     /// Remove a key explicitly (e.g. on table mutation / cache invalidation).
@@ -71,12 +79,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     }
 
     fn evict_lru(&mut self) {
-        if let Some(lru_key) = self
-            .map
-            .iter()
-            .min_by_key(|(_, (_, ts))| *ts)
-            .map(|(k, _)| k.clone())
-        {
+        if let Some(lru_key) = self.map.iter().min_by_key(|(_, (_, ts))| *ts).map(|(k, _)| k.clone()) {
             self.map.remove(&lru_key);
         }
     }
@@ -93,7 +96,7 @@ mod tests {
         c.put(2, "b");
         c.put(3, "c");
         assert_eq!(c.get(&1), Some(&"a")); // 1 is now most-recently used
-        c.put(4, "d");                     // evicts 2 (LRU)
+        c.put(4, "d"); // evicts 2 (LRU)
         assert!(c.get(&2).is_none());
         assert_eq!(c.get(&1), Some(&"a"));
         assert_eq!(c.get(&4), Some(&"d"));

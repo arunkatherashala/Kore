@@ -16,8 +16,12 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
-    fn chance(&mut self, pct: usize) -> bool { self.below(100) < pct }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+    fn chance(&mut self, pct: usize) -> bool {
+        self.below(100) < pct
+    }
 }
 
 /// Table `ti` with columns k{i}a (unique, sparse, optionally one NULL), k{i}b (duplicates, NULLs), k{i}c (tiny domain),
@@ -31,19 +35,28 @@ fn make_table(r: &mut Rng, ti: usize, n: usize, unique_nulls: bool, dup_domain: 
     let mut x = 0u64;
     while ids.len() < n {
         let v = (x.wrapping_mul(mult)) as usize % m;
-        if v < n { ids.push(v as i64 * stride); }
+        if v < n {
+            ids.push(v as i64 * stride);
+        }
         x += 1;
     }
     let a: Vec<Option<i64>> = ids.iter().map(|&v| if unique_nulls && r.chance(1) { None } else { Some(v) }).collect();
-    let b: Vec<Option<i64>> = (0..n).map(|_| if r.chance(3) { None } else { Some(r.below(dup_domain) as i64) }).collect();
+    let b: Vec<Option<i64>> =
+        (0..n).map(|_| if r.chance(3) { None } else { Some(r.below(dup_domain) as i64) }).collect();
     let c: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(6) as i64)).collect();
     let v: Vec<Option<i64>> = (0..n).map(|_| if r.chance(5) { None } else { Some(r.below(1000) as i64) }).collect();
     let f: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(400) as f64 * 0.25)).collect();
-    let s: Vec<Option<String>> = (0..n).map(|_| if r.chance(5) { None } else { Some(format!("s{}", r.below(8))) }).collect();
+    let s: Vec<Option<String>> =
+        (0..n).map(|_| if r.chance(5) { None } else { Some(format!("s{}", r.below(8))) }).collect();
     DataBlock::new(vec![
-        Column::int64(&format!("k{ti}a"), a), Column::int64(&format!("k{ti}b"), b), Column::int64(&format!("k{ti}c"), c),
-        Column::int64(&format!("v{ti}"), v), Column::float64(&format!("f{ti}"), f), Column::str_col(&format!("s{ti}"), s),
-    ]).unwrap()
+        Column::int64(&format!("k{ti}a"), a),
+        Column::int64(&format!("k{ti}b"), b),
+        Column::int64(&format!("k{ti}c"), c),
+        Column::int64(&format!("v{ti}"), v),
+        Column::float64(&format!("f{ti}"), f),
+        Column::str_col(&format!("s{ti}"), s),
+    ])
+    .unwrap()
 }
 
 fn cell(c: &Column, r: usize) -> String {
@@ -51,20 +64,36 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{x}")),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
 
 fn rows(c: &KqlContext, sql: &str) -> Vec<String> {
     let b = c.query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
-    let mut v: Vec<String> = (0..b.num_rows).map(|r| b.columns.iter().map(|c| cell(c, r)).collect::<Vec<_>>().join("|")).collect();
+    let mut v: Vec<String> =
+        (0..b.num_rows).map(|r| b.columns.iter().map(|c| cell(c, r)).collect::<Vec<_>>().join("|")).collect();
     v.sort();
     v
 }
 
 #[derive(Clone, Copy)]
-enum Mode { Plan, NoPlan, NoSip, NoOrder, NoLazyBase, NoDefer, NoPack, NoSetsFirst }
+enum Mode {
+    Plan,
+    NoPlan,
+    NoSip,
+    NoOrder,
+    NoLazyBase,
+    NoDefer,
+    NoPack,
+    NoSetsFirst,
+}
 
 fn set_mode(m: Mode) {
     testing::set_no_plan(false);
@@ -80,7 +109,9 @@ fn set_mode(m: Mode) {
     }
 }
 
-struct Gen { tables: Vec<(usize, bool)> /* (rows, large) */ }
+struct Gen {
+    tables: Vec<(usize, bool)>, /* (rows, large) */
+}
 
 impl Gen {
     /// One random comma join over `k` of the tables; returns SQL.
@@ -89,7 +120,9 @@ impl Gen {
         let k = 2 + r.below(5.min(nt - 1));
         // random subset / order of k tables
         let mut idx: Vec<usize> = (0..nt).collect();
-        for i in (1..nt).rev() { idx.swap(i, r.below(i + 1)); }
+        for i in (1..nt).rev() {
+            idx.swap(i, r.below(i + 1));
+        }
         let from: Vec<usize> = idx[..k].to_vec();
         let qualify = r.chance(40);
         let col = |t: usize, name: &str| if qualify { format!("t{t}.{name}{t}") } else { format!("{name}{t}") };
@@ -129,14 +162,35 @@ impl Gen {
             let (x, y) = (from[0], from[1]);
             conj.push(format!("({} < {} or {} > {})", col(x, "v"), r.below(500), col(y, "v"), 500 + r.below(500)));
         }
-        let tables = from.iter().map(|t| if qualify { format!("t{t}") } else { format!("t{t}") }).collect::<Vec<_>>().join(", ");
+        let tables =
+            from.iter().map(|t| if qualify { format!("t{t}") } else { format!("t{t}") }).collect::<Vec<_>>().join(", ");
         let wh = if conj.is_empty() { String::new() } else { format!(" where {}", conj.join(" and ")) };
         let gcol = from[r.below(k)];
         match r.below(4) {
-            0 => format!("select count(*) as n, sum({}) as sv, sum({}) as sf from {tables}{wh}", col(from[0], "v"), col(from[k - 1], "f")),
-            1 => format!("select {}, count(*) as n, sum({}) as sf from {tables}{wh} group by {}", colk(gcol, 'c'), col(from[k - 1], "f"), colk(gcol, 'c')),
-            2 => format!("select {}, {}, {} from {tables}{wh}", colk(from[0], 'a'), col(from[k - 1], "v"), col(from[k / 2], "s")),
-            _ => format!("select {}, sum({}) as sv, min({}) as mn from {tables}{wh} group by {}", col(gcol, "s"), col(from[0], "v"), col(from[k - 1], "f"), col(gcol, "s")),
+            0 => format!(
+                "select count(*) as n, sum({}) as sv, sum({}) as sf from {tables}{wh}",
+                col(from[0], "v"),
+                col(from[k - 1], "f")
+            ),
+            1 => format!(
+                "select {}, count(*) as n, sum({}) as sf from {tables}{wh} group by {}",
+                colk(gcol, 'c'),
+                col(from[k - 1], "f"),
+                colk(gcol, 'c')
+            ),
+            2 => format!(
+                "select {}, {}, {} from {tables}{wh}",
+                colk(from[0], 'a'),
+                col(from[k - 1], "v"),
+                col(from[k / 2], "s")
+            ),
+            _ => format!(
+                "select {}, sum({}) as sv, min({}) as mn from {tables}{wh} group by {}",
+                col(gcol, "s"),
+                col(from[0], "v"),
+                col(from[k - 1], "f"),
+                col(gcol, "s")
+            ),
         }
     }
 }
@@ -155,7 +209,8 @@ fn check(ctx: &KqlContext, sql: &str, modes: &[Mode]) {
     }
 }
 
-const ALL: &[Mode] = &[Mode::Plan, Mode::NoSip, Mode::NoOrder, Mode::NoLazyBase, Mode::NoDefer, Mode::NoPack, Mode::NoSetsFirst];
+const ALL: &[Mode] =
+    &[Mode::Plan, Mode::NoSip, Mode::NoOrder, Mode::NoLazyBase, Mode::NoDefer, Mode::NoPack, Mode::NoSetsFirst];
 
 fn run_scenario(seed: u64, sizes: &[usize], large_from: usize, queries: usize) {
     let mut r = Rng(seed);
@@ -223,40 +278,82 @@ fn tpch_shaped_chains() {
     let mut ctx = KqlContext::new();
     let (nn, nc, no, nl, np, nps) = (25usize, 3_000usize, 30_000usize, 130_000usize, 4_000usize, 16_000usize);
     let ints = |v: Vec<i64>| v.into_iter().map(Some).collect::<Vec<_>>();
-    ctx.register("nation", DataBlock::new(vec![
-        Column::int64("n_nationkey", ints((0..nn as i64).collect())), Column::int64("n_regionkey", ints((0..nn as i64).map(|i| i % 5).collect())),
-    ]).unwrap());
-    ctx.register("region", DataBlock::new(vec![
-        Column::int64("r_regionkey", ints((0..5).collect())),
-        Column::str_col("r_name", (0..5).map(|i| Some(format!("R{i}"))).collect()),
-    ]).unwrap());
-    ctx.register("customer", DataBlock::new(vec![
-        Column::int64("c_custkey", ints((0..nc as i64).collect())), Column::int64("c_nationkey", (0..nc).map(|_| Some(r.below(nn) as i64)).collect()),
-        Column::int64("c_seg", (0..nc).map(|_| Some(r.below(5) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("supplier", DataBlock::new(vec![
-        Column::int64("s_suppkey", ints((0..400i64).collect())), Column::int64("s_nationkey", (0..400).map(|_| Some(r.below(nn) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("orders", DataBlock::new(vec![
-        Column::int64("o_orderkey", ints((0..no as i64).map(|i| i * 3 + 1).collect())),
-        Column::int64("o_custkey", (0..no).map(|_| if r.chance(2) { None } else { Some(r.below(nc) as i64) }).collect()),
-        Column::int64("o_date", (0..no).map(|_| Some(r.below(2000) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("lineitem", DataBlock::new(vec![
-        Column::int64("l_orderkey", (0..nl).map(|_| if r.chance(1) { None } else { Some((r.below(no + 500) * 3 + 1) as i64) }).collect()),
-        Column::int64("l_partkey", (0..nl).map(|_| Some(r.below(np) as i64)).collect()),
-        Column::int64("l_suppkey", (0..nl).map(|_| Some(r.below(400) as i64)).collect()),
-        Column::float64("l_price", (0..nl).map(|_| Some(r.below(4000) as f64 * 0.25)).collect()),
-        Column::int64("l_ship", (0..nl).map(|_| Some(r.below(2000) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("part", DataBlock::new(vec![
-        Column::int64("p_partkey", ints((0..np as i64).collect())), Column::int64("p_kind", (0..np).map(|_| Some(r.below(20) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("partsupp", DataBlock::new(vec![
-        Column::int64("ps_partkey", (0..nps).map(|i| Some((i % np) as i64)).collect()),
-        Column::int64("ps_suppkey", (0..nps).map(|i| Some(((i / np + i * 7) % 400) as i64)).collect()),
-        Column::float64("ps_cost", (0..nps).map(|_| Some(r.below(400) as f64 * 0.25)).collect()),
-    ]).unwrap());
+    ctx.register(
+        "nation",
+        DataBlock::new(vec![
+            Column::int64("n_nationkey", ints((0..nn as i64).collect())),
+            Column::int64("n_regionkey", ints((0..nn as i64).map(|i| i % 5).collect())),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "region",
+        DataBlock::new(vec![
+            Column::int64("r_regionkey", ints((0..5).collect())),
+            Column::str_col("r_name", (0..5).map(|i| Some(format!("R{i}"))).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "customer",
+        DataBlock::new(vec![
+            Column::int64("c_custkey", ints((0..nc as i64).collect())),
+            Column::int64("c_nationkey", (0..nc).map(|_| Some(r.below(nn) as i64)).collect()),
+            Column::int64("c_seg", (0..nc).map(|_| Some(r.below(5) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "supplier",
+        DataBlock::new(vec![
+            Column::int64("s_suppkey", ints((0..400i64).collect())),
+            Column::int64("s_nationkey", (0..400).map(|_| Some(r.below(nn) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "orders",
+        DataBlock::new(vec![
+            Column::int64("o_orderkey", ints((0..no as i64).map(|i| i * 3 + 1).collect())),
+            Column::int64(
+                "o_custkey",
+                (0..no).map(|_| if r.chance(2) { None } else { Some(r.below(nc) as i64) }).collect(),
+            ),
+            Column::int64("o_date", (0..no).map(|_| Some(r.below(2000) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "lineitem",
+        DataBlock::new(vec![
+            Column::int64(
+                "l_orderkey",
+                (0..nl).map(|_| if r.chance(1) { None } else { Some((r.below(no + 500) * 3 + 1) as i64) }).collect(),
+            ),
+            Column::int64("l_partkey", (0..nl).map(|_| Some(r.below(np) as i64)).collect()),
+            Column::int64("l_suppkey", (0..nl).map(|_| Some(r.below(400) as i64)).collect()),
+            Column::float64("l_price", (0..nl).map(|_| Some(r.below(4000) as f64 * 0.25)).collect()),
+            Column::int64("l_ship", (0..nl).map(|_| Some(r.below(2000) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "part",
+        DataBlock::new(vec![
+            Column::int64("p_partkey", ints((0..np as i64).collect())),
+            Column::int64("p_kind", (0..np).map(|_| Some(r.below(20) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "partsupp",
+        DataBlock::new(vec![
+            Column::int64("ps_partkey", (0..nps).map(|i| Some((i % np) as i64)).collect()),
+            Column::int64("ps_suppkey", (0..nps).map(|i| Some(((i / np + i * 7) % 400) as i64)).collect()),
+            Column::float64("ps_cost", (0..nps).map(|_| Some(r.below(400) as f64 * 0.25)).collect()),
+        ])
+        .unwrap(),
+    );
     let queries = [
         "select o_orderkey, sum(l_price) as rev, o_date from customer, orders, lineitem where c_seg = 1 and c_custkey = o_custkey and l_orderkey = o_orderkey and o_date < 1000 and l_ship > 1000 group by o_orderkey, o_date",
         "select n_regionkey, sum(l_price) as rev from customer, orders, lineitem, supplier, nation, region where c_custkey = o_custkey and l_orderkey = o_orderkey and l_suppkey = s_suppkey and c_nationkey = s_nationkey and s_nationkey = n_nationkey and n_regionkey = r_regionkey and r_name = 'R2' and o_date >= 500 and o_date < 900 group by n_regionkey",
@@ -283,18 +380,31 @@ fn packed_composite_keys() {
         let mut ctx = KqlContext::new();
         for (name, n) in [("ta", 400usize), ("tb", 300), ("tc", 150)] {
             let col = |r: &mut Rng, dom: usize, null_pct: usize| -> Vec<Option<i64>> {
-                (0..n).map(|_| if r.chance(null_pct) { None } else {
-                    let v = r.below(dom) as i64 - (dom as i64) / 2;
-                    // wide: values near the ends of the i64 range, so the combined range cannot be packed
-                    Some(if wide && v % 3 == 0 { v.wrapping_mul(1 << 60) } else { v })
-                }).collect()
+                (0..n)
+                    .map(|_| {
+                        if r.chance(null_pct) {
+                            None
+                        } else {
+                            let v = r.below(dom) as i64 - (dom as i64) / 2;
+                            // wide: values near the ends of the i64 range, so the combined range cannot be packed
+                            Some(if wide && v % 3 == 0 { v.wrapping_mul(1 << 60) } else { v })
+                        }
+                    })
+                    .collect()
             };
             let (x, y, z) = (col(&mut r, 9, 6), col(&mut r, 7, 6), col(&mut r, 5, 3));
             let pay: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(100) as f64 * 0.5)).collect();
             let c = |s: &str| format!("{s}_{name}");
-            ctx.register(name, DataBlock::new(vec![
-                Column::int64(&c("x"), x), Column::int64(&c("y"), y), Column::int64(&c("z"), z), Column::float64(&c("p"), pay),
-            ]).unwrap());
+            ctx.register(
+                name,
+                DataBlock::new(vec![
+                    Column::int64(&c("x"), x),
+                    Column::int64(&c("y"), y),
+                    Column::int64(&c("z"), z),
+                    Column::float64(&c("p"), pay),
+                ])
+                .unwrap(),
+            );
         }
         let qs = [
             "select count(*) as n, sum(p_ta) as s, sum(p_tb) as t from ta, tb where x_ta = x_tb and y_ta = y_tb",
@@ -302,7 +412,9 @@ fn packed_composite_keys() {
             "select x_ta, count(*) as n, sum(p_tc) as s from ta, tb, tc where x_ta = x_tb and y_ta = y_tb and x_tb = x_tc and y_tb = y_tc and z_tc = z_ta group by x_ta",
             "select ta.x_ta, tb.y_tb, tc.p_tc from ta, tb, tc where ta.x_ta = tb.x_tb and ta.y_ta = tb.y_tb and tb.z_tb = tc.z_tc and tb.y_tb = tc.y_tc and ta.p_ta < 30",
         ];
-        for q in qs { check(&ctx, q, ALL); }
+        for q in qs {
+            check(&ctx, q, ALL);
+        }
     }
     assert!(testing::plan_packed_joins() > packed0, "no join used the packed key");
 }
@@ -316,17 +428,36 @@ fn selective_key_sets_run_first() {
     let mut r = Rng(11);
     let mut ctx = KqlContext::new();
     let (nd, nf) = (400usize, 260_000usize);
-    ctx.register("dim", DataBlock::new(vec![
-        Column::int64("d_k", (0..nd as i64).map(Some).collect()),
-        Column::int64("d_grp", (0..nd).map(|_| Some(r.below(40) as i64)).collect()),
-    ]).unwrap());
-    ctx.register("fact", DataBlock::new(vec![
-        Column::int64("fk", (0..nf).map(|_| if r.chance(2) { None } else { Some(r.below(nd + 20) as i64) }).collect()),
-        Column::int64("v", (0..nf).map(|_| if r.chance(3) { None } else { Some(r.below(1000) as i64) }).collect()),
-        Column::float64("f", (0..nf).map(|_| Some(r.below(400) as f64 * 0.25)).collect()),
-        Column::str_col("s", (0..nf).map(|_| if r.chance(3) { None } else { Some(format!("s{}", r.below(8))) }).collect()),
-        Column::str_col("d", (0..nf).map(|_| Some(format!("199{}-{:02}-{:02}", r.below(9), 1 + r.below(12), 1 + r.below(28)))).collect()),
-    ]).unwrap());
+    ctx.register(
+        "dim",
+        DataBlock::new(vec![
+            Column::int64("d_k", (0..nd as i64).map(Some).collect()),
+            Column::int64("d_grp", (0..nd).map(|_| Some(r.below(40) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "fact",
+        DataBlock::new(vec![
+            Column::int64(
+                "fk",
+                (0..nf).map(|_| if r.chance(2) { None } else { Some(r.below(nd + 20) as i64) }).collect(),
+            ),
+            Column::int64("v", (0..nf).map(|_| if r.chance(3) { None } else { Some(r.below(1000) as i64) }).collect()),
+            Column::float64("f", (0..nf).map(|_| Some(r.below(400) as f64 * 0.25)).collect()),
+            Column::str_col(
+                "s",
+                (0..nf).map(|_| if r.chance(3) { None } else { Some(format!("s{}", r.below(8))) }).collect(),
+            ),
+            Column::str_col(
+                "d",
+                (0..nf)
+                    .map(|_| Some(format!("199{}-{:02}-{:02}", r.below(9), 1 + r.below(12), 1 + r.below(28))))
+                    .collect(),
+            ),
+        ])
+        .unwrap(),
+    );
     let qs = [
         "select count(*) as n, sum(f) as t from dim, fact where d_k = fk and d_grp = 3 and v < 500",
         "select count(*) as n, sum(f) as t from dim, fact where d_k = fk and d_grp < 2 and s = 's3'",
@@ -334,7 +465,9 @@ fn selective_key_sets_run_first() {
         "select count(*) as n from dim, fact where d_k = fk and d_grp = 5 and d >= '1994-01-01' and d < '1996-01-01'",
         "select count(*) as n from dim, fact where d_k = fk and d_grp = 99 and v < 500",
     ];
-    for q in qs { check(&ctx, q, ALL); }
+    for q in qs {
+        check(&ctx, q, ALL);
+    }
     assert!(testing::plan_sets_first_loads() > first0, "no load ran its key sets before the predicate");
 }
 

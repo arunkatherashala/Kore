@@ -8,31 +8,29 @@ use kore_core::{DataBlock, Estimator, KoreError};
 #[derive(Debug, Clone)]
 pub struct PCA {
     pub n_components: usize,
-    mean:             Vec<f64>,           // Feature means (for centring)
-    components:       Vec<Vec<f64>>,      // Principal components (eigenvectors) [n_components × n_features]
-    explained_var:    Vec<f64>,           // Variance explained by each PC
-    feature_cols:     Vec<String>,
+    mean: Vec<f64>,            // Feature means (for centring)
+    components: Vec<Vec<f64>>, // Principal components (eigenvectors) [n_components × n_features]
+    explained_var: Vec<f64>,   // Variance explained by each PC
+    feature_cols: Vec<String>,
 }
 
 impl PCA {
     pub fn new(n_components: usize) -> Self {
-        Self {
-            n_components,
-            mean: vec![],
-            components: vec![],
-            explained_var: vec![],
-            feature_cols: vec![],
-        }
+        Self { n_components, mean: vec![], components: vec![], explained_var: vec![], feature_cols: vec![] }
     }
 
     /// Fit on raw feature matrix.
     /// Uses SVD-based PCA (numerically stable).
     pub fn fit_raw(&mut self, x: &[Vec<f64>]) {
         let n = x.len();
-        if n == 0 { return; }
+        if n == 0 {
+            return;
+        }
 
         let d = x.first().map_or(0, |r| r.len());
-        if d == 0 { return; }
+        if d == 0 {
+            return;
+        }
 
         let k = self.n_components.min(d).min(n);
 
@@ -130,16 +128,12 @@ impl PCA {
         }
 
         // Centre
-        let x_c: Vec<f64> = x.iter().zip(self.mean.iter())
-            .map(|(&xi, &mi)| xi - mi)
-            .collect();
+        let x_c: Vec<f64> = x.iter().zip(self.mean.iter()).map(|(&xi, &mi)| xi - mi).collect();
 
         // Project onto each PC
         let mut proj = vec![];
         for pc in &self.components {
-            let p: f64 = pc.iter().zip(x_c.iter())
-                .map(|(&pij, &xj)| pij * xj)
-                .sum();
+            let p: f64 = pc.iter().zip(x_c.iter()).map(|(&pij, &xj)| pij * xj).sum();
             proj.push(p);
         }
         proj
@@ -152,20 +146,24 @@ impl PCA {
 
     /// Explained variance ratio (cumulative)
     pub fn explained_variance_ratio(&self) -> Vec<f64> {
-        if self.explained_var.is_empty() { return vec![]; }
+        if self.explained_var.is_empty() {
+            return vec![];
+        }
         let total: f64 = self.explained_var.iter().sum();
-        if total == 0.0 { return vec![]; }
+        if total == 0.0 {
+            return vec![];
+        }
         self.explained_var.iter().map(|&e| e / total).collect()
     }
 }
 
 impl Estimator for PCA {
-    fn name(&self) -> &str { "PCA" }
+    fn name(&self) -> &str {
+        "PCA"
+    }
 
     fn fit(&mut self, data: &DataBlock, _target_col: &str) -> Result<(), KoreError> {
-        self.feature_cols = data.columns.iter()
-            .map(|c| c.name.clone())
-            .collect();
+        self.feature_cols = data.columns.iter().map(|c| c.name.clone()).collect();
         let feat: Vec<&str> = self.feature_cols.iter().map(|s| s.as_str()).collect();
         let x = data.to_feature_matrix(&feat)?;
         self.fit_raw(&x);
@@ -175,7 +173,9 @@ impl Estimator for PCA {
     fn predict(&self, data: &DataBlock) -> Result<Vec<f64>, KoreError> {
         let feat: Vec<&str> = self.feature_cols.iter().map(|s| s.as_str()).collect();
         let x = data.to_feature_matrix(&feat)?;
-        if x.is_empty() { return Ok(vec![]); }
+        if x.is_empty() {
+            return Ok(vec![]);
+        }
         Ok(self.transform_single(&x[0]))
     }
 }
@@ -187,12 +187,7 @@ mod tests {
     #[test]
     fn test_pca_simple() {
         // 4 samples, 2 features
-        let x = vec![
-            vec![1.0, 2.0],
-            vec![2.0, 4.0],
-            vec![3.0, 6.0],
-            vec![4.0, 8.0],
-        ];
+        let x = vec![vec![1.0, 2.0], vec![2.0, 4.0], vec![3.0, 6.0], vec![4.0, 8.0]];
         let mut pca = PCA::new(1);
         pca.fit_raw(&x);
         assert_eq!(pca.components.len(), 1);
@@ -201,12 +196,7 @@ mod tests {
 
     #[test]
     fn test_pca_transform() {
-        let x = vec![
-            vec![1.0, 2.0],
-            vec![2.0, 4.0],
-            vec![3.0, 6.0],
-            vec![4.0, 8.0],
-        ];
+        let x = vec![vec![1.0, 2.0], vec![2.0, 4.0], vec![3.0, 6.0], vec![4.0, 8.0]];
         let mut pca = PCA::new(2);
         pca.fit_raw(&x);
         let proj = pca.transform_single(&[1.0, 2.0]);

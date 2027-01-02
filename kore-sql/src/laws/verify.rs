@@ -17,7 +17,12 @@ use rayon::prelude::*;
 use super::{Guard, Law};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Kind { Int, Float, Str, Other }
+pub(crate) enum Kind {
+    Int,
+    Float,
+    Str,
+    Other,
+}
 
 pub(crate) fn kind(c: &Column) -> Kind {
     match &c.data {
@@ -30,10 +35,17 @@ pub(crate) fn kind(c: &Column) -> Kind {
 
 /// A category value in the column's own type.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Cat { I(i64), S(String) }
+pub(crate) enum Cat {
+    I(i64),
+    S(String),
+}
 
 #[derive(Debug, Clone)]
-pub(crate) enum BGuard { Eq(usize, Cat), Ne(usize, Cat), Out(usize, Vec<Cat>) }
+pub(crate) enum BGuard {
+    Eq(usize, Cat),
+    Ne(usize, Cat),
+    Out(usize, Vec<Cat>),
+}
 
 /// A law bound to column positions of one table.
 #[derive(Debug, Clone)]
@@ -50,9 +62,14 @@ pub(crate) enum Bound {
 
 /// Column position by exact name, else by a unique case-insensitive match.
 pub(crate) fn col_index(b: &DataBlock, name: &str) -> Option<usize> {
-    if let Some(i) = b.columns.iter().position(|c| c.name == name) { return Some(i); }
+    if let Some(i) = b.columns.iter().position(|c| c.name == name) {
+        return Some(i);
+    }
     let mut it = b.columns.iter().enumerate().filter(|(_, c)| c.name.eq_ignore_ascii_case(name));
-    match (it.next(), it.next()) { (Some((i, _)), None) => Some(i), _ => None }
+    match (it.next(), it.next()) {
+        (Some((i, _)), None) => Some(i),
+        _ => None,
+    }
 }
 
 fn find(b: &DataBlock, name: &str) -> Result<usize, String> {
@@ -61,7 +78,10 @@ fn find(b: &DataBlock, name: &str) -> Result<usize, String> {
 
 fn cat(b: &DataBlock, ci: usize, v: &str) -> Result<Cat, String> {
     match kind(&b.columns[ci]) {
-        Kind::Int => v.parse::<i64>().map(Cat::I).map_err(|_| format!("`{v}` is not an integer for column `{}`", b.columns[ci].name)),
+        Kind::Int => v
+            .parse::<i64>()
+            .map(Cat::I)
+            .map_err(|_| format!("`{v}` is not an integer for column `{}`", b.columns[ci].name)),
         Kind::Str => Ok(Cat::S(v.to_string())),
         _ => Err(format!("column `{}` is not a category column (integer or text)", b.columns[ci].name)),
     }
@@ -89,12 +109,23 @@ pub(crate) fn bind(l: &Law, b: &DataBlock) -> Result<Bound, String> {
         }
         Law::Idea(g, body) => {
             let g = match g {
-                Guard::Eq(c, v) => { let ci = find(b, c)?; BGuard::Eq(ci, cat(b, ci, v)?) }
-                Guard::Ne(c, v) => { let ci = find(b, c)?; BGuard::Ne(ci, cat(b, ci, v)?) }
-                Guard::Out(c, v) => { let ci = find(b, c)?; BGuard::Out(ci, v.iter().map(|x| cat(b, ci, x)).collect::<Result<_, _>>()?) }
+                Guard::Eq(c, v) => {
+                    let ci = find(b, c)?;
+                    BGuard::Eq(ci, cat(b, ci, v)?)
+                }
+                Guard::Ne(c, v) => {
+                    let ci = find(b, c)?;
+                    BGuard::Ne(ci, cat(b, ci, v)?)
+                }
+                Guard::Out(c, v) => {
+                    let ci = find(b, c)?;
+                    BGuard::Out(ci, v.iter().map(|x| cat(b, ci, x)).collect::<Result<_, _>>()?)
+                }
             };
             let inner = bind(body, b)?;
-            if !matches!(inner, Bound::Thr(..) | Bound::Neg(_)) { return Err("idea body must be thr or neg".into()); }
+            if !matches!(inner, Bound::Thr(..) | Bound::Neg(_)) {
+                return Err("idea body must be thr or neg".into());
+            }
             Bound::Idea(g, Box::new(inner))
         }
     })
@@ -136,11 +167,23 @@ fn is_null<'a>(v: View<'a>) -> Test<'a> {
 fn in_set<'a>(v: View<'a>, set: &[Cat]) -> Test<'a> {
     match v {
         View::I(x) => {
-            let s: Vec<i64> = set.iter().filter_map(|c| match c { Cat::I(i) => Some(*i), _ => None }).collect();
+            let s: Vec<i64> = set
+                .iter()
+                .filter_map(|c| match c {
+                    Cat::I(i) => Some(*i),
+                    _ => None,
+                })
+                .collect();
             Box::new(move |r| x[r].map_or(false, |a| s.contains(&a)))
         }
         View::S(x) => {
-            let s: Vec<String> = set.iter().filter_map(|c| match c { Cat::S(t) => Some(t.clone()), _ => None }).collect();
+            let s: Vec<String> = set
+                .iter()
+                .filter_map(|c| match c {
+                    Cat::S(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
             Box::new(move |r| x[r].as_ref().map_or(false, |a| s.iter().any(|t| t == a)))
         }
         View::D(c, d) => {
@@ -159,26 +202,40 @@ fn num_viol<'a>(v: View<'a>, op: NumViol) -> Test<'a> {
             NumViol::Lt0 => Box::new(move |r| x[r].map_or(false, |a| a < 0)),
             NumViol::Ne(k) => Box::new(move |r| x[r].map_or(false, |a| a != k)),
         },
-        View::F(x) => {
-            match op {
-                NumViol::Gt(k) => { let k = k as f64 / 100.0; Box::new(move |r| x[r].map_or(false, |a| !(a <= k))) }
-                NumViol::Lt0 => Box::new(move |r| x[r].map_or(false, |a| !(a >= 0.0))),
-                NumViol::Ne(k) => { let k = k as f64 / 100.0; Box::new(move |r| x[r].map_or(false, |a| !(a == k))) }
+        View::F(x) => match op {
+            NumViol::Gt(k) => {
+                let k = k as f64 / 100.0;
+                Box::new(move |r| x[r].map_or(false, |a| !(a <= k)))
             }
-        }
+            NumViol::Lt0 => Box::new(move |r| x[r].map_or(false, |a| !(a >= 0.0))),
+            NumViol::Ne(k) => {
+                let k = k as f64 / 100.0;
+                Box::new(move |r| x[r].map_or(false, |a| !(a == k)))
+            }
+        },
         _ => Box::new(|_| true),
     }
 }
 
 #[derive(Clone, Copy)]
-enum NumViol { Gt(i64), Lt0, Ne(i64) }
+enum NumViol {
+    Gt(i64),
+    Lt0,
+    Ne(i64),
+}
 
 fn guard_test<'a>(b: &'a DataBlock, g: &BGuard) -> Test<'a> {
     let col = |i: usize| view(&b.columns[i]);
     match g {
         BGuard::Eq(c, v) => in_set(col(*c), std::slice::from_ref(v)),
-        BGuard::Ne(c, v) => { let t = in_set(col(*c), std::slice::from_ref(v)); Box::new(move |r| !t(r)) }
-        BGuard::Out(c, v) => { let t = in_set(col(*c), v); Box::new(move |r| !t(r)) }
+        BGuard::Ne(c, v) => {
+            let t = in_set(col(*c), std::slice::from_ref(v));
+            Box::new(move |r| !t(r))
+        }
+        BGuard::Out(c, v) => {
+            let t = in_set(col(*c), v);
+            Box::new(move |r| !t(r))
+        }
     }
 }
 
@@ -217,37 +274,96 @@ pub(crate) fn violations(l: &Bound, b: &DataBlock) -> (u64, Option<usize>) {
 /// 64-bit content hash of a table (names, types, every cell); audit only.
 pub(crate) fn content_hash(b: &DataBlock) -> u64 {
     const P: u64 = 0x100_0000_01b3;
-    fn mix(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(P).rotate_left(29) }
-    fn bytes(mut h: u64, s: &[u8]) -> u64 { for c in s.chunks(8) { let mut w = [0u8; 8]; w[..c.len()].copy_from_slice(c); h = mix(h, u64::from_le_bytes(w)); } mix(h, s.len() as u64) }
-    let per: Vec<u64> = b.columns.par_iter().map(|c| {
-        let mut h = bytes(0xcbf2_9ce4_8422_2325, c.name.as_bytes());
-        match &c.data {
-            ColumnData::Int64(v) => { h = mix(h, 1); for x in v { h = match x { Some(a) => mix(h, *a as u64), None => mix(h, 0x9e37_79b9_7f4a_7c15) }; } }
-            ColumnData::Float64(v) => { h = mix(h, 2); for x in v { h = match x { Some(a) => mix(h, a.to_bits()), None => mix(h, 0x9e37_79b9_7f4a_7c15) }; } }
-            ColumnData::Bool(v) => { h = mix(h, 3); for x in v { h = mix(h, match x { Some(true) => 1, Some(false) => 2, None => 3 }); } }
-            ColumnData::Str(v) => { h = mix(h, 4); for x in v { h = match x { Some(s) => bytes(h, s.as_bytes()), None => mix(h, 0x9e37_79b9_7f4a_7c15) }; } }
-            ColumnData::StrDict { codes, dict } => {
-                // same value sequence as the plain text column hashes to the same value
-                h = mix(h, 4);
-                for &k in codes { h = if k == DICT_NULL { mix(h, 0x9e37_79b9_7f4a_7c15) } else { bytes(h, dict[k as usize].as_bytes()) }; }
-            }
+    fn mix(h: u64, x: u64) -> u64 {
+        (h ^ x).wrapping_mul(P).rotate_left(29)
+    }
+    fn bytes(mut h: u64, s: &[u8]) -> u64 {
+        for c in s.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            h = mix(h, u64::from_le_bytes(w));
         }
-        h
-    }).collect();
+        mix(h, s.len() as u64)
+    }
+    let per: Vec<u64> = b
+        .columns
+        .par_iter()
+        .map(|c| {
+            let mut h = bytes(0xcbf2_9ce4_8422_2325, c.name.as_bytes());
+            match &c.data {
+                ColumnData::Int64(v) => {
+                    h = mix(h, 1);
+                    for x in v {
+                        h = match x {
+                            Some(a) => mix(h, *a as u64),
+                            None => mix(h, 0x9e37_79b9_7f4a_7c15),
+                        };
+                    }
+                }
+                ColumnData::Float64(v) => {
+                    h = mix(h, 2);
+                    for x in v {
+                        h = match x {
+                            Some(a) => mix(h, a.to_bits()),
+                            None => mix(h, 0x9e37_79b9_7f4a_7c15),
+                        };
+                    }
+                }
+                ColumnData::Bool(v) => {
+                    h = mix(h, 3);
+                    for x in v {
+                        h = mix(
+                            h,
+                            match x {
+                                Some(true) => 1,
+                                Some(false) => 2,
+                                None => 3,
+                            },
+                        );
+                    }
+                }
+                ColumnData::Str(v) => {
+                    h = mix(h, 4);
+                    for x in v {
+                        h = match x {
+                            Some(s) => bytes(h, s.as_bytes()),
+                            None => mix(h, 0x9e37_79b9_7f4a_7c15),
+                        };
+                    }
+                }
+                ColumnData::StrDict { codes, dict } => {
+                    // same value sequence as the plain text column hashes to the same value
+                    h = mix(h, 4);
+                    for &k in codes {
+                        h = if k == DICT_NULL {
+                            mix(h, 0x9e37_79b9_7f4a_7c15)
+                        } else {
+                            bytes(h, dict[k as usize].as_bytes())
+                        };
+                    }
+                }
+            }
+            h
+        })
+        .collect();
     per.into_iter().fold(mix(0x84222325, b.num_rows as u64), mix)
 }
 
 /// The same columns (names and storage types) with no rows.
 pub(crate) fn empty_like(b: &DataBlock) -> DataBlock {
-    let cols = b.columns.iter().map(|c| Column {
-        name: c.name.clone(),
-        data: match &c.data {
-            ColumnData::Int64(_) => ColumnData::Int64(Vec::new()),
-            ColumnData::Float64(_) => ColumnData::Float64(Vec::new()),
-            ColumnData::Bool(_) => ColumnData::Bool(Vec::new()),
-            ColumnData::Str(_) => ColumnData::Str(Vec::new()),
-            ColumnData::StrDict { .. } => ColumnData::StrDict { codes: Vec::new(), dict: Vec::new() },
-        },
-    }).collect();
+    let cols = b
+        .columns
+        .iter()
+        .map(|c| Column {
+            name: c.name.clone(),
+            data: match &c.data {
+                ColumnData::Int64(_) => ColumnData::Int64(Vec::new()),
+                ColumnData::Float64(_) => ColumnData::Float64(Vec::new()),
+                ColumnData::Bool(_) => ColumnData::Bool(Vec::new()),
+                ColumnData::Str(_) => ColumnData::Str(Vec::new()),
+                ColumnData::StrDict { .. } => ColumnData::StrDict { codes: Vec::new(), dict: Vec::new() },
+            },
+        })
+        .collect();
     DataBlock { columns: cols, num_rows: 0 }
 }

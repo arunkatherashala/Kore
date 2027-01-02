@@ -14,17 +14,17 @@
 //!   - Estimate join output rows: |L| × |R| / NDV
 //!   - Detect data skew for repartitioning decisions
 
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use kore_core::{ColumnData, DataBlock};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ─── Histogram ────────────────────────────────────────────────────────────────
 
 /// One bucket of an equi-depth histogram.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistBucket {
-    pub lo:    f64,
-    pub hi:    f64,
+    pub lo: f64,
+    pub hi: f64,
     pub count: usize,
 }
 
@@ -32,7 +32,7 @@ pub struct HistBucket {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Histogram {
     pub buckets: Vec<HistBucket>,
-    pub total:   usize,
+    pub total: usize,
 }
 
 impl Histogram {
@@ -42,14 +42,14 @@ impl Histogram {
             return Self { buckets: vec![], total: 0 };
         }
         data.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let total  = data.len();
+        let total = data.len();
         let target = (total + n_buckets - 1) / n_buckets;
         let mut buckets = Vec::new();
         let mut i = 0;
         while i < total {
-            let end  = (i + target).min(total);
-            let lo   = data[i];
-            let hi   = data[end - 1];
+            let end = (i + target).min(total);
+            let lo = data[i];
+            let hi = data[end - 1];
             buckets.push(HistBucket { lo, hi, count: end - i });
             i = end;
         }
@@ -59,19 +59,29 @@ impl Histogram {
     /// Estimate the fraction of rows satisfying `lo ≤ x ≤ hi`.
     /// Returns a value in [0.0, 1.0].
     pub fn selectivity(&self, lo: Option<f64>, hi: Option<f64>) -> f64 {
-        if self.total == 0 { return 0.0; }
+        if self.total == 0 {
+            return 0.0;
+        }
         let lo = lo.unwrap_or(f64::NEG_INFINITY);
         let hi = hi.unwrap_or(f64::INFINITY);
-        let matching: usize = self.buckets.iter().map(|b| {
-            if b.hi < lo || b.lo > hi { return 0; }
-            if b.lo >= lo && b.hi <= hi { return b.count; }
-            // Partial overlap: linear interpolation within the bucket
-            let bucket_range = (b.hi - b.lo).max(1e-10);
-            let overlap_lo   = b.lo.max(lo);
-            let overlap_hi   = b.hi.min(hi);
-            let frac = (overlap_hi - overlap_lo) / bucket_range;
-            (b.count as f64 * frac.clamp(0.0, 1.0)) as usize
-        }).sum();
+        let matching: usize = self
+            .buckets
+            .iter()
+            .map(|b| {
+                if b.hi < lo || b.lo > hi {
+                    return 0;
+                }
+                if b.lo >= lo && b.hi <= hi {
+                    return b.count;
+                }
+                // Partial overlap: linear interpolation within the bucket
+                let bucket_range = (b.hi - b.lo).max(1e-10);
+                let overlap_lo = b.lo.max(lo);
+                let overlap_hi = b.hi.min(hi);
+                let frac = (overlap_hi - overlap_lo) / bucket_range;
+                (b.count as f64 * frac.clamp(0.0, 1.0)) as usize
+            })
+            .sum();
         matching as f64 / self.total as f64
     }
 }
@@ -80,21 +90,20 @@ impl Histogram {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColStats {
-    pub name:       String,
-    pub dtype:      String,
-    pub row_count:  usize,
+    pub name: String,
+    pub dtype: String,
+    pub row_count: usize,
     pub null_count: usize,
-    pub ndv:        usize,        // number of distinct values
-    pub min_f64:    Option<f64>,
-    pub max_f64:    Option<f64>,
-    pub histogram:  Option<Histogram>,
+    pub ndv: usize, // number of distinct values
+    pub min_f64: Option<f64>,
+    pub max_f64: Option<f64>,
+    pub histogram: Option<Histogram>,
 }
 
 impl ColStats {
     /// Collect statistics from a column in a DataBlock.
     pub fn collect(block: &DataBlock, col_name: &str, n_buckets: usize) -> Option<Self> {
-        let col = block.columns.iter().find(|c| c.name == col_name
-            || c.name.ends_with(&format!(".{}", col_name)))?;
+        let col = block.columns.iter().find(|c| c.name == col_name || c.name.ends_with(&format!(".{}", col_name)))?;
 
         let mut null_count = 0usize;
         let row_count = col.data.len();
@@ -107,19 +116,26 @@ impl ColStats {
                 let mut max = i64::MIN;
                 for x in v {
                     match x {
-                        None    => null_count += 1,
+                        None => null_count += 1,
                         Some(i) => {
                             vals.push(*i as f64);
                             seen.insert(*i);
-                            if *i < min { min = *i; }
-                            if *i > max { max = *i; }
+                            if *i < min {
+                                min = *i;
+                            }
+                            if *i > max {
+                                max = *i;
+                            }
                         }
                     }
                 }
                 let hist = Histogram::build(&mut vals, n_buckets);
                 Some(ColStats {
-                    name: col_name.into(), dtype: "INT64".into(),
-                    row_count, null_count, ndv: seen.len(),
+                    name: col_name.into(),
+                    dtype: "INT64".into(),
+                    row_count,
+                    null_count,
+                    ndv: seen.len(),
                     min_f64: if min <= max { Some(min as f64) } else { None },
                     max_f64: if min <= max { Some(max as f64) } else { None },
                     histogram: Some(hist),
@@ -132,19 +148,26 @@ impl ColStats {
                 let mut seen_keys = std::collections::HashSet::<u64>::new();
                 for x in v {
                     match x {
-                        None    => null_count += 1,
+                        None => null_count += 1,
                         Some(f) => {
                             vals.push(*f);
                             seen_keys.insert(f.to_bits());
-                            if *f < min { min = *f; }
-                            if *f > max { max = *f; }
+                            if *f < min {
+                                min = *f;
+                            }
+                            if *f > max {
+                                max = *f;
+                            }
                         }
                     }
                 }
                 let hist = Histogram::build(&mut vals, n_buckets);
                 Some(ColStats {
-                    name: col_name.into(), dtype: "FLOAT64".into(),
-                    row_count, null_count, ndv: seen_keys.len(),
+                    name: col_name.into(),
+                    dtype: "FLOAT64".into(),
+                    row_count,
+                    null_count,
+                    ndv: seen_keys.len(),
                     min_f64: if min.is_finite() { Some(min) } else { None },
                     max_f64: if min.is_finite() { Some(max) } else { None },
                     histogram: Some(hist),
@@ -154,56 +177,85 @@ impl ColStats {
                 let mut seen = std::collections::HashSet::new();
                 for x in v {
                     match x {
-                        None    => null_count += 1,
-                        Some(s) => { seen.insert(s.clone()); }
+                        None => null_count += 1,
+                        Some(s) => {
+                            seen.insert(s.clone());
+                        }
                     }
                 }
                 Some(ColStats {
-                    name: col_name.into(), dtype: "STRING".into(),
-                    row_count, null_count, ndv: seen.len(),
-                    min_f64: None, max_f64: None, histogram: None,
+                    name: col_name.into(),
+                    dtype: "STRING".into(),
+                    row_count,
+                    null_count,
+                    ndv: seen.len(),
+                    min_f64: None,
+                    max_f64: None,
+                    histogram: None,
                 })
             }
             ColumnData::Bool(v) => {
-                for x in v { if x.is_none() { null_count += 1; } }
+                for x in v {
+                    if x.is_none() {
+                        null_count += 1;
+                    }
+                }
                 Some(ColStats {
-                    name: col_name.into(), dtype: "BOOL".into(),
-                    row_count, null_count, ndv: 2,
-                    min_f64: Some(0.0), max_f64: Some(1.0), histogram: None,
+                    name: col_name.into(),
+                    dtype: "BOOL".into(),
+                    row_count,
+                    null_count,
+                    ndv: 2,
+                    min_f64: Some(0.0),
+                    max_f64: Some(1.0),
+                    histogram: None,
                 })
             }
             ColumnData::StrDict { codes, dict } => {
                 let mut seen = std::collections::HashSet::new();
                 for &c in codes {
-                    if c == u32::MAX { null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
+                    if c == u32::MAX {
+                        null_count += 1;
+                    } else if let Some(s) = dict.get(c as usize) {
+                        seen.insert(s.clone());
+                    }
                 }
                 Some(ColStats {
-                    name: col_name.into(), dtype: "STRING".into(),
-                    row_count, null_count, ndv: seen.len(),
-                    min_f64: None, max_f64: None, histogram: None,
+                    name: col_name.into(),
+                    dtype: "STRING".into(),
+                    row_count,
+                    null_count,
+                    ndv: seen.len(),
+                    min_f64: None,
+                    max_f64: None,
+                    histogram: None,
                 })
             }
         }
     }
 
     pub fn null_fraction(&self) -> f64 {
-        if self.row_count == 0 { 0.0 } else { self.null_count as f64 / self.row_count as f64 }
+        if self.row_count == 0 {
+            0.0
+        } else {
+            self.null_count as f64 / self.row_count as f64
+        }
     }
 
     pub fn selectivity_range(&self, lo: Option<f64>, hi: Option<f64>) -> f64 {
         let not_null = 1.0 - self.null_fraction();
         match &self.histogram {
             Some(h) => h.selectivity(lo, hi) * not_null,
-            None    => {
+            None => {
                 // Uniform distribution assumption
                 let (tlo, thi) = match (self.min_f64, self.max_f64) {
                     (Some(a), Some(b)) if b > a => (a, b),
                     _ => return 1.0 * not_null,
                 };
-                let range    = thi - tlo;
-                let ql       = lo.unwrap_or(tlo).max(tlo);
-                let qh       = hi.unwrap_or(thi).min(thi);
-                let frac     = ((qh - ql) / range).clamp(0.0, 1.0);
+                let range = thi - tlo;
+                let ql = lo.unwrap_or(tlo).max(tlo);
+                let qh = hi.unwrap_or(thi).min(thi);
+                let frac = ((qh - ql) / range).clamp(0.0, 1.0);
                 frac * not_null
             }
         }
@@ -214,10 +266,10 @@ impl ColStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TableMeta {
-    pub name:        String,
-    pub row_count:   usize,
-    pub size_bytes:  usize,
-    pub col_stats:   Vec<ColStats>,
+    pub name: String,
+    pub row_count: usize,
+    pub size_bytes: usize,
+    pub col_stats: Vec<ColStats>,
 }
 
 impl TableMeta {
@@ -235,21 +287,19 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Analyze a DataBlock and store statistics for `table_name`.
     pub fn analyze(&mut self, table_name: &str, block: &DataBlock) {
         let col_names: Vec<String> = block.columns.iter().map(|c| c.name.clone()).collect();
-        let col_stats = col_names.iter()
-            .filter_map(|n| ColStats::collect(block, n, 50))
-            .collect();
+        let col_stats = col_names.iter().filter_map(|n| ColStats::collect(block, n, 50)).collect();
         let size_bytes = block.columns.iter().map(|c| c.data.len() * 8).sum();
-        self.tables.insert(table_name.into(), TableMeta {
-            name:       table_name.into(),
-            row_count:  block.num_rows,
-            size_bytes,
-            col_stats,
-        });
+        self.tables.insert(
+            table_name.into(),
+            TableMeta { name: table_name.into(), row_count: block.num_rows, size_bytes, col_stats },
+        );
     }
 
     pub fn get(&self, table: &str) -> Option<&TableMeta> {
@@ -259,26 +309,24 @@ impl Catalog {
     /// Estimate output rows for `table WHERE col BETWEEN lo AND hi`.
     pub fn estimate_filter_rows(&self, table: &str, col: &str, lo: Option<f64>, hi: Option<f64>) -> Option<usize> {
         let meta = self.tables.get(table)?;
-        let cs   = meta.col(col)?;
-        let sel  = cs.selectivity_range(lo, hi);
+        let cs = meta.col(col)?;
+        let sel = cs.selectivity_range(lo, hi);
         Some((meta.row_count as f64 * sel).ceil() as usize)
     }
 
     /// Estimate inner-join output rows: |L| × |R| / NDV(key).
     pub fn estimate_join_rows(&self, lt: &str, rt: &str, key: &str) -> Option<usize> {
-        let lm  = self.tables.get(lt)?;
-        let rm  = self.tables.get(rt)?;
-        let lk  = lm.col(key)?;
-        let rk  = rm.col(key)?;
+        let lm = self.tables.get(lt)?;
+        let rm = self.tables.get(rt)?;
+        let lk = lm.col(key)?;
+        let rk = rm.col(key)?;
         let ndv = lk.ndv.max(rk.ndv).max(1);
         Some((lm.row_count * rm.row_count) / ndv)
     }
 
     /// Should the table be broadcast? (below a size threshold)
     pub fn should_broadcast(&self, table: &str, threshold_bytes: usize) -> bool {
-        self.tables.get(table)
-            .map(|m| m.size_bytes < threshold_bytes)
-            .unwrap_or(false)
+        self.tables.get(table).map(|m| m.size_bytes < threshold_bytes).unwrap_or(false)
     }
 
     /// Return table names sorted by estimated row count (smallest first).
@@ -423,9 +471,7 @@ impl CatalogProvider for InMemoryCatalog {
     fn get_table(&self, name: &str) -> Option<TableInfo> {
         let columns = self.schemas.get(name)?;
         let meta = self.inner.get(name);
-        let (row_count, size_bytes) = meta
-            .map(|m| (m.row_count, m.size_bytes))
-            .unwrap_or((0, 0));
+        let (row_count, size_bytes) = meta.map(|m| (m.row_count, m.size_bytes)).unwrap_or((0, 0));
         let partitions = self.partitions.get(name).cloned().unwrap_or_default();
         Some(TableInfo {
             name: name.to_string(),
@@ -440,10 +486,7 @@ impl CatalogProvider for InMemoryCatalog {
 
     fn create_table(&mut self, name: &str, schema: Vec<ColumnInfo>) -> Result<(), KoreError> {
         if self.schemas.contains_key(name) {
-            return Err(KoreError::InvalidArgument(format!(
-                "table '{}' already exists",
-                name
-            )));
+            return Err(KoreError::InvalidArgument(format!("table '{}' already exists", name)));
         }
         self.schemas.insert(name.to_string(), schema);
         Ok(())
@@ -451,10 +494,7 @@ impl CatalogProvider for InMemoryCatalog {
 
     fn drop_table(&mut self, name: &str) -> Result<(), KoreError> {
         if self.schemas.remove(name).is_none() {
-            return Err(KoreError::InvalidArgument(format!(
-                "table '{}' not found",
-                name
-            )));
+            return Err(KoreError::InvalidArgument(format!("table '{}' not found", name)));
         }
         self.partitions.remove(name);
         Ok(())
@@ -473,9 +513,7 @@ pub struct HiveMetastoreClient {
 
 impl HiveMetastoreClient {
     pub fn new(metastore_uri: &str) -> Self {
-        Self {
-            metastore_uri: metastore_uri.to_string(),
-        }
+        Self { metastore_uri: metastore_uri.to_string() }
     }
 
     pub fn uri(&self) -> &str {
@@ -497,15 +535,11 @@ impl CatalogProvider for HiveMetastoreClient {
     }
 
     fn create_table(&mut self, _name: &str, _schema: Vec<ColumnInfo>) -> Result<(), KoreError> {
-        Err(KoreError::InvalidArgument(
-            "Hive metastore not connected".into(),
-        ))
+        Err(KoreError::InvalidArgument("Hive metastore not connected".into()))
     }
 
     fn drop_table(&mut self, _name: &str) -> Result<(), KoreError> {
-        Err(KoreError::InvalidArgument(
-            "Hive metastore not connected".into(),
-        ))
+        Err(KoreError::InvalidArgument("Hive metastore not connected".into()))
     }
 
     fn table_exists(&self, _name: &str) -> bool {
@@ -548,14 +582,8 @@ fn partition_matches(partition: &PartitionInfo, filter: &PartitionFilter) -> boo
     }
 }
 
-pub fn prune_partitions<'a>(
-    partitions: &'a [PartitionInfo],
-    filters: &[PartitionFilter],
-) -> Vec<&'a PartitionInfo> {
-    partitions
-        .iter()
-        .filter(|p| filters.iter().all(|f| partition_matches(p, f)))
-        .collect()
+pub fn prune_partitions<'a>(partitions: &'a [PartitionInfo], filters: &[PartitionFilter]) -> Vec<&'a PartitionInfo> {
+    partitions.iter().filter(|p| filters.iter().all(|f| partition_matches(p, f))).collect()
 }
 
 // ─── UnifiedCatalog ─────────────────────────────────────────────────────────
@@ -566,9 +594,7 @@ pub struct UnifiedCatalog {
 
 impl UnifiedCatalog {
     pub fn new() -> Self {
-        Self {
-            providers: HashMap::new(),
-        }
+        Self { providers: HashMap::new() }
     }
 
     pub fn register_provider(&mut self, name: &str, provider: Box<dyn CatalogProvider>) {
@@ -578,11 +604,7 @@ impl UnifiedCatalog {
     pub fn list_all_tables(&self) -> Vec<(String, String)> {
         self.providers
             .iter()
-            .flat_map(|(pname, prov)| {
-                prov.list_tables()
-                    .into_iter()
-                    .map(move |t| (pname.clone(), t))
-            })
+            .flat_map(|(pname, prov)| prov.list_tables().into_iter().map(move |t| (pname.clone(), t)))
             .collect()
     }
 
@@ -608,15 +630,15 @@ mod tests {
         DataBlock {
             num_rows: 100,
             columns: vec![
-                Column { name: "price".into(), data: ColumnData::Float64(
-                    (0..100).map(|i| Some(i as f64 * 10.0)).collect()
-                )},
-                Column { name: "region".into(), data: ColumnData::Str(
-                    (0..100).map(|i| Some(format!("R{}", i % 5))).collect()
-                )},
-                Column { name: "qty".into(), data: ColumnData::Int64(
-                    (0..100).map(|i| Some(i as i64 % 20)).collect()
-                )},
+                Column {
+                    name: "price".into(),
+                    data: ColumnData::Float64((0..100).map(|i| Some(i as f64 * 10.0)).collect()),
+                },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..100).map(|i| Some(format!("R{}", i % 5))).collect()),
+                },
+                Column { name: "qty".into(), data: ColumnData::Int64((0..100).map(|i| Some(i as i64 % 20)).collect()) },
             ],
         }
     }
@@ -661,7 +683,7 @@ mod tests {
     #[test]
     fn test_join_cardinality() {
         let mut cat = Catalog::new();
-        cat.analyze("orders",  &sales_block());
+        cat.analyze("orders", &sales_block());
         cat.analyze("products", &sales_block());
         let est = cat.estimate_join_rows("orders", "products", "region").unwrap();
         // 100 * 100 / 5 = 2000
@@ -673,9 +695,7 @@ mod tests {
         let mut cat = Catalog::new();
         let small = DataBlock {
             num_rows: 5,
-            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(
-                (0..5).map(|i| Some(i)).collect()
-            )}],
+            columns: vec![Column { name: "id".into(), data: ColumnData::Int64((0..5).map(|i| Some(i)).collect()) }],
         };
         cat.analyze("dim", &small);
         assert!(cat.should_broadcast("dim", 10 * 1024 * 1024));
@@ -800,25 +820,29 @@ mod tests {
             PartitionInfo {
                 id: 0,
                 values: HashMap::from([("region".into(), "US".into()), ("year".into(), "2024".into())]),
-                row_count: 1000, size_bytes: 8000,
+                row_count: 1000,
+                size_bytes: 8000,
                 path: "/data/region=US/year=2024".into(),
             },
             PartitionInfo {
                 id: 1,
                 values: HashMap::from([("region".into(), "EU".into()), ("year".into(), "2024".into())]),
-                row_count: 800, size_bytes: 6400,
+                row_count: 800,
+                size_bytes: 6400,
                 path: "/data/region=EU/year=2024".into(),
             },
             PartitionInfo {
                 id: 2,
                 values: HashMap::from([("region".into(), "US".into()), ("year".into(), "2025".into())]),
-                row_count: 1200, size_bytes: 9600,
+                row_count: 1200,
+                size_bytes: 9600,
                 path: "/data/region=US/year=2025".into(),
             },
             PartitionInfo {
                 id: 3,
                 values: HashMap::from([("region".into(), "EU".into()), ("year".into(), "2025".into())]),
-                row_count: 900, size_bytes: 7200,
+                row_count: 900,
+                size_bytes: 7200,
                 path: "/data/region=EU/year=2025".into(),
             },
         ]
@@ -827,9 +851,7 @@ mod tests {
     #[test]
     fn test_prune_eq() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "region".into(), op: FilterOp::Eq, value: "US".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "region".into(), op: FilterOp::Eq, value: "US".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["region"] == "US"));
@@ -838,9 +860,7 @@ mod tests {
     #[test]
     fn test_prune_ne() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "region".into(), op: FilterOp::Ne, value: "US".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "region".into(), op: FilterOp::Ne, value: "US".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["region"] == "EU"));
@@ -849,9 +869,7 @@ mod tests {
     #[test]
     fn test_prune_gt() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "year".into(), op: FilterOp::Gt, value: "2024".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "year".into(), op: FilterOp::Gt, value: "2024".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["year"] == "2025"));
@@ -860,9 +878,7 @@ mod tests {
     #[test]
     fn test_prune_le() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "year".into(), op: FilterOp::Le, value: "2024".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "year".into(), op: FilterOp::Le, value: "2024".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["year"] == "2024"));
@@ -871,9 +887,7 @@ mod tests {
     #[test]
     fn test_prune_lt() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "year".into(), op: FilterOp::Lt, value: "2025".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "year".into(), op: FilterOp::Lt, value: "2025".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["year"] == "2024"));
@@ -882,9 +896,7 @@ mod tests {
     #[test]
     fn test_prune_ge() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "year".into(), op: FilterOp::Ge, value: "2025".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "year".into(), op: FilterOp::Ge, value: "2025".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|p| p.values["year"] == "2025"));
@@ -925,9 +937,7 @@ mod tests {
     #[test]
     fn test_prune_unknown_column_passes_all() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "nonexistent".into(), op: FilterOp::Eq, value: "x".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "nonexistent".into(), op: FilterOp::Eq, value: "x".into() }];
         let result = prune_partitions(&parts, &filters);
         assert_eq!(result.len(), 4);
     }
@@ -935,9 +945,7 @@ mod tests {
     #[test]
     fn test_prune_no_match() {
         let parts = sample_partitions();
-        let filters = vec![PartitionFilter {
-            column: "region".into(), op: FilterOp::Eq, value: "APAC".into(),
-        }];
+        let filters = vec![PartitionFilter { column: "region".into(), op: FilterOp::Eq, value: "APAC".into() }];
         let result = prune_partitions(&parts, &filters);
         assert!(result.is_empty());
     }
@@ -961,18 +969,12 @@ mod tests {
         let all = unified.list_all_tables();
         assert_eq!(all.len(), 3);
 
-        let warehouse_tables: Vec<_> = all.iter()
-            .filter(|(p, _)| p == "warehouse")
-            .map(|(_, t)| t.clone())
-            .collect();
+        let warehouse_tables: Vec<_> = all.iter().filter(|(p, _)| p == "warehouse").map(|(_, t)| t.clone()).collect();
         assert_eq!(warehouse_tables.len(), 2);
         assert!(warehouse_tables.contains(&"orders".to_string()));
         assert!(warehouse_tables.contains(&"customers".to_string()));
 
-        let staging_tables: Vec<_> = all.iter()
-            .filter(|(p, _)| p == "staging")
-            .map(|(_, t)| t.clone())
-            .collect();
+        let staging_tables: Vec<_> = all.iter().filter(|(p, _)| p == "staging").map(|(_, t)| t.clone()).collect();
         assert_eq!(staging_tables.len(), 1);
         assert!(staging_tables.contains(&"raw_events".to_string()));
     }

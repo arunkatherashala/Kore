@@ -21,10 +21,12 @@ pub fn simd_sum(data: &[Option<f64>]) -> f64 {
     let mut acc = [0.0f64; 8];
     let vals: Vec<f64> = data.iter().filter_map(|x| *x).collect();
     let chunks = vals.chunks_exact(8);
-    let rem    = chunks.remainder();
+    let rem = chunks.remainder();
     for chunk in chunks {
         // 8 independent adds — LLVM vectorizes to 4×f64 SIMD or 8×f32
-        for i in 0..8 { acc[i] += chunk[i]; }
+        for i in 0..8 {
+            acc[i] += chunk[i];
+        }
     }
     acc.iter().sum::<f64>() + rem.iter().sum::<f64>()
 }
@@ -35,9 +37,11 @@ pub fn simd_sum_i64(data: &[Option<i64>]) -> i64 {
     let mut acc = [0i64; 8];
     let vals: Vec<i64> = data.iter().filter_map(|x| *x).collect();
     let chunks = vals.chunks_exact(8);
-    let rem    = chunks.remainder();
+    let rem = chunks.remainder();
     for chunk in chunks {
-        for i in 0..8 { acc[i] += chunk[i]; }
+        for i in 0..8 {
+            acc[i] += chunk[i];
+        }
     }
     acc.iter().sum::<i64>() + rem.iter().sum::<i64>()
 }
@@ -47,14 +51,24 @@ pub fn simd_sum_i64(data: &[Option<i64>]) -> i64 {
 pub fn simd_min(data: &[Option<f64>]) -> Option<f64> {
     let mut acc = [f64::INFINITY; 8];
     let vals: Vec<f64> = data.iter().filter_map(|x| *x).collect();
-    if vals.is_empty() { return None; }
+    if vals.is_empty() {
+        return None;
+    }
     let chunks = vals.chunks_exact(8);
-    let rem    = chunks.remainder();
+    let rem = chunks.remainder();
     for chunk in chunks {
-        for i in 0..8 { if chunk[i] < acc[i] { acc[i] = chunk[i]; } }
+        for i in 0..8 {
+            if chunk[i] < acc[i] {
+                acc[i] = chunk[i];
+            }
+        }
     }
     let mut m = acc.iter().copied().fold(f64::INFINITY, f64::min);
-    for &v in rem { if v < m { m = v; } }
+    for &v in rem {
+        if v < m {
+            m = v;
+        }
+    }
     Some(m)
 }
 
@@ -63,14 +77,24 @@ pub fn simd_min(data: &[Option<f64>]) -> Option<f64> {
 pub fn simd_max(data: &[Option<f64>]) -> Option<f64> {
     let mut acc = [f64::NEG_INFINITY; 8];
     let vals: Vec<f64> = data.iter().filter_map(|x| *x).collect();
-    if vals.is_empty() { return None; }
+    if vals.is_empty() {
+        return None;
+    }
     let chunks = vals.chunks_exact(8);
-    let rem    = chunks.remainder();
+    let rem = chunks.remainder();
     for chunk in chunks {
-        for i in 0..8 { if chunk[i] > acc[i] { acc[i] = chunk[i]; } }
+        for i in 0..8 {
+            if chunk[i] > acc[i] {
+                acc[i] = chunk[i];
+            }
+        }
     }
     let mut m = acc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    for &v in rem { if v > m { m = v; } }
+    for &v in rem {
+        if v > m {
+            m = v;
+        }
+    }
     Some(m)
 }
 
@@ -81,9 +105,11 @@ pub fn simd_count(data: &[Option<f64>]) -> usize {
     let mut acc = [0usize; 8];
     let bits: Vec<usize> = data.iter().map(|x| x.is_some() as usize).collect();
     let chunks = bits.chunks_exact(8);
-    let rem    = chunks.remainder();
+    let rem = chunks.remainder();
     for chunk in chunks {
-        for i in 0..8 { acc[i] += chunk[i]; }
+        for i in 0..8 {
+            acc[i] += chunk[i];
+        }
     }
     acc.iter().sum::<usize>() + rem.iter().sum::<usize>()
 }
@@ -115,10 +141,15 @@ pub fn simd_add_scalar(data: &[Option<f64>], scalar: f64) -> Vec<Option<f64>> {
     let mut out = Vec::with_capacity(data.len());
     let mut i = 0;
     while i + 8 <= data.len() {
-        for j in 0..8 { out.push(data[i + j].map(|v| v + scalar)); }
+        for j in 0..8 {
+            out.push(data[i + j].map(|v| v + scalar));
+        }
         i += 8;
     }
-    while i < data.len() { out.push(data[i].map(|v| v + scalar)); i += 1; }
+    while i < data.len() {
+        out.push(data[i].map(|v| v + scalar));
+        i += 1;
+    }
     out
 }
 
@@ -130,15 +161,18 @@ pub fn simd_add_cols(a: &[Option<f64>], b: &[Option<f64>]) -> Vec<Option<f64>> {
     let mut i = 0;
     while i + 8 <= a.len() {
         for j in 0..8 {
-            out.push(match (a[i+j], b[i+j]) {
+            out.push(match (a[i + j], b[i + j]) {
                 (Some(x), Some(y)) => Some(x + y),
-                _                  => None,
+                _ => None,
             });
         }
         i += 8;
     }
     while i < a.len() {
-        out.push(match (a[i], b[i]) { (Some(x), Some(y)) => Some(x+y), _ => None });
+        out.push(match (a[i], b[i]) {
+            (Some(x), Some(y)) => Some(x + y),
+            _ => None,
+        });
         i += 1;
     }
     out
@@ -152,12 +186,18 @@ pub fn simd_mul_cols(a: &[Option<f64>], b: &[Option<f64>]) -> Vec<Option<f64>> {
     let mut i = 0;
     while i + 8 <= a.len() {
         for j in 0..8 {
-            out.push(match (a[i+j], b[i+j]) { (Some(x), Some(y)) => Some(x*y), _ => None });
+            out.push(match (a[i + j], b[i + j]) {
+                (Some(x), Some(y)) => Some(x * y),
+                _ => None,
+            });
         }
         i += 8;
     }
     while i < a.len() {
-        out.push(match (a[i], b[i]) { (Some(x), Some(y)) => Some(x*y), _ => None });
+        out.push(match (a[i], b[i]) {
+            (Some(x), Some(y)) => Some(x * y),
+            _ => None,
+        });
         i += 1;
     }
     out
@@ -196,34 +236,38 @@ pub fn compact(data: &[Option<f64>]) -> Vec<f64> {
 
 #[derive(Debug, Clone)]
 pub struct VecAggResult {
-    pub col:   String,
-    pub sum:   f64,
+    pub col: String,
+    pub sum: f64,
     pub count: usize,
-    pub min:   Option<f64>,
-    pub max:   Option<f64>,
-    pub avg:   Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub avg: Option<f64>,
 }
 
 /// Compute sum/count/min/max/avg for every Float64 column in a block.
 pub fn vectorized_agg(block: &DataBlock) -> Vec<VecAggResult> {
-    block.columns.iter().filter_map(|col| {
-        if let ColumnData::Float64(v) = &col.data {
-            let s = simd_sum(v);
-            let n = simd_count(v);
-            let mn = simd_min(v);
-            let mx = simd_max(v);
-            Some(VecAggResult {
-                col:   col.name.clone(),
-                sum:   s,
-                count: n,
-                min:   mn,
-                max:   mx,
-                avg:   if n > 0 { Some(s / n as f64) } else { None },
-            })
-        } else {
-            None
-        }
-    }).collect()
+    block
+        .columns
+        .iter()
+        .filter_map(|col| {
+            if let ColumnData::Float64(v) = &col.data {
+                let s = simd_sum(v);
+                let n = simd_count(v);
+                let mn = simd_min(v);
+                let mx = simd_max(v);
+                Some(VecAggResult {
+                    col: col.name.clone(),
+                    sum: s,
+                    count: n,
+                    min: mn,
+                    max: mx,
+                    avg: if n > 0 { Some(s / n as f64) } else { None },
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Apply a bool mask to a DataBlock (filter rows where mask[i] == true).
@@ -231,9 +275,7 @@ pub fn apply_mask(block: &DataBlock, mask: &[bool]) -> Result<DataBlock, KoreErr
     if mask.len() != block.num_rows {
         return Err(KoreError::InvalidArgument("mask length mismatch".into()));
     }
-    let indices: Vec<usize> = mask.iter().enumerate()
-        .filter_map(|(i, &b)| if b { Some(i) } else { None })
-        .collect();
+    let indices: Vec<usize> = mask.iter().enumerate().filter_map(|(i, &b)| if b { Some(i) } else { None }).collect();
     Ok(block.select_rows(&indices))
 }
 
@@ -289,11 +331,10 @@ mod tests {
     fn test_vectorized_block_agg() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column { name: "revenue".into(), data: ColumnData::Float64(vec![
-                    Some(10.0), Some(20.0), None, Some(30.0), Some(40.0)
-                ]) },
-            ],
+            columns: vec![Column {
+                name: "revenue".into(),
+                data: ColumnData::Float64(vec![Some(10.0), Some(20.0), None, Some(30.0), Some(40.0)]),
+            }],
         };
         let results = vectorized_agg(&block);
         assert_eq!(results.len(), 1);
@@ -309,11 +350,10 @@ mod tests {
     fn test_apply_mask() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column { name: "v".into(), data: ColumnData::Int64(vec![
-                    Some(1), Some(2), Some(3), Some(4), Some(5)
-                ]) },
-            ],
+            columns: vec![Column {
+                name: "v".into(),
+                data: ColumnData::Int64(vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
+            }],
         };
         let mask = vec![true, false, true, false, true];
         let filtered = apply_mask(&block, &mask).unwrap();
@@ -323,7 +363,7 @@ mod tests {
     #[test]
     fn test_fill_null_compact() {
         let data = vec![Some(1.0), None, Some(3.0)];
-        let filled  = fill_null(&data, 0.0);
+        let filled = fill_null(&data, 0.0);
         assert_eq!(filled, vec![1.0, 0.0, 3.0]);
         let compact = compact(&data);
         assert_eq!(compact, vec![1.0, 3.0]);

@@ -10,19 +10,28 @@ use kore_core::{ColumnData, DataBlock};
 use kore_store::{v4, CompactOptions, DictSet, KoreReader, KoreWriter, SharedDict};
 use sha2::{Digest, Sha256};
 
-fn sha(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
+fn sha(b: &[u8]) -> String {
+    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
 
 fn expected() -> Vec<(String, usize, String)> {
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("v4_writer_bytes.txt");
-    std::fs::read_to_string(p).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        (f[0].to_string(), f[1].parse().unwrap(), f[2].to_string())
-    }).collect()
+    std::fs::read_to_string(p)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f[0].to_string(), f[1].parse().unwrap(), f[2].to_string())
+        })
+        .collect()
 }
 
 fn dicts_of(o: &CompactOptions) -> DictSet {
     let mut s = DictSet::new();
-    for (_, d) in &o.dicts { s.add(d.clone()); }
+    for (_, d) in &o.dicts {
+        s.add(d.clone());
+    }
     s
 }
 
@@ -31,7 +40,9 @@ fn same_values(a: &DataBlock, b: &DataBlock) {
     for (x, y) in a.columns.iter().zip(&b.columns) {
         assert_eq!(x.name, y.name);
         match (&x.data, &y.data) {
-            (ColumnData::Float64(p), ColumnData::Float64(q)) => assert!(p.iter().zip(q).all(|(u, v)| u.map(f64::to_bits) == v.map(f64::to_bits))),
+            (ColumnData::Float64(p), ColumnData::Float64(q)) => {
+                assert!(p.iter().zip(q).all(|(u, v)| u.map(f64::to_bits) == v.map(f64::to_bits)))
+            }
             _ => assert!((0..a.num_rows).all(|r| x.data.get_value(r) == y.data.get_value(r)), "column {}", x.name),
         }
     }
@@ -52,7 +63,9 @@ fn writer_bytes_match_bbbefd2c() {
     // batch API: same bytes per file
     let items: Vec<(&DataBlock, &CompactOptions)> = cases.iter().map(|(_, b, o)| (b, o)).collect();
     let many = KoreWriter::to_bytes_compact_many(&items).unwrap();
-    for (out, (_, _, wsha)) in many.iter().zip(&want) { assert_eq!(&sha(out), wsha); }
+    for (out, (_, _, wsha)) in many.iter().zip(&want) {
+        assert_eq!(&sha(out), wsha);
+    }
 }
 
 #[test]

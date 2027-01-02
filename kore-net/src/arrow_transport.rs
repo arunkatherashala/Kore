@@ -3,8 +3,8 @@
 //! Provides DataBlock <-> Arrow IPC bytes conversion for the shuffle path.
 //! Uses kore-arrow's compact format (50% smaller than MsgPack-serialized DataBlock).
 
+use kore_arrow::{ipc_decode, ipc_encode, ArrowBlock};
 use kore_core::DataBlock;
-use kore_arrow::{ArrowBlock, ipc_encode, ipc_decode};
 
 /// Encode a DataBlock into Arrow IPC bytes for network transfer.
 /// Returns compact binary representation (validity bitmaps, no Option overhead).
@@ -54,8 +54,11 @@ mod tests {
 
         let arrow_bytes = arrow_encode_block(&block);
         let json_bytes = serde_json::to_vec(&block).unwrap();
-        assert!(arrow_bytes.len() < json_bytes.len(),
+        assert!(
+            arrow_bytes.len() < json_bytes.len(),
             "Arrow IPC ({} bytes) should be smaller than JSON ({} bytes)",
-            arrow_bytes.len(), json_bytes.len());
+            arrow_bytes.len(),
+            json_bytes.len()
+        );
     }
 }

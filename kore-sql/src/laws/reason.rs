@@ -20,7 +20,10 @@ use crate::ast::*;
 
 /// A non-NULL value: numbers (integer and DOUBLE columns) as f64, text as is.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum V { N(f64), S(String) }
+pub(crate) enum V {
+    N(f64),
+    S(String),
+}
 
 /// Integers are only reasoned about where f64 is exact.
 const EXACT: f64 = 9_007_199_254_740_992.0;
@@ -39,14 +42,26 @@ pub(crate) struct Cons {
 fn tighter_lo(a: Option<(f64, bool)>, b: Option<(f64, bool)>) -> Option<(f64, bool)> {
     match (a, b) {
         (None, x) | (x, None) => x,
-        (Some((x, xi)), Some((y, yi))) => Some(if x > y { (x, xi) } else if y > x { (y, yi) } else { (x, xi && yi) }),
+        (Some((x, xi)), Some((y, yi))) => Some(if x > y {
+            (x, xi)
+        } else if y > x {
+            (y, yi)
+        } else {
+            (x, xi && yi)
+        }),
     }
 }
 
 fn tighter_hi(a: Option<(f64, bool)>, b: Option<(f64, bool)>) -> Option<(f64, bool)> {
     match (a, b) {
         (None, x) | (x, None) => x,
-        (Some((x, xi)), Some((y, yi))) => Some(if x < y { (x, xi) } else if y < x { (y, yi) } else { (x, xi && yi) }),
+        (Some((x, xi)), Some((y, yi))) => Some(if x < y {
+            (x, xi)
+        } else if y < x {
+            (y, yi)
+        } else {
+            (x, xi && yi)
+        }),
     }
 }
 
@@ -61,7 +76,11 @@ impl Cons {
             (None, Some(b)) => Some(b.clone()),
             (Some(a), Some(b)) => Some(a.into_iter().filter(|v| b.contains(v)).collect()),
         };
-        for x in &o.excl { if !self.excl.contains(x) { self.excl.push(x.clone()); } }
+        for x in &o.excl {
+            if !self.excl.contains(x) {
+                self.excl.push(x.clone());
+            }
+        }
     }
     fn and(&mut self, o: &Cons) {
         self.and_values(o);
@@ -71,11 +90,25 @@ impl Cons {
     /// The non-NULL value `v` is allowed.
     fn admits(&self, v: &V, int: bool) -> bool {
         if let V::N(x) = v {
-            if x.is_nan() || (int && x.fract() != 0.0) { return false; }
-            if let Some((l, i)) = self.lo { if !(*x > l || (i && *x == l)) { return false; } }
-            if let Some((h, i)) = self.hi { if !(*x < h || (i && *x == h)) { return false; } }
+            if x.is_nan() || (int && x.fract() != 0.0) {
+                return false;
+            }
+            if let Some((l, i)) = self.lo {
+                if !(*x > l || (i && *x == l)) {
+                    return false;
+                }
+            }
+            if let Some((h, i)) = self.hi {
+                if !(*x < h || (i && *x == h)) {
+                    return false;
+                }
+            }
         }
-        if let Some(s) = &self.set { if !s.contains(v) { return false; } }
+        if let Some(s) = &self.set {
+            if !s.contains(v) {
+                return false;
+            }
+        }
         !self.excl.contains(v)
     }
     /// Integer column: the bounds as inclusive integers.
@@ -90,7 +123,10 @@ impl Cons {
             (Some(l), Some(h)) if l.abs() < EXACT && h.abs() < EXACT && h - l < 64.0 => {
                 let mut v = Vec::new();
                 let mut k = l;
-                while k <= h { v.push(V::N(k)); k += 1.0; }
+                while k <= h {
+                    v.push(V::N(k));
+                    k += 1.0;
+                }
                 Some(v)
             }
             _ => None,
@@ -98,10 +134,18 @@ impl Cons {
     }
     /// No non-NULL value is allowed.
     fn values_empty(&self, int: bool) -> bool {
-        if let Some(s) = &self.set { return !s.iter().any(|v| self.admits(v, int)); }
+        if let Some(s) = &self.set {
+            return !s.iter().any(|v| self.admits(v, int));
+        }
         if int {
-            if let (Some(l), Some(h)) = self.int_bounds() { if l > h { return true; } }
-            if let Some(r) = self.small_int_range() { return !r.iter().any(|v| self.admits(v, int)); }
+            if let (Some(l), Some(h)) = self.int_bounds() {
+                if l > h {
+                    return true;
+                }
+            }
+            if let Some(r) = self.small_int_range() {
+                return !r.iter().any(|v| self.admits(v, int));
+            }
             return false;
         }
         match (self.lo, self.hi) {
@@ -117,13 +161,29 @@ impl Cons {
 
 /// Every row allowed by `e` is allowed by `a`.
 fn implies(e: &Cons, a: &Cons, int: bool) -> bool {
-    if e.empty(int) { return true; }
-    if a.isnull { return e.isnull; }
-    if a.nonnull && !e.nonnull { return false; }
-    if e.isnull { return !a.nonnull; }
-    let finite = match &e.set { Some(s) => Some(s.clone()), None if int => e.small_int_range(), None => None };
-    if let Some(s) = finite { return s.iter().filter(|v| e.admits(v, int)).all(|v| a.admits(v, int)); }
-    if a.set.is_some() { return false; }
+    if e.empty(int) {
+        return true;
+    }
+    if a.isnull {
+        return e.isnull;
+    }
+    if a.nonnull && !e.nonnull {
+        return false;
+    }
+    if e.isnull {
+        return !a.nonnull;
+    }
+    let finite = match &e.set {
+        Some(s) => Some(s.clone()),
+        None if int => e.small_int_range(),
+        None => None,
+    };
+    if let Some(s) = finite {
+        return s.iter().filter(|v| e.admits(v, int)).all(|v| a.admits(v, int));
+    }
+    if a.set.is_some() {
+        return false;
+    }
     let (elo, ehi) = if int {
         let (l, h) = e.int_bounds();
         (l.map(|x| (x, true)), h.map(|x| (x, true)))
@@ -131,10 +191,16 @@ fn implies(e: &Cons, a: &Cons, int: bool) -> bool {
         (e.lo, e.hi)
     };
     if let Some((al, ai)) = a.lo {
-        match elo { Some((el, ei)) if el > al || (el == al && (ai || !ei)) => {} _ => return false }
+        match elo {
+            Some((el, ei)) if el > al || (el == al && (ai || !ei)) => {}
+            _ => return false,
+        }
     }
     if let Some((ah, ai)) = a.hi {
-        match ehi { Some((eh, ei)) if eh < ah || (eh == ah && (ai || !ei)) => {} _ => return false }
+        match ehi {
+            Some((eh, ei)) if eh < ah || (eh == ah && (ai || !ei)) => {}
+            _ => return false,
+        }
     }
     a.excl.iter().all(|x| !e.admits(x, int))
 }
@@ -146,7 +212,12 @@ enum Form {
     /// Unconditional restriction of a column's non-NULL values.
     Restrict(usize, Cons),
     /// When the facts on `gcol` imply `guard`, restrict the non-NULL values of `target`.
-    Cond { gcol: usize, guard: Cons, target: usize, then: Cons },
+    Cond {
+        gcol: usize,
+        guard: Cons,
+        target: usize,
+        then: Cons,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -173,7 +244,9 @@ impl RLaw {
 
 /// Stored units -> the value compared in the column (`verify::num_viol` computes the same constant).
 fn stored(k: i64, float: bool) -> Option<f64> {
-    if (k as f64).abs() >= EXACT { return None; }
+    if (k as f64).abs() >= EXACT {
+        return None;
+    }
     Some(if float { k as f64 / 100.0 } else { k as f64 })
 }
 
@@ -190,7 +263,10 @@ fn form(b: &Bound, floats: &[bool]) -> Option<Form> {
     let float = |c: usize| floats.get(c).copied().unwrap_or(false);
     Some(match b {
         Bound::NotNull(c) => Form::NotNull(*c),
-        Bound::Neg(_) | Bound::Thr(..) => { let (c, r) = body_cons(b, floats)?; Form::Restrict(c, r) }
+        Bound::Neg(_) | Bound::Thr(..) => {
+            let (c, r) = body_cons(b, floats)?;
+            Form::Restrict(c, r)
+        }
         Bound::Dom(c, s) => {
             let set = s.iter().map(cat_v).collect::<Option<Vec<V>>>()?;
             Form::Restrict(*c, Cons { set: Some(set), ..Default::default() })
@@ -206,7 +282,9 @@ fn form(b: &Bound, floats: &[bool]) -> Option<Form> {
             let (gcol, guard) = match g {
                 BGuard::Eq(c, v) => (*c, Cons { nonnull: true, set: Some(vec![cat_v(v)?]), ..Default::default() }),
                 BGuard::Ne(c, v) => (*c, Cons { excl: vec![cat_v(v)?], ..Default::default() }),
-                BGuard::Out(c, v) => (*c, Cons { excl: v.iter().map(cat_v).collect::<Option<Vec<V>>>()?, ..Default::default() }),
+                BGuard::Out(c, v) => {
+                    (*c, Cons { excl: v.iter().map(cat_v).collect::<Option<Vec<V>>>()?, ..Default::default() })
+                }
             };
             Form::Cond { gcol, guard, target, then }
         }
@@ -243,14 +321,23 @@ pub(crate) fn atom(e: &Expr, b: &DataBlock, qual: &str, table: &str) -> Option<A
         Expr::BinOp { op, left, right } => {
             let (c, v, op) = match (colref(left), colref(right)) {
                 (Some(c), None) => (c, lit(right, k_of(c))?, op.clone()),
-                (None, Some(c)) => (c, lit(left, k_of(c))?, match op {
-                    BinOpKind::Lt => BinOpKind::Gt, BinOpKind::Le => BinOpKind::Ge,
-                    BinOpKind::Gt => BinOpKind::Lt, BinOpKind::Ge => BinOpKind::Le,
-                    o => o.clone(),
-                }),
+                (None, Some(c)) => (
+                    c,
+                    lit(left, k_of(c))?,
+                    match op {
+                        BinOpKind::Lt => BinOpKind::Gt,
+                        BinOpKind::Le => BinOpKind::Ge,
+                        BinOpKind::Gt => BinOpKind::Lt,
+                        BinOpKind::Ge => BinOpKind::Le,
+                        o => o.clone(),
+                    },
+                ),
                 _ => return None,
             };
-            let num = |v: &V| match v { V::N(x) => Some(*x), _ => None };
+            let num = |v: &V| match v {
+                V::N(x) => Some(*x),
+                _ => None,
+            };
             let d = Cons::default();
             match op {
                 BinOpKind::Eq => nn(c, Cons { set: Some(vec![v]), ..d }),
@@ -265,8 +352,14 @@ pub(crate) fn atom(e: &Expr, b: &DataBlock, qual: &str, table: &str) -> Option<A
         Expr::In { expr, values, negated } => {
             let c = colref(expr)?;
             let vs = values.iter().map(|x| lit(x, k_of(c))).collect::<Option<Vec<V>>>()?;
-            if vs.is_empty() { return None; }
-            if *negated { nn(c, Cons { excl: vs, ..Default::default() }) } else { nn(c, Cons { set: Some(vs), ..Default::default() }) }
+            if vs.is_empty() {
+                return None;
+            }
+            if *negated {
+                nn(c, Cons { excl: vs, ..Default::default() })
+            } else {
+                nn(c, Cons { set: Some(vs), ..Default::default() })
+            }
         }
         Expr::Between { expr, low, high, negated: false } => {
             let c = colref(expr)?;
@@ -275,8 +368,14 @@ pub(crate) fn atom(e: &Expr, b: &DataBlock, qual: &str, table: &str) -> Option<A
                 _ => None,
             }
         }
-        Expr::IsNull(x) => { let c = colref(x)?; (k_of(c) != Kind::Other).then(|| Atom { col: c, cons: Cons { isnull: true, ..Default::default() } }) }
-        Expr::IsNotNull(x) => { let c = colref(x)?; (k_of(c) != Kind::Other).then(|| Atom { col: c, cons: Cons { nonnull: true, ..Default::default() } }) }
+        Expr::IsNull(x) => {
+            let c = colref(x)?;
+            (k_of(c) != Kind::Other).then(|| Atom { col: c, cons: Cons { isnull: true, ..Default::default() } })
+        }
+        Expr::IsNotNull(x) => {
+            let c = colref(x)?;
+            (k_of(c) != Kind::Other).then(|| Atom { col: c, cons: Cons { nonnull: true, ..Default::default() } })
+        }
         _ => None,
     }
 }
@@ -284,12 +383,19 @@ pub(crate) fn atom(e: &Expr, b: &DataBlock, qual: &str, table: &str) -> Option<A
 /// The facts implied by `atoms` (except `skip`) and the laws in `use_law`.
 fn closure(laws: &[RLaw], use_law: &[bool], atoms: &[&Atom], ints: &[bool]) -> Vec<Cons> {
     let mut eff = vec![Cons::default(); ints.len()];
-    for a in atoms { eff[a.col].and(&a.cons); }
+    for a in atoms {
+        eff[a.col].and(&a.cons);
+    }
     for _round in 0..32 {
         let mut changed = false;
         for (l, _) in laws.iter().zip(use_law).filter(|(_, u)| **u) {
             match &l.f {
-                Form::NotNull(c) => if !eff[*c].nonnull { eff[*c].nonnull = true; changed = true; },
+                Form::NotNull(c) => {
+                    if !eff[*c].nonnull {
+                        eff[*c].nonnull = true;
+                        changed = true;
+                    }
+                }
                 Form::Restrict(c, r) => {
                     let before = eff[*c].clone();
                     eff[*c].and_values(r);
@@ -304,20 +410,28 @@ fn closure(laws: &[RLaw], use_law: &[bool], atoms: &[&Atom], ints: &[bool]) -> V
                 }
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
     eff
 }
 
-fn int_cols(b: &DataBlock) -> Vec<bool> { b.columns.iter().map(|c| kind(c) == Kind::Int).collect() }
+fn int_cols(b: &DataBlock) -> Vec<bool> {
+    b.columns.iter().map(|c| kind(c) == Kind::Int).collect()
+}
 
 /// Greedy minimal law set (indices) for which `holds` stays true, starting from all laws.
 fn minimal(n: usize, holds: &dyn Fn(&[bool]) -> bool) -> Option<Vec<usize>> {
     let mut on = vec![true; n];
-    if !holds(&on) || holds(&vec![false; n]) { return None; }
+    if !holds(&on) || holds(&vec![false; n]) {
+        return None;
+    }
     for i in 0..n {
         on[i] = false;
-        if !holds(&on) { on[i] = true; }
+        if !holds(&on) {
+            on[i] = true;
+        }
     }
     Some((0..n).filter(|&i| on[i]).collect())
 }
@@ -334,11 +448,17 @@ pub(crate) fn implied(laws: &[RLaw], atoms: &[Atom], b: &DataBlock) -> Vec<(usiz
     let ints = int_cols(b);
     let mut dropped: Vec<(usize, Vec<usize>)> = Vec::new();
     for k in 0..atoms.len() {
-        let rest: Vec<&Atom> = atoms.iter().enumerate()
-            .filter(|(i, _)| *i != k && !dropped.iter().any(|(d, _)| d == i)).map(|(_, a)| a).collect();
+        let rest: Vec<&Atom> = atoms
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k && !dropped.iter().any(|(d, _)| d == i))
+            .map(|(_, a)| a)
+            .collect();
         let a = &atoms[k];
         let holds = |on: &[bool]| implies(&closure(laws, on, &rest, &ints)[a.col], &a.cons, ints[a.col]);
-        if let Some(used) = minimal(laws.len(), &holds) { dropped.push((k, used)); }
+        if let Some(used) = minimal(laws.len(), &holds) {
+            dropped.push((k, used));
+        }
     }
     dropped
 }
@@ -347,7 +467,9 @@ pub(crate) fn implied(laws: &[RLaw], atoms: &[Atom], b: &DataBlock) -> Vec<(usiz
 mod tests {
     use super::*;
 
-    fn iv(lo: Option<(f64, bool)>, hi: Option<(f64, bool)>) -> Cons { Cons { nonnull: true, lo, hi, ..Default::default() } }
+    fn iv(lo: Option<(f64, bool)>, hi: Option<(f64, bool)>) -> Cons {
+        Cons { nonnull: true, lo, hi, ..Default::default() }
+    }
 
     #[test]
     fn interval_logic() {

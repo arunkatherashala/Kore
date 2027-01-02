@@ -32,25 +32,18 @@
 // ─── Re-export core algorithms from sub-crates ─────────────────────────────────
 
 // From kore-ml3: Linear, Logistic, PCA, SVM, KNN
-pub use kore_ml3::{
-    LinearRegressor, LogisticRegressor, PCA,
-    LinearSVM, KNearestNeighbors,
-    metrics::*,
-};
+pub use kore_ml3::{metrics::*, KNearestNeighbors, LinearRegressor, LinearSVM, LogisticRegressor, PCA};
 
 // From kore-ml2: Decision Tree, Random Forest, Gradient Boosting, Naive Bayes
 pub use kore_ml2::{
-    DecisionTree, RandomForestClassifier, RandomForestRegressor,
-    GradientBoostingRegressor, GaussianNaiveBayes,
+    DecisionTree, GaussianNaiveBayes, GradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor,
 };
 
 // From kore-mlx: K-Means
 pub use kore_mlx::KMeans;
 
 // GPU matrix operations
-pub use kore_gpu::gpu_matops::{
-    GpuMatrix, gemm, batch_norm, relu, sigmoid, softmax, transpose,
-};
+pub use kore_gpu::gpu_matops::{batch_norm, gemm, relu, sigmoid, softmax, transpose, GpuMatrix};
 
 use kore_core::{DataBlock, Estimator, KoreError};
 use serde::{Deserialize, Serialize};
@@ -124,7 +117,7 @@ pub trait MLModel: Estimator {
 #[derive(Debug)]
 pub struct ModelTrainer {
     pub config: DistributedTrainingConfig,
-    pub validation_split: f64,      // 0.0-1.0
+    pub validation_split: f64, // 0.0-1.0
     pub early_stopping_patience: usize,
     pub verbose: bool,
 }
@@ -141,7 +134,9 @@ impl Default for ModelTrainer {
 }
 
 impl ModelTrainer {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn with_workers(mut self, n: usize) -> Self {
         self.config.num_workers = n;
@@ -236,16 +231,13 @@ pub fn cross_validate(
 /// Voting ensemble combiner
 #[derive(Debug, Clone)]
 pub struct VotingEnsemble {
-    pub models: Vec<String>,  // Model serialized bytes
-    pub weights: Vec<f64>,    // Voting weights
+    pub models: Vec<String>, // Model serialized bytes
+    pub weights: Vec<f64>,   // Voting weights
 }
 
 impl VotingEnsemble {
     pub fn new() -> Self {
-        Self {
-            models: vec![],
-            weights: vec![],
-        }
+        Self { models: vec![], weights: vec![] }
     }
 
     pub fn add_model(&mut self, model_bytes: String, weight: f64) {
@@ -271,9 +263,7 @@ mod tests {
 
     #[test]
     fn test_distributed_config() {
-        let config = DistributedTrainingConfig::default()
-            .with_workers(4)
-            .with_batch_size(64);
+        let config = DistributedTrainingConfig::default().with_workers(4).with_batch_size(64);
         assert_eq!(config.num_workers, 4);
         assert_eq!(config.local_batch_size, 64);
         assert_eq!(config.total_batch_size, 256);

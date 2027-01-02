@@ -4,8 +4,8 @@ use kore_core::{DataBlock, Estimator, KoreError, Transformer};
 
 pub struct Pipeline {
     transformers: Vec<Box<dyn Transformer>>,
-    estimator:    Option<Box<dyn Estimator>>,
-    target_col:   String,
+    estimator: Option<Box<dyn Estimator>>,
+    target_col: String,
 }
 
 impl Pipeline {
@@ -48,16 +48,15 @@ impl Pipeline {
     /// Transform then predict with the estimator.
     pub fn predict(&self, data: &DataBlock) -> Result<Vec<f64>, KoreError> {
         let transformed = self.transform(data)?;
-        self.estimator
-            .as_ref()
-            .ok_or(KoreError::NotFitted)?
-            .predict(&transformed)
+        self.estimator.as_ref().ok_or(KoreError::NotFitted)?.predict(&transformed)
     }
 
     /// Names of all stages for introspection.
     pub fn stage_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.transformers.iter().map(|t| t.name()).collect();
-        if let Some(e) = &self.estimator { names.push(e.name()); }
+        if let Some(e) = &self.estimator {
+            names.push(e.name());
+        }
         names
     }
 }
@@ -67,16 +66,17 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transformer::StandardScaler;
     use kore_core::{Column, DataBlock};
     use kore_ml2::GradientBoostingRegressor;
-    use crate::transformer::StandardScaler;
 
     fn make_data(n: usize) -> DataBlock {
         DataBlock::new(vec![
             Column::float64("x1", (0..n).map(|i| Some(i as f64)).collect()),
             Column::float64("x2", (0..n).map(|i| Some(i as f64 * 0.5)).collect()),
-            Column::float64("y",  (0..n).map(|i| Some(i as f64 * 2.0 + 1.0)).collect()),
-        ]).unwrap()
+            Column::float64("y", (0..n).map(|i| Some(i as f64 * 2.0 + 1.0)).collect()),
+        ])
+        .unwrap()
     }
 
     #[test]

@@ -3,16 +3,27 @@ use kore_store::{reader::KoreReader, KoreWriter};
 
 fn block() -> DataBlock {
     let mut s = 7u64;
-    let mut rnd = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
     DataBlock::new(vec![
         Column::int64("a", (0..1000).map(Some).collect()),
         Column::float64("b", (0..1000).map(|_| Some((rnd() % 1_000_000) as f64 / 7.0)).collect()),
         Column::str_col("c", (0..1000).map(|i| Some(format!("row-{i}"))).collect()),
-        Column::int64("big", (0..100_000).map(|_| Some(rnd() as i64)).take(1000).map(Some).map(|x| x.flatten()).collect()),
-    ]).unwrap()
+        Column::int64(
+            "big",
+            (0..100_000).map(|_| Some(rnd() as i64)).take(1000).map(Some).map(|x| x.flatten()).collect(),
+        ),
+    ])
+    .unwrap()
 }
 
-fn names(b: &DataBlock) -> Vec<&str> { b.columns.iter().map(|c| c.name.as_str()).collect() }
+fn names(b: &DataBlock) -> Vec<&str> {
+    b.columns.iter().map(|c| c.name.as_str()).collect()
+}
 
 #[test]
 fn projection_returns_requested_columns_in_requested_order() {

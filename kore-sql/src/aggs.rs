@@ -34,13 +34,27 @@ pub struct AggInput {
 pub fn key_of(v: &V, out: &mut String) {
     match v {
         V::Null => out.push('n'),
-        V::Int(i) => { out.push('i'); out.push_str(&i.to_string()); }
-        V::Float(f) => {
-            if f.is_nan() { out.push_str("fnan"); }
-            else if f.fract() == 0.0 && f.abs() < 9.0e15 { out.push('i'); out.push_str(&(*f as i64).to_string()); }
-            else { out.push('f'); out.push_str(&format!("{:?}", f)); }
+        V::Int(i) => {
+            out.push('i');
+            out.push_str(&i.to_string());
         }
-        V::Str(s) => { out.push('s'); out.push_str(&s.len().to_string()); out.push(':'); out.push_str(s); }
+        V::Float(f) => {
+            if f.is_nan() {
+                out.push_str("fnan");
+            } else if f.fract() == 0.0 && f.abs() < 9.0e15 {
+                out.push('i');
+                out.push_str(&(*f as i64).to_string());
+            } else {
+                out.push('f');
+                out.push_str(&format!("{:?}", f));
+            }
+        }
+        V::Str(s) => {
+            out.push('s');
+            out.push_str(&s.len().to_string());
+            out.push(':');
+            out.push_str(s);
+        }
         V::Bool(b) => out.push(if *b { 't' } else { 'F' }),
     }
     out.push('\u{1}');
@@ -48,14 +62,23 @@ pub fn key_of(v: &V, out: &mut String) {
 
 pub fn row_key(vals: &[V]) -> String {
     let mut s = String::new();
-    for v in vals { key_of(v, &mut s); }
+    for v in vals {
+        key_of(v, &mut s);
+    }
     s
 }
 
 /// Borrowed DISTINCT key with the same equality as `key_of` (integral floats equal ints, NaN equals NaN),
 /// so DISTINCT does not build a text key per row.
 #[derive(PartialEq, Eq, Hash)]
-enum DKey<'a> { Null, Int(i64), Float(u64), NaN, Str(&'a str), Bool(bool) }
+enum DKey<'a> {
+    Null,
+    Int(i64),
+    Float(u64),
+    NaN,
+    Str(&'a str),
+    Bool(bool),
+}
 
 fn dkey(v: &V) -> DKey<'_> {
     match v {
@@ -78,7 +101,12 @@ pub fn total_cmp(a: &V, b: &V) -> Ordering {
     }
     cmp_vals(a, b).unwrap_or_else(|| {
         // incomparable kinds (string vs number that does not parse): order by type then text
-        let rank = |v: &V| match v { V::Bool(_) => 0, V::Int(_) | V::Float(_) => 1, V::Str(_) => 2, V::Null => 3 };
+        let rank = |v: &V| match v {
+            V::Bool(_) => 0,
+            V::Int(_) | V::Float(_) => 1,
+            V::Str(_) => 2,
+            V::Null => 3,
+        };
         rank(a).cmp(&rank(b)).then_with(|| to_str(a).cmp(&to_str(b)))
     })
 }
@@ -88,7 +116,9 @@ pub fn total_cmp(a: &V, b: &V) -> Ordering {
 /// `testing::set_old_float_order` it is `f64::total_cmp` again (-0.0 before 0.0).
 #[inline]
 pub fn order_cmp_f64(a: f64, b: f64) -> Ordering {
-    if crate::testing::old_float_order() { return a.total_cmp(&b); }
+    if crate::testing::old_float_order() {
+        return a.total_cmp(&b);
+    }
     match a.partial_cmp(&b) {
         Some(o) => o,
         None => a.is_nan().cmp(&b.is_nan()),
@@ -99,12 +129,16 @@ pub fn order_cmp_f64(a: f64, b: f64) -> Ordering {
 /// (MIN / MAX keep `total_cmp`.)
 #[inline]
 pub fn order_cmp(a: &V, b: &V) -> Ordering {
-    if let (V::Float(x), V::Float(y)) = (a, b) { return order_cmp_f64(*x, *y); }
+    if let (V::Float(x), V::Float(y)) = (a, b) {
+        return order_cmp_f64(*x, *y);
+    }
     total_cmp(a, b)
 }
 
 pub fn percentile_interp(sorted: &[f64], p: f64) -> Option<f64> {
-    if sorted.is_empty() || !(0.0..=1.0).contains(&p) { return None; }
+    if sorted.is_empty() || !(0.0..=1.0).contains(&p) {
+        return None;
+    }
     let pos = (sorted.len() - 1) as f64 * p;
     let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
     Some(sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64))
@@ -142,7 +176,9 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                 let mut seen: DSet<Vec<DKey>> = DSet::default();
                 live.filter(|&r| seen.insert((0..nargs).map(|k| dkey(arg(k, r))).collect())).count() as i64
             }
-        } else { live.count() as i64 }));
+        } else {
+            live.count() as i64
+        }));
     }
     if nargs == 0 {
         return Err(KoreError::InvalidArgument(format!("{name}() needs an argument")));
@@ -166,16 +202,26 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
 
     Ok(match name {
         "SUM" => {
-            if live.is_empty() { return Ok(V::Null); }
+            if live.is_empty() {
+                return Ok(V::Null);
+            }
             if live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) {
                 let total: i128 = live.iter().map(|&r| if let V::Int(i) = arg(0, r) { *i as i128 } else { 0 }).sum();
                 match i64::try_from(total) {
                     Ok(v) => V::Int(v),
-                    Err(_) => return Err(KoreError::InvalidArgument(format!("SUM overflow: integer sum {total} exceeds BIGINT range"))),
+                    Err(_) => {
+                        return Err(KoreError::InvalidArgument(format!(
+                            "SUM overflow: integer sum {total} exceeds BIGINT range"
+                        )))
+                    }
                 }
             } else {
                 let xs = floats(&live);
-                if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum()) }
+                if xs.is_empty() {
+                    V::Null
+                } else {
+                    V::Float(xs.iter().sum())
+                }
             }
         }
         "AVG" if !live.is_empty() && live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) => {
@@ -183,7 +229,14 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
             let total: i128 = live.iter().map(|&r| if let V::Int(i) = arg(0, r) { *i as i128 } else { 0 }).sum();
             V::Float(total as f64 / live.len() as f64)
         }
-        "AVG" => { let xs = floats(&live); if xs.is_empty() { V::Null } else { V::Float(xs.iter().sum::<f64>() / xs.len() as f64) } }
+        "AVG" => {
+            let xs = floats(&live);
+            if xs.is_empty() {
+                V::Null
+            } else {
+                V::Float(xs.iter().sum::<f64>() / xs.len() as f64)
+            }
+        }
         "MIN" | "MAX" => {
             // exact decimals too wide for a double are text, but compare as numbers
             if live.iter().any(|&r| matches!(arg(0, r), V::Str(s) if crate::scalar::may_be_wide_decimal(s))) {
@@ -201,7 +254,11 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                     None => Some(v),
                     Some(b) => {
                         let o = total_cmp(v, b);
-                        if (name == "MIN" && o == Ordering::Less) || (name == "MAX" && o == Ordering::Greater) { Some(v) } else { Some(b) }
+                        if (name == "MIN" && o == Ordering::Less) || (name == "MAX" && o == Ordering::Greater) {
+                            Some(v)
+                        } else {
+                            Some(b)
+                        }
                     }
                 };
             }
@@ -210,21 +267,29 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         "STDDEV" | "STDDEV_POP" | "VARIANCE" | "VAR_POP" => {
             let xs = floats(&live);
             let pop = name.ends_with("_POP");
-            if xs.is_empty() || (!pop && xs.len() < 2) { return Ok(V::Null); }
+            if xs.is_empty() || (!pop && xs.len() < 2) {
+                return Ok(V::Null);
+            }
             let (_, m2) = moments(&xs);
             let var = m2 / if pop { xs.len() as f64 } else { (xs.len() - 1) as f64 };
             V::Float(if name.starts_with("STD") { var.sqrt() } else { var })
         }
         "MEDIAN" | "PERCENTILE" | "PERCENTILE_CONT" | "PERCENTILE_DISC" | "PERCENTILE_APPROX" => {
-            let p = if name == "MEDIAN" { 0.5 } else {
+            let p = if name == "MEDIAN" {
+                0.5
+            } else {
                 match inp.args.get(1).and_then(|a| a.first()).and_then(num) {
                     Some(p) => p,
                     None => return Err(KoreError::InvalidArgument(format!("{name} needs a percentage"))),
                 }
             };
-            if !(0.0..=1.0).contains(&p) { return Err(KoreError::InvalidArgument(format!("{name}: percentage must be between 0 and 1"))); }
+            if !(0.0..=1.0).contains(&p) {
+                return Err(KoreError::InvalidArgument(format!("{name}: percentage must be between 0 and 1")));
+            }
             let mut xs = floats(&live);
-            if xs.is_empty() { return Ok(V::Null); }
+            if xs.is_empty() {
+                return Ok(V::Null);
+            }
             xs.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
             match name {
                 "PERCENTILE_DISC" | "PERCENTILE_APPROX" => {
@@ -232,13 +297,19 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                     let idx = ((p * xs.len() as f64).ceil() as usize).clamp(1, xs.len()) - 1;
                     let v = xs[idx];
                     // keep integers integral
-                    if live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) { V::Int(v as i64) } else { V::Float(v) }
+                    if live.iter().all(|&r| matches!(arg(0, r), V::Int(_))) {
+                        V::Int(v as i64)
+                    } else {
+                        V::Float(v)
+                    }
                 }
                 _ => V::Float(percentile_interp(&xs, p).unwrap_or(f64::NAN)),
             }
         }
         "STRING_AGG" => {
-            if live.is_empty() { return Ok(V::Null); }
+            if live.is_empty() {
+                return Ok(V::Null);
+            }
             let sep = inp.args.get(1).and_then(|a| a.first()).and_then(to_str).unwrap_or_else(|| ",".into());
             V::Str(live.iter().filter_map(|&r| to_str(arg(0, r))).collect::<Vec<_>>().join(&sep))
         }
@@ -246,13 +317,16 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
             let mut items: Vec<V> = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for &r in &live {
-                if name == "COLLECT_SET" && !seen.insert(row_key(&[arg(0, r).clone()])) { continue; }
+                if name == "COLLECT_SET" && !seen.insert(row_key(&[arg(0, r).clone()])) {
+                    continue;
+                }
                 items.push(arg(0, r).clone());
             }
             crate::arrays::encode(&items)
         }
         "FIRST" | "ANY_VALUE" => {
-            let ignore = name == "ANY_VALUE" || inp.args.get(1).and_then(|a| a.first()).map_or(false, |v| matches!(v, V::Bool(true)));
+            let ignore = name == "ANY_VALUE"
+                || inp.args.get(1).and_then(|a| a.first()).map_or(false, |v| matches!(v, V::Bool(true)));
             let pool: Vec<usize> = if ignore { live.clone() } else { rows.clone() };
             pool.first().map(|&r| arg(0, r).clone()).unwrap_or(V::Null)
         }
@@ -269,7 +343,10 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                 let k = row_key(&[arg(0, r).clone()]);
                 match index.get(&k) {
                     Some(&i) => counts[i].1 += 1,
-                    None => { index.insert(k, counts.len()); counts.push((arg(0, r).clone(), 1)); }
+                    None => {
+                        index.insert(k, counts.len());
+                        counts.push((arg(0, r).clone(), 1));
+                    }
                 }
             }
             // MODE() WITHIN GROUP (ORDER BY x [DESC]) passes a desc flag: ties go to the first
@@ -284,29 +361,54 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                     Some(b) => match ordered_desc {
                         Some(desc) => {
                             let o = total_cmp(&c.0, &b.0);
-                            if desc { o == Ordering::Greater } else { o == Ordering::Less }
+                            if desc {
+                                o == Ordering::Greater
+                            } else {
+                                o == Ordering::Less
+                            }
                         }
                         None => false,
                     },
                 };
-                if better { best = Some(c); }
+                if better {
+                    best = Some(c);
+                }
             }
             best.map(|b| b.0.clone()).unwrap_or(V::Null)
         }
         "COUNT_IF" => V::Int(rows.iter().filter(|&&r| matches!(arg(0, r), V::Bool(true))).count() as i64),
         "BOOL_AND" | "BOOL_OR" => {
-            let bs: Vec<bool> = live.iter().filter_map(|&r| match arg(0, r) { V::Bool(b) => Some(*b), V::Int(i) => Some(*i != 0), _ => None }).collect();
-            if bs.is_empty() { V::Null } else if name == "BOOL_AND" { V::Bool(bs.iter().all(|b| *b)) } else { V::Bool(bs.iter().any(|b| *b)) }
+            let bs: Vec<bool> = live
+                .iter()
+                .filter_map(|&r| match arg(0, r) {
+                    V::Bool(b) => Some(*b),
+                    V::Int(i) => Some(*i != 0),
+                    _ => None,
+                })
+                .collect();
+            if bs.is_empty() {
+                V::Null
+            } else if name == "BOOL_AND" {
+                V::Bool(bs.iter().all(|b| *b))
+            } else {
+                V::Bool(bs.iter().any(|b| *b))
+            }
         }
         "MAX_BY" | "MIN_BY" => {
             let mut best: Option<usize> = None;
             for &r in &rows {
-                if matches!(arg(1, r), V::Null) { continue; }
+                if matches!(arg(1, r), V::Null) {
+                    continue;
+                }
                 best = match best {
                     None => Some(r),
                     Some(b) => {
                         let o = total_cmp(arg(1, r), arg(1, b));
-                        if (name == "MAX_BY" && o == Ordering::Greater) || (name == "MIN_BY" && o == Ordering::Less) { Some(r) } else { Some(b) }
+                        if (name == "MAX_BY" && o == Ordering::Greater) || (name == "MIN_BY" && o == Ordering::Less) {
+                            Some(r)
+                        } else {
+                            Some(b)
+                        }
                     }
                 };
             }
@@ -317,28 +419,44 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
             V::Int(live.iter().filter(|&&r| seen.insert(row_key(&[arg(0, r).clone()]))).count() as i64)
         }
         "CORR" | "COVAR_POP" | "COVAR_SAMP" => {
-            if nargs < 2 { return Err(KoreError::InvalidArgument(format!("{name} needs two arguments"))); }
-            let pairs: Vec<(f64, f64)> = rows.iter().filter_map(|&r| Some((num(arg(0, r))?, num(arg(1, r))?))).collect();
+            if nargs < 2 {
+                return Err(KoreError::InvalidArgument(format!("{name} needs two arguments")));
+            }
+            let pairs: Vec<(f64, f64)> =
+                rows.iter().filter_map(|&r| Some((num(arg(0, r))?, num(arg(1, r))?))).collect();
             let n = pairs.len() as f64;
-            if pairs.is_empty() || (name == "COVAR_SAMP" && pairs.len() < 2) { return Ok(V::Null); }
+            if pairs.is_empty() || (name == "COVAR_SAMP" && pairs.len() < 2) {
+                return Ok(V::Null);
+            }
             let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
             let cov = pairs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>();
             match name {
                 "COVAR_POP" => V::Float(cov / n),
                 "COVAR_SAMP" => V::Float(cov / (n - 1.0)),
                 _ => {
-                    let (sx, sy) = (pairs.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>(), pairs.iter().map(|p| (p.1 - my).powi(2)).sum::<f64>());
-                    if sx == 0.0 || sy == 0.0 { V::Null } else { V::Float(cov / (sx * sy).sqrt()) }
+                    let (sx, sy) = (
+                        pairs.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>(),
+                        pairs.iter().map(|p| (p.1 - my).powi(2)).sum::<f64>(),
+                    );
+                    if sx == 0.0 || sy == 0.0 {
+                        V::Null
+                    } else {
+                        V::Float(cov / (sx * sy).sqrt())
+                    }
                 }
             }
         }
         "SKEWNESS" | "KURTOSIS" => {
             let xs = floats(&live);
-            if xs.is_empty() { return Ok(V::Null); }
+            if xs.is_empty() {
+                return Ok(V::Null);
+            }
             let n = xs.len() as f64;
             let (mean, m2s) = moments(&xs);
             let m2 = m2s / n;
-            if m2 == 0.0 { return Ok(V::Null); }
+            if m2 == 0.0 {
+                return Ok(V::Null);
+            }
             if name == "SKEWNESS" {
                 let m3 = xs.iter().map(|x| (x - mean).powi(3)).sum::<f64>() / n;
                 V::Float(m3 / m2.powf(1.5))
@@ -350,18 +468,36 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         "BIT_AND" | "BIT_OR" | "BIT_XOR" => {
             let mut acc: Option<i64> = None;
             for &r in &live {
-                let x = match arg(0, r) { V::Int(i) => *i, V::Float(f) if f.fract() == 0.0 => *f as i64, V::Bool(b) => *b as i64, _ => return Err(KoreError::InvalidArgument(format!("{name} needs an integer argument"))) };
-                acc = Some(match (acc, name) { (None, _) => x, (Some(a), "BIT_AND") => a & x, (Some(a), "BIT_OR") => a | x, (Some(a), _) => a ^ x });
+                let x = match arg(0, r) {
+                    V::Int(i) => *i,
+                    V::Float(f) if f.fract() == 0.0 => *f as i64,
+                    V::Bool(b) => *b as i64,
+                    _ => return Err(KoreError::InvalidArgument(format!("{name} needs an integer argument"))),
+                };
+                acc = Some(match (acc, name) {
+                    (None, _) => x,
+                    (Some(a), "BIT_AND") => a & x,
+                    (Some(a), "BIT_OR") => a | x,
+                    (Some(a), _) => a ^ x,
+                });
             }
             acc.map(V::Int).unwrap_or(V::Null)
         }
-        "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_R2" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_SXX" | "REGR_SYY" | "REGR_SXY" => {
-            if nargs < 2 { return Err(KoreError::InvalidArgument(format!("{name} needs two arguments (y, x)"))); }
+        "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_R2" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_SXX"
+        | "REGR_SYY" | "REGR_SXY" => {
+            if nargs < 2 {
+                return Err(KoreError::InvalidArgument(format!("{name} needs two arguments (y, x)")));
+            }
             // Spark: arguments are (y, x); only rows where both are non-NULL count
-            let pairs: Vec<(f64, f64)> = rows.iter().filter_map(|&r| Some((num(arg(0, r))?, num(arg(1, r))?))).collect();
+            let pairs: Vec<(f64, f64)> =
+                rows.iter().filter_map(|&r| Some((num(arg(0, r))?, num(arg(1, r))?))).collect();
             let n = pairs.len() as f64;
-            if name == "REGR_COUNT" { return Ok(V::Int(pairs.len() as i64)); }
-            if pairs.is_empty() { return Ok(V::Null); }
+            if name == "REGR_COUNT" {
+                return Ok(V::Int(pairs.len() as i64));
+            }
+            if pairs.is_empty() {
+                return Ok(V::Null);
+            }
             let (my, mx) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
             let sxx = pairs.iter().map(|p| (p.1 - mx).powi(2)).sum::<f64>();
             let syy = pairs.iter().map(|p| (p.0 - my).powi(2)).sum::<f64>();
@@ -372,14 +508,39 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                 "REGR_SXX" => V::Float(sxx),
                 "REGR_SYY" => V::Float(syy),
                 "REGR_SXY" => V::Float(sxy),
-                "REGR_SLOPE" => if sxx == 0.0 { V::Null } else { V::Float(sxy / sxx) },
-                "REGR_INTERCEPT" => if sxx == 0.0 { V::Null } else { V::Float(my - sxy / sxx * mx) },
-                _ => if sxx == 0.0 { V::Null } else if syy == 0.0 { V::Float(1.0) } else { V::Float(sxy * sxy / (sxx * syy)) },
+                "REGR_SLOPE" => {
+                    if sxx == 0.0 {
+                        V::Null
+                    } else {
+                        V::Float(sxy / sxx)
+                    }
+                }
+                "REGR_INTERCEPT" => {
+                    if sxx == 0.0 {
+                        V::Null
+                    } else {
+                        V::Float(my - sxy / sxx * mx)
+                    }
+                }
+                _ => {
+                    if sxx == 0.0 {
+                        V::Null
+                    } else if syy == 0.0 {
+                        V::Float(1.0)
+                    } else {
+                        V::Float(sxy * sxy / (sxx * syy))
+                    }
+                }
             }
         }
         "FFT_MAG" | "DOMINANT_FREQ" | "SPECTRAL_ENERGY" => return signal_agg(inp, &rows),
         "HISTOGRAM_NUMERIC" => {
-            let nb = match inp.args.get(1).and_then(|a| a.first()) { Some(V::Int(n)) if *n >= 1 => *n as usize, _ => return Err(KoreError::InvalidArgument("histogram_numeric needs a positive number of bins".into())) };
+            let nb = match inp.args.get(1).and_then(|a| a.first()) {
+                Some(V::Int(n)) if *n >= 1 => *n as usize,
+                _ => {
+                    return Err(KoreError::InvalidArgument("histogram_numeric needs a positive number of bins".into()))
+                }
+            };
             // Ben-Haim / Tom-Tov online histogram, as in Hive's NumericHistogram (which Spark uses)
             let mut bins: Vec<(f64, f64)> = Vec::new();
             for &r in &live {
@@ -391,7 +552,13 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                         while bins.len() > nb {
                             let mut best = 0;
                             let mut diff = bins[1].0 - bins[0].0;
-                            for j in 1..bins.len() - 1 { let d = bins[j + 1].0 - bins[j].0; if d < diff { diff = d; best = j; } }
+                            for j in 1..bins.len() - 1 {
+                                let d = bins[j + 1].0 - bins[j].0;
+                                if d < diff {
+                                    diff = d;
+                                    best = j;
+                                }
+                            }
                             let (a, b) = (bins[best], bins[best + 1]);
                             let tot = a.1 + b.1;
                             bins[best] = (a.0 * (a.1 / tot) + b.0 / tot * b.1, tot);
@@ -400,8 +567,17 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
                     }
                 }
             }
-            if bins.is_empty() { return Ok(V::Null); }
-            crate::arrays::encode(&bins.iter().map(|(x, y)| crate::structs::encode(&[("x".to_string(), V::Float(*x)), ("y".to_string(), V::Float(*y))])).collect::<Vec<_>>())
+            if bins.is_empty() {
+                return Ok(V::Null);
+            }
+            crate::arrays::encode(
+                &bins
+                    .iter()
+                    .map(|(x, y)| {
+                        crate::structs::encode(&[("x".to_string(), V::Float(*x)), ("y".to_string(), V::Float(*y))])
+                    })
+                    .collect::<Vec<_>>(),
+            )
         }
         other => return Err(KoreError::InvalidArgument(format!("unsupported aggregate function: {other}"))),
     })
@@ -410,7 +586,9 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
 /// Name an aggregate expression is known by (classic aggregates map onto the same implementations).
 pub fn agg_parts(e: &Expr) -> Option<(String, Vec<Expr>, bool, Option<Expr>)> {
     match e {
-        Expr::AggX { name, args, distinct, filter } => Some((name.clone(), args.clone(), *distinct, filter.as_deref().cloned())),
+        Expr::AggX { name, args, distinct, filter } => {
+            Some((name.clone(), args.clone(), *distinct, filter.as_deref().cloned()))
+        }
         Expr::Agg { func, expr } => {
             let (name, distinct) = match func {
                 AggFunc::Count => ("COUNT", false),
@@ -444,7 +622,12 @@ pub fn prepare(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V) -> Opt
 
 /// Like `prepare`, but `col_of` may supply the values of an argument expression directly (a plain input column)
 /// instead of evaluating it row by row.
-pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, col_of: &dyn Fn(&Expr) -> Option<Vec<V>>) -> Option<AggInput> {
+pub fn prepare_cols(
+    e: &Expr,
+    n: usize,
+    ev: &mut dyn FnMut(&Expr, usize) -> V,
+    col_of: &dyn Fn(&Expr) -> Option<Vec<V>>,
+) -> Option<AggInput> {
     let (name, args, distinct, filter) = agg_parts(e)?;
     let star = args.first().map_or(false, |a| matches!(a, Expr::Col(c) if c == "*") || matches!(a, Expr::Star));
     let mut vals: Vec<Vec<V>> = Vec::new();
@@ -467,14 +650,21 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
     }
     let filter = filter.map(|f| (0..n).map(|r| matches!(ev(&f, r), V::Bool(true))).collect());
     let decimal_scale = if name == "SUM" || name == "AVG" {
-        args.first().and_then(|a| crate::scalar::decimal_expr_scale(a))
-            .filter(|(_, d)| *d).map(|(s, _)| s)
-    } else { None };
+        args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).filter(|(_, d)| *d).map(|(s, _)| s)
+    } else {
+        None
+    };
     let decimal_text = (name == "SUM" || name == "AVG")
         && vals.first().map_or(false, |col| col.iter().any(|v| matches!(v, V::Str(s) if ExactDec::looks_decimal(s))));
-    let free_text = decimal_text && decimal_scale.is_none() && vals.first().map_or(false, |col| {
-        crate::scalar::fixed_scale(col.iter().filter_map(|v| match v { V::Str(s) => Some(s.as_str()), _ => None })).is_none()
-    });
+    let free_text = decimal_text
+        && decimal_scale.is_none()
+        && vals.first().map_or(false, |col| {
+            crate::scalar::fixed_scale(col.iter().filter_map(|v| match v {
+                V::Str(s) => Some(s.as_str()),
+                _ => None,
+            }))
+            .is_none()
+        });
     Some(AggInput { name, args: vals, filter, distinct, star, decimal_scale, decimal_text, free_text })
 }
 
@@ -482,7 +672,9 @@ pub fn prepare_cols(e: &Expr, n: usize, ev: &mut dyn FnMut(&Expr, usize) -> V, c
 fn signal_agg(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
     use crate::fft::{mag, rfft};
     let name = inp.name.as_str();
-    if inp.args.len() < 2 { return Err(KoreError::InvalidArgument(format!("{name} needs x ORDER BY t"))); }
+    if inp.args.len() < 2 {
+        return Err(KoreError::InvalidArgument(format!("{name} needs x ORDER BY t")));
+    }
     let (xa, ta) = (&inp.args[0], &inp.args[1]);
     let extra = inp.args.get(2).and_then(|a| a.first());
     // parameter checks first, so errors do not depend on the data
@@ -497,35 +689,66 @@ fn signal_agg(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
     let rate: f64 = match (name, extra) {
         ("DOMINANT_FREQ", Some(v)) => match num(v) {
             Some(r) if r.is_finite() && r > 0.0 => r,
-            _ => return Err(KoreError::InvalidArgument("DOMINANT_FREQ: sample_rate must be a finite number > 0".into())),
+            _ => {
+                return Err(KoreError::InvalidArgument("DOMINANT_FREQ: sample_rate must be a finite number > 0".into()))
+            }
         },
         _ => 1.0,
     };
-    if (name == "SPECTRAL_ENERGY" && inp.args.len() > 2) || (name == "DOMINANT_FREQ" && inp.args.len() > 3) || (name == "FFT_MAG" && inp.args.len() > 3) {
+    if (name == "SPECTRAL_ENERGY" && inp.args.len() > 2)
+        || (name == "DOMINANT_FREQ" && inp.args.len() > 3)
+        || (name == "FFT_MAG" && inp.args.len() > 3)
+    {
         return Err(KoreError::InvalidArgument(format!("{name}: too many arguments")));
     }
     let mut pts: Vec<(usize, f64)> = Vec::with_capacity(rows.len());
     for &r in rows {
-        if matches!(xa[r], V::Null) || matches!(ta[r], V::Null) { continue; }
-        let x = match &xa[r] { V::Str(_) => None, v => num(v) };
-        match x { Some(x) => pts.push((r, x)), None => return Err(KoreError::InvalidArgument(format!("{name}: x must be numeric"))) }
+        if matches!(xa[r], V::Null) || matches!(ta[r], V::Null) {
+            continue;
+        }
+        let x = match &xa[r] {
+            V::Str(_) => None,
+            v => num(v),
+        };
+        match x {
+            Some(x) => pts.push((r, x)),
+            None => return Err(KoreError::InvalidArgument(format!("{name}: x must be numeric"))),
+        }
     }
-    if pts.is_empty() { return Ok(V::Null); }
+    if pts.is_empty() {
+        return Ok(V::Null);
+    }
     // order by t (stable); already-ordered input skips the sort
     let ordered = pts.windows(2).all(|w| total_cmp(&ta[w[0].0], &ta[w[1].0]) != Ordering::Greater);
-    if !ordered { pts.sort_by(|a, b| total_cmp(&ta[a.0], &ta[b.0])); }
+    if !ordered {
+        pts.sort_by(|a, b| total_cmp(&ta[a.0], &ta[b.0]));
+    }
     let x: Vec<f64> = pts.iter().map(|p| p.1).collect();
     let n = x.len();
-    if name == "DOMINANT_FREQ" && n < 2 { return Ok(V::Null); }
-    if name == "FFT_MAG" && k_req > n / 2 { return Ok(V::Null); }
+    if name == "DOMINANT_FREQ" && n < 2 {
+        return Ok(V::Null);
+    }
+    if name == "FFT_MAG" && k_req > n / 2 {
+        return Ok(V::Null);
+    }
     let f = rfft(&x);
     Ok(match name {
         "FFT_MAG" => V::Float(mag(f[k_req])),
         "DOMINANT_FREQ" => {
             let (mut best, mut bm) = (1usize, -1.0f64);
-            for k in 1..f.len() { let m = mag(f[k]); if m > bm { bm = m; best = k; } }
+            for k in 1..f.len() {
+                let m = mag(f[k]);
+                if m > bm {
+                    bm = m;
+                    best = k;
+                }
+            }
             let scale: f64 = x.iter().map(|v| v.abs()).sum();
-            if bm <= 1e-12 * scale { V::Null } else { V::Float(best as f64 * rate / n as f64) }
+            if bm <= 1e-12 * scale {
+                V::Null
+            } else {
+                V::Float(best as f64 * rate / n as f64)
+            }
         }
         _ => {
             let mut e = mag(f[0]).powi(2);

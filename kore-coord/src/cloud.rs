@@ -1,7 +1,7 @@
 //! Cloud table registry — read tables from S3, local Parquet, or KORE binary format.
 
-use std::collections::HashMap;
 use kore_core::{DataBlock, KoreError};
+use std::collections::HashMap;
 
 pub struct CloudTableRegistry {
     table_paths: HashMap<String, String>,
@@ -20,32 +20,33 @@ impl CloudTableRegistry {
     /// Load a table from its registered path.
     /// Detects format: .parquet -> ParquetReader, .kore -> KoreReader, s3:// -> S3Store
     pub fn load(&self, name: &str) -> Result<DataBlock, KoreError> {
-        let path = self.table_paths.get(name)
+        let path = self
+            .table_paths
+            .get(name)
             .ok_or_else(|| KoreError::InvalidArgument(format!("cloud table not registered: {name}")))?;
         load_from_path(path)
     }
 
     /// List all registered cloud tables.
     pub fn list(&self) -> Vec<(String, String)> {
-        self.table_paths.iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+        self.table_paths.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 }
 
 impl Default for CloudTableRegistry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Detect format and load a DataBlock from any path.
 pub fn load_from_path(path: &str) -> Result<DataBlock, KoreError> {
     if path.starts_with("s3://") {
-        let store = kore_object_store::from_url(path)
-            .map_err(|e| KoreError::InvalidArgument(format!("s3 store: {e}")))?;
+        let store =
+            kore_object_store::from_url(path).map_err(|e| KoreError::InvalidArgument(format!("s3 store: {e}")))?;
         load_from_store(store.as_ref(), s3_key(path))
     } else if path.ends_with(".parquet") {
-        kore_parquet::ParquetReader::new(path).read()
-            .map_err(|e| KoreError::InvalidArgument(format!("parquet: {e}")))
+        kore_parquet::ParquetReader::new(path).read().map_err(|e| KoreError::InvalidArgument(format!("parquet: {e}")))
     } else {
         kore_store::KoreReader::read_file(std::path::Path::new(path))
     }
@@ -60,15 +61,24 @@ pub fn s3_key(url: &str) -> &str {
 
 /// File formats the object-store loader understands, picked by key extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectFormat { Parquet, Csv, Kore }
+pub enum ObjectFormat {
+    Parquet,
+    Csv,
+    Kore,
+}
 
 /// Format from the key's extension (case-insensitive); `None` if unknown.
 pub fn object_format(key: &str) -> Option<ObjectFormat> {
     let lower = key.to_ascii_lowercase();
-    if lower.ends_with(".parquet") { Some(ObjectFormat::Parquet) }
-    else if lower.ends_with(".csv") { Some(ObjectFormat::Csv) }
-    else if lower.ends_with(".kore") { Some(ObjectFormat::Kore) }
-    else { None }
+    if lower.ends_with(".parquet") {
+        Some(ObjectFormat::Parquet)
+    } else if lower.ends_with(".csv") {
+        Some(ObjectFormat::Csv)
+    } else if lower.ends_with(".kore") {
+        Some(ObjectFormat::Kore)
+    } else {
+        None
+    }
 }
 
 /// Load a DataBlock from `key` in any ObjectStore, picking the reader by the
@@ -82,19 +92,22 @@ pub fn load_from_store(store: &dyn kore_object_store::ObjectStore, key: &str) ->
         Some(ObjectFormat::Kore) => kore_object_store::read_block(store, key),
         Some(ObjectFormat::Parquet) => {
             let bytes = store.get(key)?;
-            kore_parquet::ParquetReader::from_bytes(bytes).read()
+            kore_parquet::ParquetReader::from_bytes(bytes)
+                .read()
                 .map_err(|e| KoreError::InvalidArgument(format!("parquet {key}: {e}")))
         }
         Some(ObjectFormat::Csv) => {
             let bytes = store.get(key)?;
-            kore_io::CsvReader::from_bytes(&bytes)
-                .map_err(|e| KoreError::InvalidArgument(format!("csv {key}: {e}")))
+            kore_io::CsvReader::from_bytes(&bytes).map_err(|e| KoreError::InvalidArgument(format!("csv {key}: {e}")))
         }
         None => {
             let bytes = store.get(key)?;
-            kore_store::KoreReader::from_bytes(&bytes).map_err(|e| KoreError::InvalidArgument(format!(
-                "unsupported object '{key}': extension must be .parquet, .csv or .kore \
-                 (and the bytes are not a KORE file: {e})")))
+            kore_store::KoreReader::from_bytes(&bytes).map_err(|e| {
+                KoreError::InvalidArgument(format!(
+                    "unsupported object '{key}': extension must be .parquet, .csv or .kore \
+                 (and the bytes are not a KORE file: {e})"
+                ))
+            })
         }
     }
 }
@@ -124,7 +137,8 @@ pub fn load_parquet_ranged(
         |start, len| store.get_range(key, start, len).map_err(|e| e.to_string()),
         columns,
         row_groups,
-    ).map_err(|e| KoreError::InvalidArgument(format!("parquet range read {key}: {e}")))
+    )
+    .map_err(|e| KoreError::InvalidArgument(format!("parquet range read {key}: {e}")))
 }
 
 #[cfg(test)]
@@ -202,9 +216,24 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),  data: ColumnData::Int64((0..n as i64).map(|i| if i % 9 == 4 { None } else { Some(i) }).collect()) },
-                Column { name: "amt".into(), data: ColumnData::Float64((0..n).map(|i| if i % 11 == 0 { None } else { Some(i as f64 * 1.25) }).collect()) },
-                Column { name: "grp".into(), data: ColumnData::Str((0..n).map(|i| if i % 13 == 6 { None } else { Some(["a", "b", "c"][i % 3].to_string()) }).collect()) },
+                Column {
+                    name: "id".into(),
+                    data: ColumnData::Int64((0..n as i64).map(|i| if i % 9 == 4 { None } else { Some(i) }).collect()),
+                },
+                Column {
+                    name: "amt".into(),
+                    data: ColumnData::Float64(
+                        (0..n).map(|i| if i % 11 == 0 { None } else { Some(i as f64 * 1.25) }).collect(),
+                    ),
+                },
+                Column {
+                    name: "grp".into(),
+                    data: ColumnData::Str(
+                        (0..n)
+                            .map(|i| if i % 13 == 6 { None } else { Some(["a", "b", "c"][i % 3].to_string()) })
+                            .collect(),
+                    ),
+                },
             ],
         }
     }
@@ -345,8 +374,10 @@ mod tests {
     #[ignore]
     fn test_taxi_s3_read_e1_e2_e3_with_numbers() {
         use std::time::Instant;
-        let path = std::path::PathBuf::from(std::env::var("KORE_TAXI_PARQUET")
-            .expect("set KORE_TAXI_PARQUET to a local copy of yellow_tripdata_2024-01.parquet"));
+        let path = std::path::PathBuf::from(
+            std::env::var("KORE_TAXI_PARQUET")
+                .expect("set KORE_TAXI_PARQUET to a local copy of yellow_tripdata_2024-01.parquet"),
+        );
         let root = path.parent().unwrap().to_path_buf();
         let key = path.file_name().unwrap().to_str().unwrap().to_string();
         let url = format!("s3://kore-test/{key}");
@@ -388,7 +419,10 @@ mod tests {
         let (all, st) = load_parquet_ranged(&store, &key, None, None).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1e3;
         assert_same(&local, &all);
-        println!("NUM range_all_cols bytes_fetched={} requests={} row_groups={} ms={ms:.1}", st.bytes_fetched, st.requests, st.row_groups_read);
+        println!(
+            "NUM range_all_cols bytes_fetched={} requests={} row_groups={} ms={ms:.1}",
+            st.bytes_fetched, st.requests, st.row_groups_read
+        );
         let n_rg = st.row_groups_read;
 
         let cols = ["fare_amount", "trip_distance"];
@@ -413,6 +447,9 @@ mod tests {
             let w = want.columns.iter().find(|x| x.name == c.name).unwrap();
             assert_eq!(c.data, w.data, "column {}", c.name);
         }
-        println!("NUM range_2_cols_last_rg rows={} bytes_fetched={} requests={} ms={ms3:.1}", one.num_rows, st3.bytes_fetched, st3.requests);
+        println!(
+            "NUM range_2_cols_last_rg rows={} bytes_fetched={} requests={} ms={ms3:.1}",
+            one.num_rows, st3.bytes_fetched, st3.requests
+        );
     }
 }

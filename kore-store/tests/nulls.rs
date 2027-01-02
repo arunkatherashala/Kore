@@ -2,22 +2,39 @@ use kore_core::{Column, ColumnData, DataBlock};
 use kore_store::{compress, reader::KoreReader, KoreWriter};
 
 fn floats(b: &DataBlock) -> Vec<Option<f64>> {
-    match &b.columns[0].data { ColumnData::Float64(v) => v.clone(), _ => panic!("not f64") }
+    match &b.columns[0].data {
+        ColumnData::Float64(v) => v.clone(),
+        _ => panic!("not f64"),
+    }
 }
 
 fn same(a: &[Option<f64>], b: &[Option<f64>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| match (x, y) {
-        (None, None) => true,
-        (Some(p), Some(q)) => (p.is_nan() && q.is_nan()) || p == q,
-        _ => false,
-    })
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (None, None) => true,
+            (Some(p), Some(q)) => (p.is_nan() && q.is_nan()) || p == q,
+            _ => false,
+        })
 }
 
 #[test]
 fn null_and_nan_are_distinct_through_the_file_format() {
     // high-cardinality -> NanRaw path, low-cardinality -> Dict path
-    let high: Vec<Option<f64>> = (0..2000).map(|i| match i % 7 { 0 => None, 1 => Some(f64::NAN), _ => Some(i as f64 * 0.37) }).collect();
-    let low: Vec<Option<f64>> = (0..2000).map(|i| match i % 4 { 0 => None, 1 => Some(f64::NAN), 2 => Some(1.5), _ => Some(-0.0) }).collect();
+    let high: Vec<Option<f64>> = (0..2000)
+        .map(|i| match i % 7 {
+            0 => None,
+            1 => Some(f64::NAN),
+            _ => Some(i as f64 * 0.37),
+        })
+        .collect();
+    let low: Vec<Option<f64>> = (0..2000)
+        .map(|i| match i % 4 {
+            0 => None,
+            1 => Some(f64::NAN),
+            2 => Some(1.5),
+            _ => Some(-0.0),
+        })
+        .collect();
     for vals in [high, low] {
         let b = DataBlock::new(vec![Column::float64("f", vals.clone())]).unwrap();
         let back = KoreReader::from_bytes(&KoreWriter::to_bytes(&b)).unwrap();

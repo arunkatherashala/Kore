@@ -69,9 +69,9 @@ impl WireFormat {
     /// Accepts:  `binary` (default), `binary-raw`, `json`.
     pub fn from_env() -> Self {
         match std::env::var("KORE_WIRE").ok().as_deref() {
-            Some("json")       => Self::Json,
+            Some("json") => Self::Json,
             Some("binary-raw") => Self::BINARY_RAW,
-            _                  => Self::BINARY_FAST,
+            _ => Self::BINARY_FAST,
         }
     }
 }
@@ -95,8 +95,7 @@ fn encode_binary(msg: &KoreMsg, codec: WireCodec) -> std::io::Result<Vec<u8>> {
     // `rmp_serde::to_vec_named` and `to_vec` work for internally-tagged
     // enums; `_named` also preserves struct field names so future field
     // additions on either side are tolerated.
-    let raw = rmp_serde::to_vec_named(msg)
-        .map_err(|e| io_err_str(format!("msgpack encode: {e}")))?;
+    let raw = rmp_serde::to_vec_named(msg).map_err(|e| io_err_str(format!("msgpack encode: {e}")))?;
     let payload = match codec {
         WireCodec::MsgPack => raw,
         WireCodec::MsgPackLz4 => lz4_flex::compress_prepend_size(&raw),
@@ -113,8 +112,8 @@ fn encode_binary(msg: &KoreMsg, codec: WireCodec) -> std::io::Result<Vec<u8>> {
 /// Deserialize a frame body into a `KoreMsg`, auto-detecting the format.
 pub fn decode(body: &[u8]) -> std::io::Result<KoreMsg> {
     if body.len() >= 4 && body[..3] == BINARY_MAGIC {
-        let codec = WireCodec::from_byte(body[3])
-            .ok_or_else(|| io_err_str(format!("unknown wire codec byte: {}", body[3])))?;
+        let codec =
+            WireCodec::from_byte(body[3]).ok_or_else(|| io_err_str(format!("unknown wire codec byte: {}", body[3])))?;
         return decode_binary(&body[4..], codec);
     }
     // Fallback: JSON (starts with '{' or whitespace).
@@ -126,13 +125,12 @@ fn decode_binary(payload: &[u8], codec: WireCodec) -> std::io::Result<KoreMsg> {
     let raw: &[u8] = match codec {
         WireCodec::MsgPack => payload,
         WireCodec::MsgPackLz4 => {
-            raw_owned = lz4_flex::decompress_size_prepended(payload)
-                .map_err(|e| io_err_str(format!("lz4 decompress: {e}")))?;
+            raw_owned =
+                lz4_flex::decompress_size_prepended(payload).map_err(|e| io_err_str(format!("lz4 decompress: {e}")))?;
             &raw_owned[..]
         }
     };
-    rmp_serde::from_slice::<KoreMsg>(raw)
-        .map_err(|e| io_err_str(format!("msgpack decode: {e}")))
+    rmp_serde::from_slice::<KoreMsg>(raw).map_err(|e| io_err_str(format!("msgpack decode: {e}")))
 }
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
@@ -161,10 +159,11 @@ mod tests {
             data: DataBlock {
                 num_rows: rows,
                 columns: vec![
-                    Column { name: "id".into(),
-                        data: ColumnData::Int64((0..rows).map(|i| Some(i as i64)).collect()) },
-                    Column { name: "v".into(),
-                        data: ColumnData::Float64((0..rows).map(|i| Some(i as f64 * 1.25)).collect()) },
+                    Column { name: "id".into(), data: ColumnData::Int64((0..rows).map(|i| Some(i as i64)).collect()) },
+                    Column {
+                        name: "v".into(),
+                        data: ColumnData::Float64((0..rows).map(|i| Some(i as f64 * 1.25)).collect()),
+                    },
                 ],
             },
         }
@@ -188,7 +187,9 @@ mod tests {
         let back = decode(&body).unwrap();
         if let KoreMsg::AssignTask { data, .. } = back {
             assert_eq!(data.num_rows, 500);
-        } else { panic!("wrong variant"); }
+        } else {
+            panic!("wrong variant");
+        }
     }
 
     #[test]
@@ -200,28 +201,29 @@ mod tests {
         let back = decode(&body).unwrap();
         if let KoreMsg::AssignTask { data, .. } = back {
             assert_eq!(data.num_rows, 5_000);
-        } else { panic!("wrong variant"); }
+        } else {
+            panic!("wrong variant");
+        }
     }
 
     #[test]
     fn binary_is_smaller_than_json_for_bulk_data() {
         let msg = sample_msg(10_000);
         let json = encode(&msg, WireFormat::Json).unwrap();
-        let bin  = encode(&msg, WireFormat::BINARY_FAST).unwrap();
+        let bin = encode(&msg, WireFormat::BINARY_FAST).unwrap();
         // For 10k rows of numeric data, LZ4 MessagePack should be strictly
         // smaller than JSON. Concrete ratio depends on data; assert only the
         // basic property that binary wins.
-        assert!(bin.len() < json.len(),
-            "expected binary ({}) < JSON ({})", bin.len(), json.len());
+        assert!(bin.len() < json.len(), "expected binary ({}) < JSON ({})", bin.len(), json.len());
     }
 
     #[test]
     fn auto_detect_reads_both_formats() {
         let msg = sample_msg(50);
         let json_body = encode(&msg, WireFormat::Json).unwrap();
-        let bin_body  = encode(&msg, WireFormat::BINARY_FAST).unwrap();
+        let bin_body = encode(&msg, WireFormat::BINARY_FAST).unwrap();
         // Same decode entry point handles both.
         assert!(matches!(decode(&json_body).unwrap(), KoreMsg::AssignTask { .. }));
-        assert!(matches!(decode(&bin_body).unwrap(),  KoreMsg::AssignTask { .. }));
+        assert!(matches!(decode(&bin_body).unwrap(), KoreMsg::AssignTask { .. }));
     }
 }

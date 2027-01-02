@@ -1,7 +1,7 @@
 //! Persistent cluster client — connect to a running kore-coord (Phase 1 distribution).
 
-use kore_core::DataBlock;
 use kore_coord::Coordinator;
+use kore_core::DataBlock;
 
 use crate::plan;
 
@@ -17,14 +17,7 @@ pub async fn query_persistent_cluster(
         return crate::local_query(sql, data);
     }
     let p = plan(sql, table_name);
-    query_persistent_cluster_planned(
-        coord_addr,
-        &p.map_sql,
-        table_name,
-        data,
-        p.reduce_sql.as_deref(),
-    )
-    .await
+    query_persistent_cluster_planned(coord_addr, &p.map_sql, table_name, data, p.reduce_sql.as_deref()).await
 }
 
 /// Submit with an explicit map/reduce plan (no re-planning).
@@ -35,9 +28,7 @@ pub async fn query_persistent_cluster_planned(
     data: DataBlock,
     reduce_sql: Option<&str>,
 ) -> Result<DataBlock, String> {
-    Coordinator::submit_query(coord_addr, map_sql, table_name, data, reduce_sql)
-        .await
-        .map_err(|e| e.to_string())
+    Coordinator::submit_query(coord_addr, map_sql, table_name, data, reduce_sql).await.map_err(|e| e.to_string())
 }
 
 /// Blocking wrapper for sync callers.
@@ -66,13 +57,7 @@ pub fn query_persistent_cluster_blocking_planned(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(query_persistent_cluster_planned(
-            coord_addr,
-            map_sql,
-            table_name,
-            data,
-            reduce_sql,
-        ))
+        .block_on(query_persistent_cluster_planned(coord_addr, map_sql, table_name, data, reduce_sql))
 }
 
 #[cfg(test)]

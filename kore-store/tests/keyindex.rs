@@ -29,17 +29,44 @@ fn hex(k: usize) -> String {
 }
 
 fn events(n: usize, seed: usize) -> DataBlock {
-    DataBlock { num_rows: n, columns: vec![
-        Column { name: "event_id".into(), data: ColumnData::Str((0..n).map(|k| Some(hex(k + seed * n))).collect()) },
-        Column { name: "kind".into(), data: ColumnData::Str((0..n).map(|k| Some(["note", "action", "decision"][k % 3].to_string())).collect()) },
-        Column { name: "text".into(), data: ColumnData::Str((0..n).map(|k| Some(format!("event {} of segment {seed}: some words about the day", k + seed * n))).collect()) },
-        Column { name: "seq".into(), data: ColumnData::Int64((0..n as i64).map(|k| Some(k + (seed * n) as i64)).collect()) },
-    ] }
+    DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column {
+                name: "event_id".into(),
+                data: ColumnData::Str((0..n).map(|k| Some(hex(k + seed * n))).collect()),
+            },
+            Column {
+                name: "kind".into(),
+                data: ColumnData::Str(
+                    (0..n).map(|k| Some(["note", "action", "decision"][k % 3].to_string())).collect(),
+                ),
+            },
+            Column {
+                name: "text".into(),
+                data: ColumnData::Str(
+                    (0..n)
+                        .map(|k| Some(format!("event {} of segment {seed}: some words about the day", k + seed * n)))
+                        .collect(),
+                ),
+            },
+            Column {
+                name: "seq".into(),
+                data: ColumnData::Int64((0..n as i64).map(|k| Some(k + (seed * n) as i64)).collect()),
+            },
+        ],
+    }
 }
 
-fn text_of(h: &keyindex::Hit) -> String { h.values.columns[0].data.get_str(0).unwrap().to_string() }
+fn text_of(h: &keyindex::Hit) -> String {
+    h.values.columns[0].data.get_str(0).unwrap().to_string()
+}
 
-struct Store { files: HashMap<String, Vec<u8>>, dicts: DictSet, blocks: Vec<(String, DataBlock)> }
+struct Store {
+    files: HashMap<String, Vec<u8>>,
+    dicts: DictSet,
+    blocks: Vec<(String, DataBlock)>,
+}
 
 /// Six files: default (v2), v3, v4, v4 with a shared dictionary, and two more v4.
 fn store() -> Store {
@@ -63,7 +90,9 @@ fn store() -> Store {
 
 fn build(s: &Store) -> KeyIndex {
     let mut b = KeyIndexBuilder::new("event_id");
-    for (name, _) in &s.blocks { b.add_file_bytes(name, &s.files[name], &s.dicts).unwrap(); }
+    for (name, _) in &s.blocks {
+        b.add_file_bytes(name, &s.files[name], &s.dicts).unwrap();
+    }
     b.build().unwrap()
 }
 
@@ -100,14 +129,22 @@ fn round_trip_every_key_and_missing_keys() {
             assert_eq!(hits.len(), 1, "key {key}");
             assert_eq!((hits[0].file, hits[0].row), (fno, r));
             assert_eq!(text_of(&hits[0]), blk.columns[2].data.get_str(r).unwrap());
-            assert_eq!(hits[0].values.columns[1].data, ColumnData::Int64(vec![blk.columns[3].data.get_value(r).as_i64()]));
+            assert_eq!(
+                hits[0].values.columns[1].data,
+                ColumnData::Int64(vec![blk.columns[3].data.get_value(r).as_i64()])
+            );
         }
     }
     // missing keys: never a hit, and almost never a file read
     let mut reads = 0;
     for k in 0..2000 {
         let key = hex(1_000_000 + k);
-        let hits = idx.lookup(&key, &["text"], &s.dicts, Verify::Sha256, |f| { reads += 1; Ok(s.files[&f.name].clone()) }).unwrap();
+        let hits = idx
+            .lookup(&key, &["text"], &s.dicts, Verify::Sha256, |f| {
+                reads += 1;
+                Ok(s.files[&f.name].clone())
+            })
+            .unwrap();
         assert!(hits.is_empty());
     }
     assert!(reads < 40, "{reads} file reads for 2000 missing keys");
@@ -116,18 +153,36 @@ fn round_trip_every_key_and_missing_keys() {
     }
 }
 
-trait AsI64 { fn as_i64(&self) -> Option<i64>; }
-impl AsI64 for kore_core::Value { fn as_i64(&self) -> Option<i64> { if let kore_core::Value::Int(i) = self { Some(*i) } else { None } } }
+trait AsI64 {
+    fn as_i64(&self) -> Option<i64>;
+}
+impl AsI64 for kore_core::Value {
+    fn as_i64(&self) -> Option<i64> {
+        if let kore_core::Value::Int(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
+    }
+}
 
 #[test]
 fn duplicates_nulls_empty_and_single() {
     // the same key in two files, a null key, and a value that only differs in length
-    let a = DataBlock { num_rows: 3, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Str(vec![Some("k1".into()), None, Some("k2".into())]) },
-        Column { name: "v".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) }] };
-    let b = DataBlock { num_rows: 2, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Str(vec![Some("k1".into()), Some("k1\0".into())]) },
-        Column { name: "v".into(), data: ColumnData::Int64(vec![Some(10), Some(20)]) }] };
+    let a = DataBlock {
+        num_rows: 3,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Str(vec![Some("k1".into()), None, Some("k2".into())]) },
+            Column { name: "v".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) },
+        ],
+    };
+    let b = DataBlock {
+        num_rows: 2,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Str(vec![Some("k1".into()), Some("k1\0".into())]) },
+            Column { name: "v".into(), data: ColumnData::Int64(vec![Some(10), Some(20)]) },
+        ],
+    };
     let (ab, bb) = (KoreWriter::to_bytes(&a), KoreWriter::to_bytes_compact(&b, &CompactOptions::new()).unwrap());
     let mut bl = KeyIndexBuilder::new("id");
     bl.add_file_bytes("a", &ab, &DictSet::new()).unwrap();
@@ -162,17 +217,26 @@ fn many_keys_many_files() {
     let mut where_ = vec![];
     for f in 0..1200 {
         let keys: Vec<String> = (0..50).map(|k| hex(f * 50 + k)).collect();
-        bl.add_file_keys(&format!("f{f}"), format!("file {f}").as_bytes(), keys.iter().map(|k| Some(k.as_str()))).unwrap();
-        for k in keys { where_.push((k, f)); }
+        bl.add_file_keys(&format!("f{f}"), format!("file {f}").as_bytes(), keys.iter().map(|k| Some(k.as_str())))
+            .unwrap();
+        for k in keys {
+            where_.push((k, f));
+        }
     }
     let idx = bl.build().unwrap();
     assert_eq!(idx.num_keys(), 60_000);
-    for (k, f) in where_.iter().step_by(7) { assert!(idx.candidates(k).contains(f)); }
+    for (k, f) in where_.iter().step_by(7) {
+        assert!(idx.candidates(k).contains(f));
+    }
     let per_key = idx.to_bytes().len() as f64 / 60_000.0;
     // 11-bit file numbers + about 10.5 bits of hash per key, plus 51 bytes per file entry (1200 entries)
     assert!(per_key < 4.0, "{per_key} bytes per key");
     let mut fp = 0;
-    for k in 0..20_000 { if !idx.candidates(&hex(10_000_000 + k)).is_empty() { fp += 1; } }
+    for k in 0..20_000 {
+        if !idx.candidates(&hex(10_000_000 + k)).is_empty() {
+            fp += 1;
+        }
+    }
     assert!(fp < 200, "{fp} false candidates out of 20000");
 }
 
@@ -188,7 +252,9 @@ fn tamper_and_truncation_at_every_byte_of_the_index() {
             assert!(KeyIndex::from_bytes(&t).is_err(), "flip {m:#x} at byte {i} accepted");
         }
     }
-    for cut in 0..bytes.len() { assert!(KeyIndex::from_bytes(&bytes[..cut]).is_err(), "truncated at {cut} accepted"); }
+    for cut in 0..bytes.len() {
+        assert!(KeyIndex::from_bytes(&bytes[..cut]).is_err(), "truncated at {cut} accepted");
+    }
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(KeyIndex::from_bytes(&longer).is_err());
@@ -219,8 +285,15 @@ fn resealed_garbage_never_panics_or_returns_wrong_rows() {
                         let key = blk.columns[0].data.get_str(3).unwrap();
                         // a forged index may point elsewhere or at a file it does not pin; it can never
                         // produce a row whose key differs
-                        if let Ok(h) = x.lookup(key, &["event_id"], &s.dicts, Verify::Sha256, |f| s.files.get(&f.name).cloned().ok_or_else(|| kore_core::KoreError::InvalidArgument("no such file".into()))) {
-                            for hit in h { assert_eq!(hit.values.columns[0].data.get_str(0), Some(key)); }
+                        if let Ok(h) = x.lookup(key, &["event_id"], &s.dicts, Verify::Sha256, |f| {
+                            s.files
+                                .get(&f.name)
+                                .cloned()
+                                .ok_or_else(|| kore_core::KoreError::InvalidArgument("no such file".into()))
+                        }) {
+                            for hit in h {
+                                assert_eq!(hit.values.columns[0].data.get_str(0), Some(key));
+                            }
                         }
                         let _ = fno;
                     }
@@ -300,13 +373,23 @@ fn old_files_are_indexed_and_still_read() {
     let v3 = fixture("sample_v3_6e2e6a7b.kore");
     let b2 = KoreReader::from_bytes(&v2).unwrap();
     let b3 = KoreReader::from_bytes(&v3).unwrap();
-    let key_col = b2.columns.iter().find(|c| matches!(c.data, ColumnData::Str(_) | ColumnData::StrDict { .. })).unwrap().name.clone();
+    let key_col = b2
+        .columns
+        .iter()
+        .find(|c| matches!(c.data, ColumnData::Str(_) | ColumnData::StrDict { .. }))
+        .unwrap()
+        .name
+        .clone();
     let mut bl = KeyIndexBuilder::new(&key_col);
     bl.add_file_bytes("v2", &v2, &DictSet::new()).unwrap();
     bl.add_file_bytes("v3", &v3, &DictSet::new()).unwrap();
     let idx = bl.build().unwrap();
     let key = b2.columns.iter().find(|c| c.name == key_col).unwrap().data.get_str(7).unwrap().to_string();
-    let hits = idx.lookup(&key, &[key_col.as_str()], &DictSet::new(), Verify::Sha256, |f| Ok(if f.name == "v2" { v2.clone() } else { v3.clone() })).unwrap();
+    let hits = idx
+        .lookup(&key, &[key_col.as_str()], &DictSet::new(), Verify::Sha256, |f| {
+            Ok(if f.name == "v2" { v2.clone() } else { v3.clone() })
+        })
+        .unwrap();
     assert!(!hits.is_empty());
     assert!(hits.iter().all(|h| h.values.columns[0].data.get_str(0) == Some(key.as_str())));
     // the files themselves are unchanged and read as before
@@ -325,7 +408,11 @@ fn time_travel_one_index_per_version() {
     for (v, ts) in [100u64, 200, 300].into_iter().enumerate() {
         // each version rewrites the block: same ids, different text
         let mut b = events(120, 0);
-        if let ColumnData::Str(t) = &mut b.columns[2].data { for x in t.iter_mut().flatten() { x.push_str(&format!(" (version {v})")); } }
+        if let ColumnData::Str(t) = &mut b.columns[2].data {
+            for x in t.iter_mut().flatten() {
+                x.push_str(&format!(" (version {v})"));
+            }
+        }
         let bytes = KoreWriter::to_bytes_compact(&b, &CompactOptions::new().with_dict("text", d.clone())).unwrap();
         log = Some(versioned::append_raw(log.as_deref(), &bytes, ts).unwrap());
         let mut bl = KeyIndexBuilder::new("event_id");

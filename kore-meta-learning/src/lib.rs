@@ -5,9 +5,7 @@ pub struct MetaLearner {
 
 impl MetaLearner {
     pub fn new() -> Self {
-        MetaLearner {
-            task_embeddings: Vec::new(),
-        }
+        MetaLearner { task_embeddings: Vec::new() }
     }
 
     pub fn few_shot_adapt(&self, _support_set: Vec<Vec<f32>>) -> Vec<f32> {

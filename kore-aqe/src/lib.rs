@@ -11,14 +11,13 @@
 //!   4. **Dynamic predicate pushdown** — push runtime-known filters into later
 //!      stages.
 
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use kore_core::{ColumnData, DataBlock};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub mod adaptive;
 pub use adaptive::{
-    SkewSplitter, PartitionCoalescer, CoalesceBucket,
-    ShuffleAdvisor, ShufflePlan, advise_with_stats,
+    advise_with_stats, CoalesceBucket, PartitionCoalescer, ShuffleAdvisor, ShufflePlan, SkewSplitter,
     DEFAULT_SKEW_SUBPARTS,
 };
 
@@ -27,19 +26,19 @@ pub use adaptive::{
 /// Per-stage statistics collected after execution.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StageStats {
-    pub stage_id:    String,
-    pub num_rows:    usize,
-    pub size_bytes:  usize,
-    pub partitions:  usize,
-    pub columns:     HashMap<String, ColStats>,
+    pub stage_id: String,
+    pub num_rows: usize,
+    pub size_bytes: usize,
+    pub partitions: usize,
+    pub columns: HashMap<String, ColStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ColStats {
     pub null_count: usize,
-    pub ndv:        usize,   // number of distinct values (estimated)
-    pub min_f64:    Option<f64>,
-    pub max_f64:    Option<f64>,
+    pub ndv: usize, // number of distinct values (estimated)
+    pub min_f64: Option<f64>,
+    pub max_f64: Option<f64>,
 }
 
 impl StageStats {
@@ -63,10 +62,14 @@ impl StageStats {
                     let mut max = i64::MIN;
                     for x in v {
                         match x {
-                            None    => cs.null_count += 1,
+                            None => cs.null_count += 1,
                             Some(i) => {
-                                if *i < min { min = *i; }
-                                if *i > max { max = *i; }
+                                if *i < min {
+                                    min = *i;
+                                }
+                                if *i > max {
+                                    max = *i;
+                                }
                                 seen.insert(i.to_string());
                             }
                         }
@@ -81,31 +84,49 @@ impl StageStats {
                     let mut max = f64::NEG_INFINITY;
                     for x in v {
                         match x {
-                            None    => cs.null_count += 1,
+                            None => cs.null_count += 1,
                             Some(f) => {
-                                if *f < min { min = *f; }
-                                if *f > max { max = *f; }
+                                if *f < min {
+                                    min = *f;
+                                }
+                                if *f > max {
+                                    max = *f;
+                                }
                                 seen.insert(format!("{:.6}", f));
                             }
                         }
                     }
-                    if min.is_finite() { cs.min_f64 = Some(min); cs.max_f64 = Some(max); }
+                    if min.is_finite() {
+                        cs.min_f64 = Some(min);
+                        cs.max_f64 = Some(max);
+                    }
                 }
                 ColumnData::Str(v) => {
                     for x in v {
                         match x {
-                            None    => cs.null_count += 1,
-                            Some(s) => { seen.insert(s.clone()); }
+                            None => cs.null_count += 1,
+                            Some(s) => {
+                                seen.insert(s.clone());
+                            }
                         }
                     }
                 }
                 ColumnData::Bool(v) => {
-                    for x in v { if x.is_none() { cs.null_count += 1; } }
-                    seen.insert("true".into()); seen.insert("false".into());
+                    for x in v {
+                        if x.is_none() {
+                            cs.null_count += 1;
+                        }
+                    }
+                    seen.insert("true".into());
+                    seen.insert("false".into());
                 }
                 ColumnData::StrDict { codes, dict } => {
                     for &c in codes {
-                        if c == u32::MAX { cs.null_count += 1; } else if let Some(s) = dict.get(c as usize) { seen.insert(s.clone()); }
+                        if c == u32::MAX {
+                            cs.null_count += 1;
+                        } else if let Some(s) = dict.get(c as usize) {
+                            seen.insert(s.clone());
+                        }
                     }
                 }
             }
@@ -134,11 +155,11 @@ pub enum AqeDecision {
     /// Use broadcast hash join for this stage (stage is small enough).
     BroadcastJoin { stage_id: String },
     /// Split these skewed partitions.
-    SkewSplit      { stage_id: String, partition_indices: Vec<usize> },
+    SkewSplit { stage_id: String, partition_indices: Vec<usize> },
     /// Merge these tiny partitions together.
-    Coalesce       { stage_id: String, target_partitions: usize },
+    Coalesce { stage_id: String, target_partitions: usize },
     /// Push this predicate into the stage's scan.
-    PredicatePush  { stage_id: String, filter: String },
+    PredicatePush { stage_id: String, filter: String },
     /// No change needed.
     NoOp,
 }
@@ -148,7 +169,9 @@ pub struct AqeOptimizer {
 }
 
 impl AqeOptimizer {
-    pub fn new() -> Self { Self { stats: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { stats: HashMap::new() }
+    }
 
     /// Register statistics for a completed stage.
     pub fn record(&mut self, stats: StageStats) {
@@ -157,9 +180,7 @@ impl AqeOptimizer {
 
     /// Should this stage's output be broadcast to all workers?
     pub fn should_broadcast(&self, stage_id: &str) -> bool {
-        self.stats.get(stage_id)
-            .map(|s| s.size_bytes < BROADCAST_THRESHOLD_BYTES)
-            .unwrap_or(false)
+        self.stats.get(stage_id).map(|s| s.size_bytes < BROADCAST_THRESHOLD_BYTES).unwrap_or(false)
     }
 
     /// Estimate the join output size (selectivity model).
@@ -176,20 +197,19 @@ impl AqeOptimizer {
 
     /// Detect skewed partitions (returns indices of skewed ones).
     pub fn skewed_partitions(&self, _stage_id: &str, partition_rows: &[usize]) -> Vec<usize> {
-        if partition_rows.is_empty() { return vec![]; }
+        if partition_rows.is_empty() {
+            return vec![];
+        }
         let mut sorted = partition_rows.to_vec();
         sorted.sort_unstable();
         let median = sorted[sorted.len() / 2] as f64;
-        partition_rows.iter().enumerate()
-            .filter(|(_, &r)| r as f64 > median * SKEW_FACTOR)
-            .map(|(i, _)| i)
-            .collect()
+        partition_rows.iter().enumerate().filter(|(_, &r)| r as f64 > median * SKEW_FACTOR).map(|(i, _)| i).collect()
     }
 
     /// Recommended number of output partitions for a shuffle stage.
     pub fn recommend_partitions(&self, stage_id: &str) -> usize {
         let Some(s) = self.stats.get(stage_id) else { return 200 }; // Spark default
-        // Aim for ~64 MB per partition
+                                                                    // Aim for ~64 MB per partition
         let target_bytes = 64 * 1024 * 1024_usize;
         let n = (s.size_bytes + target_bytes - 1) / target_bytes;
         n.max(1).min(2000)
@@ -222,7 +242,11 @@ impl AqeOptimizer {
     }
 }
 
-impl Default for AqeOptimizer { fn default() -> Self { Self::new() } }
+impl Default for AqeOptimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
@@ -235,10 +259,11 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),
-                    data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
-                Column { name: "region".into(),
-                    data: ColumnData::Str((0..n).map(|i| Some(format!("r{}", i % 5))).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..n).map(|i| Some(format!("r{}", i % 5))).collect()),
+                },
             ],
         }
     }
@@ -269,7 +294,7 @@ mod tests {
         // Large block — set size_bytes manually to exceed threshold
         let large = make_block(10);
         let mut stats2 = StageStats::collect("large", &large, 10);
-        stats2.size_bytes = 20 * 1024 * 1024;   // 20 MB
+        stats2.size_bytes = 20 * 1024 * 1024; // 20 MB
         opt.record(stats2);
         assert!(!opt.should_broadcast("large"));
     }

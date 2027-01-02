@@ -13,11 +13,11 @@
 //! crate with proper credential resolution. Without the feature, a raw-HTTP stub
 //! is compiled instead (suitable only for unauthenticated / development use).
 
+use kore_core::{DataBlock, KoreError};
+use serde::{Deserialize, Serialize};
 #[cfg(not(feature = "s3"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use kore_core::{DataBlock, KoreError};
 
 // ─── Object store abstraction ────────────────────────────────────────────────
 
@@ -54,22 +54,20 @@ pub trait ObjectStore: Send + Sync {
 }
 
 fn slice_range(all: &[u8], path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
-    let s = usize::try_from(start)
-        .map_err(|_| KoreError::InvalidArgument(format!("range start too large: {start}")))?;
-    let e = s.checked_add(len)
-        .ok_or_else(|| KoreError::InvalidArgument("range overflow".into()))?;
+    let s =
+        usize::try_from(start).map_err(|_| KoreError::InvalidArgument(format!("range start too large: {start}")))?;
+    let e = s.checked_add(len).ok_or_else(|| KoreError::InvalidArgument("range overflow".into()))?;
     if e > all.len() {
-        return Err(KoreError::InvalidArgument(format!(
-            "range {s}..{e} past end of {path} ({} bytes)", all.len())));
+        return Err(KoreError::InvalidArgument(format!("range {s}..{e} past end of {path} ({} bytes)", all.len())));
     }
     Ok(all[s..e].to_vec())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectMeta {
-    pub path:       String,
+    pub path: String,
     pub size_bytes: usize,
-    pub modified:   Option<u64>,
+    pub modified: Option<u64>,
 }
 
 // ─── DataBlock helpers ───────────────────────────────────────────────────────
@@ -113,28 +111,29 @@ impl LocalStore {
 }
 
 impl ObjectStore for LocalStore {
-    fn store_name(&self) -> &str { "local" }
+    fn store_name(&self) -> &str {
+        "local"
+    }
 
     fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         let p = self.resolve(path);
-        if let Some(parent) = p.parent() { std::fs::create_dir_all(parent).ok(); }
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
         std::fs::write(&p, data).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
-        std::fs::read(self.resolve(path))
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        std::fs::read(self.resolve(path)).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
         use std::io::{Read as _, Seek as _, SeekFrom};
         let p = self.resolve(path);
-        let mut f = std::fs::File::open(&p)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        let mut f = std::fs::File::open(&p).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
         let size = f.metadata().map_err(|e| KoreError::InvalidArgument(e.to_string()))?.len();
         if start.checked_add(len as u64).map_or(true, |e| e > size) {
-            return Err(KoreError::InvalidArgument(format!(
-                "range {start}+{len} past end of {path} ({size} bytes)")));
+            return Err(KoreError::InvalidArgument(format!("range {start}+{len} past end of {path} ({size} bytes)")));
         }
         f.seek(SeekFrom::Start(start)).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
         let mut buf = vec![0u8; len];
@@ -143,14 +142,11 @@ impl ObjectStore for LocalStore {
     }
 
     fn object_size(&self, path: &str) -> Result<u64, KoreError> {
-        std::fs::metadata(self.resolve(path))
-            .map(|m| m.len())
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        std::fs::metadata(self.resolve(path)).map(|m| m.len()).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     fn delete(&self, path: &str) -> Result<(), KoreError> {
-        std::fs::remove_file(self.resolve(path))
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        std::fs::remove_file(self.resolve(path)).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
@@ -215,13 +211,7 @@ impl S3Store {
     /// For AWS itself, credentials and region come from the default chain
     /// (env, `AWS_PROFILE` incl. SSO, IAM role); `region` is used only when the
     /// chain has none.
-    pub async fn from_parts(
-        endpoint: &str,
-        bucket: &str,
-        region: &str,
-        _access_key: &str,
-        _secret_key: &str,
-    ) -> Self {
+    pub async fn from_parts(endpoint: &str, bucket: &str, region: &str, _access_key: &str, _secret_key: &str) -> Self {
         if endpoint == "https://s3.amazonaws.com" {
             let chain = aws_config::meta::region::RegionProviderChain::default_provider()
                 .or_else(aws_config::Region::new(region.to_string()));
@@ -248,8 +238,12 @@ fn s3_runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(std::env::var("KORE_S3_WORKERS").ok().and_then(|v| v.parse().ok())
-                .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(4)))
+            .worker_threads(
+                std::env::var("KORE_S3_WORKERS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(4)),
+            )
             .thread_name("kore-s3")
             .enable_all()
             .build()
@@ -267,11 +261,7 @@ where
     F::Output: Send,
 {
     if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|s| {
-            s.spawn(|| s3_runtime().block_on(fut))
-                .join()
-                .expect("kore-s3 helper thread panicked")
-        })
+        std::thread::scope(|s| s.spawn(|| s3_runtime().block_on(fut)).join().expect("kore-s3 helper thread panicked"))
     } else {
         s3_runtime().block_on(fut)
     }
@@ -282,52 +272,45 @@ impl S3Store {
     fn put_once(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         let body = aws_sdk_s3::primitives::ByteStream::from(data.to_vec());
         block_on_s3(async {
-            self.client
-                .put_object()
-                .bucket(&self.bucket)
-                .key(path)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 put: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
+            self.client.put_object().bucket(&self.bucket).key(path).body(body).send().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 put: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
             Ok(())
         })
     }
 
     fn get_once(&self, path: &str) -> Result<Vec<u8>, KoreError> {
         block_on_s3(async {
-            let resp = self.client
-                .get_object()
-                .bucket(&self.bucket)
-                .key(path)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 get: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
-            let bytes = resp.body.collect().await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
+            let resp = self.client.get_object().bucket(&self.bucket).key(path).send().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 get: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
+            let bytes = resp.body.collect().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
             Ok(bytes.into_bytes().to_vec())
         })
     }
 
     fn get_range_once(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
-        if len == 0 { return Ok(Vec::new()); }
+        if len == 0 {
+            return Ok(Vec::new());
+        }
         // HTTP Range is inclusive on both ends: bytes=a-b.
         let range = format!("bytes={}-{}", start, start + len as u64 - 1);
         block_on_s3(async {
-            let resp = self.client
-                .get_object()
-                .bucket(&self.bucket)
-                .key(path)
-                .range(range)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 range get: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
-            let bytes = resp.body.collect().await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
+            let resp =
+                self.client.get_object().bucket(&self.bucket).key(path).range(range).send().await.map_err(|e| {
+                    KoreError::InvalidArgument(format!("S3 range get: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+                })?;
+            let bytes = resp.body.collect().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 read body: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
             let v = bytes.into_bytes().to_vec();
             if v.len() != len {
                 return Err(KoreError::InvalidArgument(format!(
-                    "S3 range get: asked {len} bytes at {start} of {path}, got {}", v.len())));
+                    "S3 range get: asked {len} bytes at {start} of {path}, got {}",
+                    v.len()
+                )));
             }
             Ok(v)
         })
@@ -335,13 +318,9 @@ impl S3Store {
 
     fn object_size_once(&self, path: &str) -> Result<u64, KoreError> {
         block_on_s3(async {
-            let resp = self.client
-                .head_object()
-                .bucket(&self.bucket)
-                .key(path)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 head: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
+            let resp = self.client.head_object().bucket(&self.bucket).key(path).send().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 head: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
             resp.content_length()
                 .and_then(|n| u64::try_from(n).ok())
                 .ok_or_else(|| KoreError::InvalidArgument(format!("S3 head: no content length for {path}")))
@@ -350,13 +329,9 @@ impl S3Store {
 
     fn delete_once(&self, path: &str) -> Result<(), KoreError> {
         block_on_s3(async {
-            self.client
-                .delete_object()
-                .bucket(&self.bucket)
-                .key(path)
-                .send()
-                .await
-                .map_err(|e| KoreError::InvalidArgument(format!("S3 delete: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
+            self.client.delete_object().bucket(&self.bucket).key(path).send().await.map_err(|e| {
+                KoreError::InvalidArgument(format!("S3 delete: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+            })?;
             Ok(())
         })
     }
@@ -368,22 +343,17 @@ impl S3Store {
             let mut items = Vec::new();
             let mut token: Option<String> = None;
             loop {
-                let mut req = self.client
-                    .list_objects_v2()
-                    .bucket(&self.bucket)
-                    .prefix(prefix);
-                if let Some(t) = &token { req = req.continuation_token(t); }
-                let resp = req
-                    .send()
-                    .await
-                    .map_err(|e| KoreError::InvalidArgument(format!("S3 list: {}", aws_sdk_s3::error::DisplayErrorContext(&e))))?;
-                items.extend(resp.contents().iter().map(|obj| {
-                    ObjectMeta {
-                        path: obj.key().unwrap_or("").to_string(),
-                        size_bytes: obj.size().unwrap_or(0) as usize,
-                        modified: obj.last_modified()
-                            .and_then(|t| t.secs().try_into().ok()),
-                    }
+                let mut req = self.client.list_objects_v2().bucket(&self.bucket).prefix(prefix);
+                if let Some(t) = &token {
+                    req = req.continuation_token(t);
+                }
+                let resp = req.send().await.map_err(|e| {
+                    KoreError::InvalidArgument(format!("S3 list: {}", aws_sdk_s3::error::DisplayErrorContext(&e)))
+                })?;
+                items.extend(resp.contents().iter().map(|obj| ObjectMeta {
+                    path: obj.key().unwrap_or("").to_string(),
+                    size_bytes: obj.size().unwrap_or(0) as usize,
+                    modified: obj.last_modified().and_then(|t| t.secs().try_into().ok()),
                 }));
                 match (resp.is_truncated(), resp.next_continuation_token()) {
                     (Some(true), Some(t)) => token = Some(t.to_string()),
@@ -412,7 +382,10 @@ fn with_retry<T>(mut f: impl FnMut() -> Result<T, KoreError>) -> Result<T, KoreE
     for _ in 0..5 {
         match f() {
             Ok(v) => return Ok(v),
-            Err(_) => { std::thread::sleep(std::time::Duration::from_millis(wait)); wait *= 2; }
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                wait *= 2;
+            }
         }
     }
     f()
@@ -420,23 +393,35 @@ fn with_retry<T>(mut f: impl FnMut() -> Result<T, KoreError>) -> Result<T, KoreE
 
 #[cfg(feature = "s3")]
 impl ObjectStore for S3Store {
-    fn store_name(&self) -> &str { "s3" }
-    fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> { with_retry(|| self.put_once(path, data)) }
-    fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> { with_retry(|| self.get_once(path)) }
+    fn store_name(&self) -> &str {
+        "s3"
+    }
+    fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
+        with_retry(|| self.put_once(path, data))
+    }
+    fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
+        with_retry(|| self.get_once(path))
+    }
     fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
         with_retry(|| self.get_range_once(path, start, len))
     }
-    fn object_size(&self, path: &str) -> Result<u64, KoreError> { with_retry(|| self.object_size_once(path)) }
-    fn delete(&self, path: &str) -> Result<(), KoreError> { with_retry(|| self.delete_once(path)) }
-    fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> { with_retry(|| self.list_once(prefix)) }
+    fn object_size(&self, path: &str) -> Result<u64, KoreError> {
+        with_retry(|| self.object_size_once(path))
+    }
+    fn delete(&self, path: &str) -> Result<(), KoreError> {
+        with_retry(|| self.delete_once(path))
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+        with_retry(|| self.list_once(prefix))
+    }
 }
 // ─── S3-compatible store (raw-HTTP stub, no SDK) ─────────────────────────────
 
 #[cfg(not(feature = "s3"))]
 pub struct S3Store {
-    pub endpoint:   String,
-    pub bucket:     String,
-    pub region:     String,
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
     pub access_key: String,
     pub secret_key: String,
 }
@@ -445,9 +430,9 @@ pub struct S3Store {
 impl S3Store {
     pub fn new(endpoint: &str, bucket: &str, region: &str, access_key: &str, secret_key: &str) -> Self {
         Self {
-            endpoint:   endpoint.to_string(),
-            bucket:     bucket.to_string(),
-            region:     region.to_string(),
+            endpoint: endpoint.to_string(),
+            bucket: bucket.to_string(),
+            region: region.to_string(),
             access_key: access_key.to_string(),
             secret_key: secret_key.to_string(),
         }
@@ -465,18 +450,22 @@ impl S3Store {
 
 #[cfg(not(feature = "s3"))]
 impl ObjectStore for S3Store {
-    fn store_name(&self) -> &str { "s3" }
+    fn store_name(&self) -> &str {
+        "s3"
+    }
 
     fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         use std::net::TcpStream;
         let url = self.object_url(path);
         let (host, path_part) = parse_http_url(&url)?;
-        let mut stream = TcpStream::connect(&host)
-            .map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
+        let mut stream =
+            TcpStream::connect(&host).map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
         let host_name = host.split(':').next().unwrap_or(&host);
         let req = format!(
             "PUT {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\n\r\n",
-            path_part, host_name, data.len()
+            path_part,
+            host_name,
+            data.len()
         );
         stream.write_all(req.as_bytes()).ok();
         stream.write_all(data).ok();
@@ -487,16 +476,14 @@ impl ObjectStore for S3Store {
         use std::net::TcpStream;
         let url = self.object_url(path);
         let (host, path_part) = parse_http_url(&url)?;
-        let mut stream = TcpStream::connect(&host)
-            .map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
+        let mut stream =
+            TcpStream::connect(&host).map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
         let host_name = host.split(':').next().unwrap_or(&host);
         let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", path_part, host_name);
         stream.write_all(req.as_bytes()).ok();
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).ok();
-        let body_start = raw.windows(4).position(|w| w == b"\r\n\r\n")
-            .map(|i| i + 4)
-            .unwrap_or(0);
+        let body_start = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(0);
         Ok(raw[body_start..].to_vec())
     }
 
@@ -504,8 +491,8 @@ impl ObjectStore for S3Store {
         use std::net::TcpStream;
         let url = self.object_url(path);
         let (host, path_part) = parse_http_url(&url)?;
-        let mut stream = TcpStream::connect(&host)
-            .map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
+        let mut stream =
+            TcpStream::connect(&host).map_err(|e| KoreError::InvalidArgument(format!("S3 connect: {e}")))?;
         let host_name = host.split(':').next().unwrap_or(&host);
         let req = format!("DELETE {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", path_part, host_name);
         stream.write_all(req.as_bytes()).ok();
@@ -524,30 +511,45 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
-    pub fn new() -> Self { Self { data: Default::default() } }
+    pub fn new() -> Self {
+        Self { data: Default::default() }
+    }
 }
 
-impl Default for MemoryStore { fn default() -> Self { Self::new() } }
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl ObjectStore for MemoryStore {
-    fn store_name(&self) -> &str { "memory" }
+    fn store_name(&self) -> &str {
+        "memory"
+    }
 
     fn put(&self, path: &str, data: &[u8]) -> Result<(), KoreError> {
         self.data.lock().unwrap().insert(path.to_string(), data.to_vec());
         Ok(())
     }
     fn get(&self, path: &str) -> Result<Vec<u8>, KoreError> {
-        self.data.lock().unwrap().get(path).cloned()
+        self.data
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
             .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))
     }
     fn get_range(&self, path: &str, start: u64, len: usize) -> Result<Vec<u8>, KoreError> {
         let guard = self.data.lock().unwrap();
-        let all = guard.get(path)
-            .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))?;
+        let all = guard.get(path).ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))?;
         slice_range(all, path, start, len)
     }
     fn object_size(&self, path: &str) -> Result<u64, KoreError> {
-        self.data.lock().unwrap().get(path).map(|v| v.len() as u64)
+        self.data
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|v| v.len() as u64)
             .ok_or_else(|| KoreError::InvalidArgument(format!("not found: {path}")))
     }
     fn delete(&self, path: &str) -> Result<(), KoreError> {
@@ -555,7 +557,11 @@ impl ObjectStore for MemoryStore {
         Ok(())
     }
     fn list(&self, prefix: &str) -> Result<Vec<ObjectMeta>, KoreError> {
-        let results = self.data.lock().unwrap().keys()
+        let results = self
+            .data
+            .lock()
+            .unwrap()
+            .keys()
             .filter(|k| k.starts_with(prefix))
             .map(|k| ObjectMeta { path: k.clone(), size_bytes: 0, modified: None })
             .collect();
@@ -583,10 +589,8 @@ pub fn from_url(url: &str) -> Result<Box<dyn ObjectStore>, KoreError> {
 
         #[cfg(feature = "s3")]
         {
-            let endpoint = extract_param(params, "endpoint")
-                .unwrap_or_else(|| "https://s3.amazonaws.com".into());
-            let region = extract_param(params, "region")
-                .unwrap_or_else(|| "us-east-1".into());
+            let endpoint = extract_param(params, "endpoint").unwrap_or_else(|| "https://s3.amazonaws.com".into());
+            let region = extract_param(params, "region").unwrap_or_else(|| "us-east-1".into());
             let access = extract_param(params, "access").unwrap_or_default();
             let secret = extract_param(params, "secret").unwrap_or_default();
             let store = block_on_s3(S3Store::from_parts(&endpoint, bucket, &region, &access, &secret));
@@ -595,12 +599,10 @@ pub fn from_url(url: &str) -> Result<Box<dyn ObjectStore>, KoreError> {
 
         #[cfg(not(feature = "s3"))]
         {
-            let endpoint = extract_param(params, "endpoint")
-                .unwrap_or_else(|| "https://s3.amazonaws.com".into());
+            let endpoint = extract_param(params, "endpoint").unwrap_or_else(|| "https://s3.amazonaws.com".into());
             let access = extract_param(params, "access").unwrap_or_default();
             let secret = extract_param(params, "secret").unwrap_or_default();
-            let region = extract_param(params, "region")
-                .unwrap_or_else(|| "us-east-1".into());
+            let region = extract_param(params, "region").unwrap_or_else(|| "us-east-1".into());
             Ok(Box::new(S3Store::new(&endpoint, bucket, &region, &access, &secret)))
         }
     } else {
@@ -619,7 +621,8 @@ fn parse_http_url(url: &str) -> Result<(String, String), KoreError> {
 }
 
 fn extract_param(params: &str, key: &str) -> Option<String> {
-    params.split('&')
+    params
+        .split('&')
         .find(|p| p.starts_with(&format!("{key}=")))
         .and_then(|p| p.split_once('='))
         .map(|(_, v)| v.to_string())
@@ -636,7 +639,7 @@ mod tests {
         DataBlock {
             num_rows: 5,
             columns: vec![
-                Column { name: "id".into(),  data: ColumnData::Int64((0..5i64).map(Some).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..5i64).map(Some).collect()) },
                 Column { name: "val".into(), data: ColumnData::Float64((0..5).map(|i| Some(i as f64)).collect()) },
             ],
         }
@@ -744,11 +747,21 @@ mod tests {
     /// default `get_range` / `object_size`.
     struct PlainStore(MemoryStore);
     impl ObjectStore for PlainStore {
-        fn store_name(&self) -> &str { "plain" }
-        fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.0.put(p, d) }
-        fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> { self.0.get(p) }
-        fn delete(&self, p: &str) -> Result<(), KoreError> { self.0.delete(p) }
-        fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> { self.0.list(p) }
+        fn store_name(&self) -> &str {
+            "plain"
+        }
+        fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> {
+            self.0.put(p, d)
+        }
+        fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> {
+            self.0.get(p)
+        }
+        fn delete(&self, p: &str) -> Result<(), KoreError> {
+            self.0.delete(p)
+        }
+        fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+            self.0.list(p)
+        }
     }
 
     fn check_ranges(store: &dyn ObjectStore) {
@@ -763,10 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn test_get_range_default_impl() { check_ranges(&PlainStore(MemoryStore::new())); }
+    fn test_get_range_default_impl() {
+        check_ranges(&PlainStore(MemoryStore::new()));
+    }
 
     #[test]
-    fn test_get_range_memory() { check_ranges(&MemoryStore::new()); }
+    fn test_get_range_memory() {
+        check_ranges(&MemoryStore::new());
+    }
 
     #[test]
     fn test_get_range_local() {
@@ -783,11 +800,7 @@ mod tests {
         #[ignore] // requires a live S3/MinIO endpoint
         fn test_s3_store_roundtrip() {
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let store = rt.block_on(S3Store::with_endpoint(
-                "kore-test",
-                "http://localhost:9000",
-                "us-east-1",
-            ));
+            let store = rt.block_on(S3Store::with_endpoint("kore-test", "http://localhost:9000", "us-east-1"));
             let _guard = rt.enter();
 
             store.put("test/hello.txt", b"world").unwrap();

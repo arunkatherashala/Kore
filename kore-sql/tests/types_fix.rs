@@ -44,8 +44,13 @@ fn types_csv_leading_zero_and_late_text_via_sql() {
 /// 81,028 values < 2024-01-02 00:00:00.
 #[test]
 fn types_taxi_pickup_via_sql() {
-    let p = std::path::Path::new("C:/Users/skathera/Projects/kore-realdata/nyc-taxi-2024-01/yellow_tripdata_2024-01.parquet");
-    if !p.exists() { eprintln!("taxi file absent; skipped"); return; }
+    let p = std::path::Path::new(
+        "C:/Users/skathera/Projects/kore-realdata/nyc-taxi-2024-01/yellow_tripdata_2024-01.parquet",
+    );
+    if !p.exists() {
+        eprintln!("taxi file absent; skipped");
+        return;
+    }
     let block = kore_parquet::ParquetReader::new(p).read().unwrap();
     let mut ctx = KqlContext::new();
     ctx.register("taxi", block);

@@ -18,16 +18,11 @@ pub struct ModelRegistry {
 
 impl ModelRegistry {
     pub fn new() -> Self {
-        ModelRegistry {
-            models: HashMap::new(),
-        }
+        ModelRegistry { models: HashMap::new() }
     }
 
     pub fn register(&mut self, model: ModelVersion) {
-        self.models
-            .entry(model.name.clone())
-            .or_insert_with(Vec::new)
-            .push(model);
+        self.models.entry(model.name.clone()).or_insert_with(Vec::new).push(model);
     }
 
     pub fn get_latest(&self, name: &str) -> Option<ModelVersion> {

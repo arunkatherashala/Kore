@@ -11,14 +11,19 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
 }
 
 fn day(i: usize) -> String {
     // 2024-01-01 + i days, i < 720 (month lengths of 2024/2025 are enough here)
     let ml = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let (mut m, mut d) = (0usize, i);
-    while d >= ml[m] { d -= ml[m]; m += 1; }
+    while d >= ml[m] {
+        d -= ml[m];
+        m += 1;
+    }
     format!("{}-{:02}-{:02}", 2024 + m / 12, m % 12 + 1, d + 1)
 }
 
@@ -28,27 +33,65 @@ fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
     // fact rows: account, day (text date, some NULL), amount, a text code with NULLs
     let acct: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(3200) as i64)).collect();
-    let d: Vec<Option<String>> = (0..n).map(|_| if r.below(50) == 0 { None } else { Some(day(r.below(700))) }).collect();
-    let amt: Vec<Option<f64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(100_000) as f64 / 100.0 - 300.0) }).collect();
-    let code: Vec<Option<String>> = (0..n).map(|_| if r.below(4) == 0 { None } else { Some(format!("c{}", r.below(40))) }).collect();
+    let d: Vec<Option<String>> =
+        (0..n).map(|_| if r.below(50) == 0 { None } else { Some(day(r.below(700))) }).collect();
+    let amt: Vec<Option<f64>> =
+        (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(100_000) as f64 / 100.0 - 300.0) }).collect();
+    let code: Vec<Option<String>> =
+        (0..n).map(|_| if r.below(4) == 0 { None } else { Some(format!("c{}", r.below(40))) }).collect();
     let kind: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(12) as i64)).collect();
-    c.register("fact", DataBlock::new(vec![Column::int64("acct", acct), Column::str_col("d", d), Column::float64("amt", amt),
-        Column::str_col("code", code), Column::int64("kind", kind)]).unwrap());
+    c.register(
+        "fact",
+        DataBlock::new(vec![
+            Column::int64("acct", acct),
+            Column::str_col("d", d),
+            Column::float64("amt", amt),
+            Column::str_col("code", code),
+            Column::int64("kind", kind),
+        ])
+        .unwrap(),
+    );
     // accounts with open / close dates (close NULL for some), branch
     let na = 3000usize;
     let open: Vec<usize> = (0..na).map(|_| r.below(650)).collect();
-    let close: Vec<Option<String>> = open.iter().map(|&o| if r.below(3) == 0 { None } else { Some(day(o + r.below(60))) }).collect();
-    c.register("acc", DataBlock::new(vec![Column::int64("acct", (0..na as i64).map(Some).collect()),
-        Column::str_col("open_date", open.iter().map(|&o| Some(day(o))).collect()), Column::str_col("close_date", close),
-        Column::int64("branch", (0..na).map(|_| Some(r.below(30) as i64)).collect()),
-        Column::int64("lo_n", (0..na).map(|_| Some(r.below(50) as i64)).collect())]).unwrap());
-    c.register("cal", DataBlock::new(vec![Column::str_col("cal_date", (0..710).map(|i| Some(day(i))).collect()),
-        Column::int64("n", (0..710).map(Some).collect())]).unwrap());
+    let close: Vec<Option<String>> =
+        open.iter().map(|&o| if r.below(3) == 0 { None } else { Some(day(o + r.below(60))) }).collect();
+    c.register(
+        "acc",
+        DataBlock::new(vec![
+            Column::int64("acct", (0..na as i64).map(Some).collect()),
+            Column::str_col("open_date", open.iter().map(|&o| Some(day(o))).collect()),
+            Column::str_col("close_date", close),
+            Column::int64("branch", (0..na).map(|_| Some(r.below(30) as i64)).collect()),
+            Column::int64("lo_n", (0..na).map(|_| Some(r.below(50) as i64)).collect()),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "cal",
+        DataBlock::new(vec![
+            Column::str_col("cal_date", (0..710).map(|i| Some(day(i))).collect()),
+            Column::int64("n", (0..710).map(Some).collect()),
+        ])
+        .unwrap(),
+    );
     // lookups, some keys missing
-    c.register("kinds", DataBlock::new(vec![Column::int64("kind", (0..10).map(Some).collect()),
-        Column::str_col("kname", (0..10).map(|i| Some(format!("k{i}"))).collect())]).unwrap());
-    c.register("br", DataBlock::new(vec![Column::int64("branch", (0..25).map(Some).collect()),
-        Column::str_col("bname", (0..25).map(|i| if i % 7 == 3 { None } else { Some(format!("b{i}")) }).collect())]).unwrap());
+    c.register(
+        "kinds",
+        DataBlock::new(vec![
+            Column::int64("kind", (0..10).map(Some).collect()),
+            Column::str_col("kname", (0..10).map(|i| Some(format!("k{i}"))).collect()),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "br",
+        DataBlock::new(vec![
+            Column::int64("branch", (0..25).map(Some).collect()),
+            Column::str_col("bname", (0..25).map(|i| if i % 7 == 3 { None } else { Some(format!("b{i}")) }).collect()),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -57,7 +100,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("F{}", x.to_bits())),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -83,10 +132,26 @@ fn round2_paths_equal_the_old_paths() {
     let mut r = Rng(11);
     let n = 50_000usize;
     let dict: Vec<String> = (0..400).map(day).collect();
-    c.register("ev", DataBlock::new(vec![Column::int64("acct", (0..n).map(|_| Some(r.below(500) as i64)).collect()),
-        Column::str_dict("d", (0..n).map(|_| if r.below(40) == 0 { u32::MAX } else { r.below(400) as u32 }).collect(), dict),
-        Column::int64("q", (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(7) as i64 - 3) }).collect()),
-        Column::float64("px", (0..n).map(|_| if r.below(3) == 0 { None } else { Some(r.below(10_000) as f64 / 7.0) }).collect())]).unwrap());
+    c.register(
+        "ev",
+        DataBlock::new(vec![
+            Column::int64("acct", (0..n).map(|_| Some(r.below(500) as i64)).collect()),
+            Column::str_dict(
+                "d",
+                (0..n).map(|_| if r.below(40) == 0 { u32::MAX } else { r.below(400) as u32 }).collect(),
+                dict,
+            ),
+            Column::int64(
+                "q",
+                (0..n).map(|_| if r.below(9) == 0 { None } else { Some(r.below(7) as i64 - 3) }).collect(),
+            ),
+            Column::float64(
+                "px",
+                (0..n).map(|_| if r.below(3) == 0 { None } else { Some(r.below(10_000) as f64 / 7.0) }).collect(),
+            ),
+        ])
+        .unwrap(),
+    );
     let w = "PARTITION BY acct ORDER BY d";
     let qs: Vec<String> = vec![
         format!("SELECT acct, d, ROW_NUMBER() OVER ({w}) AS rn, RANK() OVER ({w}) AS rk, DENSE_RANK() OVER ({w}) AS dr, LAG(amt) OVER ({w}) AS lg, LEAD(amt, 2) OVER ({w}) AS ld, LAG(code) OVER ({w}) AS lc FROM fact"),
@@ -118,13 +183,23 @@ fn round2_paths_equal_the_old_paths() {
         assert_eq!(dn.1.len(), dold.1.len(), "{q}");
         for (a, b) in dn.1.iter().zip(&dold.1) {
             // floats may differ in the last bits only where the old path adds a sum up in another order
-            let same = a == b || a.split('|').zip(b.split('|')).all(|(x, y)| x == y || match (x.strip_prefix('F'), y.strip_prefix('F')) {
-                (Some(x), Some(y)) => { let (x, y) = (f64::from_bits(x.parse().unwrap()), f64::from_bits(y.parse().unwrap())); (x - y).abs() <= 1e-12 * x.abs().max(y.abs()) }
-                _ => false,
-            });
-            assert!(same, "{q}
+            let same = a == b
+                || a.split('|').zip(b.split('|')).all(|(x, y)| {
+                    x == y
+                        || match (x.strip_prefix('F'), y.strip_prefix('F')) {
+                            (Some(x), Some(y)) => {
+                                let (x, y) = (f64::from_bits(x.parse().unwrap()), f64::from_bits(y.parse().unwrap()));
+                                (x - y).abs() <= 1e-12 * x.abs().max(y.abs())
+                            }
+                            _ => false,
+                        }
+                });
+            assert!(
+                same,
+                "{q}
  new {a}
- old {b}");
+ old {b}"
+            );
         }
         assert!(old.num_rows > 0, "{q}");
     }

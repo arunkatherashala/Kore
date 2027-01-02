@@ -44,12 +44,7 @@ pub struct QLearningAgent {
 
 impl QLearningAgent {
     pub fn new(lr: f32, discount: f32, epsilon: f32) -> Self {
-        QLearningAgent {
-            q_table: HashMap::new(),
-            learning_rate: lr,
-            discount_factor: discount,
-            epsilon,
-        }
+        QLearningAgent { q_table: HashMap::new(), learning_rate: lr, discount_factor: discount, epsilon }
     }
 
     /// Choose action using epsilon-greedy
@@ -65,14 +60,7 @@ impl QLearningAgent {
 
     /// Get best action for state
     pub fn best_action(&self, state: &str, actions: &[u32]) -> u32 {
-        actions
-            .iter()
-            .max_by_key(|a| {
-                self.get_q_value(state, **a)
-                    .to_bits()
-            })
-            .copied()
-            .unwrap_or(actions[0])
+        actions.iter().max_by_key(|a| self.get_q_value(state, **a).to_bits()).copied().unwrap_or(actions[0])
     }
 
     /// Update Q-value
@@ -88,18 +76,11 @@ impl QLearningAgent {
     }
 
     fn get_q_value(&self, state: &str, action: u32) -> f32 {
-        self.q_table
-            .get(state)
-            .and_then(|map| map.get(&action))
-            .copied()
-            .unwrap_or(0.0)
+        self.q_table.get(state).and_then(|map| map.get(&action)).copied().unwrap_or(0.0)
     }
 
     fn get_best_q_value(&self, state: &str, actions: &[u32]) -> f32 {
-        actions
-            .iter()
-            .map(|a| self.get_q_value(state, *a))
-            .fold(f32::NEG_INFINITY, f32::max)
+        actions.iter().map(|a| self.get_q_value(state, *a)).fold(f32::NEG_INFINITY, f32::max)
     }
 }
 
@@ -137,11 +118,7 @@ impl PolicyGradientAgent {
 
     /// Estimate value
     pub fn value(&self, state: &[f32]) -> f32 {
-        state
-            .iter()
-            .zip(self.value_weights.iter())
-            .map(|(s, w)| s * w)
-            .sum()
+        state.iter().zip(self.value_weights.iter()).map(|(s, w)| s * w).sum()
     }
 
     /// Update policy
@@ -163,10 +140,7 @@ pub struct ReplayBuffer {
 
 impl ReplayBuffer {
     pub fn new(max_size: usize) -> Self {
-        ReplayBuffer {
-            experiences: Vec::new(),
-            max_size,
-        }
+        ReplayBuffer { experiences: Vec::new(), max_size }
     }
 
     /// Add experience
@@ -202,11 +176,7 @@ pub struct MultiArmedBandit {
 
 impl MultiArmedBandit {
     pub fn new(n_arms: usize) -> Self {
-        MultiArmedBandit {
-            arm_rewards: vec![0.0; n_arms],
-            arm_counts: vec![0; n_arms],
-            temperature: 1.0,
-        }
+        MultiArmedBandit { arm_rewards: vec![0.0; n_arms], arm_counts: vec![0; n_arms], temperature: 1.0 }
     }
 
     /// Thompson Sampling
@@ -216,11 +186,8 @@ impl MultiArmedBandit {
 
         for (i, &reward) in self.arm_rewards.iter().enumerate() {
             let count = self.arm_counts[i] as f32;
-            let ucb = if count == 0.0 {
-                f32::INFINITY
-            } else {
-                reward / count + ((2.0 * (1.0_f32).ln()) / count).sqrt()
-            };
+            let ucb =
+                if count == 0.0 { f32::INFINITY } else { reward / count + ((2.0 * (1.0_f32).ln()) / count).sqrt() };
 
             if ucb > best_value {
                 best_value = ucb;
@@ -233,8 +200,8 @@ impl MultiArmedBandit {
 
     /// Update arm
     pub fn update(&mut self, arm: usize, reward: f32) {
-        self.arm_rewards[arm] = (self.arm_rewards[arm] * self.arm_counts[arm] as f32 + reward)
-            / (self.arm_counts[arm] as f32 + 1.0);
+        self.arm_rewards[arm] =
+            (self.arm_rewards[arm] * self.arm_counts[arm] as f32 + reward) / (self.arm_counts[arm] as f32 + 1.0);
         self.arm_counts[arm] += 1;
     }
 }

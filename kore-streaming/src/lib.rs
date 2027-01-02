@@ -52,8 +52,8 @@ pub trait StreamSource: Send + Sync {
 pub struct StreamEvent {
     pub key: String,
     pub value: String,  // JSON payload
-    pub timestamp: u64,  // Unix millis
-    pub offset: u64,     // Source-specific offset
+    pub timestamp: u64, // Unix millis
+    pub offset: u64,    // Source-specific offset
 }
 
 // ─── Kafka Source ─────────────────────────────────────────────────────────────
@@ -69,8 +69,7 @@ pub struct KafkaSource {
 impl StreamSource for KafkaSource {
     async fn read_batch(&mut self, batch_size: usize) -> Result<Vec<StreamEvent>, String> {
         // TODO: Implement Kafka consumer integration
-        eprintln!("[kore-streaming] Reading {} events from Kafka {}/{}", 
-            batch_size, self.broker, self.topic);
+        eprintln!("[kore-streaming] Reading {} events from Kafka {}/{}", batch_size, self.broker, self.topic);
         Ok(vec![])
     }
 
@@ -79,7 +78,9 @@ impl StreamSource for KafkaSource {
         Ok(())
     }
 
-    fn name(&self) -> &str { "Kafka" }
+    fn name(&self) -> &str {
+        "Kafka"
+    }
 }
 
 // ─── Stream Sinks ─────────────────────────────────────────────────────────────
@@ -88,10 +89,10 @@ impl StreamSource for KafkaSource {
 pub trait StreamSink: Send + Sync {
     /// Write batch of results
     async fn write_batch(&mut self, events: Vec<StreamEvent>) -> Result<(), String>;
-    
+
     /// Flush and commit
     async fn flush(&mut self) -> Result<(), String>;
-    
+
     fn name(&self) -> &str;
 }
 
@@ -111,7 +112,9 @@ impl StreamSink for KafkaSink {
         Ok(())
     }
 
-    fn name(&self) -> &str { "Kafka" }
+    fn name(&self) -> &str {
+        "Kafka"
+    }
 }
 
 // ─── Windows ──────────────────────────────────────────────────────────────────
@@ -119,29 +122,20 @@ impl StreamSink for KafkaSink {
 #[derive(Debug, Clone, Copy)]
 pub enum Window {
     /// Fixed-size tumbling window (non-overlapping)
-    Tumbling {
-        duration_secs: u64,
-    },
+    Tumbling { duration_secs: u64 },
     /// Overlapping sliding window
-    Sliding {
-        duration_secs: u64,
-        slide_secs: u64,
-    },
+    Sliding { duration_secs: u64, slide_secs: u64 },
     /// Session window (groups events separated by gap)
-    Session {
-        gap_secs: u64,
-    },
+    Session { gap_secs: u64 },
 }
 
 impl Window {
     pub fn bucket_for(&self, event_time: u64) -> u64 {
         match self {
             Window::Tumbling { duration_secs } => {
-                (event_time / 1000) / duration_secs  // Bucket number
+                (event_time / 1000) / duration_secs // Bucket number
             }
-            Window::Sliding { duration_secs, slide_secs } => {
-                (event_time / 1000) / slide_secs
-            }
+            Window::Sliding { duration_secs, slide_secs } => (event_time / 1000) / slide_secs,
             Window::Session { .. } => {
                 // Session grouping is event-driven, handled separately
                 0
@@ -162,13 +156,7 @@ pub struct StreamQuery {
 
 impl StreamQuery {
     pub fn new(source: Box<dyn StreamSource>) -> Self {
-        Self {
-            source,
-            sql: String::new(),
-            window: None,
-            watermark_delay_secs: 10,
-            checkpoint_interval_secs: 60,
-        }
+        Self { source, sql: String::new(), window: None, watermark_delay_secs: 10, checkpoint_interval_secs: 60 }
     }
 
     pub fn select(mut self, sql: &str) -> Self {
@@ -192,7 +180,7 @@ impl StreamQuery {
         if let Some(w) = self.window {
             eprintln!("  Window: {:?}", w);
         }
-        
+
         let handle = StreamQueryHandle {
             query_id: uuid::Uuid::new_v4().to_string(),
             running: true,
@@ -241,7 +229,7 @@ pub struct StreamQueryStatus {
     pub running: bool,
     pub events_processed: u64,
     pub batches_processed: u64,
-    pub throughput_eps: f64,  // Events per second
+    pub throughput_eps: f64, // Events per second
 }
 
 // ─── State Management (for stateful operations) ────────────────────────────────
@@ -262,11 +250,7 @@ pub struct CheckpointManager {
 
 impl CheckpointManager {
     pub fn new(dir: &str, interval: u64) -> Self {
-        Self {
-            checkpoint_dir: dir.to_string(),
-            last_checkpoint: 0,
-            checkpoint_interval_secs: interval,
-        }
+        Self { checkpoint_dir: dir.to_string(), last_checkpoint: 0, checkpoint_interval_secs: interval }
     }
 
     pub async fn should_checkpoint(&self, current_time: u64) -> bool {
@@ -274,10 +258,8 @@ impl CheckpointManager {
     }
 
     pub async fn checkpoint(&mut self, state: &StatefulStreamState) -> Result<(), String> {
-        self.last_checkpoint = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        self.last_checkpoint =
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         eprintln!("[kore-streaming] Checkpointed state {}", state.state_id);
         Ok(())
     }
@@ -290,7 +272,7 @@ mod tests {
     #[test]
     fn test_tumbling_window() {
         let w = Window::Tumbling { duration_secs: 60 };
-        let bucket1 = w.bucket_for(1000);  // 1 second
+        let bucket1 = w.bucket_for(1000); // 1 second
         let bucket2 = w.bucket_for(61000); // 61 seconds
         assert_ne!(bucket1, bucket2);
     }
@@ -314,7 +296,7 @@ mod tests {
             events_processed: 1000000,
             batches_processed: 100,
         };
-        
+
         let status = handle.status().await;
         assert_eq!(status.query_id, "test-query");
         assert!(status.throughput_eps > 100000.0); // 100K+ eps

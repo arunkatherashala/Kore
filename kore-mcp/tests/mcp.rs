@@ -7,28 +7,50 @@ use std::time::Duration;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kore-mcp");
 
-fn fixtures() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures") }
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
 
 fn temp_root(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("kore_mcp_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    for f in ["t.csv", "n.ndjson"] { std::fs::copy(fixtures().join(f), d.join(f)).unwrap(); }
+    for f in ["t.csv", "n.ndjson"] {
+        std::fs::copy(fixtures().join(f), d.join(f)).unwrap();
+    }
     std::fs::canonicalize(&d).unwrap()
 }
 
-struct Mcp { child: Child, stdin: ChildStdin, rx: Receiver<String>, next: i64 }
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<String>,
+    next: i64,
+}
 
 impl Mcp {
     fn start(root: &Path) -> Mcp {
-        let mut child = Command::new(BIN).arg("--root").arg(root)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(BIN)
+            .arg("--root")
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take().unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             for l in BufReader::new(out).lines() {
-                match l { Ok(l) => { if tx.send(l).is_err() { break } } Err(_) => break }
+                match l {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
         });
         Mcp { child, stdin, rx, next: 1 }
@@ -40,7 +62,8 @@ impl Mcp {
         serde_json::from_str(&l).expect("response is JSON")
     }
     fn rpc(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next; self.next += 1;
+        let id = self.next;
+        self.next += 1;
         self.raw(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string())
     }
     fn call(&mut self, tool: &str, args: Value) -> Value {
@@ -53,9 +76,16 @@ impl Mcp {
         serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 }
-impl Drop for Mcp { fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); } }
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 
-fn is_error(r: &Value) -> bool { r.get("error").is_some() || r["result"]["isError"] == json!(true) }
+fn is_error(r: &Value) -> bool {
+    r.get("error").is_some() || r["result"]["isError"] == json!(true)
+}
 
 fn load_both(m: &mut Mcp) {
     m.ok("kore_load_csv", json!({"path":"t.csv","table":"t"}));
@@ -73,26 +103,35 @@ fn close(a: &Value, b: &Value) -> bool {
 /// to 9 significant digits, then compare with float tolerance.
 fn rows_equal(got: &Value, exp: &Value) -> bool {
     let key = |r: &Value| -> String {
-        r.as_array().unwrap().iter().map(|x| match x.as_f64() {
-            Some(f) => format!("{:.8e}", f),
-            None => x.to_string(),
-        }).collect::<Vec<_>>().join("|")
+        r.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| match x.as_f64() {
+                Some(f) => format!("{:.8e}", f),
+                None => x.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("|")
     };
     let mut g: Vec<&Value> = got.as_array().unwrap().iter().collect();
     let mut e: Vec<&Value> = exp.as_array().unwrap().iter().collect();
     g.sort_by_key(|r| key(r));
     e.sort_by_key(|r| key(r));
-    g.len() == e.len() && g.iter().zip(&e).all(|(a, b)| {
-        let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
-        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| close(p, q))
-    })
+    g.len() == e.len()
+        && g.iter().zip(&e).all(|(a, b)| {
+            let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
+            a.len() == b.len() && a.iter().zip(b).all(|(p, q)| close(p, q))
+        })
 }
 
 #[test]
 fn ii_handshake_and_tools() {
     let root = temp_root("ii");
     let mut m = Mcp::start(&root);
-    let init = m.rpc("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}));
+    let init = m.rpc(
+        "initialize",
+        json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}),
+    );
     assert_eq!(init["result"]["serverInfo"]["name"], "kore-mcp");
     m.stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").unwrap();
     let list = m.rpc("tools/list", json!({}));
@@ -116,19 +155,28 @@ fn ii_queries_match_duckdb() {
     let root = temp_root("duck");
     let mut m = Mcp::start(&root);
     load_both(&mut m);
-    let expected: Value = serde_json::from_str(&std::fs::read_to_string(fixtures().join("expected.json")).unwrap()).unwrap();
+    let expected: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixtures().join("expected.json")).unwrap()).unwrap();
     let mut pass = 0;
     let mut fails = vec![];
     for e in expected.as_array().unwrap() {
         let sql = e["sql"].as_str().unwrap();
         let r = m.call("kore_query", json!({"sql": sql}));
-        if is_error(&r) { fails.push(format!("{sql} -> {r}")); continue; }
+        if is_error(&r) {
+            fails.push(format!("{sql} -> {r}"));
+            continue;
+        }
         let got: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        if rows_equal(&got["rows"], &e["rows"]) { pass += 1; }
-        else { fails.push(format!("{sql}\n got {}\n exp {}", got["rows"], e["rows"])); }
+        if rows_equal(&got["rows"], &e["rows"]) {
+            pass += 1;
+        } else {
+            fails.push(format!("{sql}\n got {}\n exp {}", got["rows"], e["rows"]));
+        }
     }
     eprintln!("duckdb equal: {pass}/{}", expected.as_array().unwrap().len());
-    for f in &fails { eprintln!("FAIL {f}"); }
+    for f in &fails {
+        eprintln!("FAIL {f}");
+    }
     assert!(pass >= 10, "only {pass} queries equal DuckDB");
 }
 
@@ -163,7 +211,10 @@ fn iv_root_confinement() {
     assert_eq!(m.ok("kore_load_csv", json!({"path":"in.csv","table":"a"}))["rows_loaded"], 200);
     let abs_in = root.join("in.csv");
     assert_eq!(m.ok("kore_load_csv", json!({"path":abs_in.to_str().unwrap(),"table":"b"}))["rows_loaded"], 200);
-    assert!(is_error(&m.call("kore_load_csv", json!({"path":outside.to_str().unwrap(),"table":"c"}))), "absolute outside");
+    assert!(
+        is_error(&m.call("kore_load_csv", json!({"path":outside.to_str().unwrap(),"table":"c"}))),
+        "absolute outside"
+    );
     assert!(is_error(&m.call("kore_load_csv", json!({"path":"../t.csv","table":"d"}))), "dotdot");
     assert!(is_error(&m.call("kore_load_ndjson", json!({"path":"../n.ndjson","table":"e"}))), "dotdot ndjson");
     let tables = m.ok("kore_list_tables", json!({}));
@@ -183,8 +234,13 @@ fn iv_root_confinement() {
 #[test]
 fn iv_default_root_is_cwd() {
     let root = temp_root("cwd");
-    let mut child = Command::new(BIN).current_dir(&root)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(BIN)
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"kore_load_csv","arguments":{"path":"t.csv","table":"t"}}})).unwrap();
@@ -216,7 +272,9 @@ fn http_post(addr: &str, token: Option<&str>, body: &str) -> (String, String) {
 
 fn wait_listen(addr: &str) {
     for _ in 0..100 {
-        if std::net::TcpStream::connect(addr).is_ok() { return; }
+        if std::net::TcpStream::connect(addr).is_ok() {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     panic!("server did not listen on {addr}");
@@ -225,8 +283,17 @@ fn wait_listen(addr: &str) {
 fn spawn_http(root: &Path, port: u16, bind: Option<&str>, token: Option<&str>) -> Child {
     let mut c = Command::new(BIN);
     c.arg("--root").arg(root).arg("--http").arg(port.to_string());
-    if let Some(b) = bind { c.arg("--bind").arg(b); }
-    match token { Some(t) => { c.env("KORE_MCP_TOKEN", t); } None => { c.env_remove("KORE_MCP_TOKEN"); } }
+    if let Some(b) = bind {
+        c.arg("--bind").arg(b);
+    }
+    match token {
+        Some(t) => {
+            c.env("KORE_MCP_TOKEN", t);
+        }
+        None => {
+            c.env_remove("KORE_MCP_TOKEN");
+        }
+    }
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
 }
 
@@ -243,8 +310,10 @@ fn v_http_loopback_only() {
     if let Ok(host) = std::env::var("COMPUTERNAME") {
         if let Ok(it) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)) {
             for a in it {
-                if !a.ip().is_loopback() && a.is_ipv4()
-                    && std::net::TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok() {
+                if !a.ip().is_loopback()
+                    && a.is_ipv4()
+                    && std::net::TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok()
+                {
                     non_loop_reachable = true;
                 }
             }
@@ -302,7 +371,9 @@ fn v_nonloopback_with_token_passes_policy() {
 fn vi_output_cap() {
     let root = temp_root("vi");
     let mut csv = String::from("id,v\n");
-    for i in 0..100_000 { csv.push_str(&format!("{i},{}\n", i % 7)); }
+    for i in 0..100_000 {
+        csv.push_str(&format!("{i},{}\n", i % 7));
+    }
     std::fs::write(root.join("big.csv"), csv).unwrap();
     let mut m = Mcp::start(&root);
     m.ok("kore_load_csv", json!({"path":"big.csv","table":"big"}));
@@ -335,7 +406,9 @@ fn vii_schemas_and_docs() {
         for r in s["required"].as_array().unwrap() {
             assert!(props.contains_key(r.as_str().unwrap()), "{name}: required {r} not in properties");
         }
-        for (k, p) in props { assert!(p["type"].is_string(), "{name}.{k} lacks type"); }
+        for (k, p) in props {
+            assert!(p["type"].is_string(), "{name}.{k} lacks type");
+        }
         assert!(readme.contains(&format!("`{name}(")), "{name} undocumented in README");
     }
 }

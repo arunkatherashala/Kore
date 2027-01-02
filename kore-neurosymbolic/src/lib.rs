@@ -6,10 +6,7 @@ pub struct NeuroSymbolicEngine {
 
 impl NeuroSymbolicEngine {
     pub fn new() -> Self {
-        NeuroSymbolicEngine {
-            neural_weights: vec![0.0; 512],
-            symbolic_rules: Vec::new(),
-        }
+        NeuroSymbolicEngine { neural_weights: vec![0.0; 512], symbolic_rules: Vec::new() }
     }
 
     pub fn infer(&self, _input: &[f32]) -> String {

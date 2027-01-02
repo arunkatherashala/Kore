@@ -29,12 +29,26 @@ fn load_dump(dir: &Path, n: usize) -> DataBlock {
         let w = |i: usize| u64::from_le_bytes(values[i * 8..i * 8 + 8].try_into().unwrap());
         let data = match c["type"].as_str().unwrap() {
             "int64" => ColumnData::Int64((0..take).map(|i| if ok(i) { Some(w(i) as i64) } else { None }).collect()),
-            "float64" => ColumnData::Float64((0..take).map(|i| if ok(i) { Some(f64::from_bits(w(i))) } else { None }).collect()),
-            "bool" => ColumnData::Bool((0..take).map(|i| if ok(i) { Some(values[i / 8] >> (i % 8) & 1 == 1) } else { None }).collect()),
+            "float64" => {
+                ColumnData::Float64((0..take).map(|i| if ok(i) { Some(f64::from_bits(w(i))) } else { None }).collect())
+            }
+            "bool" => ColumnData::Bool(
+                (0..take).map(|i| if ok(i) { Some(values[i / 8] >> (i % 8) & 1 == 1) } else { None }).collect(),
+            ),
             "large_string" => {
                 let off = std::fs::read(dir.join(format!("{k}.offsets"))).unwrap();
                 let o = |i: usize| i64::from_le_bytes(off[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
-                ColumnData::Str((0..take).map(|i| if ok(i) { Some(String::from_utf8(values[o(i)..o(i + 1)].to_vec()).unwrap()) } else { None }).collect())
+                ColumnData::Str(
+                    (0..take)
+                        .map(|i| {
+                            if ok(i) {
+                                Some(String::from_utf8(values[o(i)..o(i + 1)].to_vec()).unwrap())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect(),
+                )
             }
             t => panic!("type {t}"),
         };
@@ -43,16 +57,24 @@ fn load_dump(dir: &Path, n: usize) -> DataBlock {
     DataBlock::new(cols).unwrap()
 }
 
-fn median(mut v: Vec<f64>) -> f64 { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
 
 fn same(a: &DataBlock, b: &DataBlock) -> bool {
-    a.num_rows == b.num_rows && a.columns.iter().zip(&b.columns).all(|(x, y)| x.name == y.name && rules::digest(&x.data) == rules::digest(&y.data))
+    a.num_rows == b.num_rows
+        && a.columns
+            .iter()
+            .zip(&b.columns)
+            .all(|(x, y)| x.name == y.name && rules::digest(&x.data) == rules::digest(&y.data))
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let get = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());
-    let sets: Vec<String> = get("--sets").unwrap_or("sensors,orders,logs,random".into()).split(',').map(String::from).collect();
+    let sets: Vec<String> =
+        get("--sets").unwrap_or("sensors,orders,logs,random".into()).split(',').map(String::from).collect();
     let n: usize = get("--sizes").map(|s| s.parse().unwrap()).unwrap_or(1_000_000);
     let reps: usize = get("--reps").map(|s| s.parse().unwrap()).unwrap_or(3);
     let probe = args.iter().any(|a| a == "--probe");
@@ -67,9 +89,16 @@ fn main() {
             d if d.starts_with("dump:") => load_dump(Path::new(&d[5..]), 0),
             s => panic!("set {s}"),
         };
-        let name = set.strip_prefix("dump:").map(|d| Path::new(d).file_name().unwrap().to_string_lossy().to_string()).unwrap_or(set.clone());
-        for (label, o) in [("default", CompactOptions::default()), ("level19", CompactOptions::default().with_zstd_level(19))] {
-            if !levels.split(',').any(|l| l == label) { continue; }
+        let name = set
+            .strip_prefix("dump:")
+            .map(|d| Path::new(d).file_name().unwrap().to_string_lossy().to_string())
+            .unwrap_or(set.clone());
+        for (label, o) in
+            [("default", CompactOptions::default()), ("level19", CompactOptions::default().with_zstd_level(19))]
+        {
+            if !levels.split(',').any(|l| l == label) {
+                continue;
+            }
             let mut wt = vec![];
             let mut rt = vec![];
             let mut bytes = vec![];
@@ -82,21 +111,38 @@ fn main() {
                 rt.push(t.elapsed().as_secs_f64() * 1e3);
                 assert!(same(&b, &back), "{name} {label}: round trip differs");
             }
-            println!("{name} rows={} {label} bytes={} write_ms={:.0} read_ms={:.0}", b.num_rows, bytes.len(), median(wt), median(rt));
+            println!(
+                "{name} rows={} {label} bytes={} write_ms={:.0} read_ms={:.0}",
+                b.num_rows,
+                bytes.len(),
+                median(wt),
+                median(rt)
+            );
             let info = v4::info(&bytes).unwrap();
             for (c, ci) in b.columns.iter().zip(&info.columns) {
-                if matches!(c.data, ColumnData::Int64(_)) { println!("  {name} {label} col {} {:?}", c.name, ci); }
+                if matches!(c.data, ColumnData::Int64(_)) {
+                    println!("  {name} {label} col {} {:?}", c.name, ci);
+                }
             }
         }
         if probe {
             for c in &b.columns {
-                if !matches!(c.data, ColumnData::Int64(_)) { continue; }
+                if !matches!(c.data, ColumnData::Int64(_)) {
+                    continue;
+                }
                 for t in [Transform::Plain, Transform::Delta, Transform::Varint] {
                     let raw = codec::encode_transform(&c.data, t).unwrap();
                     let z1 = zstd::bulk::compress(&raw, 1).unwrap().len();
                     let z9 = v4::stage_payload(&raw, 3, 9, None).len();
                     let z19 = v4::stage_payload(&raw, 3, 19, None).len();
-                    println!("  probe {name} {} {t:?}: raw={} zstd1={} zstd9={} zstd19={}", c.name, raw.len(), z1, z9, z19);
+                    println!(
+                        "  probe {name} {} {t:?}: raw={} zstd1={} zstd9={} zstd19={}",
+                        c.name,
+                        raw.len(),
+                        z1,
+                        z9,
+                        z19
+                    );
                 }
             }
         }

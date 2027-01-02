@@ -28,12 +28,16 @@ fn assert_same(got: &DataBlock, want: &DataBlock) {
 fn payloads(d: &[u8]) -> Vec<(usize, usize)> {
     let nc = u32::from_le_bytes(d[6..10].try_into().unwrap()) as usize;
     let mut p = 18;
-    for _ in 0..nc { p += 2 + u16::from_le_bytes(d[p..p + 2].try_into().unwrap()) as usize + 1; }
-    (0..nc).map(|_| {
-        let l = u64::from_le_bytes(d[p + 1..p + 9].try_into().unwrap()) as usize;
-        p += 9 + l;
-        (p - l, l)
-    }).collect()
+    for _ in 0..nc {
+        p += 2 + u16::from_le_bytes(d[p..p + 2].try_into().unwrap()) as usize + 1;
+    }
+    (0..nc)
+        .map(|_| {
+            let l = u64::from_le_bytes(d[p + 1..p + 9].try_into().unwrap()) as usize;
+            p += 9 + l;
+            (p - l, l)
+        })
+        .collect()
 }
 
 #[test]

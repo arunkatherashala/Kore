@@ -3,18 +3,24 @@
 //! Layout: `KVLG | count:u32 | (timestamp:u64 | len:u64 | .kore bytes)*`
 //! Every entry is a complete, independently readable .kore file.
 
-use kore_core::{DataBlock, KoreError};
 use crate::{KoreReader, KoreWriter};
+use kore_core::{DataBlock, KoreError};
 
 pub const LOG_MAGIC: &[u8; 4] = b"KVLG";
 
-fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+fn bad(m: &str) -> KoreError {
+    KoreError::InvalidArgument(m.into())
+}
 
-pub fn is_version_log(data: &[u8]) -> bool { data.len() >= 8 && &data[..4] == LOG_MAGIC }
+pub fn is_version_log(data: &[u8]) -> bool {
+    data.len() >= 8 && &data[..4] == LOG_MAGIC
+}
 
 /// Parse entries as (timestamp, bytes), validating all bounds.
 fn entries(data: &[u8]) -> Result<Vec<(u64, &[u8])>, KoreError> {
-    if !is_version_log(data) { return Err(bad("not a version log")); }
+    if !is_version_log(data) {
+        return Err(bad("not a version log"));
+    }
     let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
     let mut pos = 8usize;
     let mut out = Vec::new();
@@ -33,7 +39,11 @@ fn entries(data: &[u8]) -> Result<Vec<(u64, &[u8])>, KoreError> {
 
 /// Append a block as a new version (see `append_raw`).
 pub fn append_version(existing: Option<&[u8]>, block: &DataBlock, timestamp: u64) -> Result<Vec<u8>, KoreError> {
-    if let Some(d) = existing { if !is_version_log(d) { KoreReader::from_bytes(d)?; } }
+    if let Some(d) = existing {
+        if !is_version_log(d) {
+            KoreReader::from_bytes(d)?;
+        }
+    }
     append_raw(existing, &KoreWriter::to_bytes(block), timestamp)
 }
 
@@ -47,7 +57,9 @@ pub fn append_raw(existing: Option<&[u8]>, entry: &[u8], timestamp: u64) -> Resu
         Some(d) => vec![(0, d)],
     };
     if let Some((last, _)) = versions.last() {
-        if timestamp <= *last { return Err(bad("version timestamp must be greater than the latest version")); }
+        if timestamp <= *last {
+            return Err(bad("version timestamp must be greater than the latest version"));
+        }
     }
     versions.push((timestamp, entry));
     let mut out = Vec::new();
@@ -63,16 +75,23 @@ pub fn append_raw(existing: Option<&[u8]>, entry: &[u8], timestamp: u64) -> Resu
 
 /// Raw bytes of the newest version with timestamp <= `target`.
 pub fn select_raw(data: &[u8], target: u64) -> Result<&[u8], KoreError> {
-    entries(data)?.into_iter().rev().find(|(ts, _)| *ts <= target).map(|(_, b)| b)
+    entries(data)?
+        .into_iter()
+        .rev()
+        .find(|(ts, _)| *ts <= target)
+        .map(|(_, b)| b)
         .ok_or_else(|| bad("no version at or before the requested timestamp"))
 }
 
 /// List (timestamp, row_count) for every version, oldest first.
 pub fn list_versions(data: &[u8]) -> Result<Vec<(u64, usize)>, KoreError> {
-    entries(data)?.into_iter()
+    entries(data)?
+        .into_iter()
         .map(|(ts, b)| {
             // version-4 entries: row count from the checksummed header (their dictionaries may be elsewhere)
-            if crate::v4::is_v4(b) { return Ok((ts, crate::v4::info(b)?.num_rows)); }
+            if crate::v4::is_v4(b) {
+                return Ok((ts, crate::v4::info(b)?.num_rows));
+            }
             Ok((ts, KoreReader::from_bytes(b)?.num_rows))
         })
         .collect()
@@ -96,7 +115,12 @@ pub fn read_at_with_dicts(data: &[u8], target: u64, dicts: &crate::dict::DictSet
 }
 
 /// Projection at a point in time (only the dictionaries of the requested columns are needed).
-pub fn read_at_columns_with_dicts(data: &[u8], target: u64, columns: &[&str], dicts: &crate::dict::DictSet) -> Result<DataBlock, KoreError> {
+pub fn read_at_columns_with_dicts(
+    data: &[u8],
+    target: u64,
+    columns: &[&str],
+    dicts: &crate::dict::DictSet,
+) -> Result<DataBlock, KoreError> {
     KoreReader::from_bytes_columns_with_dicts(select_raw(data, target)?, columns, dicts)
 }
 
@@ -138,6 +162,8 @@ mod tests {
     #[test]
     fn truncated_log_is_error() {
         let l = append_version(None, &blk(4), 1).unwrap();
-        for cut in 0..l.len() { let _ = read_latest(&l[..cut]); }
+        for cut in 0..l.len() {
+            let _ = read_latest(&l[..cut]);
+        }
     }
 }

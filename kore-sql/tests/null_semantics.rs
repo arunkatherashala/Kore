@@ -18,17 +18,31 @@ use std::fmt::Write as _;
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock() -> std::sync::MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Cell text as in fuzz_oracle.rs (integer-valued doubles print as integers, NaN prints as "NaN").
 fn cell(c: &Column, r: usize) -> String {
-    let num = |x: f64| -> String { if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{}", x) } };
+    let num = |x: f64| -> String {
+        if x.fract() == 0.0 && x.abs() < 1e15 {
+            format!("{}", x as i64)
+        } else {
+            format!("{}", x)
+        }
+    };
     match &c.data {
         ColumnData::Int64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
         ColumnData::Float64(v) => v[r].map(num).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v[r].map(|x| (x as i32).to_string()).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
     }
 }
 
@@ -47,16 +61,29 @@ fn one(c: &KqlContext, sql: &str) -> Vec<String> {
 
 struct Rng(u64);
 impl Rng {
-    fn next(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); self.0 >> 33 }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
-    fn chance(&mut self, pct: u64) -> bool { self.below(100) < pct }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
 }
 
 const GROUPS: [&str; 7] = ["a", "b", "c", "d", "e", "f", "g"];
 const STRS: [&str; 5] = ["", "p", "q", "rr", "s"];
 
 /// The rows of table `t`, also used for the brute-force answers.
-struct Data { id: Vec<i64>, g: Vec<Option<String>>, x: Vec<Option<f64>>, i: Vec<Option<i64>>, s: Vec<Option<String>> }
+struct Data {
+    id: Vec<i64>,
+    g: Vec<Option<String>>,
+    x: Vec<Option<f64>>,
+    i: Vec<Option<i64>>,
+    s: Vec<Option<String>>,
+}
 
 fn data(n: usize, seed: u64) -> Data {
     let mut r = Rng(seed);
@@ -76,10 +103,19 @@ fn ctx_of(d: &Data) -> KqlContext {
     let n = d.id.len();
     let dict = |v: &[Option<String>], name: &str| {
         let mut dict: Vec<String> = Vec::new();
-        let codes = v.iter().map(|x| match x {
-            None => u32::MAX,
-            Some(t) => match dict.iter().position(|y| y == t) { Some(p) => p as u32, None => { dict.push(t.clone()); (dict.len() - 1) as u32 } },
-        }).collect();
+        let codes = v
+            .iter()
+            .map(|x| match x {
+                None => u32::MAX,
+                Some(t) => match dict.iter().position(|y| y == t) {
+                    Some(p) => p as u32,
+                    None => {
+                        dict.push(t.clone());
+                        (dict.len() - 1) as u32
+                    }
+                },
+            })
+            .collect();
         Column::str_dict(name, codes, dict)
     };
     let mut c = KqlContext::new();
@@ -110,11 +146,15 @@ fn paths(n: usize) -> Vec<(&'static str, fn(bool))> {
         ("no_fd_agg", testing::set_no_fd_agg),
         ("slow_window", testing::set_slow_window),
     ];
-    if n <= 20_000 { v.push(("general", testing::set_force_general)); }
+    if n <= 20_000 {
+        v.push(("general", testing::set_force_general));
+    }
     v
 }
 
-fn nn<T>(v: &[Option<T>]) -> i64 { v.iter().filter(|x| x.is_some()).count() as i64 }
+fn nn<T>(v: &[Option<T>]) -> i64 {
+    v.iter().filter(|x| x.is_some()).count() as i64
+}
 
 // ───────────────────────── 1. COUNT ─────────────────────────
 
@@ -123,11 +163,15 @@ fn count_col_skips_nulls_count_star_counts_rows_world_t_table() {
     let _l = lock();
     // the World T table (docs/world_t.md): COUNT(x) over 1, NULL, 3, 4 is 3; COUNT(*) is 4; AVG ignores the NULL
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::float64("x", vec![Some(1.0), None, Some(3.0), Some(4.0)]),
-        Column::str_col("g", vec![Some("a".into()), Some("b".into()), Some("a".into()), None]),
-        Column::int64("d", vec![Some(1), Some(2), Some(3), Some(4)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::float64("x", vec![Some(1.0), None, Some(3.0), Some(4.0)]),
+            Column::str_col("g", vec![Some("a".into()), Some("b".into()), Some("a".into()), None]),
+            Column::int64("d", vec![Some(1), Some(2), Some(3), Some(4)]),
+        ])
+        .unwrap(),
+    );
     assert_eq!(one(&c, "SELECT COUNT(x) AS n, COUNT(*) AS c, AVG(x) AS a FROM t"), ["3", "4", "2.6666666666666665"]);
     assert_eq!(one(&c, "SELECT COUNT(g) AS n FROM t"), ["3"]);
     assert_eq!(one(&c, "SELECT COUNT(*) AS n FROM t WHERE x IS NOT NULL"), ["3"]);
@@ -138,22 +182,45 @@ fn count_star_unchanged_counts_rows_whose_columns_are_all_null() {
     let _l = lock();
     // 5 rows, 3 of them NULL in every column: COUNT(*) is 5 (rows), COUNT(col) is the non-NULL count of that column
     let mut c = KqlContext::new();
-    c.register("n", DataBlock::new(vec![
-        Column::int64("a", vec![Some(1), None, None, None, Some(2)]),
-        Column::float64("b", vec![None, None, None, None, Some(2.5)]),
-        Column::str_col("s", vec![Some("x".into()), None, None, None, Some("".into())]),
-        Column::float64("z", vec![None; 5]),
-    ]).unwrap());
+    c.register(
+        "n",
+        DataBlock::new(vec![
+            Column::int64("a", vec![Some(1), None, None, None, Some(2)]),
+            Column::float64("b", vec![None, None, None, None, Some(2.5)]),
+            Column::str_col("s", vec![Some("x".into()), None, None, None, Some("".into())]),
+            Column::float64("z", vec![None; 5]),
+        ])
+        .unwrap(),
+    );
     for (name, set) in paths(5) {
         set(true);
-        assert_eq!(one(&c, "SELECT COUNT(*), COUNT(a), COUNT(b), COUNT(s), COUNT(z), COUNT(1) FROM n"), ["5", "2", "1", "2", "0", "5"], "{name}");
-        assert_eq!(one(&c, "SELECT COUNT(*) FROM n WHERE a IS NULL AND b IS NULL AND s IS NULL AND z IS NULL"), ["3"], "{name}");
+        assert_eq!(
+            one(&c, "SELECT COUNT(*), COUNT(a), COUNT(b), COUNT(s), COUNT(z), COUNT(1) FROM n"),
+            ["5", "2", "1", "2", "0", "5"],
+            "{name}"
+        );
+        assert_eq!(
+            one(&c, "SELECT COUNT(*) FROM n WHERE a IS NULL AND b IS NULL AND s IS NULL AND z IS NULL"),
+            ["3"],
+            "{name}"
+        );
         // an all-NULL table: COUNT(*) counts its rows, COUNT(z) is 0, SUM / AVG are NULL
-        assert_eq!(one(&c, "SELECT COUNT(*), COUNT(z), SUM(z), AVG(z) FROM n WHERE a IS NULL"), ["3", "0", "NULL", "NULL"], "{name}");
+        assert_eq!(
+            one(&c, "SELECT COUNT(*), COUNT(z), SUM(z), AVG(z) FROM n WHERE a IS NULL"),
+            ["3", "0", "NULL", "NULL"],
+            "{name}"
+        );
         // grouping on a NULL key: one group of the 3 all-NULL rows
-        assert_eq!(rows(&c, "SELECT a, COUNT(*), COUNT(b), COUNT(a) FROM n GROUP BY a ORDER BY a NULLS FIRST"),
-            vec![vec!["NULL", "3", "0", "0"], vec!["1", "1", "0", "1"], vec!["2", "1", "1", "1"]], "{name}");
-        assert_eq!(one(&c, "SELECT COUNT(DISTINCT a), COUNT(DISTINCT z), COUNT(DISTINCT s) FROM n"), ["2", "0", "2"], "{name}");
+        assert_eq!(
+            rows(&c, "SELECT a, COUNT(*), COUNT(b), COUNT(a) FROM n GROUP BY a ORDER BY a NULLS FIRST"),
+            vec![vec!["NULL", "3", "0", "0"], vec!["1", "1", "0", "1"], vec!["2", "1", "1", "1"]],
+            "{name}"
+        );
+        assert_eq!(
+            one(&c, "SELECT COUNT(DISTINCT a), COUNT(DISTINCT z), COUNT(DISTINCT s) FROM n"),
+            ["2", "0", "2"],
+            "{name}"
+        );
         let w = rows(&c, "SELECT COUNT(*) OVER (), COUNT(b) OVER (), COUNT(z) OVER () FROM n");
         assert_eq!(w.len(), 5);
         assert!(w.iter().all(|r| r == &["5", "1", "0"]), "{name}: {w:?}");
@@ -176,25 +243,65 @@ fn count_col_matches_brute_force_on_every_path_and_size() {
         let mut per: BTreeMap<Option<String>, (i64, i64, i64, i64, HashSet<i64>)> = BTreeMap::new();
         for k in 0..n {
             let e = per.entry(d.g[k].clone()).or_insert((0, 0, 0, 0, HashSet::new()));
-            e.0 += 1; e.1 += d.x[k].is_some() as i64; e.2 += d.i[k].is_some() as i64; e.3 += d.s[k].is_some() as i64;
-            if let Some(v) = d.i[k] { e.4.insert(v); }
+            e.0 += 1;
+            e.1 += d.x[k].is_some() as i64;
+            e.2 += d.i[k].is_some() as i64;
+            e.3 += d.s[k].is_some() as i64;
+            if let Some(v) = d.i[k] {
+                e.4.insert(v);
+            }
         }
-        let grouped: Vec<Vec<String>> = per.iter().map(|(g, e)| vec![g.clone().unwrap_or("NULL".into()), e.0.to_string(), e.1.to_string(), e.2.to_string(), e.3.to_string(), e.4.len().to_string()]).collect();
+        let grouped: Vec<Vec<String>> = per
+            .iter()
+            .map(|(g, e)| {
+                vec![
+                    g.clone().unwrap_or("NULL".into()),
+                    e.0.to_string(),
+                    e.1.to_string(),
+                    e.2.to_string(),
+                    e.3.to_string(),
+                    e.4.len().to_string(),
+                ]
+            })
+            .collect();
         let thr = (n as i64 / 20).max(1);
-        let having: Vec<Vec<String>> = per.iter().filter(|(_, e)| e.1 >= thr).map(|(g, e)| vec![g.clone().unwrap_or("NULL".into()), e.1.to_string()]).collect();
+        let having: Vec<Vec<String>> = per
+            .iter()
+            .filter(|(_, e)| e.1 >= thr)
+            .map(|(g, e)| vec![g.clone().unwrap_or("NULL".into()), e.1.to_string()])
+            .collect();
         for (name, set) in paths(n) {
             set(true);
             for tab in ["t", "td"] {
                 let ctx = format!("{name} n={n} {tab}");
-                assert_eq!(one(&c, &format!("SELECT COUNT(*), COUNT(x), COUNT(i), COUNT(s), COUNT(g), COUNT(z) FROM {tab}")),
-                    [star, nn(&d.x), nn(&d.i), nn(&d.s), nn(&d.g), 0].map(|v| v.to_string()), "{ctx}");
-                assert_eq!(one(&c, &format!("SELECT COUNT(DISTINCT i), COUNT(DISTINCT s), COUNT(DISTINCT z) FROM {tab}")),
-                    [distinct_i, distinct_s, 0].map(|v| v.to_string()), "{ctx}");
+                assert_eq!(
+                    one(&c, &format!("SELECT COUNT(*), COUNT(x), COUNT(i), COUNT(s), COUNT(g), COUNT(z) FROM {tab}")),
+                    [star, nn(&d.x), nn(&d.i), nn(&d.s), nn(&d.g), 0].map(|v| v.to_string()),
+                    "{ctx}"
+                );
+                assert_eq!(
+                    one(&c, &format!("SELECT COUNT(DISTINCT i), COUNT(DISTINCT s), COUNT(DISTINCT z) FROM {tab}")),
+                    [distinct_i, distinct_s, 0].map(|v| v.to_string()),
+                    "{ctx}"
+                );
                 assert_eq!(rows(&c, &format!("SELECT g, COUNT(*), COUNT(x), COUNT(i), COUNT(s), COUNT(DISTINCT i) FROM {tab} GROUP BY g ORDER BY g NULLS FIRST")), grouped, "{ctx}");
-                assert_eq!(rows(&c, &format!("SELECT g, COUNT(x) FROM {tab} GROUP BY g HAVING COUNT(x) >= {thr} ORDER BY g NULLS FIRST")), having, "{ctx}");
+                assert_eq!(
+                    rows(
+                        &c,
+                        &format!(
+                            "SELECT g, COUNT(x) FROM {tab} GROUP BY g HAVING COUNT(x) >= {thr} ORDER BY g NULLS FIRST"
+                        )
+                    ),
+                    having,
+                    "{ctx}"
+                );
                 // the same filter on COUNT(*) keeps every group with that many rows (rows, not values)
                 let having_star = per.iter().filter(|(_, e)| e.0 >= thr).count();
-                assert_eq!(rows(&c, &format!("SELECT g FROM {tab} GROUP BY g HAVING COUNT(*) >= {thr}")).len(), having_star, "{ctx}");
+                assert_eq!(
+                    rows(&c, &format!("SELECT g FROM {tab} GROUP BY g HAVING COUNT(*) >= {thr}")).len(),
+                    having_star,
+                    "{ctx}"
+                );
                 if n <= 20_000 || name == "default" || name == "slow_window" {
                     // window COUNT: whole partition, running, and a sliding ROWS frame
                     let w = rows(&c, &format!("SELECT id, COUNT(x) OVER (PARTITION BY g), COUNT(*) OVER (PARTITION BY g), COUNT(i) OVER (ORDER BY id), \
@@ -205,7 +312,11 @@ fn count_col_matches_brute_force_on_every_path_and_size() {
                         run += d.i[k].is_some() as i64;
                         let e = &per[&d.g[k]];
                         let slide = (k.saturating_sub(2)..=k).filter(|&j| d.s[j].is_some()).count();
-                        assert_eq!(w[k], [d.id[k].to_string(), e.1.to_string(), e.0.to_string(), run.to_string(), slide.to_string()], "{ctx} row {k}");
+                        assert_eq!(
+                            w[k],
+                            [d.id[k].to_string(), e.1.to_string(), e.0.to_string(), run.to_string(), slide.to_string()],
+                            "{ctx} row {k}"
+                        );
                     }
                 }
             }
@@ -214,7 +325,11 @@ fn count_col_matches_brute_force_on_every_path_and_size() {
         // under a tiny memory budget (external sort / grace-hash GROUP BY)
         let mut cs = ctx_of(&d);
         cs.set_memory_limit(64 * 1024);
-        assert_eq!(one(&cs, "SELECT COUNT(*), COUNT(x), COUNT(i), COUNT(s) FROM t"), [star, nn(&d.x), nn(&d.i), nn(&d.s)].map(|v| v.to_string()), "spill n={n}");
+        assert_eq!(
+            one(&cs, "SELECT COUNT(*), COUNT(x), COUNT(i), COUNT(s) FROM t"),
+            [star, nn(&d.x), nn(&d.i), nn(&d.s)].map(|v| v.to_string()),
+            "spill n={n}"
+        );
         assert_eq!(rows(&cs, "SELECT g, COUNT(*), COUNT(x), COUNT(i), COUNT(s), COUNT(DISTINCT i) FROM t GROUP BY g ORDER BY g NULLS FIRST"), grouped, "spill n={n}");
     }
 }
@@ -242,12 +357,19 @@ fn unknown_function_is_an_error_naming_the_function() {
     for (name, set) in paths(50) {
         set(true);
         for (sql, f) in cases {
-            let e = match c.query(sql) { Ok(b) => panic!("{name}: {sql}: expected an error, got {} rows", b.num_rows), Err(e) => e.to_string() };
+            let e = match c.query(sql) {
+                Ok(b) => panic!("{name}: {sql}: expected an error, got {} rows", b.num_rows),
+                Err(e) => e.to_string(),
+            };
             // the message names the function exactly as it is written in the SQL
             assert!(e.ends_with(&format!("unknown function: {f}")), "{name}: {sql}: {e}");
         }
         // REGEXP_LIKE is a real function on this tip (World T saw it return NULL on an older engine)
-        assert_eq!(rows(&c, "SELECT REGEXP_LIKE(s, '^r') FROM t WHERE s IS NOT NULL ORDER BY id").len(), nn(&data(50, 3).s) as usize, "{name}");
+        assert_eq!(
+            rows(&c, "SELECT REGEXP_LIKE(s, '^r') FROM t WHERE s IS NOT NULL ORDER BY id").len(),
+            nn(&data(50, 3).s) as usize,
+            "{name}"
+        );
         set(false);
     }
 }
@@ -258,19 +380,35 @@ fn unknown_function_is_an_error_naming_the_function() {
 fn window_missing_values_are_null_world_t_table() {
     let _l = lock();
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::float64("x", vec![Some(1.0), None, Some(3.0), Some(4.0)]),
-        Column::int64("d", vec![Some(1), Some(2), Some(3), Some(4)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::float64("x", vec![Some(1.0), None, Some(3.0), Some(4.0)]),
+            Column::int64("d", vec![Some(1), Some(2), Some(3), Some(4)]),
+        ])
+        .unwrap(),
+    );
     for (name, set) in paths(4) {
         set(true);
         let col = |sql: &str| rows(&c, sql).into_iter().map(|r| r[1].clone()).collect::<Vec<_>>();
         assert_eq!(col("SELECT d, LAG(x) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "1", "NULL", "3"], "{name}");
         assert_eq!(col("SELECT d, LEAD(x) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "3", "4", "NULL"], "{name}");
-        assert_eq!(col("SELECT d, LAG(d, 2) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "NULL", "1", "2"], "{name}");
-        assert_eq!(col("SELECT d, LEAD(d, 5) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "NULL", "NULL", "NULL"], "{name}");
+        assert_eq!(
+            col("SELECT d, LAG(d, 2) OVER (ORDER BY d) FROM t ORDER BY d"),
+            ["NULL", "NULL", "1", "2"],
+            "{name}"
+        );
+        assert_eq!(
+            col("SELECT d, LEAD(d, 5) OVER (ORDER BY d) FROM t ORDER BY d"),
+            ["NULL", "NULL", "NULL", "NULL"],
+            "{name}"
+        );
         assert_eq!(col("SELECT d, LAG(d, 1, 0) OVER (ORDER BY d) FROM t ORDER BY d"), ["0", "1", "2", "3"], "{name}");
-        assert_eq!(col("SELECT d, LEAD(x, 1, -1) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "3", "4", "-1"], "{name}");
+        assert_eq!(
+            col("SELECT d, LEAD(x, 1, -1) OVER (ORDER BY d) FROM t ORDER BY d"),
+            ["NULL", "3", "4", "-1"],
+            "{name}"
+        );
         // empty frames: the row before the first row, rows after the last
         let prev = "OVER (ORDER BY d ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING)";
         assert_eq!(col(&format!("SELECT d, SUM(x) {prev} FROM t ORDER BY d")), ["NULL", "1", "NULL", "3"], "{name}");
@@ -278,10 +416,26 @@ fn window_missing_values_are_null_world_t_table() {
         assert_eq!(col(&format!("SELECT d, MIN(x) {prev} FROM t ORDER BY d")), ["NULL", "1", "NULL", "3"], "{name}");
         assert_eq!(col(&format!("SELECT d, MAX(d) {prev} FROM t ORDER BY d")), ["NULL", "1", "2", "3"], "{name}");
         assert_eq!(col(&format!("SELECT d, COUNT(x) {prev} FROM t ORDER BY d")), ["0", "1", "0", "1"], "{name}");
-        assert_eq!(col(&format!("SELECT d, FIRST_VALUE(d) {prev} FROM t ORDER BY d")), ["NULL", "1", "2", "3"], "{name}");
-        assert_eq!(col("SELECT d, SUM(d) OVER (ORDER BY d ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING) FROM t ORDER BY d"), ["7", "4", "NULL", "NULL"], "{name}");
-        assert_eq!(col("SELECT d, AVG(x) OVER (ORDER BY d RANGE BETWEEN 10 FOLLOWING AND 20 FOLLOWING) FROM t ORDER BY d"), ["NULL", "NULL", "NULL", "NULL"], "{name}");
-        assert_eq!(col("SELECT d, NTH_VALUE(x, 3) OVER (ORDER BY d) FROM t ORDER BY d"), ["NULL", "NULL", "3", "3"], "{name}");
+        assert_eq!(
+            col(&format!("SELECT d, FIRST_VALUE(d) {prev} FROM t ORDER BY d")),
+            ["NULL", "1", "2", "3"],
+            "{name}"
+        );
+        assert_eq!(
+            col("SELECT d, SUM(d) OVER (ORDER BY d ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING) FROM t ORDER BY d"),
+            ["7", "4", "NULL", "NULL"],
+            "{name}"
+        );
+        assert_eq!(
+            col("SELECT d, AVG(x) OVER (ORDER BY d RANGE BETWEEN 10 FOLLOWING AND 20 FOLLOWING) FROM t ORDER BY d"),
+            ["NULL", "NULL", "NULL", "NULL"],
+            "{name}"
+        );
+        assert_eq!(
+            col("SELECT d, NTH_VALUE(x, 3) OVER (ORDER BY d) FROM t ORDER BY d"),
+            ["NULL", "NULL", "3", "3"],
+            "{name}"
+        );
         set(false);
     }
 }
@@ -292,10 +446,14 @@ fn window_lag_lead_and_empty_frames_match_brute_force() {
     for &n in &[9usize, 8193, 70_000] {
         let d = data(n, 11 + n as u64);
         let c = ctx_of(&d);
-        let f = |v: Option<f64>| v.map(|x| if x.fract() == 0.0 { format!("{}", x as i64) } else { format!("{x}") }).unwrap_or("NULL".into());
+        let f = |v: Option<f64>| {
+            v.map(|x| if x.fract() == 0.0 { format!("{}", x as i64) } else { format!("{x}") }).unwrap_or("NULL".into())
+        };
         let iv = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or("NULL".into());
         for (name, set) in paths(n) {
-            if n > 20_000 && !matches!(name, "default" | "slow_window" | "no_fused" | "no_vecexpr") { continue; }
+            if n > 20_000 && !matches!(name, "default" | "slow_window" | "no_fused" | "no_vecexpr") {
+                continue;
+            }
             set(true);
             let w = rows(&c, "SELECT id, LAG(x) OVER (ORDER BY id), LEAD(i) OVER (ORDER BY id), LAG(s, 2) OVER (ORDER BY id), \
                 SUM(x) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING), AVG(i) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING), \
@@ -319,8 +477,11 @@ fn window_lag_lead_and_empty_frames_match_brute_force() {
             assert_eq!(p[0][0], d.g.iter().collect::<HashSet<_>>().len().to_string(), "{name} n={n}");
             set(false);
         }
-        let all = rows(&c, "SELECT LAG(x) OVER (ORDER BY id), AVG(x) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 4 FOLLOWING), \
-            STDDEV(x) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM t");
+        let all = rows(
+            &c,
+            "SELECT LAG(x) OVER (ORDER BY id), AVG(x) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 4 FOLLOWING), \
+            STDDEV(x) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING) FROM t",
+        );
         assert!(all.iter().flatten().all(|v| !v.eq_ignore_ascii_case("nan")), "n={n}: a window returned NaN");
     }
 }
@@ -331,9 +492,20 @@ fn window_lag_lead_and_empty_frames_match_brute_force() {
 fn oracle_queries() -> Vec<(&'static str, String)> {
     let mut q: Vec<(&'static str, String)> = Vec::new();
     for tab in ["t"] {
-        q.push(("U", format!("select count(*), count(x), count(i), count(s), count(g), count(z), count(1) from {tab}")));
-        q.push(("U", format!("select count(distinct i), count(distinct s), count(distinct x), count(distinct z) from {tab}")));
-        q.push(("U", format!("select g, count(*), count(x), count(i), count(s), count(distinct i), count(z) from {tab} group by g")));
+        q.push((
+            "U",
+            format!("select count(*), count(x), count(i), count(s), count(g), count(z), count(1) from {tab}"),
+        ));
+        q.push((
+            "U",
+            format!("select count(distinct i), count(distinct s), count(distinct x), count(distinct z) from {tab}"),
+        ));
+        q.push((
+            "U",
+            format!(
+                "select g, count(*), count(x), count(i), count(s), count(distinct i), count(z) from {tab} group by g"
+            ),
+        ));
         q.push(("U", format!("select g, count(x) from {tab} group by g having count(x) > 3")));
         q.push(("U", format!("select g, count(*) from {tab} group by g having count(i) < count(*)")));
         q.push(("U", format!("select i, count(x), count(*) from {tab} where id < 400 group by i")));
@@ -366,12 +538,16 @@ fn oracle_dump() {
     for &n in &[60usize, 8193, 20_000] {
         let d = data(n, 101 + n as u64);
         let mut c = ctx_of(&d);
-        c.register("n", DataBlock::new(vec![
-            Column::int64("a", vec![Some(1), None, None, None, Some(2)]),
-            Column::float64("b", vec![None, None, None, None, Some(2.5)]),
-            Column::str_col("s", vec![Some("x".into()), None, None, None, Some("".into())]),
-            Column::float64("z", vec![None; 5]),
-        ]).unwrap());
+        c.register(
+            "n",
+            DataBlock::new(vec![
+                Column::int64("a", vec![Some(1), None, None, None, Some(2)]),
+                Column::float64("b", vec![None, None, None, None, Some(2.5)]),
+                Column::str_col("s", vec![Some("x".into()), None, None, None, Some("".into())]),
+                Column::float64("z", vec![None; 5]),
+            ])
+            .unwrap(),
+        );
         for (name, set) in paths(n) {
             set(true);
             let sd = format!("{dir}/n{n}_{name}");
@@ -381,11 +557,24 @@ fn oracle_dump() {
                 let mut s = String::from(hdr);
                 s.push('\n');
                 for r in 0..b.num_rows {
-                    let cells: Vec<String> = b.columns.iter().map(|col| {
-                        let v = cell(col, r);
-                        let null = match &col.data { ColumnData::Str(x) => x[r].is_none(), _ => v == "NULL" };
-                        if null { "\\N".into() } else if v.is_empty() { "\\E".into() } else { v }
-                    }).collect();
+                    let cells: Vec<String> = b
+                        .columns
+                        .iter()
+                        .map(|col| {
+                            let v = cell(col, r);
+                            let null = match &col.data {
+                                ColumnData::Str(x) => x[r].is_none(),
+                                _ => v == "NULL",
+                            };
+                            if null {
+                                "\\N".into()
+                            } else if v.is_empty() {
+                                "\\E".into()
+                            } else {
+                                v
+                            }
+                        })
+                        .collect();
                     s.push_str(&cells.join(","));
                     s.push('\n');
                 }
@@ -397,9 +586,17 @@ fn oracle_dump() {
                 match c.query(&sql) {
                     Ok(b) => {
                         let _ = writeln!(out_a, "Q {qi} {}", b.num_rows);
-                        for r in 0..b.num_rows { let _ = writeln!(out_a, "{}", b.columns.iter().map(|col| cell(col, r)).collect::<Vec<_>>().join("\t")); }
+                        for r in 0..b.num_rows {
+                            let _ = writeln!(
+                                out_a,
+                                "{}",
+                                b.columns.iter().map(|col| cell(col, r)).collect::<Vec<_>>().join("\t")
+                            );
+                        }
                     }
-                    Err(e) => { let _ = writeln!(out_a, "E {qi} {}", e.to_string().replace('\n', " ")); }
+                    Err(e) => {
+                        let _ = writeln!(out_a, "E {qi} {}", e.to_string().replace('\n', " "));
+                    }
                 }
             }
             std::fs::write(format!("{sd}/queries.txt"), out_q).unwrap();

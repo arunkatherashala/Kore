@@ -7,8 +7,7 @@ use crate::lexer::{Lexer, Token};
 use kore_core::KoreError;
 
 pub fn parse(sql: &str) -> Result<SelectStmt, KoreError> {
-    parse_query(sql)?.body
-        .ok_or_else(|| KoreError::InvalidArgument("empty query".into()))
+    parse_query(sql)?.body.ok_or_else(|| KoreError::InvalidArgument("empty query".into()))
 }
 
 /// Parse a full query: WITH ..., SELECT ..., UNION ALL SELECT ...
@@ -36,11 +35,17 @@ pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: b
     let ctes = if p.peek() == &Token::With {
         p.pos += 1;
         let recursive = p.peek_ident_upper() == "RECURSIVE";
-        if recursive { p.pos += 1; }
+        if recursive {
+            p.pos += 1;
+        }
         let mut list = p.parse_cte_list()?;
-        for c in &mut list { c.recursive = recursive; }
+        for c in &mut list {
+            c.recursive = recursive;
+        }
         list
-    } else { vec![] };
+    } else {
+        vec![]
+    };
 
     // Main statement: SELECT arms joined by UNION / INTERSECT / EXCEPT / MINUS, optional trailing ORDER BY / LIMIT
     let mut body = p.parse_compound()?;
@@ -54,8 +59,7 @@ pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: b
     // Never silently drop the tail of a statement: whatever the grammar did not consume is an error.
     p.consume_if(&Token::Semicolon);
     if p.peek() != &Token::Eof {
-        return Err(KoreError::InvalidArgument(format!(
-            "unexpected {:?} after the end of the statement", p.peek())));
+        return Err(KoreError::InvalidArgument(format!("unexpected {:?} after the end of the statement", p.peek())));
     }
 
     let mut ctes = ctes;
@@ -65,7 +69,7 @@ pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: b
 
 struct Parser {
     tokens: Vec<Token>,
-    pos:    usize,
+    pos: usize,
     /// CTEs of `(WITH .. SELECT ..)` arms / FROM subqueries, renamed apart and lifted to the statement (SF_COVERAGE).
     hoisted: Vec<CteClause>,
     /// Address of a local in `parse_query`: how much stack the recursive descent has used is measured against it.
@@ -84,14 +88,18 @@ const MAX_OPERATOR_CHAIN: usize = if cfg!(debug_assertions) { 250 } else { 1000 
 const PARSER_STACK_BUDGET: usize = if cfg!(debug_assertions) { 1_200_000 } else { 400_000 };
 
 impl Parser {
-    fn new(tokens: Vec<Token>, stack_base: usize) -> Self { Self { tokens, pos: 0, stack_base, hoisted: Vec::new() } }
+    fn new(tokens: Vec<Token>, stack_base: usize) -> Self {
+        Self { tokens, pos: 0, stack_base, hoisted: Vec::new() }
+    }
 
     /// Err when the recursion has already consumed `PARSER_STACK_BUDGET` bytes of stack.
     fn check_depth(&self) -> Result<(), KoreError> {
         let marker = 0u8;
         let here = &marker as *const u8 as usize;
         if here.abs_diff(self.stack_base) > PARSER_STACK_BUDGET {
-            return Err(KoreError::InvalidArgument("query is nested too deeply (parentheses, functions, CASE, NOT or subqueries)".into()));
+            return Err(KoreError::InvalidArgument(
+                "query is nested too deeply (parentheses, functions, CASE, NOT or subqueries)".into(),
+            ));
         }
         Ok(())
     }
@@ -134,40 +142,45 @@ impl Parser {
     fn expect_alias(&mut self) -> Result<String, KoreError> {
         match self.advance() {
             Token::Ident(s) => Ok(s),
-            Token::Avg       => Ok("avg".to_string()),
-            Token::Count     => Ok("count".to_string()),
-            Token::Sum       => Ok("sum".to_string()),
-            Token::Min       => Ok("min".to_string()),
-            Token::Max       => Ok("max".to_string()),
-            Token::Group     => Ok("group".to_string()),
-            Token::Order     => Ok("order".to_string()),
-            Token::From      => Ok("from".to_string()),
-            Token::Where     => Ok("where".to_string()),
-            Token::Asc       => Ok("asc".to_string()),
-            Token::Desc      => Ok("desc".to_string()),
-            Token::Distinct  => Ok("distinct".to_string()),
-            Token::Left      => Ok("left".to_string()),
-            Token::Right     => Ok("right".to_string()),
-            Token::Inner     => Ok("inner".to_string()),
-            Token::Full      => Ok("full".to_string()),
-            Token::Join      => Ok("join".to_string()),
-            Token::On        => Ok("on".to_string()),
-            Token::By        => Ok("by".to_string()),
-            Token::Array     => Ok("array".to_string()),
-            Token::End       => Ok("end".to_string()),
-            Token::Map       => Ok("map".to_string()),
-            Token::Explode   => Ok("explode".to_string()),
-            Token::Pivot     => Ok("pivot".to_string()),
-            Token::Unpivot   => Ok("unpivot".to_string()),
-            Token::Lateral   => Ok("lateral".to_string()),
-            Token::For       => Ok("for".to_string()),
-            Token::Str(s)    => Ok(s),
+            Token::Avg => Ok("avg".to_string()),
+            Token::Count => Ok("count".to_string()),
+            Token::Sum => Ok("sum".to_string()),
+            Token::Min => Ok("min".to_string()),
+            Token::Max => Ok("max".to_string()),
+            Token::Group => Ok("group".to_string()),
+            Token::Order => Ok("order".to_string()),
+            Token::From => Ok("from".to_string()),
+            Token::Where => Ok("where".to_string()),
+            Token::Asc => Ok("asc".to_string()),
+            Token::Desc => Ok("desc".to_string()),
+            Token::Distinct => Ok("distinct".to_string()),
+            Token::Left => Ok("left".to_string()),
+            Token::Right => Ok("right".to_string()),
+            Token::Inner => Ok("inner".to_string()),
+            Token::Full => Ok("full".to_string()),
+            Token::Join => Ok("join".to_string()),
+            Token::On => Ok("on".to_string()),
+            Token::By => Ok("by".to_string()),
+            Token::Array => Ok("array".to_string()),
+            Token::End => Ok("end".to_string()),
+            Token::Map => Ok("map".to_string()),
+            Token::Explode => Ok("explode".to_string()),
+            Token::Pivot => Ok("pivot".to_string()),
+            Token::Unpivot => Ok("unpivot".to_string()),
+            Token::Lateral => Ok("lateral".to_string()),
+            Token::For => Ok("for".to_string()),
+            Token::Str(s) => Ok(s),
             ref t if non_reserved_word(t).is_some() => Ok(non_reserved_word(t).unwrap().to_string()),
             other => Err(KoreError::InvalidArgument(format!("expected alias name, got {:?}", other))),
         }
     }
     fn consume_if(&mut self, tok: &Token) -> bool {
-        if self.peek() == tok { self.pos += 1; true } else { false }
+        if self.peek() == tok {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
     }
 
     // ─── SELECT statement ──────────────────────────────────────────────────
@@ -181,7 +194,9 @@ impl Parser {
                 Token::Hint(h) => parse_hints(&h),
                 _ => vec![],
             }
-        } else { vec![] };
+        } else {
+            vec![]
+        };
 
         let mut distinct = self.consume_if(&Token::Distinct);
         let mut distinct_on: Vec<Expr> = Vec::new();
@@ -189,7 +204,9 @@ impl Parser {
             // SELECT DISTINCT ON (expr, ..) .. ORDER BY ..: first row per key tuple wins
             self.pos += 2;
             distinct_on.push(self.parse_expr(0)?);
-            while self.consume_if(&Token::Comma) { distinct_on.push(self.parse_expr(0)?); }
+            while self.consume_if(&Token::Comma) {
+                distinct_on.push(self.parse_expr(0)?);
+            }
             self.expect(&Token::RParen)?;
             distinct = false;
         }
@@ -202,7 +219,14 @@ impl Parser {
             self.pos += 1;
             self.parse_table_expr()?
         } else {
-            TableExpr { name: "__dual__".to_string(), alias: None, subquery: None, values: None, push_filter: None, col_aliases: vec![] }
+            TableExpr {
+                name: "__dual__".to_string(),
+                alias: None,
+                subquery: None,
+                values: None,
+                push_filter: None,
+                col_aliases: vec![],
+            }
         };
 
         // FROM a, b, c — comma-separated tables are implicit inner joins; the join keys are taken
@@ -221,12 +245,8 @@ impl Parser {
         }
 
         // PIVOT / UNPIVOT (after FROM, before JOINs)
-        let pivot = if self.peek() == &Token::Pivot {
-            Some(self.parse_pivot()?)
-        } else { None };
-        let unpivot = if self.peek() == &Token::Unpivot {
-            Some(self.parse_unpivot()?)
-        } else { None };
+        let pivot = if self.peek() == &Token::Pivot { Some(self.parse_pivot()?) } else { None };
+        let unpivot = if self.peek() == &Token::Unpivot { Some(self.parse_unpivot()?) } else { None };
 
         // LATERAL VIEW EXPLODE(col) alias AS col_alias
         let mut lateral_views = Vec::new();
@@ -255,30 +275,33 @@ impl Parser {
                     using: Vec::new(),
                     natural: false,
                 });
-            } else { break; }
+            } else {
+                break;
+            }
         }
         if !late_implicit.is_empty() {
-            if joins[n_prefix..].iter().any(|j| !matches!(j.join_type, JoinKind::Inner | JoinKind::Left | JoinKind::Cross)) {
+            if joins[n_prefix..]
+                .iter()
+                .any(|j| !matches!(j.join_type, JoinKind::Inner | JoinKind::Left | JoinKind::Cross))
+            {
                 return Err(KoreError::InvalidArgument(
-                    "a comma join after a RIGHT / FULL / SEMI / ANTI join is not supported".into()));
+                    "a comma join after a RIGHT / FULL / SEMI / ANTI join is not supported".into(),
+                ));
             }
             joins.splice(n_prefix..n_prefix, late_implicit);
         }
 
         // WHERE
-        let where_clause = if self.consume_if(&Token::Where) {
-            Some(self.parse_expr(0)?)
-        } else {
-            None
-        };
+        let where_clause = if self.consume_if(&Token::Where) { Some(self.parse_expr(0)?) } else { None };
 
         // GROUP BY [plain list | expressions | ordinals | ROLLUP | CUBE | GROUPING SETS]
-        let (group_by, grouping, group_exprs, group_sets) = if self.peek() == &Token::Group && self.peek2() == &Token::By {
-            self.pos += 2; // consume GROUP BY
-            self.parse_group_by(&projections)?
-        } else {
-            (Vec::new(), Grouping::Plain, Vec::new(), Vec::new())
-        };
+        let (group_by, grouping, group_exprs, group_sets) =
+            if self.peek() == &Token::Group && self.peek2() == &Token::By {
+                self.pos += 2; // consume GROUP BY
+                self.parse_group_by(&projections)?
+            } else {
+                (Vec::new(), Grouping::Plain, Vec::new(), Vec::new())
+            };
 
         // HAVING / QUALIFY / WINDOW w AS (..) in any order
         let mut having = None;
@@ -297,7 +320,9 @@ impl Parser {
                     let name = self.expect_ident()?;
                     self.expect(&Token::As)?;
                     windows.push((name, self.parse_window_spec()?));
-                    if !self.consume_if(&Token::Comma) { break; }
+                    if !self.consume_if(&Token::Comma) {
+                        break;
+                    }
                 }
             } else {
                 break;
@@ -318,15 +343,41 @@ impl Parser {
             } else if word == "DISTRIBUTE" && self.peek2() == &Token::By {
                 self.pos += 2;
                 self.parse_expr(0)?;
-                while self.consume_if(&Token::Comma) { self.parse_expr(0)?; }
-            } else { break; }
+                while self.consume_if(&Token::Comma) {
+                    self.parse_expr(0)?;
+                }
+            } else {
+                break;
+            }
         }
 
         let (limit, offset) = self.parse_limit_offset()?;
 
-        let mut stmt = SelectStmt { distinct, distinct_on, projections, from, joins, where_clause,
-                         group_by, grouping, group_exprs, group_sets, windows, having, qualify, order_by, limit, offset, scan_limit: None,
-                         lateral_views, pivot, unpivot, hints, parenthesized: false, set_ops: Vec::new() };
+        let mut stmt = SelectStmt {
+            distinct,
+            distinct_on,
+            projections,
+            from,
+            joins,
+            where_clause,
+            group_by,
+            grouping,
+            group_exprs,
+            group_sets,
+            windows,
+            having,
+            qualify,
+            order_by,
+            limit,
+            offset,
+            scan_limit: None,
+            lateral_views,
+            pivot,
+            unpivot,
+            hints,
+            parenthesized: false,
+            set_ops: Vec::new(),
+        };
         rewrite_window_refs(&mut stmt);
         Ok(stmt)
     }
@@ -339,19 +390,36 @@ impl Parser {
         let mut arms: Vec<(SetOpKind, SelectStmt)> = Vec::new();
         loop {
             let is_minus = self.peek_ident_upper() == "MINUS";
-            if !(matches!(self.peek(), Token::Union | Token::Intersect | Token::Except) || is_minus) { break; }
+            if !(matches!(self.peek(), Token::Union | Token::Intersect | Token::Except) || is_minus) {
+                break;
+            }
             let kind = match self.peek().clone() {
                 Token::Union => {
                     self.pos += 1;
-                    if self.consume_if(&Token::All) { SetOpKind::UnionAll } else { self.consume_if(&Token::Distinct); SetOpKind::Union }
+                    if self.consume_if(&Token::All) {
+                        SetOpKind::UnionAll
+                    } else {
+                        self.consume_if(&Token::Distinct);
+                        SetOpKind::Union
+                    }
                 }
                 Token::Intersect => {
                     self.pos += 1;
-                    if self.consume_if(&Token::All) { SetOpKind::IntersectAll } else { self.consume_if(&Token::Distinct); SetOpKind::Intersect }
+                    if self.consume_if(&Token::All) {
+                        SetOpKind::IntersectAll
+                    } else {
+                        self.consume_if(&Token::Distinct);
+                        SetOpKind::Intersect
+                    }
                 }
                 _ => {
                     self.pos += 1; // EXCEPT / MINUS
-                    if self.consume_if(&Token::All) { SetOpKind::ExceptAll } else { self.consume_if(&Token::Distinct); SetOpKind::Except }
+                    if self.consume_if(&Token::All) {
+                        SetOpKind::ExceptAll
+                    } else {
+                        self.consume_if(&Token::Distinct);
+                        SetOpKind::Except
+                    }
                 }
             };
             arms.push((kind, self.parse_select_arm()?));
@@ -372,13 +440,23 @@ impl Parser {
         }
         if self.peek() == &Token::Limit || matches!(self.peek_ident_upper().as_str(), "OFFSET" | "FETCH") {
             let (l, o) = self.parse_limit_offset()?;
-            if l.is_some() { limit = l; }
-            if o.is_some() { offset = o; }
+            if l.is_some() {
+                limit = l;
+            }
+            if o.is_some() {
+                offset = o;
+            }
         }
         if arms.is_empty() {
-            if !order.is_empty() { first.order_by = order; }
-            if limit.is_some() { first.limit = limit; }
-            if offset.is_some() { first.offset = offset; }
+            if !order.is_empty() {
+                first.order_by = order;
+            }
+            if limit.is_some() {
+                first.limit = limit;
+            }
+            if offset.is_some() {
+                first.offset = offset;
+            }
             return Ok(first);
         }
         // the first arm keeps its own ORDER BY / LIMIT only when it is parenthesised: isolate it
@@ -399,7 +477,9 @@ impl Parser {
         if self.peek() == &Token::With && !crate::testing::no_sf_syntax() {
             self.pos += 1;
             if self.peek_ident_upper() == "RECURSIVE" {
-                return Err(KoreError::InvalidArgument("WITH RECURSIVE is only supported at the start of a statement".into()));
+                return Err(KoreError::InvalidArgument(
+                    "WITH RECURSIVE is only supported at the start of a statement".into(),
+                ));
             }
             let list = self.parse_cte_list()?;
             let mut body = self.parse_compound()?;
@@ -429,13 +509,23 @@ impl Parser {
     fn parse_row_count(&mut self, what: &str) -> Result<u64, KoreError> {
         let e = self.parse_expr(4)?;
         if let Expr::Int(n) = &e {
-            return if *n >= 0 { Ok(*n as u64) } else { Err(KoreError::InvalidArgument(format!("{what} expects a non-negative integer, got {n}"))) };
+            return if *n >= 0 {
+                Ok(*n as u64)
+            } else {
+                Err(KoreError::InvalidArgument(format!("{what} expects a non-negative integer, got {n}")))
+            };
         }
-        if crate::ast_walk::any_node(&e, &|x| matches!(x, Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. } | Expr::ScalarSubquery(_))) {
+        if crate::ast_walk::any_node(&e, &|x| {
+            matches!(x, Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. } | Expr::ScalarSubquery(_))
+        }) {
             return Err(KoreError::InvalidArgument(format!("{what} expects a constant expression")));
         }
         let v = crate::executor::eval_expr(&e, &kore_core::DataBlock::empty(), 0);
-        let n = match v { crate::executor::ExprVal::Int(n) => Some(n), crate::executor::ExprVal::Float(f) if f.fract() == 0.0 => Some(f as i64), _ => None };
+        let n = match v {
+            crate::executor::ExprVal::Int(n) => Some(n),
+            crate::executor::ExprVal::Float(f) if f.fract() == 0.0 => Some(f as i64),
+            _ => None,
+        };
         match n {
             Some(n) if n >= 0 => Ok(n as u64),
             _ => Err(KoreError::InvalidArgument(format!("{what} expects a non-negative integer constant"))),
@@ -454,16 +544,27 @@ impl Parser {
             } else if self.peek_ident_upper() == "FETCH" {
                 // FETCH FIRST n ROWS ONLY
                 self.pos += 2; // FETCH FIRST|NEXT
-                let n = match self.peek().clone() { Token::Int(n) => { self.pos += 1; n as u64 } _ => 1 };
+                let n = match self.peek().clone() {
+                    Token::Int(n) => {
+                        self.pos += 1;
+                        n as u64
+                    }
+                    _ => 1,
+                };
                 while !matches!(self.peek(), Token::Eof) {
-                    if self.peek_ident_upper() == "ONLY" { self.pos += 1; break; }
+                    if self.peek_ident_upper() == "ONLY" {
+                        self.pos += 1;
+                        break;
+                    }
                     self.pos += 1;
                 }
                 limit = Some(n);
             } else if self.peek_ident_upper() == "OFFSET" {
                 self.pos += 1;
                 offset = Some(self.parse_row_count("OFFSET")?);
-                if self.peek_ident_upper() == "ROWS" || self.peek() == &Token::Rows { self.pos += 1; }
+                if self.peek_ident_upper() == "ROWS" || self.peek() == &Token::Rows {
+                    self.pos += 1;
+                }
             } else {
                 break;
             }
@@ -473,7 +574,10 @@ impl Parser {
 
     /// GROUP BY list. Plain column lists and a lone ROLLUP/CUBE over columns keep the original
     /// representation (fast executor paths); anything else becomes expressions + grouping sets.
-    fn parse_group_by(&mut self, projections: &[Projection]) -> Result<(Vec<String>, Grouping, Vec<Expr>, Vec<Vec<usize>>), KoreError> {
+    fn parse_group_by(
+        &mut self,
+        projections: &[Projection],
+    ) -> Result<(Vec<String>, Grouping, Vec<Expr>, Vec<Vec<usize>>), KoreError> {
         // every GROUP BY element contributes a list of alternative sets; the final sets are their product
         let mut elements: Vec<Vec<Vec<Expr>>> = Vec::new();
         let mut kinds: Vec<Option<Grouping>> = Vec::new();
@@ -483,20 +587,31 @@ impl Parser {
             self.pos += 1;
             for p in projections {
                 if let Projection::Expr { expr, .. } = p {
-                    let has_agg = crate::ast_walk::any_node(expr, &|x| matches!(x, Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. }));
-                    if !has_agg { elements.push(vec![vec![expr.clone()]]); kinds.push(None); }
+                    let has_agg = crate::ast_walk::any_node(expr, &|x| {
+                        matches!(x, Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. })
+                    });
+                    if !has_agg {
+                        elements.push(vec![vec![expr.clone()]]);
+                        kinds.push(None);
+                    }
                 }
             }
-            if elements.is_empty() { return Ok((Vec::new(), Grouping::Plain, Vec::new(), vec![Vec::new()])); }
+            if elements.is_empty() {
+                return Ok((Vec::new(), Grouping::Plain, Vec::new(), vec![Vec::new()]));
+            }
         }
         loop {
-            if all_mode { break; }
+            if all_mode {
+                break;
+            }
             let kw = self.peek_ident_upper();
             let next_is_paren = self.peek2() == &Token::LParen;
             if (kw == "ROLLUP" || kw == "CUBE") && next_is_paren {
                 self.pos += 2;
                 let mut items = vec![self.parse_group_item(projections)?];
-                while self.consume_if(&Token::Comma) { items.push(self.parse_group_item(projections)?); }
+                while self.consume_if(&Token::Comma) {
+                    items.push(self.parse_group_item(projections)?);
+                }
                 self.expect(&Token::RParen)?;
                 elements.push(rollup_cube_sets(&items, kw == "ROLLUP"));
                 kinds.push(Some(if kw == "ROLLUP" { Grouping::Rollup } else { Grouping::Cube }));
@@ -509,14 +624,18 @@ impl Parser {
                         let mut set = Vec::new();
                         if self.peek() != &Token::RParen {
                             set.push(self.parse_group_item(projections)?);
-                            while self.consume_if(&Token::Comma) { set.push(self.parse_group_item(projections)?); }
+                            while self.consume_if(&Token::Comma) {
+                                set.push(self.parse_group_item(projections)?);
+                            }
                         }
                         self.expect(&Token::RParen)?;
                         sets.push(set);
                     } else {
                         sets.push(vec![self.parse_group_item(projections)?]);
                     }
-                    if !self.consume_if(&Token::Comma) { break; }
+                    if !self.consume_if(&Token::Comma) {
+                        break;
+                    }
                 }
                 self.expect(&Token::RParen)?;
                 elements.push(sets);
@@ -526,11 +645,16 @@ impl Parser {
                 elements.push(vec![vec![e]]);
                 kinds.push(None);
             }
-            if !self.consume_if(&Token::Comma) { break; }
+            if !self.consume_if(&Token::Comma) {
+                break;
+            }
         }
         // GROUP BY a, b WITH ROLLUP / WITH CUBE
         if self.peek() == &Token::With {
-            let w = match self.tokens.get(self.pos + 1) { Some(Token::Ident(s)) => s.to_ascii_uppercase(), _ => String::new() };
+            let w = match self.tokens.get(self.pos + 1) {
+                Some(Token::Ident(s)) => s.to_ascii_uppercase(),
+                _ => String::new(),
+            };
             if w == "ROLLUP" || w == "CUBE" {
                 self.pos += 2;
                 let items: Vec<Expr> = elements.drain(..).flat_map(|e| e.into_iter().flatten()).collect();
@@ -540,7 +664,11 @@ impl Parser {
         }
 
         let is_col = |e: &Expr| matches!(e, Expr::Col(_) | Expr::QualCol(..));
-        let col_name = |e: &Expr| match e { Expr::Col(c) => c.clone(), Expr::QualCol(t, c) => format!("{t}.{c}"), _ => String::new() };
+        let col_name = |e: &Expr| match e {
+            Expr::Col(c) => c.clone(),
+            Expr::QualCol(t, c) => format!("{t}.{c}"),
+            _ => String::new(),
+        };
         // classic shapes: all single plain columns, or one ROLLUP/CUBE over plain columns
         if elements.iter().all(|e| e.len() == 1 && e[0].len() == 1 && is_col(&e[0][0])) {
             let cols: Vec<String> = elements.iter().map(|e| col_name(&e[0][0])).collect();
@@ -563,7 +691,10 @@ impl Parser {
         let mut index_of = |e: &Expr| -> usize {
             match exprs.iter().position(|x| x == e) {
                 Some(i) => i,
-                None => { exprs.push(e.clone()); exprs.len() - 1 }
+                None => {
+                    exprs.push(e.clone());
+                    exprs.len() - 1
+                }
             }
         };
         let mut sets: Vec<Vec<usize>> = vec![Vec::new()];
@@ -574,7 +705,9 @@ impl Parser {
                     let mut s = base.clone();
                     for e in alt {
                         let i = index_of(e);
-                        if !s.contains(&i) { s.push(i); }
+                        if !s.contains(&i) {
+                            s.push(i);
+                        }
                     }
                     next.push(s);
                 }
@@ -590,7 +723,11 @@ impl Parser {
         let e = self.parse_expr(0)?;
         if let Expr::Int(n) = e {
             return match projections.get((n - 1).max(0) as usize) {
-                Some(Projection::Expr { expr, .. }) if n >= 1 && !matches!(expr, Expr::Agg { .. } | Expr::AggX { .. }) => Ok(expr.clone()),
+                Some(Projection::Expr { expr, .. })
+                    if n >= 1 && !matches!(expr, Expr::Agg { .. } | Expr::AggX { .. }) =>
+                {
+                    Ok(expr.clone())
+                }
                 _ => Err(KoreError::InvalidArgument(format!("GROUP BY position {n} is not in the select list"))),
             };
         }
@@ -612,12 +749,18 @@ impl Parser {
             if !col_aliases.is_empty() {
                 // WITH c(a, b) AS (..): rename the body's output columns
                 body = SelectStmt::star_from(TableExpr {
-                    name: name.clone(), alias: Some(name.clone()), subquery: Some(Box::new(body)),
-                    values: None, push_filter: None, col_aliases,
+                    name: name.clone(),
+                    alias: Some(name.clone()),
+                    subquery: Some(Box::new(body)),
+                    values: None,
+                    push_filter: None,
+                    col_aliases,
                 });
             }
             ctes.push(CteClause { name, body, recursive: false });
-            if !self.consume_if(&Token::Comma) { break; }
+            if !self.consume_if(&Token::Comma) {
+                break;
+            }
         }
         Ok(ctes)
     }
@@ -628,7 +771,9 @@ impl Parser {
     fn parse_aggregate(&mut self, name: &str) -> Result<Expr, KoreError> {
         self.expect(&Token::LParen)?;
         let distinct = self.consume_if(&Token::Distinct);
-        if !distinct && self.peek() == &Token::All && self.peek2() != &Token::RParen { self.pos += 1; }
+        if !distinct && self.peek() == &Token::All && self.peek2() != &Token::RParen {
+            self.pos += 1;
+        }
         let mut args: Vec<Expr> = Vec::new();
         if self.peek() == &Token::Star {
             self.pos += 1;
@@ -638,18 +783,31 @@ impl Parser {
             // signal aggregates: `FFT_MAG(x ORDER BY t [, k])` -> args [x, t, k]
             if is_signal_agg(name) {
                 if !(self.peek() == &Token::Order && self.peek2() == &Token::By) {
-                    return Err(KoreError::InvalidArgument(format!("{}(x ORDER BY t ...) requires an ORDER BY clause", name.to_ascii_lowercase())));
+                    return Err(KoreError::InvalidArgument(format!(
+                        "{}(x ORDER BY t ...) requires an ORDER BY clause",
+                        name.to_ascii_lowercase()
+                    )));
                 }
                 self.pos += 2;
                 args.push(self.parse_expr(0)?);
-                if self.peek() == &Token::Desc { return Err(KoreError::InvalidArgument(format!("{}: ORDER BY must be ascending", name.to_ascii_lowercase()))); }
+                if self.peek() == &Token::Desc {
+                    return Err(KoreError::InvalidArgument(format!(
+                        "{}: ORDER BY must be ascending",
+                        name.to_ascii_lowercase()
+                    )));
+                }
                 self.consume_if(&Token::Asc);
             }
-            while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
+            while self.consume_if(&Token::Comma) {
+                args.push(self.parse_expr(0)?);
+            }
         }
         self.expect(&Token::RParen)?;
         if args.is_empty() && self.peek_ident_upper() != "WITHIN" {
-            return Err(KoreError::InvalidArgument(format!("{}() requires at least one argument", name.to_ascii_lowercase())));
+            return Err(KoreError::InvalidArgument(format!(
+                "{}() requires at least one argument",
+                name.to_ascii_lowercase()
+            )));
         }
 
         // IGNORE NULLS / RESPECT NULLS on FIRST / LAST
@@ -657,7 +815,9 @@ impl Parser {
         if matches!(self.peek_ident_upper().as_str(), "IGNORE" | "RESPECT") {
             ignore_nulls = self.peek_ident_upper() == "IGNORE";
             self.pos += 1;
-            if self.peek_ident_upper() == "NULLS" { self.pos += 1; }
+            if self.peek_ident_upper() == "NULLS" {
+                self.pos += 1;
+            }
         }
         // PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x [DESC])
         let mut within: Option<(Expr, bool)> = None;
@@ -669,7 +829,9 @@ impl Parser {
             self.expect(&Token::By)?;
             let e = self.parse_expr(0)?;
             let desc = self.consume_if(&Token::Desc);
-            if !desc { self.consume_if(&Token::Asc); }
+            if !desc {
+                self.consume_if(&Token::Asc);
+            }
             self.expect(&Token::RParen)?;
             within = Some((e, desc));
         }
@@ -692,11 +854,14 @@ impl Parser {
             "SOME" | "ANY" => "BOOL_OR",
             "APPROX_PERCENTILE" => "PERCENTILE_APPROX",
             other => other,
-        }.to_string();
+        }
+        .to_string();
         if let Some((e, desc)) = within {
             // the percentile argument stays, the ordering expression becomes the first argument
             let mut a = vec![e];
-            if nm == "MODE" { a.push(Expr::Bool(desc)); }
+            if nm == "MODE" {
+                a.push(Expr::Bool(desc));
+            }
             for x in args.drain(..) {
                 a.push(match (&x, desc) {
                     (Expr::Float(p), true) => Expr::Float(1.0 - p),
@@ -706,11 +871,14 @@ impl Parser {
             }
             args = a;
         }
-        if ignore_nulls && matches!(nm.as_str(), "FIRST" | "LAST") { args.push(Expr::Bool(true)); }
+        if ignore_nulls && matches!(nm.as_str(), "FIRST" | "LAST") {
+            args.push(Expr::Bool(true));
+        }
         if nm == "PERCENTILE_CONT" || nm == "PERCENTILE_DISC" { /* args = [x, p] already */ }
 
         // classic form?
-        let classic = filter.is_none() && args.len() == 1
+        let classic = filter.is_none()
+            && args.len() == 1
             && match nm.as_str() {
                 "COUNT" => true,
                 "SUM" | "AVG" | "MIN" | "MAX" => !distinct,
@@ -730,7 +898,9 @@ impl Parser {
         };
 
         if self.peek() == &Token::Over {
-            if distinct { return Err(KoreError::InvalidArgument("DISTINCT is not supported in window functions".into())); }
+            if distinct {
+                return Err(KoreError::InvalidArgument("DISTINCT is not supported in window functions".into()));
+            }
             self.pos += 1;
             let spec = self.parse_window_spec()?;
             let wf = if classic {
@@ -767,7 +937,9 @@ impl Parser {
             self.pos += 1;
             self.expect(&Token::By)?;
             spec.partition_by.push(self.parse_expr(0)?);
-            while self.consume_if(&Token::Comma) { spec.partition_by.push(self.parse_expr(0)?); }
+            while self.consume_if(&Token::Comma) {
+                spec.partition_by.push(self.parse_expr(0)?);
+            }
         }
         if self.peek() == &Token::Order {
             self.pos += 1;
@@ -776,12 +948,24 @@ impl Parser {
         }
         let is_groups = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("GROUPS"));
         if matches!(self.peek(), Token::Rows | Token::Range) || is_groups {
-            let mode = if is_groups { FrameMode::Groups } else if self.peek() == &Token::Rows { FrameMode::Rows } else { FrameMode::Range };
+            let mode = if is_groups {
+                FrameMode::Groups
+            } else if self.peek() == &Token::Rows {
+                FrameMode::Rows
+            } else {
+                FrameMode::Range
+            };
             self.pos += 1;
             // BETWEEN a AND b, or a single bound (the end then defaults to CURRENT ROW)
             let between = match self.peek() {
-                Token::Between => { self.pos += 1; true }
-                Token::Ident(s) if s.eq_ignore_ascii_case("BETWEEN") => { self.pos += 1; true }
+                Token::Between => {
+                    self.pos += 1;
+                    true
+                }
+                Token::Ident(s) if s.eq_ignore_ascii_case("BETWEEN") => {
+                    self.pos += 1;
+                    true
+                }
                 _ => false,
             };
             let start = self.parse_frame_bound()?;
@@ -801,41 +985,62 @@ impl Parser {
         match self.peek() {
             Token::Unbounded => {
                 self.pos += 1;
-                Ok(if self.peek() == &Token::Preceding { self.pos += 1; FrameBound::UnboundedPreceding }
-                   else { self.consume_if(&Token::Following); FrameBound::UnboundedFollowing })
+                Ok(if self.peek() == &Token::Preceding {
+                    self.pos += 1;
+                    FrameBound::UnboundedPreceding
+                } else {
+                    self.consume_if(&Token::Following);
+                    FrameBound::UnboundedFollowing
+                })
             }
             Token::Current => {
                 self.pos += 1;
-                if let Token::Ident(s) = self.peek() { if s.eq_ignore_ascii_case("ROW") { self.pos += 1; } }
+                if let Token::Ident(s) = self.peek() {
+                    if s.eq_ignore_ascii_case("ROW") {
+                        self.pos += 1;
+                    }
+                }
                 Ok(FrameBound::CurrentRow)
             }
             _ => {
                 let n = self.parse_expr(10)?;
-                Ok(if self.peek() == &Token::Preceding { self.pos += 1; FrameBound::Preceding(Box::new(n)) }
-                   else { self.expect(&Token::Following)?; FrameBound::Following(Box::new(n)) })
+                Ok(if self.peek() == &Token::Preceding {
+                    self.pos += 1;
+                    FrameBound::Preceding(Box::new(n))
+                } else {
+                    self.expect(&Token::Following)?;
+                    FrameBound::Following(Box::new(n))
+                })
             }
         }
     }
 
     fn parse_window_fn_args(&mut self, name: &str) -> Result<WindowFn, KoreError> {
         Ok(match name.to_ascii_uppercase().as_str() {
-            "ROW_NUMBER"   => WindowFn::RowNumber,
-            "RANK"         => WindowFn::Rank,
-            "DENSE_RANK"   => WindowFn::DenseRank,
+            "ROW_NUMBER" => WindowFn::RowNumber,
+            "RANK" => WindowFn::Rank,
+            "DENSE_RANK" => WindowFn::DenseRank,
             "PERCENT_RANK" => WindowFn::PercentRank,
-            "CUME_DIST"    => WindowFn::CumeDist,
-            "NTILE"      => WindowFn::Ntile(Box::new(self.parse_expr(0)?)),
+            "CUME_DIST" => WindowFn::CumeDist,
+            "NTILE" => WindowFn::Ntile(Box::new(self.parse_expr(0)?)),
             up @ ("LAG" | "LEAD") => {
                 let e = self.parse_expr(0)?;
                 let o = if self.consume_if(&Token::Comma) { self.parse_expr(0)? } else { Expr::Int(1) };
                 let d = if self.consume_if(&Token::Comma) { Some(Box::new(self.parse_expr(0)?)) } else { None };
-                if up == "LAG" { WindowFn::Lag { expr: Box::new(e), offset: Box::new(o), default: d } }
-                else { WindowFn::Lead { expr: Box::new(e), offset: Box::new(o), default: d } }
+                if up == "LAG" {
+                    WindowFn::Lag { expr: Box::new(e), offset: Box::new(o), default: d }
+                } else {
+                    WindowFn::Lead { expr: Box::new(e), offset: Box::new(o), default: d }
+                }
             }
             up @ ("FIRST_VALUE" | "LAST_VALUE") => {
                 let e = Box::new(self.parse_expr(0)?);
                 // FIRST_VALUE(x, true) ignores NULLs
-                let ignore = if self.consume_if(&Token::Comma) { matches!(self.parse_expr(0)?, Expr::Bool(true)) || false } else { false };
+                let ignore = if self.consume_if(&Token::Comma) {
+                    matches!(self.parse_expr(0)?, Expr::Bool(true)) || false
+                } else {
+                    false
+                };
                 match (up, ignore) {
                     ("FIRST_VALUE", false) => WindowFn::FirstValue(e),
                     ("FIRST_VALUE", true) => WindowFn::FirstValueIgnoreNulls(e),
@@ -849,7 +1054,7 @@ impl Parser {
                 let n = self.parse_expr(0)?;
                 WindowFn::NthValue { expr: Box::new(e), n: Box::new(n) }
             }
-            "CUMSUM"|"CUM_SUM" => WindowFn::CumSum(Box::new(self.parse_expr(0)?)),
+            "CUMSUM" | "CUM_SUM" => WindowFn::CumSum(Box::new(self.parse_expr(0)?)),
             other => return Err(KoreError::InvalidArgument(format!("unknown window fn: {other}"))),
         })
     }
@@ -857,9 +1062,13 @@ impl Parser {
     fn is_join_keyword(&self) -> bool {
         match self.peek() {
             Token::Join | Token::Inner | Token::Left | Token::Right | Token::Full | Token::Cross => true,
-            Token::Ident(w) => w.eq_ignore_ascii_case("NATURAL")
-                || ((w.eq_ignore_ascii_case("SEMI") || w.eq_ignore_ascii_case("ANTI")) && self.peek2() == &Token::Join)
-                || (w.eq_ignore_ascii_case("ASOF") && matches!(self.peek2(), Token::Join | Token::Left | Token::Inner)),
+            Token::Ident(w) => {
+                w.eq_ignore_ascii_case("NATURAL")
+                    || ((w.eq_ignore_ascii_case("SEMI") || w.eq_ignore_ascii_case("ANTI"))
+                        && self.peek2() == &Token::Join)
+                    || (w.eq_ignore_ascii_case("ASOF")
+                        && matches!(self.peek2(), Token::Join | Token::Left | Token::Inner))
+            }
             _ => false,
         }
     }
@@ -869,20 +1078,44 @@ impl Parser {
         self.expect(&Token::Lateral)?;
         // Consume VIEW (as Ident since it might be Token::View or an ident)
         match self.peek() {
-            Token::View => { self.pos += 1; }
-            Token::Ident(s) if s.eq_ignore_ascii_case("VIEW") => { self.pos += 1; }
+            Token::View => {
+                self.pos += 1;
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("VIEW") => {
+                self.pos += 1;
+            }
             _ => return Err(KoreError::InvalidArgument("expected VIEW after LATERAL".into())),
         }
         // EXPLODE / POSEXPLODE / EXPLODE_OUTER / POSEXPLODE_OUTER (expr)
         let kind = match self.peek().clone() {
             Token::Explode => "EXPLODE".to_string(),
-            Token::Ident(s) if matches!(s.to_ascii_uppercase().as_str(), "POSEXPLODE" | "EXPLODE_OUTER" | "POSEXPLODE_OUTER" | "INLINE" | "INLINE_OUTER" | "STACK" | "JSON_TUPLE") => s.to_ascii_uppercase(),
-            other => return Err(KoreError::InvalidArgument(format!("expected a generator (EXPLODE, POSEXPLODE, ..) after LATERAL VIEW, got {:?}", other))),
+            Token::Ident(s)
+                if matches!(
+                    s.to_ascii_uppercase().as_str(),
+                    "POSEXPLODE"
+                        | "EXPLODE_OUTER"
+                        | "POSEXPLODE_OUTER"
+                        | "INLINE"
+                        | "INLINE_OUTER"
+                        | "STACK"
+                        | "JSON_TUPLE"
+                ) =>
+            {
+                s.to_ascii_uppercase()
+            }
+            other => {
+                return Err(KoreError::InvalidArgument(format!(
+                    "expected a generator (EXPLODE, POSEXPLODE, ..) after LATERAL VIEW, got {:?}",
+                    other
+                )))
+            }
         };
         self.pos += 1;
         self.expect(&Token::LParen)?;
         let mut gen_args = vec![self.parse_expr(0)?];
-        while self.consume_if(&Token::Comma) { gen_args.push(self.parse_expr(0)?); }
+        while self.consume_if(&Token::Comma) {
+            gen_args.push(self.parse_expr(0)?);
+        }
         self.expect(&Token::RParen)?;
         let expr = gen_args[0].clone();
         // table_alias
@@ -891,9 +1124,18 @@ impl Parser {
         let mut col_alias = String::new();
         if self.consume_if(&Token::As) {
             col_alias = self.expect_alias()?;
-            while self.consume_if(&Token::Comma) { col_alias.push(','); col_alias.push_str(&self.expect_alias()?); }
+            while self.consume_if(&Token::Comma) {
+                col_alias.push(',');
+                col_alias.push_str(&self.expect_alias()?);
+            }
         }
-        let inner = if kind == "EXPLODE" { expr } else if matches!(kind.as_str(), "INLINE" | "INLINE_OUTER" | "STACK" | "JSON_TUPLE") { Expr::FuncCall { name: format!("__{kind}"), args: gen_args } } else { Expr::FuncCall { name: format!("__{kind}"), args: vec![expr] } };
+        let inner = if kind == "EXPLODE" {
+            expr
+        } else if matches!(kind.as_str(), "INLINE" | "INLINE_OUTER" | "STACK" | "JSON_TUPLE") {
+            Expr::FuncCall { name: format!("__{kind}"), args: gen_args }
+        } else {
+            Expr::FuncCall { name: format!("__{kind}"), args: vec![expr] }
+        };
         Ok(LateralView { expr: Expr::Explode(Box::new(inner)), table_alias, col_alias })
     }
 
@@ -920,17 +1162,17 @@ impl Parser {
 
     fn parse_agg_func_name(&mut self) -> Result<AggFunc, KoreError> {
         match self.advance() {
-            Token::Sum   => Ok(AggFunc::Sum),
-            Token::Avg   => Ok(AggFunc::Avg),
+            Token::Sum => Ok(AggFunc::Sum),
+            Token::Avg => Ok(AggFunc::Avg),
             Token::Count => Ok(AggFunc::Count),
-            Token::Min   => Ok(AggFunc::Min),
-            Token::Max   => Ok(AggFunc::Max),
+            Token::Min => Ok(AggFunc::Min),
+            Token::Max => Ok(AggFunc::Max),
             Token::Ident(s) => match s.to_ascii_uppercase().as_str() {
-                "SUM"   => Ok(AggFunc::Sum),
-                "AVG"   => Ok(AggFunc::Avg),
+                "SUM" => Ok(AggFunc::Sum),
+                "AVG" => Ok(AggFunc::Avg),
                 "COUNT" => Ok(AggFunc::Count),
-                "MIN"   => Ok(AggFunc::Min),
-                "MAX"   => Ok(AggFunc::Max),
+                "MIN" => Ok(AggFunc::Min),
+                "MAX" => Ok(AggFunc::Max),
                 other => Err(KoreError::InvalidArgument(format!("unsupported PIVOT aggregate: {other}"))),
             },
             other => Err(KoreError::InvalidArgument(format!("expected aggregate function, got {:?}", other))),
@@ -969,7 +1211,9 @@ impl Parser {
             return Ok(Projection::Star);
         }
         // alias.* expands to every column of one table
-        if let (Token::Ident(t), Some(Token::Dot), Some(Token::Star)) = (self.peek().clone(), self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2)) {
+        if let (Token::Ident(t), Some(Token::Dot), Some(Token::Star)) =
+            (self.peek().clone(), self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2))
+        {
             self.pos += 3;
             return Ok(Projection::Expr { expr: Expr::QualCol(t, "*".into()), alias: None });
         }
@@ -978,18 +1222,34 @@ impl Parser {
             Some(self.expect_alias()?)
         } else if matches!(self.peek(), Token::Ident(_)) {
             Some(self.expect_ident()?)
-        } else if matches!(self.peek(),
-            Token::Avg | Token::Count | Token::Sum | Token::Min | Token::Max |
-            Token::Asc | Token::Desc | Token::Group | Token::Order | Token::Where |
-            Token::Distinct
-        ) && !matches!(self.peek(), Token::From) {
+        } else if matches!(
+            self.peek(),
+            Token::Avg
+                | Token::Count
+                | Token::Sum
+                | Token::Min
+                | Token::Max
+                | Token::Asc
+                | Token::Desc
+                | Token::Group
+                | Token::Order
+                | Token::Where
+                | Token::Distinct
+        ) && !matches!(self.peek(), Token::From)
+        {
             // Keyword used as implicit alias without AS (e.g. SELECT AVG(x) avg ...)
             // Only consume if it looks like an alias (not a clause keyword)
             let next_tok = self.peek().clone();
             match next_tok {
                 // These can be aliases
-                Token::Avg | Token::Count | Token::Sum | Token::Min | Token::Max |
-                Token::Asc | Token::Desc | Token::Distinct => Some(self.expect_alias()?),
+                Token::Avg
+                | Token::Count
+                | Token::Sum
+                | Token::Min
+                | Token::Max
+                | Token::Asc
+                | Token::Desc
+                | Token::Distinct => Some(self.expect_alias()?),
                 // These could be aliases but are risky — only take if followed by comma or FROM
                 _ => None,
             }
@@ -1008,7 +1268,9 @@ impl Parser {
             self.pos += 1;
             loop {
                 cols.push(self.expect_alias()?);
-                if !self.consume_if(&Token::Comma) { break; }
+                if !self.consume_if(&Token::Comma) {
+                    break;
+                }
             }
             self.expect(&Token::RParen)?;
         }
@@ -1021,11 +1283,17 @@ impl Parser {
         loop {
             let paren = self.consume_if(&Token::LParen);
             let mut row = vec![self.parse_expr(0)?];
-            while self.consume_if(&Token::Comma) { row.push(self.parse_expr(0)?); }
-            if paren { self.expect(&Token::RParen)?; }
+            while self.consume_if(&Token::Comma) {
+                row.push(self.parse_expr(0)?);
+            }
+            if paren {
+                self.expect(&Token::RParen)?;
+            }
             rows.push(row);
             // VALUES 1, 2 (bare) is one row per expression; VALUES (1), (2) has parentheses
-            if !paren || !self.consume_if(&Token::Comma) { break; }
+            if !paren || !self.consume_if(&Token::Comma) {
+                break;
+            }
         }
         if rows.iter().any(|r| r.len() != rows[0].len()) {
             return Err(KoreError::InvalidArgument("VALUES rows must all have the same number of columns".into()));
@@ -1052,7 +1320,14 @@ impl Parser {
             self.pos += 1;
             let rows = self.parse_values_rows()?;
             let (alias, col_aliases) = self.parse_derived_alias("_values")?;
-            return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases });
+            return Ok(TableExpr {
+                name: alias.clone(),
+                alias: Some(alias),
+                subquery: None,
+                values: Some(rows),
+                push_filter: None,
+                col_aliases,
+            });
         }
 
         // LATERAL (subquery) alias: a derived table that may refer to the FROM items before it (desugar.rs)
@@ -1061,11 +1336,21 @@ impl Parser {
             let subq = self.parse_compound()?;
             self.expect(&Token::RParen)?;
             let (alias, col_aliases) = self.parse_derived_alias("_lateral")?;
-            return Ok(TableExpr { name: crate::sfdialect::LATERAL_NAME.into(), alias: Some(alias), subquery: Some(Box::new(subq)), values: None, push_filter: None, col_aliases });
+            return Ok(TableExpr {
+                name: crate::sfdialect::LATERAL_NAME.into(),
+                alias: Some(alias),
+                subquery: Some(Box::new(subq)),
+                values: None,
+                push_filter: None,
+                col_aliases,
+            });
         }
         // TABLE(GENERATOR(ROWCOUNT => n)): n rows; SEQ1/2/4/8() read their row number (0, 1, ..)
-        if self.peek_ident_upper() == "TABLE" && self.peek2() == &Token::LParen && !crate::testing::no_sf_syntax()
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(g)) if g.eq_ignore_ascii_case("GENERATOR")) {
+        if self.peek_ident_upper() == "TABLE"
+            && self.peek2() == &Token::LParen
+            && !crate::testing::no_sf_syntax()
+            && matches!(self.tokens.get(self.pos + 2), Some(Token::Ident(g)) if g.eq_ignore_ascii_case("GENERATOR"))
+        {
             self.pos += 3;
             self.expect(&Token::LParen)?;
             let mut rows: Option<i64> = None;
@@ -1073,21 +1358,40 @@ impl Parser {
                 let key = self.expect_alias()?.to_ascii_uppercase();
                 self.expect(&Token::Eq)?;
                 self.expect(&Token::Gt)?;
-                let v = match self.advance() { Token::Int(n) => n, other => return Err(KoreError::InvalidArgument(format!("GENERATOR: {key} needs an integer literal, got {:?}", other))) };
+                let v = match self.advance() {
+                    Token::Int(n) => n,
+                    other => {
+                        return Err(KoreError::InvalidArgument(format!(
+                            "GENERATOR: {key} needs an integer literal, got {:?}",
+                            other
+                        )))
+                    }
+                };
                 match key.as_str() {
                     "ROWCOUNT" => rows = Some(v),
                     "TIMELIMIT" => {}
                     _ => return Err(KoreError::InvalidArgument(format!("GENERATOR: unknown argument {key}"))),
                 }
-                if !self.consume_if(&Token::Comma) { break; }
+                if !self.consume_if(&Token::Comma) {
+                    break;
+                }
             }
             self.expect(&Token::RParen)?;
             self.expect(&Token::RParen)?;
             let n = rows.ok_or_else(|| KoreError::InvalidArgument("GENERATOR needs ROWCOUNT => n".into()))?;
-            if !(0..=10_000_000).contains(&n) { return Err(KoreError::InvalidArgument("GENERATOR: ROWCOUNT must be between 0 and 10 million".into())); }
+            if !(0..=10_000_000).contains(&n) {
+                return Err(KoreError::InvalidArgument("GENERATOR: ROWCOUNT must be between 0 and 10 million".into()));
+            }
             let rows: Vec<Vec<Expr>> = (0..n).map(|i| vec![Expr::Int(i)]).collect();
             let (alias, _) = self.parse_derived_alias("generator")?;
-            return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases: vec![crate::sfdialect::SEQ_COL.into()] });
+            return Ok(TableExpr {
+                name: alias.clone(),
+                alias: Some(alias),
+                subquery: None,
+                values: Some(rows),
+                push_filter: None,
+                col_aliases: vec![crate::sfdialect::SEQ_COL.into()],
+            });
         }
         // FROM (SELECT ...) alias — subquery as FROM table; also FROM (VALUES ...) and FROM ((SELECT ..) UNION ..)
         if self.peek() == &Token::LParen {
@@ -1097,17 +1401,34 @@ impl Parser {
                 let rows = self.parse_values_rows()?;
                 self.expect(&Token::RParen)?;
                 let (alias, col_aliases) = self.parse_derived_alias("_values")?;
-                return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases });
+                return Ok(TableExpr {
+                    name: alias.clone(),
+                    alias: Some(alias),
+                    subquery: None,
+                    values: Some(rows),
+                    push_filter: None,
+                    col_aliases,
+                });
             }
             let subq = self.parse_compound()?;
             self.expect(&Token::RParen)?;
             let (alias, col_aliases) = self.parse_derived_alias("_subq")?;
-            return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: Some(Box::new(subq)), values: None, push_filter: None, col_aliases });
+            return Ok(TableExpr {
+                name: alias.clone(),
+                alias: Some(alias),
+                subquery: Some(Box::new(subq)),
+                values: None,
+                push_filter: None,
+                col_aliases,
+            });
         }
 
         // Accept a string literal as table name (e.g. FROM 'data/file.parquet')
         let name = if matches!(self.peek(), Token::Str(_)) {
-            match self.advance() { Token::Str(s) => s, _ => unreachable!() }
+            match self.advance() {
+                Token::Str(s) => s,
+                _ => unreachable!(),
+            }
         } else if self.peek() == &Token::Range {
             // `range` is a window-frame keyword for the lexer; as a FROM item it is the table function
             self.pos += 1;
@@ -1123,9 +1444,16 @@ impl Parser {
                 let neg = self.consume_if(&Token::Minus);
                 match self.advance() {
                     Token::Int(n) => nums.push(if neg { -n } else { n }),
-                    other => return Err(KoreError::InvalidArgument(format!("range() takes integer literals, got {:?}", other))),
+                    other => {
+                        return Err(KoreError::InvalidArgument(format!(
+                            "range() takes integer literals, got {:?}",
+                            other
+                        )))
+                    }
                 }
-                if !self.consume_if(&Token::Comma) { break; }
+                if !self.consume_if(&Token::Comma) {
+                    break;
+                }
             }
             self.expect(&Token::RParen)?;
             let (start, end, step) = match nums.as_slice() {
@@ -1134,72 +1462,154 @@ impl Parser {
                 [a, b, c] => (*a, *b, *c),
                 _ => return Err(KoreError::InvalidArgument("range() takes 1 to 3 arguments".into())),
             };
-            if step == 0 { return Err(KoreError::InvalidArgument("range(): step cannot be 0".into())); }
-            let count = if (step > 0 && end > start) || (step < 0 && end < start) { ((end - start).abs() + step.abs() - 1) / step.abs() } else { 0 };
-            if count > 10_000_000 { return Err(KoreError::InvalidArgument("range() is limited to 10 million rows".into())); }
+            if step == 0 {
+                return Err(KoreError::InvalidArgument("range(): step cannot be 0".into()));
+            }
+            let count = if (step > 0 && end > start) || (step < 0 && end < start) {
+                ((end - start).abs() + step.abs() - 1) / step.abs()
+            } else {
+                0
+            };
+            if count > 10_000_000 {
+                return Err(KoreError::InvalidArgument("range() is limited to 10 million rows".into()));
+            }
             let rows: Vec<Vec<Expr>> = (0..count).map(|i| vec![Expr::Int(start + i * step)]).collect();
             let (alias, mut col_aliases) = self.parse_derived_alias("range")?;
-            if col_aliases.is_empty() { col_aliases = vec!["id".into()]; }
-            return Ok(TableExpr { name: alias.clone(), alias: Some(alias), subquery: None, values: Some(rows), push_filter: None, col_aliases });
+            if col_aliases.is_empty() {
+                col_aliases = vec!["id".into()];
+            }
+            return Ok(TableExpr {
+                name: alias.clone(),
+                alias: Some(alias),
+                subquery: None,
+                values: Some(rows),
+                push_filter: None,
+                col_aliases,
+            });
         }
         // schema-qualified names: db.table
         let name = if self.peek() == &Token::Dot && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(_))) {
             self.pos += 1;
             let t = self.expect_ident()?;
             format!("{name}.{t}")
-        } else { name };
+        } else {
+            name
+        };
         let sample = self.parse_tablesample()?;
         let alias = if self.consume_if(&Token::As) {
             Some(self.expect_alias()?)
         } else if matches!(self.peek(), Token::Ident(s) if !is_clause_word(s))
-               && !self.is_join_keyword()
-               && self.peek() != &Token::Pivot
-               && self.peek() != &Token::Unpivot
-               && self.peek() != &Token::Lateral {
+            && !self.is_join_keyword()
+            && self.peek() != &Token::Pivot
+            && self.peek() != &Token::Unpivot
+            && self.peek() != &Token::Lateral
+        {
             Some(self.expect_ident()?)
         } else {
             None
         };
-        let alias = if alias.is_none() && matches!(self.peek_ident_upper().as_str(), "TABLESAMPLE") { None } else { alias };
-        let sample = match sample { Some(s) => Some(s), None => self.parse_tablesample()? };
+        let alias =
+            if alias.is_none() && matches!(self.peek_ident_upper().as_str(), "TABLESAMPLE") { None } else { alias };
+        let sample = match sample {
+            Some(s) => Some(s),
+            None => self.parse_tablesample()?,
+        };
         if let Some((where_clause, limit)) = sample {
             // TABLESAMPLE: a derived table over the base table
             let outer = alias.clone().unwrap_or_else(|| name.rsplit('.').next().unwrap_or(&name).to_string());
-            let mut inner = SelectStmt::star_from(TableExpr { name, alias: None, subquery: None, values: None, push_filter: None, col_aliases: vec![] });
+            let mut inner = SelectStmt::star_from(TableExpr {
+                name,
+                alias: None,
+                subquery: None,
+                values: None,
+                push_filter: None,
+                col_aliases: vec![],
+            });
             inner.where_clause = where_clause;
             inner.limit = limit;
-            return Ok(TableExpr { name: outer.clone(), alias: Some(outer), subquery: Some(Box::new(inner)), values: None, push_filter: None, col_aliases: vec![] });
+            return Ok(TableExpr {
+                name: outer.clone(),
+                alias: Some(outer),
+                subquery: Some(Box::new(inner)),
+                values: None,
+                push_filter: None,
+                col_aliases: vec![],
+            });
         }
         Ok(TableExpr { name, alias, subquery: None, values: None, push_filter: None, col_aliases: vec![] })
     }
 
     /// `TABLESAMPLE (n ROWS | p PERCENT | BUCKET x OUT OF y) [REPEATABLE (seed)]`: (filter, limit) of the equivalent derived table.
     fn parse_tablesample(&mut self) -> Result<Option<(Option<Expr>, Option<u64>)>, KoreError> {
-        if self.peek_ident_upper() != "TABLESAMPLE" { return Ok(None); }
+        if self.peek_ident_upper() != "TABLESAMPLE" {
+            return Ok(None);
+        }
         self.pos += 1;
         self.expect(&Token::LParen)?;
         let mut limit = None;
         let mut range: Option<(f64, f64)> = None;
         if self.peek_ident_upper() == "BUCKET" {
             self.pos += 1;
-            let x = match self.advance() { Token::Int(n) => n, o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE BUCKET needs integers, got {:?}", o))) };
-            if self.peek_ident_upper() != "OUT" { return Err(KoreError::InvalidArgument("expected OUT OF in TABLESAMPLE BUCKET".into())); }
+            let x = match self.advance() {
+                Token::Int(n) => n,
+                o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE BUCKET needs integers, got {:?}", o))),
+            };
+            if self.peek_ident_upper() != "OUT" {
+                return Err(KoreError::InvalidArgument("expected OUT OF in TABLESAMPLE BUCKET".into()));
+            }
             self.pos += 1;
-            if self.peek_ident_upper() != "OF" { return Err(KoreError::InvalidArgument("expected OUT OF in TABLESAMPLE BUCKET".into())); }
+            if self.peek_ident_upper() != "OF" {
+                return Err(KoreError::InvalidArgument("expected OUT OF in TABLESAMPLE BUCKET".into()));
+            }
             self.pos += 1;
-            let y = match self.advance() { Token::Int(n) => n, o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE BUCKET needs integers, got {:?}", o))) };
-            if x < 1 || y < 1 || x > y { return Err(KoreError::InvalidArgument("TABLESAMPLE BUCKET x OUT OF y needs 1 <= x <= y".into())); }
+            let y = match self.advance() {
+                Token::Int(n) => n,
+                o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE BUCKET needs integers, got {:?}", o))),
+            };
+            if x < 1 || y < 1 || x > y {
+                return Err(KoreError::InvalidArgument("TABLESAMPLE BUCKET x OUT OF y needs 1 <= x <= y".into()));
+            }
             range = Some(((x - 1) as f64 / y as f64, x as f64 / y as f64));
         } else {
             let neg = self.consume_if(&Token::Minus);
-            let v = match self.advance() { Token::Int(n) => n as f64, Token::Float(f) => f, Token::Decimal(d) => d.parse::<f64>().unwrap_or(f64::NAN), o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE needs a number, got {:?}", o))) };
+            let v = match self.advance() {
+                Token::Int(n) => n as f64,
+                Token::Float(f) => f,
+                Token::Decimal(d) => d.parse::<f64>().unwrap_or(f64::NAN),
+                o => return Err(KoreError::InvalidArgument(format!("TABLESAMPLE needs a number, got {:?}", o))),
+            };
             let v = if neg { -v } else { v };
             match self.peek_ident_upper().as_str() {
-                "ROWS" => { self.pos += 1; if v < 0.0 || v.fract() != 0.0 { return Err(KoreError::InvalidArgument("TABLESAMPLE (n ROWS) needs a non-negative integer".into())); } limit = Some(v as u64); }
-                "PERCENT" => { self.pos += 1; if !(0.0..=100.0).contains(&v) { return Err(KoreError::InvalidArgument("TABLESAMPLE percentage must be between 0 and 100".into())); } range = Some((0.0, v / 100.0)); }
+                "ROWS" => {
+                    self.pos += 1;
+                    if v < 0.0 || v.fract() != 0.0 {
+                        return Err(KoreError::InvalidArgument(
+                            "TABLESAMPLE (n ROWS) needs a non-negative integer".into(),
+                        ));
+                    }
+                    limit = Some(v as u64);
+                }
+                "PERCENT" => {
+                    self.pos += 1;
+                    if !(0.0..=100.0).contains(&v) {
+                        return Err(KoreError::InvalidArgument(
+                            "TABLESAMPLE percentage must be between 0 and 100".into(),
+                        ));
+                    }
+                    range = Some((0.0, v / 100.0));
+                }
                 _ => {
-                    if self.peek() == &Token::Rows { self.pos += 1; if v < 0.0 || v.fract() != 0.0 { return Err(KoreError::InvalidArgument("TABLESAMPLE (n ROWS) needs a non-negative integer".into())); } limit = Some(v as u64); }
-                    else { return Err(KoreError::InvalidArgument("TABLESAMPLE needs ROWS, PERCENT or BUCKET".into())); }
+                    if self.peek() == &Token::Rows {
+                        self.pos += 1;
+                        if v < 0.0 || v.fract() != 0.0 {
+                            return Err(KoreError::InvalidArgument(
+                                "TABLESAMPLE (n ROWS) needs a non-negative integer".into(),
+                            ));
+                        }
+                        limit = Some(v as u64);
+                    } else {
+                        return Err(KoreError::InvalidArgument("TABLESAMPLE needs ROWS, PERCENT or BUCKET".into()));
+                    }
                 }
             }
         }
@@ -1208,27 +1618,56 @@ impl Parser {
         if self.peek_ident_upper() == "REPEATABLE" {
             self.pos += 1;
             self.expect(&Token::LParen)?;
-            seed = match self.advance() { Token::Int(n) => Some(n), o => return Err(KoreError::InvalidArgument(format!("REPEATABLE needs an integer seed, got {:?}", o))) };
+            seed = match self.advance() {
+                Token::Int(n) => Some(n),
+                o => return Err(KoreError::InvalidArgument(format!("REPEATABLE needs an integer seed, got {:?}", o))),
+            };
             self.expect(&Token::RParen)?;
         }
-        let seed = seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(7));
-        let filter = range.map(|(lo, hi)| Expr::FuncCall { name: "__SAMPLE".into(), args: vec![Expr::Float(lo), Expr::Float(hi), Expr::Int(seed)] });
+        let seed = seed.unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(7)
+        });
+        let filter = range.map(|(lo, hi)| Expr::FuncCall {
+            name: "__SAMPLE".into(),
+            args: vec![Expr::Float(lo), Expr::Float(hi), Expr::Int(seed)],
+        });
         Ok(Some((filter, limit)))
     }
 
     // ─── JOIN clause ───────────────────────────────────────────────────────
 
     fn parse_join(&mut self) -> Result<JoinClause, KoreError> {
-        let natural = if self.peek_ident_upper() == "NATURAL" { self.pos += 1; true } else { false };
+        let natural = if self.peek_ident_upper() == "NATURAL" {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
         let join_type = match self.peek().clone() {
-            Token::Inner => { self.pos += 1; self.expect(&Token::Join)?; JoinKind::Inner }
-            Token::Left  => {
+            Token::Inner => {
+                self.pos += 1;
+                self.expect(&Token::Join)?;
+                JoinKind::Inner
+            }
+            Token::Left => {
                 self.pos += 1;
                 let kind = match self.peek_ident_upper().as_str() {
-                    "ASOF" => { self.pos += 1; JoinKind::AsofLeft }
-                    "SEMI" => { self.pos += 1; JoinKind::Semi }
-                    "ANTI" => { self.pos += 1; JoinKind::Anti }
-                    _ => { self.consume_if(&Token::Outer); JoinKind::Left }
+                    "ASOF" => {
+                        self.pos += 1;
+                        JoinKind::AsofLeft
+                    }
+                    "SEMI" => {
+                        self.pos += 1;
+                        JoinKind::Semi
+                    }
+                    "ANTI" => {
+                        self.pos += 1;
+                        JoinKind::Anti
+                    }
+                    _ => {
+                        self.consume_if(&Token::Outer);
+                        JoinKind::Left
+                    }
                 };
                 self.expect(&Token::Join)?;
                 kind
@@ -1239,7 +1678,7 @@ impl Parser {
                 self.expect(&Token::Join)?;
                 JoinKind::Right
             }
-            Token::Full  => {
+            Token::Full => {
                 self.pos += 1;
                 self.consume_if(&Token::Outer);
                 self.expect(&Token::Join)?;
@@ -1253,14 +1692,28 @@ impl Parser {
             Token::Ident(w) if w.eq_ignore_ascii_case("SEMI") || w.eq_ignore_ascii_case("ANTI") => {
                 self.pos += 1;
                 self.expect(&Token::Join)?;
-                if w.eq_ignore_ascii_case("SEMI") { JoinKind::Semi } else { JoinKind::Anti }
+                if w.eq_ignore_ascii_case("SEMI") {
+                    JoinKind::Semi
+                } else {
+                    JoinKind::Anti
+                }
             }
-            Token::Join  => { self.pos += 1; JoinKind::Inner }
+            Token::Join => {
+                self.pos += 1;
+                JoinKind::Inner
+            }
             Token::Ident(w) if w.eq_ignore_ascii_case("ASOF") => {
                 self.pos += 1;
                 let kind = match self.peek() {
-                    Token::Left => { self.pos += 1; self.consume_if(&Token::Outer); JoinKind::AsofLeft }
-                    Token::Inner => { self.pos += 1; JoinKind::Asof }
+                    Token::Left => {
+                        self.pos += 1;
+                        self.consume_if(&Token::Outer);
+                        JoinKind::AsofLeft
+                    }
+                    Token::Inner => {
+                        self.pos += 1;
+                        JoinKind::Asof
+                    }
                     _ => JoinKind::Asof,
                 };
                 self.expect(&Token::Join)?;
@@ -1269,7 +1722,9 @@ impl Parser {
             _ => return Err(KoreError::InvalidArgument("expected JOIN keyword".into())),
         };
         if matches!(join_type, JoinKind::Asof | JoinKind::AsofLeft) {
-            if natural { return Err(KoreError::InvalidArgument("NATURAL ASOF JOIN is not supported".into())); }
+            if natural {
+                return Err(KoreError::InvalidArgument("NATURAL ASOF JOIN is not supported".into()));
+            }
             let table = self.parse_table_expr()?;
             self.expect(&Token::On)?;
             let on_expr = self.parse_expr(0)?;
@@ -1290,14 +1745,23 @@ impl Parser {
             self.pos += 1;
             self.expect(&Token::LParen)?;
             let mut using = vec![self.expect_alias()?];
-            while self.consume_if(&Token::Comma) { using.push(self.expect_alias()?); }
+            while self.consume_if(&Token::Comma) {
+                using.push(self.expect_alias()?);
+            }
             self.expect(&Token::RParen)?;
             return Ok(JoinClause { join_type, table, on: no_on, push_filter: None, using, natural: false });
         }
 
         // a bare inner JOIN without ON is a cross join
         if self.peek() != &Token::On && join_type == JoinKind::Inner {
-            return Ok(JoinClause { join_type: JoinKind::Cross, table, on: no_on, push_filter: None, using: Vec::new(), natural: false });
+            return Ok(JoinClause {
+                join_type: JoinKind::Cross,
+                table,
+                on: no_on,
+                push_filter: None,
+                using: Vec::new(),
+                natural: false,
+            });
         }
         self.expect(&Token::On)?;
 
@@ -1314,13 +1778,16 @@ impl Parser {
             _ => (String::new(), String::new()),
         };
 
-        let expr = if left_col.is_empty() || right_col.is_empty() {
-            Some(on_expr)
-        } else {
-            None
-        };
+        let expr = if left_col.is_empty() || right_col.is_empty() { Some(on_expr) } else { None };
 
-        Ok(JoinClause { join_type, table, on: JoinOn { left_col, right_col, expr }, push_filter: None, using: Vec::new(), natural: false })
+        Ok(JoinClause {
+            join_type,
+            table,
+            on: JoinOn { left_col, right_col, expr },
+            push_filter: None,
+            using: Vec::new(),
+            natural: false,
+        })
     }
 
     fn parse_qualified_col(&mut self) -> Result<String, KoreError> {
@@ -1343,7 +1810,11 @@ impl Parser {
         let mut chain = 0usize;
         loop {
             // postfix field access on a struct-valued expression: f(..).field
-            if self.peek() == &Token::Dot && !matches!(lhs, Expr::Col(_) | Expr::QualCol(..) | Expr::Int(_) | Expr::Float(_)) && !matches!(self.peek2(), Token::Star) && matches!(self.peek2(), Token::Ident(_) | Token::End) {
+            if self.peek() == &Token::Dot
+                && !matches!(lhs, Expr::Col(_) | Expr::QualCol(..) | Expr::Int(_) | Expr::Float(_))
+                && !matches!(self.peek2(), Token::Star)
+                && matches!(self.peek2(), Token::Ident(_) | Token::End)
+            {
                 self.pos += 1;
                 let f = self.expect_alias()?;
                 lhs = Expr::FuncCall { name: "__GETFIELD".into(), args: vec![lhs, Expr::Str(f)] };
@@ -1374,7 +1845,11 @@ impl Parser {
                     lhs = match self.peek().clone() {
                         Token::Null => {
                             self.pos += 1;
-                            if negated { Expr::IsNotNull(Box::new(lhs)) } else { Expr::IsNull(Box::new(lhs)) }
+                            if negated {
+                                Expr::IsNotNull(Box::new(lhs))
+                            } else {
+                                Expr::IsNull(Box::new(lhs))
+                            }
                         }
                         Token::Distinct => {
                             self.pos += 1;
@@ -1382,12 +1857,21 @@ impl Parser {
                             let rhs = self.parse_expr(4)?;
                             let eq = null_safe_eq(lhs, rhs);
                             // IS DISTINCT FROM = NOT null-safe-equal
-                            if negated { eq } else { Expr::Not(Box::new(eq)) }
+                            if negated {
+                                eq
+                            } else {
+                                Expr::Not(Box::new(eq))
+                            }
                         }
-                        Token::Ident(w) if w.eq_ignore_ascii_case("TRUE") || w.eq_ignore_ascii_case("FALSE") || w.eq_ignore_ascii_case("UNKNOWN") => {
+                        Token::Ident(w)
+                            if w.eq_ignore_ascii_case("TRUE")
+                                || w.eq_ignore_ascii_case("FALSE")
+                                || w.eq_ignore_ascii_case("UNKNOWN") =>
+                        {
                             self.pos += 1;
                             let w = w.to_ascii_uppercase();
-                            let coalesce = |e: Expr| Expr::FuncCall { name: "COALESCE".into(), args: vec![e, Expr::Bool(false)] };
+                            let coalesce =
+                                |e: Expr| Expr::FuncCall { name: "COALESCE".into(), args: vec![e, Expr::Bool(false)] };
                             match (w.as_str(), negated) {
                                 ("TRUE", false) => coalesce(lhs),
                                 ("TRUE", true) => Expr::Not(Box::new(coalesce(lhs))),
@@ -1397,7 +1881,12 @@ impl Parser {
                                 (_, true) => Expr::IsNotNull(Box::new(lhs)),
                             }
                         }
-                        other => return Err(KoreError::InvalidArgument(format!("expected NULL, TRUE, FALSE or DISTINCT after IS, got {:?}", other))),
+                        other => {
+                            return Err(KoreError::InvalidArgument(format!(
+                                "expected NULL, TRUE, FALSE or DISTINCT after IS, got {:?}",
+                                other
+                            )))
+                        }
                     };
                     continue;
                 }
@@ -1410,7 +1899,10 @@ impl Parser {
                         Token::Ident(w) => w.eq_ignore_ascii_case("RLIKE") || w.eq_ignore_ascii_case("REGEXP"),
                         _ => false,
                     };
-                    if is_pred { self.pos += 1; negated = true; }
+                    if is_pred {
+                        self.pos += 1;
+                        negated = true;
+                    }
                 }
                 match self.peek().clone() {
                     Token::Like => {
@@ -1421,7 +1913,12 @@ impl Parser {
                             self.pos += 1;
                             let esc = match self.advance() {
                                 Token::Str(e) if e.chars().count() == 1 => e.chars().next().unwrap(),
-                                other => return Err(KoreError::InvalidArgument(format!("ESCAPE needs a one-character string, got {:?}", other))),
+                                other => {
+                                    return Err(KoreError::InvalidArgument(format!(
+                                        "ESCAPE needs a one-character string, got {:?}",
+                                        other
+                                    )))
+                                }
                             };
                             pat = match pat {
                                 Expr::Str(p) => {
@@ -1429,13 +1926,23 @@ impl Parser {
                                     let mut it = p.chars().peekable();
                                     while let Some(c) = it.next() {
                                         if c == esc {
-                                            if let Some(n) = it.next() { out.push('\\'); out.push(n); }
-                                        } else if c == '\\' { out.push_str("\\\\"); }
-                                        else { out.push(c); }
+                                            if let Some(n) = it.next() {
+                                                out.push('\\');
+                                                out.push(n);
+                                            }
+                                        } else if c == '\\' {
+                                            out.push_str("\\\\");
+                                        } else {
+                                            out.push(c);
+                                        }
                                     }
                                     Expr::Str(out)
                                 }
-                                _ => return Err(KoreError::InvalidArgument("LIKE ... ESCAPE needs a literal pattern".into())),
+                                _ => {
+                                    return Err(KoreError::InvalidArgument(
+                                        "LIKE ... ESCAPE needs a literal pattern".into(),
+                                    ))
+                                }
                             };
                         }
                         lhs = Expr::Like { expr: Box::new(lhs), pattern: Box::new(pat), negated };
@@ -1470,7 +1977,7 @@ impl Parser {
                     }
                     Token::Between => {
                         self.pos += 1;
-                        let low  = self.parse_expr(5)?;
+                        let low = self.parse_expr(5)?;
                         self.expect(&Token::And)?;
                         let high = self.parse_expr(5)?;
                         lhs = Expr::Between { expr: Box::new(lhs), low: Box::new(low), high: Box::new(high), negated };
@@ -1487,7 +1994,9 @@ impl Parser {
                 continue;
             }
             let prec = infix_precedence(self.peek());
-            if prec == 0 || prec < min_prec { break; }
+            if prec == 0 || prec < min_prec {
+                break;
+            }
             let op_tok = self.advance();
             // x <op> ANY|SOME|ALL (SELECT ..)
             if matches!(op_tok, Token::Eq | Token::Ne | Token::Lt | Token::Le | Token::Gt | Token::Ge) {
@@ -1496,11 +2005,18 @@ impl Parser {
                     Token::Ident(w) if w.eq_ignore_ascii_case("ANY") || w.eq_ignore_ascii_case("SOME") => Some(false),
                     _ => None,
                 };
-                if let (Some(all), Token::LParen, Some(Token::Select)) = (quant, self.peek2().clone(), self.tokens.get(self.pos + 2)) {
+                if let (Some(all), Token::LParen, Some(Token::Select)) =
+                    (quant, self.peek2().clone(), self.tokens.get(self.pos + 2))
+                {
                     self.pos += 2;
                     let sub = self.parse_compound()?;
                     self.expect(&Token::RParen)?;
-                    lhs = Expr::QuantSubquery { expr: Box::new(lhs), op: tok_to_binop(&op_tok)?, all, subquery: Box::new(sub) };
+                    lhs = Expr::QuantSubquery {
+                        expr: Box::new(lhs),
+                        op: tok_to_binop(&op_tok)?,
+                        all,
+                        subquery: Box::new(sub),
+                    };
                     continue;
                 }
             }
@@ -1513,7 +2029,12 @@ impl Parser {
                 lhs = null_safe_eq(lhs, rhs);
                 continue;
             }
-            if let Some(f) = match op_tok { Token::Ampersand => Some("BITAND"), Token::Pipe => Some("BITOR"), Token::Caret => Some("BITXOR"), _ => None } {
+            if let Some(f) = match op_tok {
+                Token::Ampersand => Some("BITAND"),
+                Token::Pipe => Some("BITOR"),
+                Token::Caret => Some("BITXOR"),
+                _ => None,
+            } {
                 lhs = Expr::FuncCall { name: f.into(), args: vec![lhs, rhs] };
                 continue;
             }
@@ -1529,7 +2050,10 @@ impl Parser {
         if let Token::Ident(ref s) = self.peek().clone() {
             // EXISTS(array, x -> ...) is the higher-order function; EXISTS (SELECT ...) the subquery predicate
             let is_subq = matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
-                && matches!(self.tokens.get(self.pos + 2), Some(Token::Select) | Some(Token::LParen) | Some(Token::With));
+                && matches!(
+                    self.tokens.get(self.pos + 2),
+                    Some(Token::Select) | Some(Token::LParen) | Some(Token::With)
+                );
             if s.eq_ignore_ascii_case("EXISTS") && is_subq {
                 self.pos += 1;
                 self.expect(&Token::LParen)?;
@@ -1578,7 +2102,9 @@ impl Parser {
     fn parse_cast_type(&mut self, e: Expr, func: &str) -> Result<Expr, KoreError> {
         let mut ty = self.expect_alias()?.to_ascii_uppercase();
         // `DOUBLE PRECISION`
-        if ty == "DOUBLE" && self.peek_ident_upper() == "PRECISION" { self.pos += 1; }
+        if ty == "DOUBLE" && self.peek_ident_upper() == "PRECISION" {
+            self.pos += 1;
+        }
         let mut params = Vec::new();
         if self.consume_if(&Token::LParen) {
             loop {
@@ -1586,14 +2112,21 @@ impl Parser {
                     Token::Int(n) => params.push(Expr::Int(n)),
                     other => return Err(KoreError::InvalidArgument(format!("bad type parameter {:?}", other))),
                 }
-                if !self.consume_if(&Token::Comma) { break; }
+                if !self.consume_if(&Token::Comma) {
+                    break;
+                }
             }
             self.expect(&Token::RParen)?;
         }
         // Snowflake's NUMBER is DECIMAL(38, 0) unless given (SF_COVERAGE); the other spellings were rejected before
         if !crate::testing::no_sf_syntax() {
             match ty.as_str() {
-                "NUMBER" => { ty = "DECIMAL".into(); if params.is_empty() { params = vec![Expr::Int(38), Expr::Int(0)]; } }
+                "NUMBER" => {
+                    ty = "DECIMAL".into();
+                    if params.is_empty() {
+                        params = vec![Expr::Int(38), Expr::Int(0)];
+                    }
+                }
                 "TIMESTAMP_LTZ" | "TIMESTAMP_TZ" => ty = "TIMESTAMP".into(),
                 _ => {}
             }
@@ -1625,7 +2158,9 @@ impl Parser {
                     self.expect(&Token::RParen)?;
                     return Ok(Some(Expr::FuncCall { name: format!("__TRIM_{mode}"), args: vec![s, chars] }));
                 }
-                if self.peek() == &Token::RParen { return Ok(None); }
+                if self.peek() == &Token::RParen {
+                    return Ok(None);
+                }
                 let first = self.parse_expr(0)?;
                 if self.consume_if(&Token::From) {
                     let s = self.parse_expr(0)?;
@@ -1633,7 +2168,9 @@ impl Parser {
                     return Ok(Some(Expr::FuncCall { name: "__TRIM_BOTH".into(), args: vec![s, first] }));
                 }
                 let mut args = vec![first];
-                while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
+                while self.consume_if(&Token::Comma) {
+                    args.push(self.parse_expr(0)?);
+                }
                 self.expect(&Token::RParen)?;
                 Ok(Some(Expr::FuncCall { name: up.to_string(), args }))
             }
@@ -1642,12 +2179,16 @@ impl Parser {
                 if self.consume_if(&Token::From) {
                     let a = self.parse_expr(0)?;
                     let mut args = vec![s, a];
-                    if self.consume_if(&Token::For) { args.push(self.parse_expr(0)?); }
+                    if self.consume_if(&Token::For) {
+                        args.push(self.parse_expr(0)?);
+                    }
                     self.expect(&Token::RParen)?;
                     return Ok(Some(Expr::FuncCall { name: up.to_string(), args }));
                 }
                 let mut args = vec![s];
-                while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
+                while self.consume_if(&Token::Comma) {
+                    args.push(self.parse_expr(0)?);
+                }
                 self.expect(&Token::RParen)?;
                 Ok(Some(Expr::FuncCall { name: up.to_string(), args }))
             }
@@ -1659,7 +2200,9 @@ impl Parser {
                     return Ok(Some(Expr::FuncCall { name: "LOCATE".into(), args: vec![sub, s] }));
                 }
                 let mut args = vec![sub];
-                while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
+                while self.consume_if(&Token::Comma) {
+                    args.push(self.parse_expr(0)?);
+                }
                 self.expect(&Token::RParen)?;
                 Ok(Some(Expr::FuncCall { name: up.to_string(), args }))
             }
@@ -1671,12 +2214,16 @@ impl Parser {
                     self.expect(&Token::From)?;
                     let from = self.parse_expr(0)?;
                     let mut args = vec![s, rep, from];
-                    if self.consume_if(&Token::For) { args.push(self.parse_expr(0)?); }
+                    if self.consume_if(&Token::For) {
+                        args.push(self.parse_expr(0)?);
+                    }
                     self.expect(&Token::RParen)?;
                     return Ok(Some(Expr::FuncCall { name: "OVERLAY".into(), args }));
                 }
                 let mut args = vec![s];
-                while self.consume_if(&Token::Comma) { args.push(self.parse_expr(0)?); }
+                while self.consume_if(&Token::Comma) {
+                    args.push(self.parse_expr(0)?);
+                }
                 self.expect(&Token::RParen)?;
                 Ok(Some(Expr::FuncCall { name: up.to_string(), args }))
             }
@@ -1691,12 +2238,18 @@ impl Parser {
                 let t = s.trim().to_string();
                 match t.split_once(char::is_whitespace) {
                     Some((a, u)) => {
-                        let n = a.parse::<i64>().map(Expr::Int).or_else(|_| a.parse::<f64>().map(Expr::Float))
+                        let n = a
+                            .parse::<i64>()
+                            .map(Expr::Int)
+                            .or_else(|_| a.parse::<f64>().map(Expr::Float))
                             .map_err(|_| KoreError::InvalidArgument(format!("bad interval '{s}'")))?;
                         (n, u.trim().to_string())
                     }
                     None => {
-                        let n = t.parse::<i64>().map(Expr::Int).or_else(|_| t.parse::<f64>().map(Expr::Float))
+                        let n = t
+                            .parse::<i64>()
+                            .map(Expr::Int)
+                            .or_else(|_| t.parse::<f64>().map(Expr::Float))
                             .map_err(|_| KoreError::InvalidArgument(format!("bad interval '{s}'")))?;
                         (n, self.expect_alias()?)
                     }
@@ -1705,12 +2258,10 @@ impl Parser {
             Token::Int(n) => (Expr::Int(n), self.expect_alias()?),
             Token::Float(f) => (Expr::Float(f), self.expect_alias()?),
             Token::Decimal(d) => (Expr::Float(d.parse::<f64>().unwrap_or(f64::NAN)), self.expect_alias()?),
-            Token::Minus => {
-                match self.advance() {
-                    Token::Int(n) => (Expr::Int(-n), self.expect_alias()?),
-                    other => return Err(KoreError::InvalidArgument(format!("bad interval value {:?}", other))),
-                }
-            }
+            Token::Minus => match self.advance() {
+                Token::Int(n) => (Expr::Int(-n), self.expect_alias()?),
+                other => return Err(KoreError::InvalidArgument(format!("bad interval value {:?}", other))),
+            },
             other => return Err(KoreError::InvalidArgument(format!("bad interval value {:?}", other))),
         };
         if crate::datetime::norm_unit(&unit).is_none() {
@@ -1723,27 +2274,21 @@ impl Parser {
         match self.advance() {
             // [1, 2, 3] → Array literal
             Token::LBracket => {
-                let elements = if self.peek() != &Token::RBracket {
-                    self.parse_expr_list()?
-                } else { vec![] };
+                let elements = if self.peek() != &Token::RBracket { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RBracket)?;
                 return Ok(Expr::Array(elements));
             }
             // ARRAY(1, 2, 3) → Array literal
             Token::Array if self.peek() == &Token::LParen => {
                 self.expect(&Token::LParen)?;
-                let elements = if self.peek() != &Token::RParen {
-                    self.parse_expr_list()?
-                } else { vec![] };
+                let elements = if self.peek() != &Token::RParen { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RParen)?;
                 return Ok(Expr::Array(elements));
             }
             // MAP('a', 1, 'b', 2) → FuncCall("MAP", ...)
             Token::Map if self.peek() == &Token::LParen => {
                 self.expect(&Token::LParen)?;
-                let args = if self.peek() != &Token::RParen {
-                    self.parse_expr_list()?
-                } else { vec![] };
+                let args = if self.peek() != &Token::RParen { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RParen)?;
                 return Ok(Expr::FuncCall { name: "MAP".to_string(), args });
             }
@@ -1765,18 +2310,22 @@ impl Parser {
                 self.expect(&Token::RParen)?;
                 Ok(e)
             }
-            Token::Int(n)   => Ok(Expr::Int(n)),
+            Token::Int(n) => Ok(Expr::Int(n)),
             Token::Float(f) => Ok(Expr::Float(f)),
             // exact decimal literal: travels as decimal text (see lexer)
             Token::Decimal(d) => Ok(Expr::Str(d)),
-            Token::Str(s)   => Ok(Expr::Str(s)),
-            Token::Null     => Ok(Expr::Null),
+            Token::Str(s) => Ok(Expr::Str(s)),
+            Token::Null => Ok(Expr::Null),
             // CASE WHEN ... THEN ... [ELSE ...] END
             Token::Case => self.parse_case(),
             // Aggregate functions (COUNT/SUM/AVG/MIN/MAX keywords and the named ones), optionally windowed
             Token::Count | Token::Sum | Token::Avg | Token::Min | Token::Max => {
                 let nm = match &self.tokens[self.pos - 1] {
-                    Token::Count => "COUNT", Token::Sum => "SUM", Token::Avg => "AVG", Token::Min => "MIN", _ => "MAX",
+                    Token::Count => "COUNT",
+                    Token::Sum => "SUM",
+                    Token::Avg => "AVG",
+                    Token::Min => "MIN",
+                    _ => "MAX",
                 };
                 // not followed by '(': a column that happens to be called count / sum / avg ...
                 if self.peek() != &Token::LParen {
@@ -1791,9 +2340,10 @@ impl Parser {
             // Identifier: plain column OR window function name
             Token::Ident(name) => {
                 match name.to_ascii_uppercase().as_str() {
-                    "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" | "NTILE" |
-                    "LAG" | "LEAD" | "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "CUMSUM" | "CUM_SUM"
-                        if self.peek() == &Token::LParen => {
+                    "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" | "NTILE" | "LAG" | "LEAD"
+                    | "FIRST_VALUE" | "LAST_VALUE" | "NTH_VALUE" | "CUMSUM" | "CUM_SUM"
+                        if self.peek() == &Token::LParen =>
+                    {
                         self.expect(&Token::LParen)?;
                         let mut wfn = self.parse_window_fn_args(&name)?;
                         self.expect(&Token::RParen)?;
@@ -1801,7 +2351,9 @@ impl Parser {
                         if matches!(self.peek_ident_upper().as_str(), "IGNORE" | "RESPECT") {
                             let ignore = self.peek_ident_upper() == "IGNORE";
                             self.pos += 1;
-                            if self.peek_ident_upper() == "NULLS" { self.pos += 1; }
+                            if self.peek_ident_upper() == "NULLS" {
+                                self.pos += 1;
+                            }
                             if ignore {
                                 wfn = match wfn {
                                     WindowFn::FirstValue(e) => WindowFn::FirstValueIgnoreNulls(e),
@@ -1822,7 +2374,9 @@ impl Parser {
                         let up = name.to_ascii_uppercase();
                         if self.peek() == &Token::LParen {
                             self.pos += 1;
-                            if let Some(special) = self.parse_special_call(&up)? { return Ok(special); }
+                            if let Some(special) = self.parse_special_call(&up)? {
+                                return Ok(special);
+                            }
                             // Scalar function call: UPPER(x), ROUND(x,2), etc.
                             let mut args = if self.peek() != &Token::RParen {
                                 let first = self.parse_arg()?;
@@ -1831,41 +2385,75 @@ impl Parser {
                                     a.push(self.parse_arg()?);
                                 }
                                 a
-                            } else { vec![] };
+                            } else {
+                                vec![]
+                            };
                             self.expect(&Token::RParen)?;
                             // CONCAT_WS(sep, collect_list(x)) / ARRAY_JOIN(collect_list(x), sep): string aggregation
                             let collected = |e: &Expr| matches!(e, Expr::AggX { name, .. } if name == "COLLECT_LIST" || name == "COLLECT_SET");
                             let join_args = match up.as_str() {
-                                "CONCAT_WS" if args.len() == 2 && collected(&args[1]) => Some((args[1].clone(), args[0].clone())),
-                                "ARRAY_JOIN" if args.len() == 2 && collected(&args[0]) => Some((args[0].clone(), args[1].clone())),
+                                "CONCAT_WS" if args.len() == 2 && collected(&args[1]) => {
+                                    Some((args[1].clone(), args[0].clone()))
+                                }
+                                "ARRAY_JOIN" if args.len() == 2 && collected(&args[0]) => {
+                                    Some((args[0].clone(), args[1].clone()))
+                                }
                                 _ => None,
                             };
                             if let Some((Expr::AggX { name, args: inner, filter, .. }, sep)) = join_args {
                                 let mut a = inner;
                                 a.push(sep);
-                                let agg = Expr::AggX { name: "STRING_AGG".into(), args: a, distinct: name == "COLLECT_SET", filter };
+                                let agg = Expr::AggX {
+                                    name: "STRING_AGG".into(),
+                                    args: a,
+                                    distinct: name == "COLLECT_SET",
+                                    filter,
+                                };
                                 // an empty list joins to the empty string, not NULL
-                                return Ok(Expr::FuncCall { name: "COALESCE".into(), args: vec![agg, Expr::Str(String::new())] });
+                                return Ok(Expr::FuncCall {
+                                    name: "COALESCE".into(),
+                                    args: vec![agg, Expr::Str(String::new())],
+                                });
                             }
                             if matches!(up.as_str(), "INLINE" | "INLINE_OUTER" | "STACK" | "JSON_TUPLE") {
                                 return Ok(Expr::Explode(Box::new(Expr::FuncCall { name: format!("__{up}"), args })));
                             }
-                            if matches!(up.as_str(), "POSEXPLODE" | "EXPLODE_OUTER" | "POSEXPLODE_OUTER") && args.len() == 1 {
+                            if matches!(up.as_str(), "POSEXPLODE" | "EXPLODE_OUTER" | "POSEXPLODE_OUTER")
+                                && args.len() == 1
+                            {
                                 return Ok(Expr::Explode(Box::new(Expr::FuncCall { name: format!("__{up}"), args })));
                             }
                             // DATEADD(day, 5, d) / TIMESTAMPDIFF(month, a, b): the unit is a bare word
-                            if args.len() == 3 && matches!(up.as_str(), "DATEADD" | "DATE_ADD" | "TIMESTAMPADD" | "DATEDIFF" | "DATE_DIFF" | "TIMESTAMPDIFF") {
+                            if args.len() == 3
+                                && matches!(
+                                    up.as_str(),
+                                    "DATEADD"
+                                        | "DATE_ADD"
+                                        | "TIMESTAMPADD"
+                                        | "DATEDIFF"
+                                        | "DATE_DIFF"
+                                        | "TIMESTAMPDIFF"
+                                )
+                            {
                                 if let Expr::Col(c) = &args[0] {
-                                    if crate::datetime::norm_unit(c).is_some() { args[0] = Expr::Str(c.clone()); }
+                                    if crate::datetime::norm_unit(c).is_some() {
+                                        args[0] = Expr::Str(c.clone());
+                                    }
                                 }
                             }
                             if !crate::testing::no_sf_syntax() {
-                                if let Some(e) = crate::sfdialect::desugar_call(&up, &mut args)? { return Ok(e); }
+                                if let Some(e) = crate::sfdialect::desugar_call(&up, &mut args)? {
+                                    return Ok(e);
+                                }
                             }
                             Ok(Expr::FuncCall { name: up, args })
                         } else if (up == "TRUE" || up == "FALSE") && self.peek() != &Token::Dot {
                             Ok(Expr::Bool(up == "TRUE"))
-                        } else if matches!(up.as_str(), "CURRENT_DATE" | "CURRENT_TIMESTAMP" | "LOCALTIMESTAMP" | "CURRENT_USER") && self.peek() != &Token::Dot {
+                        } else if matches!(
+                            up.as_str(),
+                            "CURRENT_DATE" | "CURRENT_TIMESTAMP" | "LOCALTIMESTAMP" | "CURRENT_USER"
+                        ) && self.peek() != &Token::Dot
+                        {
                             Ok(Expr::FuncCall { name: up, args: vec![] })
                         } else if (up == "DATE" || up == "TIMESTAMP") && matches!(self.peek(), Token::Str(_)) {
                             // DATE '2024-01-31' / TIMESTAMP '2024-01-31 10:00:00'
@@ -1873,11 +2461,19 @@ impl Parser {
                             // Spark rejects a malformed typed literal (`date '2024-02-30'`) at parse time; only CAST gives NULL
                             if let Expr::Str(sv) = &lit {
                                 if crate::datetime::parse(sv).is_none() {
-                                    return Err(KoreError::InvalidArgument(format!("Cannot parse the {} value: {}", up, sv)));
+                                    return Err(KoreError::InvalidArgument(format!(
+                                        "Cannot parse the {} value: {}",
+                                        up, sv
+                                    )));
                                 }
                             }
-                            Ok(Expr::FuncCall { name: if up == "DATE" { "TO_DATE".into() } else { "TO_TIMESTAMP".into() }, args: vec![lit] })
-                        } else if up == "INTERVAL" && matches!(self.peek(), Token::Str(_) | Token::Int(_) | Token::Float(_) | Token::Minus) {
+                            Ok(Expr::FuncCall {
+                                name: if up == "DATE" { "TO_DATE".into() } else { "TO_TIMESTAMP".into() },
+                                args: vec![lit],
+                            })
+                        } else if up == "INTERVAL"
+                            && matches!(self.peek(), Token::Str(_) | Token::Int(_) | Token::Float(_) | Token::Minus)
+                        {
                             self.parse_interval()
                         } else if self.peek() == &Token::Dot {
                             self.pos += 1;
@@ -1898,12 +2494,15 @@ impl Parser {
             }
             // SQL keywords that can also be function names: LEFT(str, n), RIGHT(str, n)
             Token::Left | Token::Right => {
-                let fname = match &self.tokens[self.pos - 1] { Token::Left => "LEFT", _ => "RIGHT" };
+                let fname = match &self.tokens[self.pos - 1] {
+                    Token::Left => "LEFT",
+                    _ => "RIGHT",
+                };
                 if self.peek() == &Token::LParen {
                     self.pos += 1; // consume LParen
-                    let s    = self.parse_expr(0)?;
+                    let s = self.parse_expr(0)?;
                     self.expect(&Token::Comma)?;
-                    let n    = self.parse_expr(0)?;
+                    let n = self.parse_expr(0)?;
                     self.expect(&Token::RParen)?;
                     Ok(Expr::FuncCall { name: fname.to_string(), args: vec![s, n] })
                 } else {
@@ -1916,8 +2515,13 @@ impl Parser {
                 // Field name: YEAR, MONTH, DAY, etc. (parsed as Ident or keyword)
                 let field = self.expect_alias()?;
                 // consume FROM keyword
-                if let Token::From = self.peek() { self.pos += 1; }
-                else if let Token::Ident(s) = self.peek() { if s.eq_ignore_ascii_case("FROM") { self.pos += 1; } }
+                if let Token::From = self.peek() {
+                    self.pos += 1;
+                } else if let Token::Ident(s) = self.peek() {
+                    if s.eq_ignore_ascii_case("FROM") {
+                        self.pos += 1;
+                    }
+                }
                 let date_expr = self.parse_expr(0)?;
                 self.expect(&Token::RParen)?;
                 Ok(Expr::FuncCall { name: "EXTRACT".to_string(), args: vec![Expr::Str(field), date_expr] })
@@ -1945,7 +2549,10 @@ impl Parser {
         let mut params: Vec<String> = Vec::new();
         let mut skip = 0usize;
         match self.tokens.get(self.pos) {
-            Some(Token::Ident(p)) if arrow(&self.tokens, self.pos + 1) => { params.push(p.clone()); skip = 3; }
+            Some(Token::Ident(p)) if arrow(&self.tokens, self.pos + 1) => {
+                params.push(p.clone());
+                skip = 3;
+            }
             Some(Token::LParen) => {
                 let mut i = self.pos + 1;
                 let mut ok = false;
@@ -1954,15 +2561,24 @@ impl Parser {
                     ps.push(p.clone());
                     match self.tokens.get(i + 1) {
                         Some(Token::Comma) => i += 2,
-                        Some(Token::RParen) => { ok = arrow(&self.tokens, i + 2); i += 2; break; }
+                        Some(Token::RParen) => {
+                            ok = arrow(&self.tokens, i + 2);
+                            i += 2;
+                            break;
+                        }
                         _ => break,
                     }
                 }
-                if ok { params = ps; skip = i + 2 - self.pos; }
+                if ok {
+                    params = ps;
+                    skip = i + 2 - self.pos;
+                }
             }
             _ => {}
         }
-        if params.is_empty() { return self.parse_expr(0); }
+        if params.is_empty() {
+            return self.parse_expr(0);
+        }
         self.pos += skip;
         let body = self.parse_expr(0)?;
         let mut args: Vec<Expr> = params.into_iter().map(Expr::Str).collect();
@@ -1972,7 +2588,9 @@ impl Parser {
 
     fn parse_expr_list(&mut self) -> Result<Vec<Expr>, KoreError> {
         let mut list = vec![self.parse_expr(0)?];
-        while self.consume_if(&Token::Comma) { list.push(self.parse_expr(0)?); }
+        while self.consume_if(&Token::Comma) {
+            list.push(self.parse_expr(0)?);
+        }
         Ok(list)
     }
 
@@ -1980,23 +2598,23 @@ impl Parser {
 
     fn parse_case(&mut self) -> Result<Expr, KoreError> {
         // Simple CASE: operand is present; Searched CASE: WHEN comes right after CASE
-        let operand = if self.peek() != &Token::When {
-            Some(Box::new(self.parse_expr(0)?))
-        } else { None };
+        let operand = if self.peek() != &Token::When { Some(Box::new(self.parse_expr(0)?)) } else { None };
 
         let mut branches = vec![];
         while self.peek() == &Token::When {
             self.pos += 1;
             let cond = self.parse_expr(0)?;
             self.expect(&Token::Then)?;
-            let val  = self.parse_expr(0)?;
+            let val = self.parse_expr(0)?;
             branches.push((Box::new(cond), Box::new(val)));
         }
 
         let else_val = if self.peek() == &Token::Else {
             self.pos += 1;
             Some(Box::new(self.parse_expr(0)?))
-        } else { None };
+        } else {
+            None
+        };
 
         self.expect(&Token::End)?;
         Ok(Expr::Case { operand, branches, else_val })
@@ -2021,20 +2639,31 @@ impl Parser {
                 Expr::QualCol(t, c) => format!("{}.{}", t, c),
                 _ => String::new(),
             };
-            let desc = if self.consume_if(&Token::Desc) { true }
-                       else { self.consume_if(&Token::Asc); false };
+            let desc = if self.consume_if(&Token::Desc) {
+                true
+            } else {
+                self.consume_if(&Token::Asc);
+                false
+            };
             // NULLS FIRST / NULLS LAST
             let nulls_first = if self.peek_ident_upper() == "NULLS" {
                 self.pos += 1;
                 let word = self.peek_ident_upper();
                 if word != "FIRST" && word != "LAST" {
-                    return Err(KoreError::InvalidArgument(format!("expected FIRST or LAST after NULLS, got {:?}", self.peek())));
+                    return Err(KoreError::InvalidArgument(format!(
+                        "expected FIRST or LAST after NULLS, got {:?}",
+                        self.peek()
+                    )));
                 }
                 self.pos += 1;
                 Some(word == "FIRST")
-            } else { None };
+            } else {
+                None
+            };
             list.push(OrderByItem { expr, col, desc, nulls_first });
-            if !self.consume_if(&Token::Comma) { break; }
+            if !self.consume_if(&Token::Comma) {
+                break;
+            }
         }
         Ok(list)
     }
@@ -2066,48 +2695,141 @@ fn parse_hints(hint_text: &str) -> Vec<QueryHint> {
 /// Keywords that Spark does not reserve: they stay usable as column names.
 fn non_reserved_word(t: &Token) -> Option<&'static str> {
     Some(match t {
-        Token::Over => "over", Token::Partition => "partition", Token::Rows => "rows", Token::Range => "range",
-        Token::Unbounded => "unbounded", Token::Preceding => "preceding", Token::Following => "following",
-        Token::Current => "current", Token::Array => "array", Token::Map => "map", Token::Pivot => "pivot",
-        Token::Unpivot => "unpivot", Token::Lateral => "lateral", Token::View => "view", Token::Temp => "temp",
-        Token::Merge => "merge", Token::Explode => "explode", Token::Count => "count", Token::Sum => "sum",
-        Token::Avg => "avg", Token::Min => "min", Token::Max => "max", Token::Left => "left", Token::Right => "right",
-        Token::Create => "create", Token::Drop => "drop", Token::For => "for", Token::Extract => "extract",
+        Token::Over => "over",
+        Token::Partition => "partition",
+        Token::Rows => "rows",
+        Token::Range => "range",
+        Token::Unbounded => "unbounded",
+        Token::Preceding => "preceding",
+        Token::Following => "following",
+        Token::Current => "current",
+        Token::Array => "array",
+        Token::Map => "map",
+        Token::Pivot => "pivot",
+        Token::Unpivot => "unpivot",
+        Token::Lateral => "lateral",
+        Token::View => "view",
+        Token::Temp => "temp",
+        Token::Merge => "merge",
+        Token::Explode => "explode",
+        Token::Count => "count",
+        Token::Sum => "sum",
+        Token::Avg => "avg",
+        Token::Min => "min",
+        Token::Max => "max",
+        Token::Left => "left",
+        Token::Right => "right",
+        Token::Create => "create",
+        Token::Drop => "drop",
+        Token::For => "for",
+        Token::Extract => "extract",
         _ => return None,
     })
 }
 
-fn is_signal_agg(up: &str) -> bool { matches!(up, "FFT_MAG" | "DOMINANT_FREQ" | "SPECTRAL_ENERGY") }
+fn is_signal_agg(up: &str) -> bool {
+    matches!(up, "FFT_MAG" | "DOMINANT_FREQ" | "SPECTRAL_ENERGY")
+}
 
 /// Aggregate functions that are not spelled with a dedicated keyword.
 fn is_agg_name(up: &str) -> bool {
-    is_signal_agg(up) || matches!(up,
-        "STDDEV" | "STDDEV_SAMP" | "STDDEV_POP" | "STD" | "VARIANCE" | "VAR_SAMP" | "VAR_POP" | "MEDIAN"
-        | "PERCENTILE" | "PERCENTILE_APPROX" | "APPROX_PERCENTILE" | "PERCENTILE_CONT" | "PERCENTILE_DISC"
-        | "STRING_AGG" | "LISTAGG" | "GROUP_CONCAT" | "COLLECT_LIST" | "COLLECT_SET" | "ARRAY_AGG"
-        | "FIRST" | "LAST" | "ANY_VALUE" | "MODE" | "COUNT_IF" | "BOOL_AND" | "BOOL_OR" | "EVERY" | "SOME" | "ANY"
-        | "MAX_BY" | "MIN_BY" | "APPROX_COUNT_DISTINCT" | "CORR" | "COVAR_POP" | "COVAR_SAMP"
-        | "SKEWNESS" | "KURTOSIS" | "SUM_DISTINCT" | "BIT_AND" | "BIT_OR" | "BIT_XOR" | "HISTOGRAM_NUMERIC"
-        | "REGR_COUNT" | "REGR_AVGX" | "REGR_AVGY" | "REGR_R2" | "REGR_SLOPE" | "REGR_INTERCEPT" | "REGR_SXX" | "REGR_SYY" | "REGR_SXY")
+    is_signal_agg(up)
+        || matches!(
+            up,
+            "STDDEV"
+                | "STDDEV_SAMP"
+                | "STDDEV_POP"
+                | "STD"
+                | "VARIANCE"
+                | "VAR_SAMP"
+                | "VAR_POP"
+                | "MEDIAN"
+                | "PERCENTILE"
+                | "PERCENTILE_APPROX"
+                | "APPROX_PERCENTILE"
+                | "PERCENTILE_CONT"
+                | "PERCENTILE_DISC"
+                | "STRING_AGG"
+                | "LISTAGG"
+                | "GROUP_CONCAT"
+                | "COLLECT_LIST"
+                | "COLLECT_SET"
+                | "ARRAY_AGG"
+                | "FIRST"
+                | "LAST"
+                | "ANY_VALUE"
+                | "MODE"
+                | "COUNT_IF"
+                | "BOOL_AND"
+                | "BOOL_OR"
+                | "EVERY"
+                | "SOME"
+                | "ANY"
+                | "MAX_BY"
+                | "MIN_BY"
+                | "APPROX_COUNT_DISTINCT"
+                | "CORR"
+                | "COVAR_POP"
+                | "COVAR_SAMP"
+                | "SKEWNESS"
+                | "KURTOSIS"
+                | "SUM_DISTINCT"
+                | "BIT_AND"
+                | "BIT_OR"
+                | "BIT_XOR"
+                | "HISTOGRAM_NUMERIC"
+                | "REGR_COUNT"
+                | "REGR_AVGX"
+                | "REGR_AVGY"
+                | "REGR_R2"
+                | "REGR_SLOPE"
+                | "REGR_INTERCEPT"
+                | "REGR_SXX"
+                | "REGR_SYY"
+                | "REGR_SXY"
+        )
 }
 
 /// Words that end a table reference and so cannot be an implicit table alias.
 fn is_clause_word(s: &str) -> bool {
-    matches!(s.to_ascii_uppercase().as_str(),
-        "WHERE" | "ORDER" | "GROUP" | "LIMIT" | "HAVING" | "QUALIFY" | "UNION" | "INTERSECT" | "EXCEPT" | "MINUS" | "FETCH"
-        | "OFFSET" | "ON" | "SET" | "INTO" | "USING" | "NATURAL" | "WINDOW" | "SEMI" | "ANTI" | "TABLESAMPLE" | "CLUSTER" | "DISTRIBUTE" | "SORT")
+    matches!(
+        s.to_ascii_uppercase().as_str(),
+        "WHERE"
+            | "ORDER"
+            | "GROUP"
+            | "LIMIT"
+            | "HAVING"
+            | "QUALIFY"
+            | "UNION"
+            | "INTERSECT"
+            | "EXCEPT"
+            | "MINUS"
+            | "FETCH"
+            | "OFFSET"
+            | "ON"
+            | "SET"
+            | "INTO"
+            | "USING"
+            | "NATURAL"
+            | "WINDOW"
+            | "SEMI"
+            | "ANTI"
+            | "TABLESAMPLE"
+            | "CLUSTER"
+            | "DISTRIBUTE"
+            | "SORT"
+    )
 }
 
 fn infix_precedence(tok: &Token) -> u8 {
     match tok {
-        Token::Or              => 1,
-        Token::And             => 2,
+        Token::Or => 1,
+        Token::And => 2,
         Token::Eq | Token::Ne | Token::NullSafeEq => 3,
-        Token::Lt | Token::Le
-        | Token::Gt | Token::Ge => 4,
-        Token::Pipe            => 5,
-        Token::Caret           => 6,
-        Token::Ampersand       => 7,
+        Token::Lt | Token::Le | Token::Gt | Token::Ge => 4,
+        Token::Pipe => 5,
+        Token::Caret => 6,
+        Token::Ampersand => 7,
         Token::Plus | Token::Minus | Token::Concat => 8,
         Token::Star | Token::Slash | Token::Percent => 9,
         _ => 0,
@@ -2116,18 +2838,18 @@ fn infix_precedence(tok: &Token) -> u8 {
 
 fn tok_to_binop(tok: &Token) -> Result<BinOpKind, KoreError> {
     Ok(match tok {
-        Token::Eq     => BinOpKind::Eq,
-        Token::Ne     => BinOpKind::Ne,
-        Token::Lt     => BinOpKind::Lt,
-        Token::Le     => BinOpKind::Le,
-        Token::Gt     => BinOpKind::Gt,
-        Token::Ge     => BinOpKind::Ge,
-        Token::And    => BinOpKind::And,
-        Token::Or     => BinOpKind::Or,
-        Token::Plus   => BinOpKind::Add,
-        Token::Minus  => BinOpKind::Sub,
-        Token::Star   => BinOpKind::Mul,
-        Token::Slash  => BinOpKind::Div,
+        Token::Eq => BinOpKind::Eq,
+        Token::Ne => BinOpKind::Ne,
+        Token::Lt => BinOpKind::Lt,
+        Token::Le => BinOpKind::Le,
+        Token::Gt => BinOpKind::Gt,
+        Token::Ge => BinOpKind::Ge,
+        Token::And => BinOpKind::And,
+        Token::Or => BinOpKind::Or,
+        Token::Plus => BinOpKind::Add,
+        Token::Minus => BinOpKind::Sub,
+        Token::Star => BinOpKind::Mul,
+        Token::Slash => BinOpKind::Div,
         Token::Percent => BinOpKind::Mod,
         Token::Concat => BinOpKind::Concat,
         other => return Err(KoreError::InvalidArgument(format!("not a binary op: {:?}", other))),
@@ -2142,9 +2864,13 @@ fn fold_decimal_literals(e: Expr) -> Expr {
             Expr::Int(i) => Some((*i as i128, 0)),
             Expr::Float(f) if f.is_finite() => {
                 let t = format!("{}", f);
-                if t.contains('e') || t.contains('E') { return None; }
+                if t.contains('e') || t.contains('E') {
+                    return None;
+                }
                 let (ip, fp) = t.split_once('.').unwrap_or((&t, ""));
-                if ip.trim_start_matches('-').len() + fp.len() > 17 { return None; }
+                if ip.trim_start_matches('-').len() + fp.len() > 17 {
+                    return None;
+                }
                 let m: i128 = format!("{ip}{fp}").parse().ok()?;
                 Some((m, fp.len() as u32))
             }
@@ -2152,8 +2878,15 @@ fn fold_decimal_literals(e: Expr) -> Expr {
         }
     }
     let Expr::BinOp { op, left, right } = &e else { return e };
-    if !matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul) { return e; }
-    if !matches!((left.as_ref(), right.as_ref()), (Expr::Float(_), Expr::Float(_)) | (Expr::Float(_), Expr::Int(_)) | (Expr::Int(_), Expr::Float(_))) { return e; }
+    if !matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul) {
+        return e;
+    }
+    if !matches!(
+        (left.as_ref(), right.as_ref()),
+        (Expr::Float(_), Expr::Float(_)) | (Expr::Float(_), Expr::Int(_)) | (Expr::Int(_), Expr::Float(_))
+    ) {
+        return e;
+    }
     let (Some((am, asc)), Some((bm, bsc))) = (parts(left), parts(right)) else { return e };
     let (mant, scale) = match op {
         BinOpKind::Mul => (am.checked_mul(bm), asc + bsc),
@@ -2161,7 +2894,9 @@ fn fold_decimal_literals(e: Expr) -> Expr {
             let sc = asc.max(bsc);
             let (a2, b2) = (am.checked_mul(10i128.pow(sc - asc)), bm.checked_mul(10i128.pow(sc - bsc)));
             match (a2, b2) {
-                (Some(a2), Some(b2)) => (if matches!(op, BinOpKind::Add) { a2.checked_add(b2) } else { a2.checked_sub(b2) }, sc),
+                (Some(a2), Some(b2)) => {
+                    (if matches!(op, BinOpKind::Add) { a2.checked_add(b2) } else { a2.checked_sub(b2) }, sc)
+                }
                 _ => (None, sc),
             }
         }
@@ -2178,7 +2913,10 @@ fn rollup_cube_sets(items: &[Expr], rollup: bool) -> Vec<Vec<Expr>> {
         (0..=items.len()).rev().map(|n| items[..n].to_vec()).collect()
     } else {
         let n = items.len();
-        (0..(1usize << n)).rev().map(|mask| (0..n).filter(|i| mask & (1 << (n - 1 - i)) != 0).map(|i| items[i].clone()).collect()).collect()
+        (0..(1usize << n))
+            .rev()
+            .map(|mask| (0..n).filter(|i| mask & (1 << (n - 1 - i)) != 0).map(|i| items[i].clone()).collect())
+            .collect()
     }
 }
 
@@ -2217,18 +2955,14 @@ mod tests {
 
     #[test]
     fn parse_inner_join() {
-        let stmt = parse(
-            "SELECT a.id, b.name FROM orders AS a INNER JOIN customers AS b ON a.cust_id = b.id"
-        ).unwrap();
+        let stmt = parse("SELECT a.id, b.name FROM orders AS a INNER JOIN customers AS b ON a.cust_id = b.id").unwrap();
         assert_eq!(stmt.joins.len(), 1);
         assert_eq!(stmt.joins[0].join_type, JoinKind::Inner);
     }
 
     #[test]
     fn parse_where_order_limit() {
-        let stmt = parse(
-            "SELECT * FROM scores WHERE score > 80 ORDER BY score DESC LIMIT 10"
-        ).unwrap();
+        let stmt = parse("SELECT * FROM scores WHERE score > 80 ORDER BY score DESC LIMIT 10").unwrap();
         assert!(stmt.where_clause.is_some());
         assert_eq!(stmt.order_by.len(), 1);
         assert!(stmt.order_by[0].desc);
@@ -2239,9 +2973,7 @@ mod tests {
 
     #[test]
     fn parse_lateral_view_explode() {
-        let stmt = parse(
-            "SELECT id, val FROM test LATERAL VIEW EXPLODE(tags) t AS val"
-        ).unwrap();
+        let stmt = parse("SELECT id, val FROM test LATERAL VIEW EXPLODE(tags) t AS val").unwrap();
         assert_eq!(stmt.lateral_views.len(), 1);
         assert_eq!(stmt.lateral_views[0].table_alias, "t");
         assert_eq!(stmt.lateral_views[0].col_alias, "val");
@@ -2249,9 +2981,7 @@ mod tests {
 
     #[test]
     fn parse_lateral_view_with_array() {
-        let stmt = parse(
-            "SELECT id, v FROM t LATERAL VIEW EXPLODE(ARRAY(1, 2, 3)) ex AS v"
-        ).unwrap();
+        let stmt = parse("SELECT id, v FROM t LATERAL VIEW EXPLODE(ARRAY(1, 2, 3)) ex AS v").unwrap();
         assert_eq!(stmt.lateral_views.len(), 1);
     }
 
@@ -2259,9 +2989,7 @@ mod tests {
 
     #[test]
     fn parse_pivot() {
-        let stmt = parse(
-            "SELECT * FROM sales PIVOT (SUM(amount) FOR product IN ('A', 'B', 'C'))"
-        ).unwrap();
+        let stmt = parse("SELECT * FROM sales PIVOT (SUM(amount) FOR product IN ('A', 'B', 'C'))").unwrap();
         assert!(stmt.pivot.is_some());
         let p = stmt.pivot.unwrap();
         assert_eq!(p.agg_col, "amount");
@@ -2271,9 +2999,7 @@ mod tests {
 
     #[test]
     fn parse_unpivot() {
-        let stmt = parse(
-            "SELECT * FROM wide UNPIVOT (value FOR key IN (col1, col2, col3))"
-        ).unwrap();
+        let stmt = parse("SELECT * FROM wide UNPIVOT (value FOR key IN (col1, col2, col3))").unwrap();
         assert!(stmt.unpivot.is_some());
         let u = stmt.unpivot.unwrap();
         assert_eq!(u.value_col, "value");
@@ -2358,15 +3084,24 @@ mod tests {
     }
 }
 
-
 /// `SELECT window.start, window.end ... GROUP BY window(ts, '10 minutes')`: Spark names the grouping expression
 /// `window`; here the references are expanded to the grouping expression itself.
 fn rewrite_window_refs(s: &mut SelectStmt) {
-    let Some(w) = s.group_exprs.iter().find(|g| matches!(g, Expr::FuncCall { name, .. } if name == "WINDOW")).cloned() else { return };
+    let Some(w) = s.group_exprs.iter().find(|g| matches!(g, Expr::FuncCall { name, .. } if name == "WINDOW")).cloned()
+    else {
+        return;
+    };
     let mut f = |e: &Expr| -> Option<Expr> {
         match e {
-            Expr::QualCol(t, field) if t.eq_ignore_ascii_case("window") && matches!(field.to_ascii_lowercase().as_str(), "start" | "end") =>
-                Some(Expr::FuncCall { name: "__GETFIELD".into(), args: vec![w.clone(), Expr::Str(field.to_ascii_lowercase())] }),
+            Expr::QualCol(t, field)
+                if t.eq_ignore_ascii_case("window")
+                    && matches!(field.to_ascii_lowercase().as_str(), "start" | "end") =>
+            {
+                Some(Expr::FuncCall {
+                    name: "__GETFIELD".into(),
+                    args: vec![w.clone(), Expr::Str(field.to_ascii_lowercase())],
+                })
+            }
             Expr::Col(c) if c.eq_ignore_ascii_case("window") => Some(w.clone()),
             _ => None,
         }
@@ -2374,11 +3109,19 @@ fn rewrite_window_refs(s: &mut SelectStmt) {
     for p in s.projections.iter_mut() {
         if let Projection::Expr { expr, alias } = p {
             if alias.is_none() {
-                if let Expr::QualCol(t, field) = expr { if t.eq_ignore_ascii_case("window") { *alias = Some(field.to_ascii_lowercase()); } }
-                if matches!(expr, Expr::Col(c) if c.eq_ignore_ascii_case("window")) { *alias = Some("window".into()); }
+                if let Expr::QualCol(t, field) = expr {
+                    if t.eq_ignore_ascii_case("window") {
+                        *alias = Some(field.to_ascii_lowercase());
+                    }
+                }
+                if matches!(expr, Expr::Col(c) if c.eq_ignore_ascii_case("window")) {
+                    *alias = Some("window".into());
+                }
             }
             *expr = crate::ast_walk::map_expr(expr, &mut f);
         }
     }
-    if let Some(h) = &s.having { s.having = Some(crate::ast_walk::map_expr(h, &mut f)); }
+    if let Some(h) = &s.having {
+        s.having = Some(crate::ast_walk::map_expr(h, &mut f));
+    }
 }

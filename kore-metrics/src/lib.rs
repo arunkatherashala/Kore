@@ -10,10 +10,10 @@
 //! - **Shuffle metrics**: bytes written/read, spill events
 //! - **I/O metrics**: files read/written, bytes, errors
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use serde::{Deserialize, Serialize};
 
 // ─── Metric types ─────────────────────────────────────────────────────────────
 
@@ -26,29 +26,37 @@ pub enum MetricValue {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HistogramData {
-    pub count:  u64,
-    pub sum:    f64,
-    pub min:    f64,
-    pub max:    f64,
-    pub p50:    f64,
-    pub p95:    f64,
-    pub p99:    f64,
-    pub buckets: Vec<(f64, u64)>,  // (upper_bound, count)
-    samples:     Vec<f64>,
+    pub count: u64,
+    pub sum: f64,
+    pub min: f64,
+    pub max: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub buckets: Vec<(f64, u64)>, // (upper_bound, count)
+    samples: Vec<f64>,
 }
 
 impl HistogramData {
     pub fn observe(&mut self, val: f64) {
         self.count += 1;
-        self.sum   += val;
-        if self.count == 1 || val < self.min { self.min = val; }
-        if self.count == 1 || val > self.max { self.max = val; }
+        self.sum += val;
+        if self.count == 1 || val < self.min {
+            self.min = val;
+        }
+        if self.count == 1 || val > self.max {
+            self.max = val;
+        }
         self.samples.push(val);
-        if self.samples.len() % 100 == 0 { self.recompute_percentiles(); }
+        if self.samples.len() % 100 == 0 {
+            self.recompute_percentiles();
+        }
     }
 
     fn recompute_percentiles(&mut self) {
-        if self.samples.is_empty() { return; }
+        if self.samples.is_empty() {
+            return;
+        }
         let mut sorted = self.samples.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let n = sorted.len();
@@ -61,21 +69,26 @@ impl HistogramData {
 // ─── Job tracking ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum JobState { Running, Succeeded, Failed, Cancelled }
+pub enum JobState {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobRecord {
-    pub job_id:      String,
-    pub query:       String,
-    pub state:       JobState,
-    pub started_at:  u64,
+    pub job_id: String,
+    pub query: String,
+    pub state: JobState,
+    pub started_at: u64,
     pub finished_at: Option<u64>,
-    pub rows_input:  usize,
+    pub rows_input: usize,
     pub rows_output: usize,
-    pub bytes_read:  usize,
-    pub num_stages:  usize,
-    pub num_tasks:   usize,
-    pub error:       Option<String>,
+    pub bytes_read: usize,
+    pub num_stages: usize,
+    pub num_tasks: usize,
+    pub error: Option<String>,
 }
 
 impl JobRecord {
@@ -83,7 +96,9 @@ impl JobRecord {
         let end = self.finished_at.unwrap_or_else(now_ms);
         end.saturating_sub(self.started_at)
     }
-    pub fn is_running(&self) -> bool { self.state == JobState::Running }
+    pub fn is_running(&self) -> bool {
+        self.state == JobState::Running
+    }
 }
 
 // ─── Metrics registry ─────────────────────────────────────────────────────────
@@ -91,15 +106,15 @@ impl JobRecord {
 /// Record of a DAG stage execution for visualization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DagStageRecord {
-    pub query_id:     String,
-    pub stage_id:     usize,
-    pub stage_name:   String,
-    pub status:       DagStageStatus,
-    pub rows_output:  usize,
-    pub elapsed_ms:   u64,
+    pub query_id: String,
+    pub stage_id: usize,
+    pub stage_name: String,
+    pub status: DagStageStatus,
+    pub rows_output: usize,
+    pub elapsed_ms: u64,
     pub worker_count: usize,
     pub dependencies: Vec<usize>,
-    pub tables:       Vec<String>,
+    pub tables: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,19 +128,23 @@ pub enum DagStageStatus {
 
 #[derive(Default)]
 pub struct MetricsRegistry {
-    counters:   Mutex<HashMap<String, u64>>,
-    gauges:     Mutex<HashMap<String, f64>>,
+    counters: Mutex<HashMap<String, u64>>,
+    gauges: Mutex<HashMap<String, f64>>,
     histograms: Mutex<HashMap<String, HistogramData>>,
-    jobs:       Mutex<Vec<JobRecord>>,
+    jobs: Mutex<Vec<JobRecord>>,
     dag_stages: Mutex<Vec<DagStageRecord>>,
 }
 
 impl MetricsRegistry {
-    pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
 
     // ── Counter operations ────────────────────────────────────────────────────
 
-    pub fn inc(&self, name: &str)        { self.add(name, 1); }
+    pub fn inc(&self, name: &str) {
+        self.add(name, 1);
+    }
     pub fn add(&self, name: &str, n: u64) {
         *self.counters.lock().unwrap().entry(name.to_string()).or_insert(0) += n;
     }
@@ -155,17 +174,17 @@ impl MetricsRegistry {
 
     pub fn start_job(&self, job_id: &str, query: &str) {
         self.jobs.lock().unwrap().push(JobRecord {
-            job_id:      job_id.to_string(),
-            query:       query.to_string(),
-            state:       JobState::Running,
-            started_at:  now_ms(),
+            job_id: job_id.to_string(),
+            query: query.to_string(),
+            state: JobState::Running,
+            started_at: now_ms(),
             finished_at: None,
-            rows_input:  0,
+            rows_input: 0,
             rows_output: 0,
-            bytes_read:  0,
-            num_stages:  0,
-            num_tasks:   0,
-            error:       None,
+            bytes_read: 0,
+            num_stages: 0,
+            num_tasks: 0,
+            error: None,
         });
         self.inc("jobs.started");
     }
@@ -173,12 +192,12 @@ impl MetricsRegistry {
     pub fn finish_job(&self, job_id: &str, rows_in: usize, rows_out: usize, bytes: usize) {
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(j) = jobs.iter_mut().find(|j| j.job_id == job_id && j.is_running()) {
-            j.state       = JobState::Succeeded;
+            j.state = JobState::Succeeded;
             j.finished_at = Some(now_ms());
-            j.rows_input  = rows_in;
+            j.rows_input = rows_in;
             j.rows_output = rows_out;
-            j.bytes_read  = bytes;
-            let elapsed   = j.elapsed_ms() as f64;
+            j.bytes_read = bytes;
+            let elapsed = j.elapsed_ms() as f64;
             drop(jobs);
             self.inc("jobs.succeeded");
             self.observe("job.latency_ms", elapsed);
@@ -190,9 +209,9 @@ impl MetricsRegistry {
     pub fn fail_job(&self, job_id: &str, error: &str) {
         let mut jobs = self.jobs.lock().unwrap();
         if let Some(j) = jobs.iter_mut().find(|j| j.job_id == job_id && j.is_running()) {
-            j.state       = JobState::Failed;
+            j.state = JobState::Failed;
             j.finished_at = Some(now_ms());
-            j.error       = Some(error.to_string());
+            j.error = Some(error.to_string());
         }
         drop(jobs);
         self.inc("jobs.failed");
@@ -244,9 +263,9 @@ impl MetricsRegistry {
 
         // Job summary
         let jobs = self.jobs.lock().unwrap();
-        let running   = jobs.iter().filter(|j| j.state == JobState::Running).count();
+        let running = jobs.iter().filter(|j| j.state == JobState::Running).count();
         let succeeded = jobs.iter().filter(|j| j.state == JobState::Succeeded).count();
-        let failed    = jobs.iter().filter(|j| j.state == JobState::Failed).count();
+        let failed = jobs.iter().filter(|j| j.state == JobState::Failed).count();
         out.push_str(&format!("kore_jobs_running {running}\n"));
         out.push_str(&format!("kore_jobs_succeeded {succeeded}\n"));
         out.push_str(&format!("kore_jobs_failed {failed}\n"));
@@ -273,34 +292,37 @@ impl MetricsRegistry {
 
     /// Get all DAG stages for a specific query.
     pub fn dag_stages_for_query(&self, query_id: &str) -> Vec<DagStageRecord> {
-        self.dag_stages.lock().unwrap().iter()
-            .filter(|s| s.query_id == query_id)
-            .cloned()
-            .collect()
+        self.dag_stages.lock().unwrap().iter().filter(|s| s.query_id == query_id).cloned().collect()
     }
 
     /// Export DAG stage graph as JSON for UI consumption.
     pub fn dag_graph_json(&self, query_id: &str) -> serde_json::Value {
         let stages = self.dag_stages_for_query(query_id);
-        let nodes: Vec<serde_json::Value> = stages.iter().map(|s| {
-            serde_json::json!({
-                "id": s.stage_id,
-                "name": s.stage_name,
-                "status": format!("{:?}", s.status),
-                "rows_output": s.rows_output,
-                "elapsed_ms": s.elapsed_ms,
-                "worker_count": s.worker_count,
-                "dependencies": s.dependencies,
-            })
-        }).collect();
-        let edges: Vec<serde_json::Value> = stages.iter().flat_map(|s| {
-            s.dependencies.iter().map(move |dep| {
+        let nodes: Vec<serde_json::Value> = stages
+            .iter()
+            .map(|s| {
                 serde_json::json!({
-                    "from": dep,
-                    "to": s.stage_id,
+                    "id": s.stage_id,
+                    "name": s.stage_name,
+                    "status": format!("{:?}", s.status),
+                    "rows_output": s.rows_output,
+                    "elapsed_ms": s.elapsed_ms,
+                    "worker_count": s.worker_count,
+                    "dependencies": s.dependencies,
                 })
             })
-        }).collect();
+            .collect();
+        let edges: Vec<serde_json::Value> = stages
+            .iter()
+            .flat_map(|s| {
+                s.dependencies.iter().map(move |dep| {
+                    serde_json::json!({
+                        "from": dep,
+                        "to": s.stage_id,
+                    })
+                })
+            })
+            .collect();
         serde_json::json!({
             "query_id": query_id,
             "nodes": nodes,
@@ -314,8 +336,8 @@ impl MetricsRegistry {
 /// RAII timer that records elapsed time to a histogram when dropped.
 pub struct Timer<'a> {
     registry: &'a MetricsRegistry,
-    metric:   &'a str,
-    start:    Instant,
+    metric: &'a str,
+    start: Instant,
 }
 
 impl<'a> Timer<'a> {
@@ -331,10 +353,7 @@ impl<'a> Drop for Timer<'a> {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────

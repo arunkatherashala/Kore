@@ -25,8 +25,12 @@ mod events_gen;
 
 // The next two functions are the only places that differ between store copies; the copy built against
 // the old store replaces them (see docs/fileformat_speed.md).
-fn project(b: &[u8], cols: &[&str]) -> DataBlock { KoreReader::from_bytes_columns(b, cols).unwrap() } // NEWAPI-PROJECT
-fn asof(seg_files: &[Vec<u8>]) -> Option<Box<dyn Fn() -> usize>> { asof_new(seg_files) } // NEWAPI-ASOF
+fn project(b: &[u8], cols: &[&str]) -> DataBlock {
+    KoreReader::from_bytes_columns(b, cols).unwrap()
+} // NEWAPI-PROJECT
+fn asof(seg_files: &[Vec<u8>]) -> Option<Box<dyn Fn() -> usize>> {
+    asof_new(seg_files)
+} // NEWAPI-ASOF
 
 #[allow(dead_code)]
 fn asof_new(seg_files: &[Vec<u8>]) -> Option<Box<dyn Fn() -> usize>> {
@@ -41,7 +45,13 @@ fn asof_new(seg_files: &[Vec<u8>]) -> Option<Box<dyn Fn() -> usize>> {
 fn stats(v: &[f64]) -> String {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    format!("{{\"median\": {:.4}, \"min\": {:.4}, \"max\": {:.4}, \"reps\": {}}}", s[s.len() / 2], s[0], s[s.len() - 1], s.len())
+    format!(
+        "{{\"median\": {:.4}, \"min\": {:.4}, \"max\": {:.4}, \"reps\": {}}}",
+        s[s.len() / 2],
+        s[0],
+        s[s.len() - 1],
+        s.len()
+    )
 }
 
 fn time(reps: usize, mut f: impl FnMut() -> usize) -> (Vec<f64>, usize) {
@@ -56,7 +66,10 @@ fn time(reps: usize, mut f: impl FnMut() -> usize) -> (Vec<f64>, usize) {
 }
 
 fn str_at(b: &DataBlock, col: usize, row: usize) -> String {
-    match b.columns[col].data.get_value(row) { kore_core::Value::Str(s) => s, v => format!("{v:?}") }
+    match b.columns[col].data.get_value(row) {
+        kore_core::Value::Str(s) => s,
+        v => format!("{v:?}"),
+    }
 }
 
 fn main() {
@@ -68,11 +81,18 @@ fn main() {
     std::fs::create_dir_all(&work).unwrap();
 
     let full = events_gen::events(rows, 7);
-    let segs: Vec<DataBlock> = (0..rows).step_by(1000)
-        .map(|s| full.select_rows(&(s..(s + 1000).min(rows)).collect::<Vec<_>>())).collect();
+    let segs: Vec<DataBlock> =
+        (0..rows).step_by(1000).map(|s| full.select_rows(&(s..(s + 1000).min(rows)).collect::<Vec<_>>())).collect();
     let mut r = 0x9E37_79B9_7F4A_7C15u64;
     let lookups: usize = std::env::var("BENCH_LOOKUPS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
-    let ids: Vec<String> = (0..lookups).map(|_| { r ^= r << 13; r ^= r >> 7; r ^= r << 17; str_at(&full, 0, (r % rows as u64) as usize) }).collect();
+    let ids: Vec<String> = (0..lookups)
+        .map(|_| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            str_at(&full, 0, (r % rows as u64) as usize)
+        })
+        .collect();
 
     let mut json = format!("{{\"rows\": {rows}, \"reps\": {reps}, \"lookups\": {lookups}");
     for (layout, blocks) in [("seg", &segs), ("one", &vec![full.clone()])] {
@@ -81,11 +101,15 @@ fn main() {
         let size: usize = files.iter().map(|f| f.len()).sum();
         let dir = work.join(layout);
         std::fs::create_dir_all(&dir).unwrap();
-        let paths: Vec<_> = blocks.iter().enumerate().map(|(i, b)| {
-            let p = dir.join(format!("{i:06}.kore"));
-            KoreWriter::write_file(&p, b).unwrap();
-            p
-        }).collect();
+        let paths: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let p = dir.join(format!("{i:06}.kore"));
+                KoreWriter::write_file(&p, b).unwrap();
+                p
+            })
+            .collect();
         let disk: u64 = paths.iter().map(|p| std::fs::metadata(p).unwrap().len()).sum();
         let (open, c1) = time(reps, || paths.iter().map(|p| KoreReader::read_file(p).unwrap().num_rows).sum());
         let (scan, c2) = time(reps, || files.iter().map(|f| KoreReader::from_bytes(f).unwrap().num_rows).sum());
@@ -98,7 +122,9 @@ fn main() {
                     let idc = project(f, &["event_id"]);
                     if let Some(row) = (0..idc.num_rows).find(|&i| str_at(&idc, 0, i) == *id) {
                         let b = KoreReader::from_bytes(f).unwrap();
-                        if str_at(&b, 0, row) == *id { found += 1; }
+                        if str_at(&b, 0, row) == *id {
+                            found += 1;
+                        }
                         break;
                     }
                 }
@@ -110,12 +136,18 @@ fn main() {
             files.len(), stats(&w), stats(&open), stats(&scan), stats(&proj), stats(&look));
         if layout == "seg" {
             match asof(&files) {
-                Some(f) => { let (t, n) = time(reps, || f()); assert_eq!(n, 1000); json += &format!(", \"asof_ms\": {}", stats(&t)); }
+                Some(f) => {
+                    let (t, n) = time(reps, || f());
+                    assert_eq!(n, 1000);
+                    json += &format!(", \"asof_ms\": {}", stats(&t));
+                }
                 None => json += ", \"asof_ms\": null",
             }
         }
         json += "}";
-        if a.get(4).map(String::as_str) != Some("keep") { let _ = std::fs::remove_dir_all(&dir); }
+        if a.get(4).map(String::as_str) != Some("keep") {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
     json += "}\n";
     std::fs::write(out, &json).unwrap();

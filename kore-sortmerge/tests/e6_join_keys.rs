@@ -4,7 +4,8 @@ use kore_core::{Column, DataBlock};
 use kore_sortmerge::{broadcast_join, hash_join, nested_loop_join, sort_merge_join};
 
 type Join = fn(&DataBlock, &DataBlock, &str, &str) -> DataBlock;
-const JOINS: [(&str, Join); 4] = [("sort_merge", sort_merge_join), ("broadcast", broadcast_join), ("hash", hash_join), ("nested", nested_loop_join)];
+const JOINS: [(&str, Join); 4] =
+    [("sort_merge", sort_merge_join), ("broadcast", broadcast_join), ("hash", hash_join), ("nested", nested_loop_join)];
 
 fn rows(l: Column, r: Column, want: usize) {
     let (l, r) = (DataBlock::new(vec![l]).unwrap(), DataBlock::new(vec![r]).unwrap());
@@ -13,11 +14,17 @@ fn rows(l: Column, r: Column, want: usize) {
     }
 }
 
-fn i(v: &[Option<i64>]) -> Column { Column::int64("k", v.to_vec()) }
-fn f(v: &[Option<f64>]) -> Column { Column::float64("k", v.to_vec()) }
+fn i(v: &[Option<i64>]) -> Column {
+    Column::int64("k", v.to_vec())
+}
+fn f(v: &[Option<f64>]) -> Column {
+    Column::float64("k", v.to_vec())
+}
 
 #[test]
-fn null_never_matches() { rows(i(&[None, Some(1)]), i(&[None, Some(1)]), 1); }
+fn null_never_matches() {
+    rows(i(&[None, Some(1)]), i(&[None, Some(1)]), 1);
+}
 
 #[test]
 fn floats_match_by_value() {

@@ -25,26 +25,28 @@ use kore_sql::ast::*;
 // ── Optimizer ─────────────────────────────────────────────────────────────────
 
 pub struct Optimizer {
-    pub constant_folding:     bool,
-    pub predicate_pushdown:   bool,
-    pub projection_pruning:   bool,
-    pub join_reorder:         bool,
-    pub limit_pushdown:       bool,
-    pub partition_aware_agg:  bool,
+    pub constant_folding: bool,
+    pub predicate_pushdown: bool,
+    pub projection_pruning: bool,
+    pub join_reorder: bool,
+    pub limit_pushdown: bool,
+    pub partition_aware_agg: bool,
 }
 
 impl Default for Optimizer {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Optimizer {
     pub fn new() -> Self {
         Self {
-            constant_folding:   true,
+            constant_folding: true,
             predicate_pushdown: true,
             projection_pruning: true,
-            join_reorder:       true,
-            limit_pushdown:     true,
+            join_reorder: true,
+            limit_pushdown: true,
             partition_aware_agg: true,
         }
     }
@@ -59,10 +61,18 @@ impl Optimizer {
     }
 
     fn optimize_stmt(&self, stmt: &mut SelectStmt) {
-        if self.constant_folding   { self.fold_constants(stmt); }
-        if self.predicate_pushdown { self.push_predicates(stmt); }
-        if self.join_reorder       { self.reorder_joins(stmt); }
-        if self.limit_pushdown     { self.push_limit(stmt); }
+        if self.constant_folding {
+            self.fold_constants(stmt);
+        }
+        if self.predicate_pushdown {
+            self.push_predicates(stmt);
+        }
+        if self.join_reorder {
+            self.reorder_joins(stmt);
+        }
+        if self.limit_pushdown {
+            self.push_limit(stmt);
+        }
     }
 
     /// Optimize a logical plan node tree, including partition-aware aggregation.
@@ -105,7 +115,9 @@ impl Optimizer {
     // Move simple WHERE predicates (single-table, no aggregation) before JOINs.
 
     fn push_predicates(&self, stmt: &mut SelectStmt) {
-        if stmt.joins.is_empty() { return; }
+        if stmt.joins.is_empty() {
+            return;
+        }
         let where_clause = match stmt.where_clause.take() {
             Some(w) => w,
             None => return,
@@ -113,9 +125,8 @@ impl Optimizer {
 
         let from_name = stmt.from.name.clone();
         let from_alias = stmt.from.alias.clone();
-        let join_tables: Vec<(String, Option<String>)> = stmt.joins.iter()
-            .map(|j| (j.table.name.clone(), j.table.alias.clone()))
-            .collect();
+        let join_tables: Vec<(String, Option<String>)> =
+            stmt.joins.iter().map(|j| (j.table.name.clone(), j.table.alias.clone())).collect();
 
         let conjuncts = split_conjunction(where_clause);
         let mut remaining = Vec::new();
@@ -127,12 +138,11 @@ impl Optimizer {
                 continue;
             }
 
-            let refers_to_from = refs.iter().any(|r| {
-                r == &from_name || from_alias.as_deref() == Some(r.as_str())
-            });
-            let refers_to_join = join_tables.iter().enumerate().find(|(_, (name, alias))| {
-                refs.iter().any(|r| r == name || alias.as_deref() == Some(r.as_str()))
-            });
+            let refers_to_from = refs.iter().any(|r| r == &from_name || from_alias.as_deref() == Some(r.as_str()));
+            let refers_to_join = join_tables
+                .iter()
+                .enumerate()
+                .find(|(_, (name, alias))| refs.iter().any(|r| r == name || alias.as_deref() == Some(r.as_str())));
 
             if refers_to_from && refers_to_join.is_none() {
                 stmt.from.push_filter = Some(Box::new(pred));
@@ -155,7 +165,9 @@ impl Optimizer {
     // but we can add estimated cardinality hints here.)
 
     fn reorder_joins(&self, stmt: &mut SelectStmt) {
-        if stmt.joins.is_empty() { return; }
+        if stmt.joins.is_empty() {
+            return;
+        }
 
         // Sort joins so smaller tables come first (build side of hash join).
         // Use a simple bubble approach since join count is typically small.
@@ -220,12 +232,12 @@ fn fold_expr(expr: &mut Expr) {
                     BinOpKind::Sub => Expr::Int(a - b),
                     BinOpKind::Mul => Expr::Int(a * b),
                     BinOpKind::Div if b != 0 => Expr::Int(a / b),
-                    BinOpKind::Eq  => Expr::Bool(a == b),
-                    BinOpKind::Ne  => Expr::Bool(a != b),
-                    BinOpKind::Lt  => Expr::Bool(a <  b),
-                    BinOpKind::Le  => Expr::Bool(a <= b),
-                    BinOpKind::Gt  => Expr::Bool(a >  b),
-                    BinOpKind::Ge  => Expr::Bool(a >= b),
+                    BinOpKind::Eq => Expr::Bool(a == b),
+                    BinOpKind::Ne => Expr::Bool(a != b),
+                    BinOpKind::Lt => Expr::Bool(a < b),
+                    BinOpKind::Le => Expr::Bool(a <= b),
+                    BinOpKind::Gt => Expr::Bool(a > b),
+                    BinOpKind::Ge => Expr::Bool(a >= b),
                     _ => return,
                 };
                 return;
@@ -237,9 +249,9 @@ fn fold_expr(expr: &mut Expr) {
                     BinOpKind::Sub => Expr::Float(a - b),
                     BinOpKind::Mul => Expr::Float(a * b),
                     BinOpKind::Div => Expr::Float(a / b),
-                    BinOpKind::Eq  => Expr::Bool((a - b).abs() < 1e-10),
-                    BinOpKind::Lt  => Expr::Bool(a < b),
-                    BinOpKind::Gt  => Expr::Bool(a > b),
+                    BinOpKind::Eq => Expr::Bool((a - b).abs() < 1e-10),
+                    BinOpKind::Lt => Expr::Bool(a < b),
+                    BinOpKind::Gt => Expr::Bool(a > b),
                     _ => return,
                 };
                 return;
@@ -249,7 +261,7 @@ fn fold_expr(expr: &mut Expr) {
                 let (a, b) = (*a, *b);
                 *expr = match op {
                     BinOpKind::And => Expr::Bool(a && b),
-                    BinOpKind::Or  => Expr::Bool(a || b),
+                    BinOpKind::Or => Expr::Bool(a || b),
                     _ => return,
                 };
             }
@@ -282,8 +294,11 @@ fn fold_expr(expr: &mut Expr) {
 fn estimate_table_rows(name: &str) -> usize {
     // Common naming heuristics: dimension/lookup tables are small
     let lower = name.to_lowercase();
-    if lower.starts_with("dim_") || lower.ends_with("_dim")
-        || lower == "users" || lower == "regions" || lower == "categories"
+    if lower.starts_with("dim_")
+        || lower.ends_with("_dim")
+        || lower == "users"
+        || lower == "regions"
+        || lower == "categories"
     {
         100
     } else {
@@ -305,7 +320,9 @@ fn split_conjunction(expr: Expr) -> Vec<Expr> {
 }
 
 fn rebuild_conjunction(mut parts: Vec<Expr>) -> Option<Expr> {
-    if parts.is_empty() { return None; }
+    if parts.is_empty() {
+        return None;
+    }
     let mut result = parts.remove(0);
     for p in parts {
         result = Expr::BinOp { op: BinOpKind::And, left: Box::new(result), right: Box::new(p) };
@@ -323,7 +340,9 @@ fn collect_table_refs(expr: &Expr) -> Vec<String> {
 
 fn collect_table_refs_inner(expr: &Expr, refs: &mut Vec<String>) {
     match expr {
-        Expr::QualCol(table, _) => { refs.push(table.clone()); }
+        Expr::QualCol(table, _) => {
+            refs.push(table.clone());
+        }
         Expr::BinOp { left, right, .. } => {
             collect_table_refs_inner(left, refs);
             collect_table_refs_inner(right, refs);
@@ -340,70 +359,64 @@ fn collect_table_refs_inner(expr: &Expr, refs: &mut Vec<String>) {
 #[derive(Debug, Clone, Default)]
 pub struct TableStats {
     pub table_name: String,
-    pub row_count:  usize,
-    pub col_stats:  Vec<ColumnStats>,
+    pub row_count: usize,
+    pub col_stats: Vec<ColumnStats>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ColumnStats {
-    pub name:         String,
-    pub null_count:   usize,
+    pub name: String,
+    pub null_count: usize,
     pub distinct_est: usize,
-    pub min_val:      Option<f64>,
-    pub max_val:      Option<f64>,
+    pub min_val: Option<f64>,
+    pub max_val: Option<f64>,
 }
 
 /// Collect basic statistics from a DataBlock.
 pub fn collect_stats(table_name: &str, block: &kore_core::DataBlock) -> TableStats {
     use kore_core::ColumnData;
-    let col_stats = block.columns.iter().map(|col| {
-        let (null_count, min, max, distinct_est) = match &col.data {
-            ColumnData::Float64(v) => {
-                let nulls = v.iter().filter(|x| x.is_none()).count();
-                let vals: Vec<f64> = v.iter().filter_map(|x| *x).collect();
-                let min = vals.iter().copied().reduce(f64::min);
-                let max = vals.iter().copied().reduce(f64::max);
-                // Approx distinct (1% sampling)
-                let sample: std::collections::HashSet<u64> = vals.iter()
-                    .step_by(100.max(1))
-                    .map(|f| f.to_bits())
-                    .collect();
-                (nulls, min, max, sample.len() * 100)
-            }
-            ColumnData::Int64(v) => {
-                let nulls = v.iter().filter(|x| x.is_none()).count();
-                let vals: Vec<i64> = v.iter().filter_map(|x| *x).collect();
-                let min = vals.iter().copied().min().map(|i| i as f64);
-                let max = vals.iter().copied().max().map(|i| i as f64);
-                let sample: std::collections::HashSet<i64> = vals.iter().step_by(100.max(1)).copied().collect();
-                (nulls, min, max, sample.len() * 100)
-            }
-            ColumnData::Str(v) => {
-                let nulls = v.iter().filter(|x| x.is_none()).count();
-                let sample: std::collections::HashSet<&str> = v.iter()
-                    .step_by(100.max(1))
-                    .filter_map(|x| x.as_deref())
-                    .collect();
-                (nulls, None, None, sample.len() * 100)
-            }
-            ColumnData::Bool(v) => {
-                let nulls = v.iter().filter(|x| x.is_none()).count();
-                (nulls, Some(0.0), Some(1.0), 2)
-            }
-            ColumnData::StrDict { codes, dict } => {
-                let nulls = codes.iter().filter(|&&c| c == u32::MAX).count();
-                let distinct = dict.len();
-                (nulls, None, None, distinct)
-            }
-        };
-        ColumnStats {
-            name:         col.name.clone(),
-            null_count,
-            distinct_est,
-            min_val: min,
-            max_val: max,
-        }
-    }).collect();
+    let col_stats = block
+        .columns
+        .iter()
+        .map(|col| {
+            let (null_count, min, max, distinct_est) = match &col.data {
+                ColumnData::Float64(v) => {
+                    let nulls = v.iter().filter(|x| x.is_none()).count();
+                    let vals: Vec<f64> = v.iter().filter_map(|x| *x).collect();
+                    let min = vals.iter().copied().reduce(f64::min);
+                    let max = vals.iter().copied().reduce(f64::max);
+                    // Approx distinct (1% sampling)
+                    let sample: std::collections::HashSet<u64> =
+                        vals.iter().step_by(100.max(1)).map(|f| f.to_bits()).collect();
+                    (nulls, min, max, sample.len() * 100)
+                }
+                ColumnData::Int64(v) => {
+                    let nulls = v.iter().filter(|x| x.is_none()).count();
+                    let vals: Vec<i64> = v.iter().filter_map(|x| *x).collect();
+                    let min = vals.iter().copied().min().map(|i| i as f64);
+                    let max = vals.iter().copied().max().map(|i| i as f64);
+                    let sample: std::collections::HashSet<i64> = vals.iter().step_by(100.max(1)).copied().collect();
+                    (nulls, min, max, sample.len() * 100)
+                }
+                ColumnData::Str(v) => {
+                    let nulls = v.iter().filter(|x| x.is_none()).count();
+                    let sample: std::collections::HashSet<&str> =
+                        v.iter().step_by(100.max(1)).filter_map(|x| x.as_deref()).collect();
+                    (nulls, None, None, sample.len() * 100)
+                }
+                ColumnData::Bool(v) => {
+                    let nulls = v.iter().filter(|x| x.is_none()).count();
+                    (nulls, Some(0.0), Some(1.0), 2)
+                }
+                ColumnData::StrDict { codes, dict } => {
+                    let nulls = codes.iter().filter(|&&c| c == u32::MAX).count();
+                    let distinct = dict.len();
+                    (nulls, None, None, distinct)
+                }
+            };
+            ColumnStats { name: col.name.clone(), null_count, distinct_est, min_val: min, max_val: max }
+        })
+        .collect();
 
     TableStats { table_name: table_name.to_string(), row_count: block.num_rows, col_stats }
 }
@@ -413,28 +426,11 @@ pub fn collect_stats(table_name: &str, block: &kore_core::DataBlock) -> TableSta
 /// Simplified logical plan node used for partition-aware optimizations.
 #[derive(Debug, Clone)]
 pub enum PlanNode {
-    Scan {
-        table: String,
-        partitioning: Option<Vec<String>>,
-    },
-    Filter {
-        predicate: String,
-        input: Box<PlanNode>,
-    },
-    Project {
-        columns: Vec<String>,
-        input: Box<PlanNode>,
-    },
-    Aggregate {
-        group_by: Vec<String>,
-        agg_exprs: Vec<String>,
-        local_only: bool,
-        input: Box<PlanNode>,
-    },
-    Exchange {
-        partition_by: Vec<String>,
-        input: Box<PlanNode>,
-    },
+    Scan { table: String, partitioning: Option<Vec<String>> },
+    Filter { predicate: String, input: Box<PlanNode> },
+    Project { columns: Vec<String>, input: Box<PlanNode> },
+    Aggregate { group_by: Vec<String>, agg_exprs: Vec<String>, local_only: bool, input: Box<PlanNode> },
+    Exchange { partition_by: Vec<String>, input: Box<PlanNode> },
 }
 
 impl PlanNode {
@@ -446,7 +442,11 @@ impl PlanNode {
             PlanNode::Project { input, .. } => input.partitioning(),
             PlanNode::Exchange { partition_by, .. } => Some(partition_by.clone()),
             PlanNode::Aggregate { group_by, local_only, input, .. } => {
-                if *local_only { input.partitioning() } else { Some(group_by.clone()) }
+                if *local_only {
+                    input.partitioning()
+                } else {
+                    Some(group_by.clone())
+                }
             }
         }
     }
@@ -481,9 +481,8 @@ mod tests {
 
     #[test]
     fn test_optimizer_simple_query() {
-        let mut q = parse_query(
-            "SELECT id, revenue FROM sales WHERE revenue > 500 ORDER BY revenue DESC LIMIT 10"
-        ).unwrap();
+        let mut q =
+            parse_query("SELECT id, revenue FROM sales WHERE revenue > 500 ORDER BY revenue DESC LIMIT 10").unwrap();
         Optimizer::new().optimize(&mut q);
         let stmt = q.body.unwrap();
         assert_eq!(stmt.limit, Some(10));
@@ -493,8 +492,9 @@ mod tests {
     fn test_optimizer_with_cte() {
         let mut q = parse_query(
             "WITH high_value AS (SELECT * FROM sales WHERE revenue > 500) \
-             SELECT region, SUM(revenue) AS total FROM high_value GROUP BY region"
-        ).unwrap();
+             SELECT region, SUM(revenue) AS total FROM high_value GROUP BY region",
+        )
+        .unwrap();
         Optimizer::new().optimize(&mut q);
         assert_eq!(q.ctes.len(), 1);
         assert_eq!(q.ctes[0].name, "high_value");
@@ -511,10 +511,7 @@ mod tests {
             local_only: false,
             input: Box::new(PlanNode::Exchange {
                 partition_by: vec!["region".into()],
-                input: Box::new(PlanNode::Scan {
-                    table: "sales".into(),
-                    partitioning: None,
-                }),
+                input: Box::new(PlanNode::Scan { table: "sales".into(), partitioning: None }),
             }),
         };
         opt.optimize_plan(&mut plan);
@@ -533,10 +530,7 @@ mod tests {
             group_by: vec!["date".into()],
             agg_exprs: vec!["COUNT(*)".into()],
             local_only: false,
-            input: Box::new(PlanNode::Scan {
-                table: "events".into(),
-                partitioning: Some(vec!["date".into()]),
-            }),
+            input: Box::new(PlanNode::Scan { table: "events".into(), partitioning: Some(vec!["date".into()]) }),
         };
         opt.optimize_plan(&mut plan);
         match &plan {
@@ -556,10 +550,7 @@ mod tests {
             local_only: false,
             input: Box::new(PlanNode::Exchange {
                 partition_by: vec!["region".into()],
-                input: Box::new(PlanNode::Scan {
-                    table: "orders".into(),
-                    partitioning: None,
-                }),
+                input: Box::new(PlanNode::Scan { table: "orders".into(), partitioning: None }),
             }),
         };
         opt.optimize_plan(&mut plan);
@@ -573,18 +564,15 @@ mod tests {
 
     #[test]
     fn test_plan_node_partitioning_propagation() {
-        let scan = PlanNode::Scan {
-            table: "t".into(),
-            partitioning: Some(vec!["key".into()]),
-        };
+        let scan = PlanNode::Scan { table: "t".into(), partitioning: Some(vec!["key".into()]) };
         assert_eq!(scan.partitioning(), Some(vec!["key".into()]));
 
-        let filtered = PlanNode::Filter {
-            predicate: "x > 5".into(),
-            input: Box::new(scan),
-        };
-        assert_eq!(filtered.partitioning(), Some(vec!["key".into()]),
-            "Filter should propagate partitioning from child");
+        let filtered = PlanNode::Filter { predicate: "x > 5".into(), input: Box::new(scan) };
+        assert_eq!(
+            filtered.partitioning(),
+            Some(vec!["key".into()]),
+            "Filter should propagate partitioning from child"
+        );
     }
 
     #[test]

@@ -9,18 +9,36 @@ use kore_core::{Column, DataBlock};
 use kore_store::SharedDict;
 use sha2::{Digest, Sha256};
 
-pub struct Ev { pub id: String, pub occurred_at: String, pub source: String, pub kind: String, pub text: String, pub tags: String }
+pub struct Ev {
+    pub id: String,
+    pub occurred_at: String,
+    pub source: String,
+    pub kind: String,
+    pub text: String,
+    pub tags: String,
+}
 
 pub fn load(path: &std::path::Path, n: usize) -> Vec<Ev> {
     let s = std::fs::read_to_string(path).expect("read jsonl");
     let mut out = Vec::with_capacity(n);
     for line in s.lines() {
-        if out.len() >= n { break; }
+        if out.len() >= n {
+            break;
+        }
         let v: serde_json::Value = serde_json::from_str(line).expect("json");
-        if v["t"] != "e" { continue; }
+        if v["t"] != "e" {
+            continue;
+        }
         let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
         let id: String = Sha256::digest(line.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        out.push(Ev { id, occurred_at: g("occurred_at"), source: g("source"), kind: g("kind"), text: g("text"), tags: g("tags") });
+        out.push(Ev {
+            id,
+            occurred_at: g("occurred_at"),
+            source: g("source"),
+            kind: g("kind"),
+            text: g("text"),
+            tags: g("tags"),
+        });
     }
     out
 }
@@ -37,18 +55,26 @@ pub fn block(evs: &[Ev]) -> DataBlock {
         Column::str_col("text", s(&|e| e.text.clone())),
         Column::str_col("tags", s(&|e| e.tags.clone())),
         Column::bool_col("redacted", evs.iter().map(|_| Some(false)).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 pub fn dict(evs: &[Ev], max_bytes: usize) -> SharedDict {
     let mut picked: Vec<&str> = vec![];
     let mut size = 0;
     for e in evs.iter().rev() {
-        if size + e.text.len() + 1 > max_bytes { break; }
+        if size + e.text.len() + 1 > max_bytes {
+            break;
+        }
         size += e.text.len() + 1;
         picked.push(&e.text);
     }
     let mut c = vec![];
-    for t in picked.iter().rev() { if !c.is_empty() { c.push(0xFF); } c.extend_from_slice(t.as_bytes()); }
+    for t in picked.iter().rev() {
+        if !c.is_empty() {
+            c.push(0xFF);
+        }
+        c.extend_from_slice(t.as_bytes());
+    }
     SharedDict::from_content(&c).unwrap()
 }

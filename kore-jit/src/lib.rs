@@ -20,9 +20,9 @@
 //!     Current: 27ms
 //!     Compiled: ~10ms
 
-use std::collections::HashMap;
-use rayon::prelude::*;
 use kore_core::types::{Column, ColumnData, DataBlock};
+use rayon::prelude::*;
+use std::collections::HashMap;
 
 // ─── 1. Low-cardinality GROUP BY (the Q1 killer) ─────────────────────────────
 //
@@ -35,15 +35,15 @@ use kore_core::types::{Column, ColumnData, DataBlock};
 /// A group that has been encoded to a small integer ID.
 #[derive(Debug, Clone)]
 pub struct EncodedGroup {
-    pub id:     u8,
-    pub labels: Vec<String>,  // original string values for this group
+    pub id: u8,
+    pub labels: Vec<String>, // original string values for this group
 }
 
 /// Direct-array aggregation for low-cardinality GROUP BY.
 /// Encodes string columns to u8 IDs (max 256 distinct values per column).
 pub struct LowCardGroupBy {
     group_cols: Vec<String>,
-    agg_col:    String,
+    agg_col: String,
     #[allow(dead_code)]
     max_groups: usize,
 }
@@ -57,27 +57,30 @@ impl LowCardGroupBy {
     /// Returns: Vec<(group_keys, sum, count)>
     pub fn execute_sum(&self, block: &DataBlock) -> Vec<(Vec<String>, f64, u64)> {
         // Step 1: Build per-column string → u8 dictionaries
-        let dicts: Vec<HashMap<String, u8>> = self.group_cols.iter().map(|col_name| {
-            let mut dict: HashMap<String, u8> = HashMap::new();
-            if let Some(col) = block.columns.iter().find(|c| c.name == *col_name) {
-                if let ColumnData::Str(v) = &col.data {
-                    for s in v.iter().flatten() {
-                        let n = dict.len() as u8;
-                        dict.entry(s.clone()).or_insert(n);
+        let dicts: Vec<HashMap<String, u8>> = self
+            .group_cols
+            .iter()
+            .map(|col_name| {
+                let mut dict: HashMap<String, u8> = HashMap::new();
+                if let Some(col) = block.columns.iter().find(|c| c.name == *col_name) {
+                    if let ColumnData::Str(v) = &col.data {
+                        for s in v.iter().flatten() {
+                            let n = dict.len() as u8;
+                            dict.entry(s.clone()).or_insert(n);
+                        }
                     }
                 }
-            }
-            dict
-        }).collect();
+                dict
+            })
+            .collect();
 
         // Sizes of each dimension for group ID computation
         let dims: Vec<usize> = dicts.iter().map(|d| d.len().max(1)).collect();
         let total_groups: usize = dims.iter().product::<usize>().min(65536);
 
         // Step 2: Pre-locate columns
-        let gcols: Vec<Option<&Column>> = self.group_cols.iter()
-            .map(|n| block.columns.iter().find(|c| c.name == *n))
-            .collect();
+        let gcols: Vec<Option<&Column>> =
+            self.group_cols.iter().map(|n| block.columns.iter().find(|c| c.name == *n)).collect();
         let agg_col = block.columns.iter().find(|c| c.name == self.agg_col);
 
         // Step 3: Parallel aggregation using Rayon
@@ -86,25 +89,25 @@ impl LowCardGroupBy {
         let chunk = ((block.num_rows + nthreads - 1) / nthreads).max(1);
 
         // Build encoding lookup: col_idx → row → u8 ID
-        let encodings: Vec<Vec<u8>> = gcols.iter().zip(dicts.iter()).map(|(col, dict)| {
-            match col {
+        let encodings: Vec<Vec<u8>> = gcols
+            .iter()
+            .zip(dicts.iter())
+            .map(|(col, dict)| match col {
                 Some(c) => match &c.data {
-                    ColumnData::Str(v) => v.iter().map(|s| {
-                        s.as_ref().and_then(|s| dict.get(s)).copied().unwrap_or(0)
-                    }).collect(),
-                    ColumnData::Int64(v) => v.iter().map(|x| {
-                        x.map(|i| (i.abs() % 256) as u8).unwrap_or(0)
-                    }).collect(),
+                    ColumnData::Str(v) => {
+                        v.iter().map(|s| s.as_ref().and_then(|s| dict.get(s)).copied().unwrap_or(0)).collect()
+                    }
+                    ColumnData::Int64(v) => v.iter().map(|x| x.map(|i| (i.abs() % 256) as u8).unwrap_or(0)).collect(),
                     _ => vec![0u8; block.num_rows],
                 },
                 None => vec![0u8; block.num_rows],
-            }
-        }).collect();
+            })
+            .collect();
 
         let agg_vals: Vec<f64> = match agg_col {
             Some(c) => match &c.data {
                 ColumnData::Float64(v) => v.iter().map(|x| x.unwrap_or(0.0)).collect(),
-                ColumnData::Int64(v)   => v.iter().map(|x| x.unwrap_or(0) as f64).collect(),
+                ColumnData::Int64(v) => v.iter().map(|x| x.unwrap_or(0) as f64).collect(),
                 _ => vec![0.0; block.num_rows],
             },
             None => vec![0.0; block.num_rows],
@@ -115,8 +118,10 @@ impl LowCardGroupBy {
             .into_par_iter()
             .map(|t| {
                 let start = t * chunk;
-                let end   = (start + chunk).min(block.num_rows);
-                if start >= end { return vec![(0.0, 0u64); total_groups]; }
+                let end = (start + chunk).min(block.num_rows);
+                if start >= end {
+                    return vec![(0.0, 0u64); total_groups];
+                }
                 let mut local = vec![(0.0f64, 0u64); total_groups];
                 for row in start..end {
                     // Compute group ID from encoded column values
@@ -145,16 +150,25 @@ impl LowCardGroupBy {
         }
 
         // Decode group IDs back to string labels
-        let reverse_dicts: Vec<Vec<String>> = dicts.iter().map(|dict| {
-            let mut rev = vec![String::new(); dict.len()];
-            for (s, &id) in dict { if (id as usize) < rev.len() { rev[id as usize] = s.clone(); } }
-            rev
-        }).collect();
+        let reverse_dicts: Vec<Vec<String>> = dicts
+            .iter()
+            .map(|dict| {
+                let mut rev = vec![String::new(); dict.len()];
+                for (s, &id) in dict {
+                    if (id as usize) < rev.len() {
+                        rev[id as usize] = s.clone();
+                    }
+                }
+                rev
+            })
+            .collect();
 
         let mut result = Vec::new();
         let _stride = 1usize;
         for (gid, (sum, count)) in merged.iter().enumerate() {
-            if *count == 0 { continue; }
+            if *count == 0 {
+                continue;
+            }
             // Decode gid to group labels
             let mut labels = Vec::new();
             let mut rem = gid;
@@ -179,7 +193,7 @@ impl LowCardGroupBy {
 /// Zero column lookup overhead in the hot loop.
 pub struct CompiledI64Filter {
     col_ptr: *const Vec<Option<i64>>,
-    conditions: Vec<(i64, i64)>,  // (lo, hi) pairs — col >= lo AND col <= hi
+    conditions: Vec<(i64, i64)>, // (lo, hi) pairs — col >= lo AND col <= hi
 }
 
 unsafe impl Send for CompiledI64Filter {}
@@ -191,17 +205,22 @@ impl CompiledI64Filter {
         let col = block.columns.iter().find(|c| c.name == col_name)?;
         if let ColumnData::Int64(v) = &col.data {
             Some(Self { col_ptr: v as *const Vec<Option<i64>>, conditions })
-        } else { None }
+        } else {
+            None
+        }
     }
 
     /// Execute: scan with pre-wired pointer — no HashMap, no name lookup.
     pub fn execute(&self) -> Vec<usize> {
         let v = unsafe { &*self.col_ptr };
-        v.iter().enumerate()
+        v.iter()
+            .enumerate()
             .filter_map(|(i, x)| {
                 let val = (*x)?;
                 for &(lo, hi) in &self.conditions {
-                    if val < lo || val > hi { return None; }
+                    if val < lo || val > hi {
+                        return None;
+                    }
                 }
                 Some(i)
             })
@@ -216,40 +235,49 @@ pub struct JitContext<'a> {
 }
 
 impl<'a> JitContext<'a> {
-    pub fn new(block: &'a DataBlock) -> Self { Self { block } }
+    pub fn new(block: &'a DataBlock) -> Self {
+        Self { block }
+    }
 
     /// Detect if GROUP BY is low-cardinality and use direct array.
     /// Falls back to standard vectorized execution for high-cardinality.
     pub fn group_by_sum(&self, group_cols: &[&str], agg_col: &str) -> Vec<(Vec<String>, f64, u64)> {
         // Check cardinality: count distinct values per group column
-        let max_card = group_cols.iter().map(|col_name| {
-            self.block.columns.iter().find(|c| c.name == *col_name).map(|c| {
-                match &c.data {
-                    ColumnData::Str(v) => {
-                        let mut seen = std::collections::HashSet::new();
-                        v.iter().flatten().for_each(|s| { seen.insert(s.as_str()); });
-                        seen.len()
-                    }
-                    ColumnData::Int64(v) => {
-                        let mut seen = std::collections::HashSet::new();
-                        v.iter().flatten().for_each(|i| { seen.insert(*i); });
-                        seen.len()
-                    }
-                    _ => 256,
-                }
-            }).unwrap_or(256)
-        }).product::<usize>();
+        let max_card = group_cols
+            .iter()
+            .map(|col_name| {
+                self.block
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *col_name)
+                    .map(|c| match &c.data {
+                        ColumnData::Str(v) => {
+                            let mut seen = std::collections::HashSet::new();
+                            v.iter().flatten().for_each(|s| {
+                                seen.insert(s.as_str());
+                            });
+                            seen.len()
+                        }
+                        ColumnData::Int64(v) => {
+                            let mut seen = std::collections::HashSet::new();
+                            v.iter().flatten().for_each(|i| {
+                                seen.insert(*i);
+                            });
+                            seen.len()
+                        }
+                        _ => 256,
+                    })
+                    .unwrap_or(256)
+            })
+            .product::<usize>();
 
         if max_card <= 256 {
             // FAST PATH: direct array aggregation
-            let gb = LowCardGroupBy::new(
-                group_cols.iter().map(|s| s.to_string()).collect(),
-                agg_col
-            );
+            let gb = LowCardGroupBy::new(group_cols.iter().map(|s| s.to_string()).collect(), agg_col);
             gb.execute_sum(self.block)
         } else {
             // FALLBACK: kore-vectorized parallel HashMap approach
-            use kore_vectorized::{VecAgg, AggSpec, GroupBySpec, vectorized_group_by};
+            use kore_vectorized::{vectorized_group_by, AggSpec, GroupBySpec, VecAgg};
             let all_rows: Vec<usize> = (0..self.block.num_rows).collect();
             let spec = GroupBySpec {
                 group_cols: group_cols.iter().map(|s| s.to_string()).collect(),
@@ -258,9 +286,8 @@ impl<'a> JitContext<'a> {
             vectorized_group_by(self.block, &all_rows, &spec)
                 .into_iter()
                 .map(|r| {
-                    let labels: Vec<String> = group_cols.iter()
-                        .map(|c| r.key.get(*c).cloned().unwrap_or_default())
-                        .collect();
+                    let labels: Vec<String> =
+                        group_cols.iter().map(|c| r.key.get(*c).cloned().unwrap_or_default()).collect();
                     let sum = r.aggs.first().map(|a| a.value).unwrap_or(0.0);
                     (labels, sum, 0u64)
                 })
@@ -284,17 +311,20 @@ pub fn q1_jit(
     let shipdate_col = lineitem.columns.iter().find(|c| c.name == "l_shipdate");
     let g1_col = lineitem.columns.iter().find(|c| c.name == group_col1);
     let g2_col = lineitem.columns.iter().find(|c| c.name == group_col2);
-    let agg_c  = lineitem.columns.iter().find(|c| c.name == agg_col);
+    let agg_c = lineitem.columns.iter().find(|c| c.name == agg_col);
 
     if let (Some(d), Some(g1), Some(g2), Some(a)) = (shipdate_col, g1_col, g2_col, agg_c) {
         // FAST PATH: StrDict — zero heap ptr dereference
-        if let (ColumnData::Int64(dv), ColumnData::StrDict { codes: c1, dict: d1 },
-                ColumnData::StrDict { codes: c2, dict: d2 }, ColumnData::Float64(av)) =
-            (&d.data, &g1.data, &g2.data, &a.data)
+        if let (
+            ColumnData::Int64(dv),
+            ColumnData::StrDict { codes: c1, dict: d1 },
+            ColumnData::StrDict { codes: c2, dict: d2 },
+            ColumnData::Float64(av),
+        ) = (&d.data, &g1.data, &g2.data, &a.data)
         {
             // the fast path keeps one accumulator per pair of codes: small dictionaries only (u32 codes allow wide ones)
             if d1.len() < 255 && d2.len() < 255 {
-            return q1_jit_strdict(dv, c1, d1, c2, d2, av, shipdate_cutoff, lineitem.num_rows);
+                return q1_jit_strdict(dv, c1, d1, c2, d2, av, shipdate_cutoff, lineitem.num_rows);
             }
         }
     }
@@ -312,29 +342,61 @@ fn q1_jit_slow(
     agg_col: &str,
 ) -> Vec<(String, String, f64, u64)> {
     let dates = if let Some(c) = lineitem.columns.iter().find(|c| c.name == "l_shipdate") {
-        if let ColumnData::Int64(v) = &c.data { v } else { return vec![]; }
-    } else { return vec![]; };
+        if let ColumnData::Int64(v) = &c.data {
+            v
+        } else {
+            return vec![];
+        }
+    } else {
+        return vec![];
+    };
     let g1 = if let Some(c) = lineitem.columns.iter().find(|c| c.name == group_col1) {
-        if let ColumnData::Str(v) = &c.data { v } else { return vec![]; }
-    } else { return vec![]; };
+        if let ColumnData::Str(v) = &c.data {
+            v
+        } else {
+            return vec![];
+        }
+    } else {
+        return vec![];
+    };
     let g2 = if let Some(c) = lineitem.columns.iter().find(|c| c.name == group_col2) {
-        if let ColumnData::Str(v) = &c.data { v } else { return vec![]; }
-    } else { return vec![]; };
+        if let ColumnData::Str(v) = &c.data {
+            v
+        } else {
+            return vec![];
+        }
+    } else {
+        return vec![];
+    };
     let vals = if let Some(c) = lineitem.columns.iter().find(|c| c.name == agg_col) {
-        if let ColumnData::Float64(v) = &c.data { v } else { return vec![]; }
-    } else { return vec![]; };
+        if let ColumnData::Float64(v) = &c.data {
+            v
+        } else {
+            return vec![];
+        }
+    } else {
+        return vec![];
+    };
 
     let n = lineitem.num_rows;
 
     let mut dict1: Vec<String> = Vec::with_capacity(8);
     for s in g1.iter().flatten() {
-        if !dict1.iter().any(|d| d.as_str() == s.as_str()) { dict1.push(s.clone()); }
-        if dict1.len() >= 255 { break; }
+        if !dict1.iter().any(|d| d.as_str() == s.as_str()) {
+            dict1.push(s.clone());
+        }
+        if dict1.len() >= 255 {
+            break;
+        }
     }
     let mut dict2: Vec<String> = Vec::with_capacity(8);
     for s in g2.iter().flatten() {
-        if !dict2.iter().any(|d| d.as_str() == s.as_str()) { dict2.push(s.clone()); }
-        if dict2.len() >= 255 { break; }
+        if !dict2.iter().any(|d| d.as_str() == s.as_str()) {
+            dict2.push(s.clone());
+        }
+        if dict2.len() >= 255 {
+            break;
+        }
     }
     let nd1 = dict1.len().max(1);
     let nd2 = dict2.len().max(1);
@@ -346,10 +408,12 @@ fn q1_jit_slow(
         .into_par_iter()
         .map(|t| {
             let start = t * chunk;
-            let end   = (start + chunk).min(n);
+            let end = (start + chunk).min(n);
             let mut local = vec![(0.0f64, 0u64); total];
             for row in start..end {
-                if dates.get(row).and_then(|x| *x).unwrap_or(i64::MAX) > shipdate_cutoff { continue; }
+                if dates.get(row).and_then(|x| *x).unwrap_or(i64::MAX) > shipdate_cutoff {
+                    continue;
+                }
                 let s1 = g1.get(row).and_then(|x| x.as_deref()).unwrap_or("");
                 let s2 = g2.get(row).and_then(|x| x.as_deref()).unwrap_or("");
                 let c1 = dict1.iter().position(|d| d.as_str() == s1).unwrap_or(0);
@@ -365,9 +429,14 @@ fn q1_jit_slow(
 
     let mut merged = vec![(0.0f64, 0u64); total];
     for local in local_results {
-        for (i, (s, c)) in local.into_iter().enumerate() { merged[i].0 += s; merged[i].1 += c; }
+        for (i, (s, c)) in local.into_iter().enumerate() {
+            merged[i].0 += s;
+            merged[i].1 += c;
+        }
     }
-    let mut result: Vec<(String, String, f64, u64)> = merged.iter().enumerate()
+    let mut result: Vec<(String, String, f64, u64)> = merged
+        .iter()
+        .enumerate()
         .filter(|(_, (_, c))| *c > 0)
         .map(|(gid, (sum, cnt))| {
             let g1r = dict1.get(gid / nd2).cloned().unwrap_or_default();
@@ -382,10 +451,12 @@ fn q1_jit_slow(
 /// FAST PATH: Q1 with StrDict columns — zero heap pointer dereferences.
 /// The hot loop reads only sequential u8/i64/f64 arrays — fully cache-friendly.
 fn q1_jit_strdict(
-    dates:  &[Option<i64>],
-    codes1: &[u32], dict1: &[String],
-    codes2: &[u32], dict2: &[String],
-    vals:   &[Option<f64>],
+    dates: &[Option<i64>],
+    codes1: &[u32],
+    dict1: &[String],
+    codes2: &[u32],
+    dict2: &[String],
+    vals: &[Option<f64>],
     shipdate_cutoff: i64,
     n: usize,
 ) -> Vec<(String, String, f64, u64)> {
@@ -402,12 +473,14 @@ fn q1_jit_strdict(
         .into_par_iter()
         .map(|t| {
             let start = t * chunk;
-            let end   = (start + chunk).min(n);
+            let end = (start + chunk).min(n);
             let mut local = vec![(0.0f64, 0u64); total];
             for row in start..end {
                 // All three arrays are contiguous — prefetcher works perfectly
                 let date = unsafe { *dates.get_unchecked(row) };
-                if date.unwrap_or(i64::MAX) > shipdate_cutoff { continue; }
+                if date.unwrap_or(i64::MAX) > shipdate_cutoff {
+                    continue;
+                }
                 let c1 = unsafe { *codes1.get_unchecked(row) } as usize;
                 let c2 = unsafe { *codes2.get_unchecked(row) } as usize;
                 let gid = c1 * nd2 + c2;
@@ -424,9 +497,14 @@ fn q1_jit_strdict(
 
     let mut merged = vec![(0.0f64, 0u64); total];
     for local in local_results {
-        for (i, (s, c)) in local.into_iter().enumerate() { merged[i].0 += s; merged[i].1 += c; }
+        for (i, (s, c)) in local.into_iter().enumerate() {
+            merged[i].0 += s;
+            merged[i].1 += c;
+        }
     }
-    let mut result: Vec<(String, String, f64, u64)> = merged.iter().enumerate()
+    let mut result: Vec<(String, String, f64, u64)> = merged
+        .iter()
+        .enumerate()
         .filter(|(_, (_, c))| *c > 0)
         .map(|(gid, (sum, cnt))| {
             let g1r = dict1.get(gid / nd2).cloned().unwrap_or_default();
@@ -441,9 +519,11 @@ fn q1_jit_strdict(
 /// JIT-compiled Q6: 5-condition AND filter + SUM. All columns pre-wired.
 pub fn q6_jit(
     lineitem: &DataBlock,
-    shipdate_lo: i64, shipdate_hi: i64,
-    discount_lo: f64, discount_hi: f64,
-    qty_max:     f64,
+    shipdate_lo: i64,
+    shipdate_hi: i64,
+    discount_lo: f64,
+    discount_hi: f64,
+    qty_max: f64,
 ) -> f64 {
     let shipdate = lineitem.columns.iter().find(|c| c.name == "l_shipdate");
     let discount = lineitem.columns.iter().find(|c| c.name == "l_discount");
@@ -453,8 +533,12 @@ pub fn q6_jit(
     match (shipdate, discount, quantity, extprice) {
         (Some(sd), Some(dc), Some(qty), Some(ep)) => {
             match (&sd.data, &dc.data, &qty.data, &ep.data) {
-                (ColumnData::Int64(sdv), ColumnData::Float64(dcv),
-                 ColumnData::Float64(qtv), ColumnData::Float64(epv)) => {
+                (
+                    ColumnData::Int64(sdv),
+                    ColumnData::Float64(dcv),
+                    ColumnData::Float64(qtv),
+                    ColumnData::Float64(epv),
+                ) => {
                     let n = lineitem.num_rows;
                     let nthreads = rayon::current_num_threads();
                     let chunk = ((n + nthreads - 1) / nthreads).max(1);
@@ -464,16 +548,22 @@ pub fn q6_jit(
                         .into_par_iter()
                         .map(|t| {
                             let start = t * chunk;
-                            let end   = (start + chunk).min(n);
+                            let end = (start + chunk).min(n);
                             let mut s = 0.0f64;
                             // Tight loop — LLVM vectorizes to AVX-512
                             for row in start..end {
                                 let sd = sdv.get(row).and_then(|x| *x).unwrap_or(0);
-                                if sd < shipdate_lo || sd >= shipdate_hi { continue; }
+                                if sd < shipdate_lo || sd >= shipdate_hi {
+                                    continue;
+                                }
                                 let dc = dcv.get(row).and_then(|x| *x).unwrap_or(0.0);
-                                if dc < discount_lo || dc > discount_hi { continue; }
+                                if dc < discount_lo || dc > discount_hi {
+                                    continue;
+                                }
                                 let qt = qtv.get(row).and_then(|x| *x).unwrap_or(f64::MAX);
-                                if qt >= qty_max { continue; }
+                                if qt >= qty_max {
+                                    continue;
+                                }
                                 s += epv.get(row).and_then(|x| *x).unwrap_or(0.0);
                             }
                             s
@@ -498,31 +588,46 @@ mod tests {
 
     fn lineitem_data(n: usize) -> DataBlock {
         let mut rng_state = 42u64;
-        let mut rng = move || -> u64 { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; rng_state };
+        let mut rng = move || -> u64 {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state
+        };
 
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "l_shipdate".into(),   data: ColumnData::Int64(
-                    (0..n).map(|i| Some(19940101 + (i as i64 % 3650))).collect()
-                )},
-                Column { name: "l_returnflag".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 3) as u32).collect(),
-                    dict:  vec!["A".to_string(), "N".to_string(), "R".to_string()],
-                }},
-                Column { name: "l_linestatus".into(), data: ColumnData::StrDict {
-                    codes: (0..n).map(|i| (i % 2) as u32).collect(),
-                    dict:  vec!["O".to_string(), "F".to_string()],
-                }},
-                Column { name: "l_quantity".into(),   data: ColumnData::Float64(
-                    (0..n).map(|i| Some((i % 50 + 1) as f64)).collect()
-                )},
-                Column { name: "l_extprice".into(),   data: ColumnData::Float64(
-                    (0..n).map(|_| Some(rng() as f64 % 100000.0)).collect()
-                )},
-                Column { name: "l_discount".into(),   data: ColumnData::Float64(
-                    (0..n).map(|i| Some((i % 10) as f64 * 0.01)).collect()
-                )},
+                Column {
+                    name: "l_shipdate".into(),
+                    data: ColumnData::Int64((0..n).map(|i| Some(19940101 + (i as i64 % 3650))).collect()),
+                },
+                Column {
+                    name: "l_returnflag".into(),
+                    data: ColumnData::StrDict {
+                        codes: (0..n).map(|i| (i % 3) as u32).collect(),
+                        dict: vec!["A".to_string(), "N".to_string(), "R".to_string()],
+                    },
+                },
+                Column {
+                    name: "l_linestatus".into(),
+                    data: ColumnData::StrDict {
+                        codes: (0..n).map(|i| (i % 2) as u32).collect(),
+                        dict: vec!["O".to_string(), "F".to_string()],
+                    },
+                },
+                Column {
+                    name: "l_quantity".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some((i % 50 + 1) as f64)).collect()),
+                },
+                Column {
+                    name: "l_extprice".into(),
+                    data: ColumnData::Float64((0..n).map(|_| Some(rng() as f64 % 100000.0)).collect()),
+                },
+                Column {
+                    name: "l_discount".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some((i % 10) as f64 * 0.01)).collect()),
+                },
             ],
         }
     }
@@ -560,10 +665,15 @@ mod tests {
         let jit_ms = t0.elapsed().as_secs_f64() * 1000.0 / 3.0;
 
         // Vectorized approach (current best)
-        use kore_vectorized::{CmpOp, ColCondition, VecFilter, VecAgg, AggSpec, GroupBySpec, execute_vectorized};
-        let filter = VecFilter { conditions: vec![
-            ColCondition { col_name: "l_shipdate".into(), op: CmpOp::Le, threshold: 19980902.0, str_value: None },
-        ]};
+        use kore_vectorized::{execute_vectorized, AggSpec, CmpOp, ColCondition, GroupBySpec, VecAgg, VecFilter};
+        let filter = VecFilter {
+            conditions: vec![ColCondition {
+                col_name: "l_shipdate".into(),
+                op: CmpOp::Le,
+                threshold: 19980902.0,
+                str_value: None,
+            }],
+        };
         let group = GroupBySpec {
             group_cols: vec!["l_returnflag".into(), "l_linestatus".into()],
             aggs: vec![AggSpec { input_col: "l_extprice".into(), agg: VecAgg::Sum, output_col: "s".into() }],
@@ -579,8 +689,11 @@ mod tests {
         println!("  kore-vectorized (HashMap): {vec_ms:.1}ms");
         println!("  Speedup: {:.1}x", vec_ms / jit_ms);
         println!("  DuckDB target: ~150ms");
-        if jit_ms < 150.0 { println!("  KORE BEATS DUCKDB on Q1!"); }
-        else { println!("  Gap to DuckDB: {:.1}x", jit_ms / 150.0); }
+        if jit_ms < 150.0 {
+            println!("  KORE BEATS DUCKDB on Q1!");
+        } else {
+            println!("  Gap to DuckDB: {:.1}x", jit_ms / 150.0);
+        }
     }
 
     #[test]
@@ -589,7 +702,9 @@ mod tests {
         let data = lineitem_data(n);
 
         let t0 = Instant::now();
-        for _ in 0..3 { let _ = q6_jit(&data, 19940101, 19950101, 0.05, 0.07, 24.0); }
+        for _ in 0..3 {
+            let _ = q6_jit(&data, 19940101, 19950101, 0.05, 0.07, 24.0);
+        }
         let jit_ms = t0.elapsed().as_secs_f64() * 1000.0 / 3.0;
 
         println!("=== Q6 BENCHMARK ({n} rows) ===");

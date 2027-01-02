@@ -28,16 +28,27 @@ fn main() {
     let mut b = KeyIndexBuilder::new("event_id");
     for f in 0..files {
         let ks = &keys[(f * per) as usize..((f + 1) * per) as usize];
-        b.add_file_keys(&format!("events/{f:06}.kore"), format!("file {f}").as_bytes(), ks.iter().map(|k| Some(k.as_str()))).unwrap();
+        b.add_file_keys(
+            &format!("events/{f:06}.kore"),
+            format!("file {f}").as_bytes(),
+            ks.iter().map(|k| Some(k.as_str())),
+        )
+        .unwrap();
     }
     let idx = b.build().unwrap();
     let build = t.elapsed().as_secs_f64();
     let bytes = idx.to_bytes().to_vec();
     let mut loads = vec![];
-    for _ in 0..reps { let t = Instant::now(); let _ = KeyIndex::from_bytes(&bytes).unwrap(); loads.push(t.elapsed().as_secs_f64() * 1e3); }
+    for _ in 0..reps {
+        let t = Instant::now();
+        let _ = KeyIndex::from_bytes(&bytes).unwrap();
+        loads.push(t.elapsed().as_secs_f64() * 1e3);
+    }
     let t = Instant::now();
     let mut hit = 0;
-    for k in keys.iter().step_by(997) { hit += idx.candidates(k).len(); }
+    for k in keys.iter().step_by(997) {
+        hit += idx.candidates(k).len();
+    }
     let cand = t.elapsed().as_secs_f64() / (n as f64 / 997.0) * 1e6;
     println!("{n} keys, {files} files: {} bytes ({:.2} B/key); build {build:.3}s (incl. one sha256 per file name stub); load+verify ms {loads:.1?}; candidates {cand:.2} us/op ({hit} hits)",
         bytes.len(), bytes.len() as f64 / n as f64);

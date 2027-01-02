@@ -15,13 +15,13 @@ use serde_json::Value as JValue;
 
 #[derive(Debug, Clone)]
 pub struct KafkaTopic {
-    pub name:       String,
+    pub name: String,
     pub partitions: usize,
 }
 
 #[derive(Debug, Clone)]
 pub struct KafkaConfig {
-    pub brokers:  Vec<String>,
+    pub brokers: Vec<String>,
     pub group_id: String,
 }
 
@@ -38,10 +38,10 @@ impl KafkaConfig {
 
 #[derive(Debug, Clone)]
 pub struct StreamBatch {
-    pub topic:     String,
+    pub topic: String,
     pub partition: usize,
-    pub offset:    u64,
-    pub data:      DataBlock,
+    pub offset: u64,
+    pub data: DataBlock,
 }
 
 impl StreamBatch {
@@ -54,21 +54,16 @@ impl StreamBatch {
 
 pub struct KafkaConsumer {
     #[allow(dead_code)]
-    config:     KafkaConfig,
-    topics:     Vec<String>,
+    config: KafkaConfig,
+    topics: Vec<String>,
     // simulated: track next offset per (topic, partition)
-    offsets:    Arc<Mutex<HashMap<(String, usize), u64>>>,
+    offsets: Arc<Mutex<HashMap<(String, usize), u64>>>,
     batch_size: usize,
 }
 
 impl KafkaConsumer {
     pub fn new(config: KafkaConfig, topics: Vec<String>) -> Self {
-        Self {
-            config,
-            topics,
-            offsets: Arc::new(Mutex::new(HashMap::new())),
-            batch_size: 1_000,
-        }
+        Self { config, topics, offsets: Arc::new(Mutex::new(HashMap::new())), batch_size: 1_000 }
     }
 
     pub fn with_batch_size(mut self, n: usize) -> Self {
@@ -78,10 +73,7 @@ impl KafkaConsumer {
 
     /// Simulated poll: generates a synthetic DataBlock per topic.
     pub fn poll_batch(&self, _timeout_ms: u64) -> Vec<StreamBatch> {
-        let now_us = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as i64;
+        let now_us = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as i64;
 
         let mut batches = Vec::new();
         let mut offsets = self.offsets.lock().unwrap();
@@ -92,21 +84,16 @@ impl KafkaConsumer {
             let offset_start = *entry;
 
             let n = self.batch_size;
-            let ids: Vec<Option<i64>> = (0..n)
-                .map(|i| Some((offset_start + i as u64) as i64))
-                .collect();
-            let ts: Vec<Option<i64>> = (0..n)
-                .map(|i| Some(now_us + i as i64 * 1_000))
-                .collect();
-            let vals: Vec<Option<f64>> = (0..n)
-                .map(|i| Some((i as f64 * 3.14) % 100.0))
-                .collect();
+            let ids: Vec<Option<i64>> = (0..n).map(|i| Some((offset_start + i as u64) as i64)).collect();
+            let ts: Vec<Option<i64>> = (0..n).map(|i| Some(now_us + i as i64 * 1_000)).collect();
+            let vals: Vec<Option<f64>> = (0..n).map(|i| Some((i as f64 * 3.14) % 100.0)).collect();
 
             let block = DataBlock::new(vec![
-                Column::int64("event_id",  ids),
-                Column::int64("event_ts",  ts),
-                Column::float64("value",   vals),
-            ]).expect("valid schema");
+                Column::int64("event_id", ids),
+                Column::int64("event_ts", ts),
+                Column::float64("value", vals),
+            ])
+            .expect("valid schema");
 
             *entry += n as u64;
             batches.push(StreamBatch::new(topic.clone(), partition, offset_start, block));
@@ -116,10 +103,7 @@ impl KafkaConsumer {
     }
 
     pub fn committed_offset(&self, topic: &str, partition: usize) -> u64 {
-        self.offsets.lock().unwrap()
-            .get(&(topic.to_string(), partition))
-            .copied()
-            .unwrap_or(0)
+        self.offsets.lock().unwrap().get(&(topic.to_string(), partition)).copied().unwrap_or(0)
     }
 }
 
@@ -157,14 +141,13 @@ fn datablock_to_ndjson(block: &DataBlock) -> String {
         let mut obj = serde_json::Map::new();
         for col in &block.columns {
             let v = match col.data.get_value(r) {
-                Value::Int(i)   => JValue::Number(i.into()),
-                Value::Float(f) => serde_json::Number::from_f64(f)
-                    .map(JValue::Number).unwrap_or(JValue::Null),
-                Value::Bool(b)  => JValue::Bool(b),
-                Value::Str(s)   => JValue::String(s),
+                Value::Int(i) => JValue::Number(i.into()),
+                Value::Float(f) => serde_json::Number::from_f64(f).map(JValue::Number).unwrap_or(JValue::Null),
+                Value::Bool(b) => JValue::Bool(b),
+                Value::Str(s) => JValue::String(s),
                 Value::Array(a) => JValue::Array(a.into_iter().map(|_| JValue::Null).collect()),
-                Value::Map(_)   => JValue::Object(serde_json::Map::new()),
-                Value::Null     => JValue::Null,
+                Value::Map(_) => JValue::Object(serde_json::Map::new()),
+                Value::Null => JValue::Null,
             };
             obj.insert(col.name.clone(), v);
         }
@@ -177,31 +160,27 @@ fn datablock_to_ndjson(block: &DataBlock) -> String {
 // ─── Stream processor ─────────────────────────────────────────────────────────
 
 pub struct StreamProcessor {
-    pub input_topic:  String,
+    pub input_topic: String,
     pub output_topic: String,
     transform: Box<dyn Fn(DataBlock) -> DataBlock + Send + Sync>,
 }
 
 impl StreamProcessor {
     pub fn new(
-        input:  impl Into<String>,
+        input: impl Into<String>,
         output: impl Into<String>,
         transform: impl Fn(DataBlock) -> DataBlock + Send + Sync + 'static,
     ) -> Self {
-        Self {
-            input_topic:  input.into(),
-            output_topic: output.into(),
-            transform:    Box::new(transform),
-        }
+        Self { input_topic: input.into(), output_topic: output.into(), transform: Box::new(transform) }
     }
 
     pub fn run_batch(&self, batch: StreamBatch) -> StreamBatch {
         let out_data = (self.transform)(batch.data);
         StreamBatch {
-            topic:     self.output_topic.clone(),
+            topic: self.output_topic.clone(),
             partition: batch.partition,
-            offset:    batch.offset,
-            data:      out_data,
+            offset: batch.offset,
+            data: out_data,
         }
     }
 }
@@ -210,7 +189,7 @@ impl StreamProcessor {
 
 #[derive(Debug, Clone)]
 pub struct WatermarkTracker {
-    pub max_event_time:    i64,
+    pub max_event_time: i64,
     pub watermark_lag_secs: i64,
 }
 
@@ -237,12 +216,7 @@ impl WatermarkTracker {
 /// tumbling windows (defined by `window_secs`).
 ///
 /// Returns a DataBlock with columns: `window_start`, `group`, `count`, `sum`, `avg`.
-pub fn tumbling_window(
-    batches:     &[StreamBatch],
-    window_secs: u64,
-    group_col:   &str,
-    agg_col:     &str,
-) -> DataBlock {
+pub fn tumbling_window(batches: &[StreamBatch], window_secs: u64, group_col: &str, agg_col: &str) -> DataBlock {
     let window_us = window_secs as i64 * 1_000_000;
 
     // (window_start, group) → (count, sum)
@@ -255,24 +229,23 @@ pub fn tumbling_window(
         let val_col = data.column(agg_col);
 
         for r in 0..data.num_rows {
-            let ts = ts_col
-                .and_then(|c| if let Value::Int(i) = c.data.get_value(r) { Some(i) } else { None })
-                .unwrap_or(0);
+            let ts =
+                ts_col.and_then(|c| if let Value::Int(i) = c.data.get_value(r) { Some(i) } else { None }).unwrap_or(0);
             let window_start = (ts / window_us) * window_us;
 
             let group = grp_col
                 .map(|c| match c.data.get_value(r) {
                     Value::Str(s) => s,
                     Value::Int(i) => i.to_string(),
-                    _             => "null".to_string(),
+                    _ => "null".to_string(),
                 })
                 .unwrap_or_else(|| "all".to_string());
 
             let v = val_col
                 .map(|c| match c.data.get_value(r) {
                     Value::Float(f) => f,
-                    Value::Int(i)   => i as f64,
-                    _               => 0.0,
+                    Value::Int(i) => i as f64,
+                    _ => 0.0,
                 })
                 .unwrap_or(0.0);
 
@@ -282,11 +255,11 @@ pub fn tumbling_window(
         }
     }
 
-    let mut ws_col:  Vec<Option<i64>>   = Vec::new();
+    let mut ws_col: Vec<Option<i64>> = Vec::new();
     let mut grp_col_out: Vec<Option<String>> = Vec::new();
-    let mut cnt_col: Vec<Option<i64>>   = Vec::new();
-    let mut sum_col: Vec<Option<f64>>   = Vec::new();
-    let mut avg_col: Vec<Option<f64>>   = Vec::new();
+    let mut cnt_col: Vec<Option<i64>> = Vec::new();
+    let mut sum_col: Vec<Option<f64>> = Vec::new();
+    let mut avg_col: Vec<Option<f64>> = Vec::new();
 
     let mut entries: Vec<_> = agg.into_iter().collect();
     entries.sort_by_key(|((ws, g), _)| (*ws, g.clone()));
@@ -301,11 +274,12 @@ pub fn tumbling_window(
 
     DataBlock::new(vec![
         Column::int64("window_start", ws_col),
-        Column::str_col("group",      grp_col_out),
-        Column::int64("count",        cnt_col),
-        Column::float64("sum",        sum_col),
-        Column::float64("avg",        avg_col),
-    ]).expect("valid schema")
+        Column::str_col("group", grp_col_out),
+        Column::int64("count", cnt_col),
+        Column::float64("sum", sum_col),
+        Column::float64("avg", avg_col),
+    ])
+    .expect("valid schema")
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -313,11 +287,10 @@ pub fn tumbling_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kore_stream::{Source, Sink};
+    use kore_stream::{Sink, Source};
 
     fn make_consumer() -> KafkaConsumer {
-        KafkaConsumer::new(KafkaConfig::local(), vec!["events".into()])
-            .with_batch_size(1_000)
+        KafkaConsumer::new(KafkaConfig::local(), vec!["events".into()]).with_batch_size(1_000)
     }
 
     #[test]
@@ -393,9 +366,7 @@ mod tests {
         let mut sink = KafkaStreamSink::new(producer, "output".into());
         let block = DataBlock {
             num_rows: 2,
-            columns: vec![
-                Column { name: "x".into(), data: kore_core::ColumnData::Int64(vec![Some(1), Some(2)]) },
-            ],
+            columns: vec![Column { name: "x".into(), data: kore_core::ColumnData::Int64(vec![Some(1), Some(2)]) }],
         };
         sink.write_batch(&block).expect("should write");
     }
@@ -405,7 +376,7 @@ mod tests {
 
 /// Adapts a `KafkaConsumer` into a `kore_stream::Source` for structured streaming.
 pub struct KafkaStreamSource {
-    consumer:   KafkaConsumer,
+    consumer: KafkaConsumer,
     timeout_ms: u64,
 }
 
@@ -431,7 +402,7 @@ impl kore_stream::Source for KafkaStreamSource {
 /// Adapts a `KafkaProducer` into a `kore_stream::Sink` for structured streaming.
 pub struct KafkaStreamSink {
     producer: KafkaProducer,
-    topic:    String,
+    topic: String,
 }
 
 impl KafkaStreamSink {
@@ -442,8 +413,6 @@ impl KafkaStreamSink {
 
 impl kore_stream::Sink for KafkaStreamSink {
     fn write_batch(&mut self, batch: &DataBlock) -> Result<(), kore_core::KoreError> {
-        self.producer.send(&self.topic, batch)
-            .map(|_| ())
-            .map_err(|e| kore_core::KoreError::InvalidArgument(e))
+        self.producer.send(&self.topic, batch).map(|_| ()).map_err(|e| kore_core::KoreError::InvalidArgument(e))
     }
 }

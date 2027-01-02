@@ -21,12 +21,19 @@ thread_local! {
 
 /// One switch. `bit` (0..128) must be unique in the process: 0..=7 are kore-join's, the rest kore-sql's
 /// (`testing.rs`; a unit test in kore-sql `selfcheck.rs` finds a bit used twice).
-pub struct Switch { on: AtomicBool, bit: u128 }
+pub struct Switch {
+    on: AtomicBool,
+    bit: u128,
+}
 
 impl Switch {
-    pub const fn new(bit: u32) -> Self { Switch { on: AtomicBool::new(false), bit: 1u128 << bit } }
+    pub const fn new(bit: u32) -> Self {
+        Switch { on: AtomicBool::new(false), bit: 1u128 << bit }
+    }
     #[inline]
-    pub fn load(&self, o: Ordering) -> bool { self.on.load(o) || CURRENT.with(|c| c.get()) & self.bit != 0 }
+    pub fn load(&self, o: Ordering) -> bool {
+        self.on.load(o) || CURRENT.with(|c| c.get()) & self.bit != 0
+    }
     pub fn store(&self, on: bool, o: Ordering) {
         match CAPTURE.with(|c| c.get()) {
             Some(m) => CAPTURE.with(|c| c.set(Some(if on { m | self.bit } else { m & !self.bit }))),
@@ -38,7 +45,11 @@ impl Switch {
 /// The switches the setters called by `f` turn on, without turning them on.
 pub fn capture(f: impl FnOnce()) -> Overlay {
     struct Restore(Option<u128>);
-    impl Drop for Restore { fn drop(&mut self) { CAPTURE.with(|c| c.set(self.0)); } }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE.with(|c| c.set(self.0));
+        }
+    }
     let _r = Restore(CAPTURE.with(|c| c.replace(Some(0))));
     f();
     Overlay(CAPTURE.with(|c| c.get()).unwrap_or(0))
@@ -46,7 +57,9 @@ pub fn capture(f: impl FnOnce()) -> Overlay {
 
 /// The overlay of the query running on this thread (empty = none).
 #[inline]
-pub fn current() -> Overlay { Overlay(CURRENT.with(|c| c.get())) }
+pub fn current() -> Overlay {
+    Overlay(CURRENT.with(|c| c.get()))
+}
 
 /// Idle pools kept for the next overlay query. A pool serves one query at a time: the thread-local state of a
 /// query (errors, UDFs) must not meet another query's jobs.
@@ -65,15 +78,20 @@ pub fn run_with<R: Send>(o: Overlay, f: impl FnOnce() -> R + Send) -> Result<R, 
     };
     let pool = match idle {
         Some(p) => p,
-        None => rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(STACK)
+        None => rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .stack_size(STACK)
             .thread_name(|i| format!("kore-overlay-{i}"))
             .start_handler(move |_| CURRENT.with(|c| c.set(o.0)))
-            .build().map_err(|e| format!("cannot start threads: {e}"))?,
+            .build()
+            .map_err(|e| format!("cannot start threads: {e}"))?,
     };
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.install(f)));
     {
         let mut g = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if g.len() >= IDLE_MAX { g.remove(0); }
+        if g.len() >= IDLE_MAX {
+            g.remove(0);
+        }
         g.push((o, n, pool));
     }
     r.map_err(|p| std::panic::resume_unwind(p))

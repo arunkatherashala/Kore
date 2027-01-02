@@ -9,8 +9,8 @@
 //! The order is total and consistent with equality: NULL, numbers, booleans, text, arrays, maps. NULL == NULL holds
 //! for `Eq` / `Ord` (so keys can be sorted and stored); only `matches` applies the SQL rule.
 
-use std::cmp::Ordering;
 use kore_core::{DataBlock, KoreError, Value};
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum JoinKey {
@@ -38,10 +38,14 @@ impl JoinKey {
         }
     }
 
-    pub fn is_null(&self) -> bool { matches!(self, JoinKey::Null) }
+    pub fn is_null(&self) -> bool {
+        matches!(self, JoinKey::Null)
+    }
 
     /// SQL join equality: NULL matches nothing.
-    pub fn matches(&self, other: &Self) -> bool { !self.is_null() && self == other }
+    pub fn matches(&self, other: &Self) -> bool {
+        !self.is_null() && self == other
+    }
 
     fn rank(&self) -> u8 {
         match self {
@@ -71,10 +75,18 @@ impl From<&Value> for JoinKey {
 
 /// Order of an integer and a non-NaN float that has no i64 value.
 fn int_vs_float(i: i64, f: f64) -> Ordering {
-    if f >= TWO_63 { return Ordering::Less; }
-    if f < -TWO_63 { return Ordering::Greater; }
+    if f >= TWO_63 {
+        return Ordering::Less;
+    }
+    if f < -TWO_63 {
+        return Ordering::Greater;
+    }
     // f has a fraction here, so it is never equal to i
-    if i <= f.floor() as i64 { Ordering::Less } else { Ordering::Greater }
+    if i <= f.floor() as i64 {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    }
 }
 
 impl Ord for JoinKey {
@@ -88,7 +100,11 @@ impl Ord for JoinKey {
             }
             (Int(i), Float(f)) => {
                 let f = f64::from_bits(*f);
-                if f.is_nan() { Ordering::Less } else { int_vs_float(*i, f) }
+                if f.is_nan() {
+                    Ordering::Less
+                } else {
+                    int_vs_float(*i, f)
+                }
             }
             (Float(_), Int(_)) => other.cmp(self).reverse(),
             (Bool(a), Bool(b)) => a.cmp(b),
@@ -101,7 +117,9 @@ impl Ord for JoinKey {
 }
 
 impl PartialOrd for JoinKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// The key of every row of column `col`.
@@ -116,17 +134,39 @@ mod tests {
 
     #[test]
     fn order_is_total_and_agrees_with_equality() {
-        let floats = [f64::NEG_INFINITY, -1e300, -TWO_63, -1.5, -0.0, 0.0, 0.5, 1.0, 9007199254740992.0, TWO_63, 1e300, f64::INFINITY, f64::NAN];
+        let floats = [
+            f64::NEG_INFINITY,
+            -1e300,
+            -TWO_63,
+            -1.5,
+            -0.0,
+            0.0,
+            0.5,
+            1.0,
+            9007199254740992.0,
+            TWO_63,
+            1e300,
+            f64::INFINITY,
+            f64::NAN,
+        ];
         let ints = [i64::MIN, -2, -1, 0, 1, (1 << 53) + 1, i64::MAX];
         let mut keys: Vec<JoinKey> = floats.iter().map(|&f| JoinKey::from_f64(f)).collect();
         keys.extend(ints.iter().map(|&i| JoinKey::Int(i)));
-        keys.extend([JoinKey::Null, JoinKey::Bool(false), JoinKey::Str(String::new()), JoinKey::Array(vec![]), JoinKey::Map(vec![])]);
+        keys.extend([
+            JoinKey::Null,
+            JoinKey::Bool(false),
+            JoinKey::Str(String::new()),
+            JoinKey::Array(vec![]),
+            JoinKey::Map(vec![]),
+        ]);
         for a in &keys {
             for b in &keys {
                 assert_eq!(a.cmp(b), b.cmp(a).reverse(), "{a:?} {b:?}");
                 assert_eq!(a.cmp(b) == Ordering::Equal, a == b, "{a:?} {b:?}");
                 for c in &keys {
-                    if a <= b && b <= c { assert!(a <= c, "{a:?} {b:?} {c:?}"); }
+                    if a <= b && b <= c {
+                        assert!(a <= c, "{a:?} {b:?} {c:?}");
+                    }
                 }
             }
         }

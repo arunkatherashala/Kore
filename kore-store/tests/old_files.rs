@@ -21,9 +21,13 @@ use std::path::{Path, PathBuf};
 
 const PASSWORD: &[u8] = b"kore-conformance";
 
-fn base() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) }
+fn base() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
 
-fn oracle_path() -> PathBuf { base().join("tests").join("fixtures").join("old_files.digest") }
+fn oracle_path() -> PathBuf {
+    base().join("tests").join("fixtures").join("old_files.digest")
+}
 
 /// (repo-relative name with forward slashes, path) of every committed fixture, sorted.
 fn fixture_files() -> Vec<(String, PathBuf)> {
@@ -34,8 +38,10 @@ fn fixture_files() -> Vec<(String, PathBuf)> {
         ("kore-store/tests/fixtures/dl_log4", b.join("tests").join("fixtures").join("dl_log4")),
         ("conformance", b.join("..").join("conformance")),
     ] {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .flatten().map(|e| e.path())
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .flatten()
+            .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().map_or(false, |e| e == "kore"))
             .collect();
         files.sort();
@@ -48,7 +54,10 @@ fn fixture_files() -> Vec<(String, PathBuf)> {
 }
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
-    for &b in bytes { *h ^= b as u64; *h = h.wrapping_mul(0x100000001b3); }
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    }
 }
 
 fn digest(b: &DataBlock) -> String {
@@ -57,18 +66,46 @@ fn digest(b: &DataBlock) -> String {
         let mut h = 0xcbf29ce484222325u64;
         let mut nulls = 0usize;
         let mut put = |h: &mut u64, v: Option<Vec<u8>>| match v {
-            None => { nulls += 1; fnv(h, &[0]); }
-            Some(bytes) => { fnv(h, &[1]); fnv(h, &bytes); }
+            None => {
+                nulls += 1;
+                fnv(h, &[0]);
+            }
+            Some(bytes) => {
+                fnv(h, &[1]);
+                fnv(h, &bytes);
+            }
         };
         let s = |x: &str| [&(x.len() as u32).to_le_bytes()[..], x.as_bytes()].concat();
         let ty = match &c.data {
-            ColumnData::Int64(v) => { for x in v { put(&mut h, x.map(|x| x.to_le_bytes().to_vec())); } "i64" }
+            ColumnData::Int64(v) => {
+                for x in v {
+                    put(&mut h, x.map(|x| x.to_le_bytes().to_vec()));
+                }
+                "i64"
+            }
             ColumnData::Float64(v) => {
-                for x in v { put(&mut h, x.map(|x| (if x.is_nan() { 0x7FF8_0000_0000_0001u64 } else { x.to_bits() }).to_le_bytes().to_vec())); }
+                for x in v {
+                    put(
+                        &mut h,
+                        x.map(|x| {
+                            (if x.is_nan() { 0x7FF8_0000_0000_0001u64 } else { x.to_bits() }).to_le_bytes().to_vec()
+                        }),
+                    );
+                }
                 "f64"
             }
-            ColumnData::Bool(v) => { for x in v { put(&mut h, x.map(|x| vec![x as u8])); } "bool" }
-            ColumnData::Str(v) => { for x in v { put(&mut h, x.as_deref().map(s)); } "str" }
+            ColumnData::Bool(v) => {
+                for x in v {
+                    put(&mut h, x.map(|x| vec![x as u8]));
+                }
+                "bool"
+            }
+            ColumnData::Str(v) => {
+                for x in v {
+                    put(&mut h, x.as_deref().map(s));
+                }
+                "str"
+            }
             ColumnData::StrDict { codes, dict } => {
                 for &code in codes {
                     put(&mut h, if code == kore_core::DICT_NULL { None } else { Some(s(&dict[code as usize])) });
@@ -89,7 +126,8 @@ fn describe(name: &str, data: &[u8], dicts: &DictSet) -> String {
         KoreReader::from_bytes_decrypt(data, PASSWORD)
     } else {
         KoreReader::from_bytes_with_dicts(data, dicts)
-    }.unwrap_or_else(|e| panic!("{name}: the current reader cannot open this older file: {e}"));
+    }
+    .unwrap_or_else(|e| panic!("{name}: the current reader cannot open this older file: {e}"));
 
     // Without the shared dictionaries a file either reads to the same data or is refused with a
     // clear message; it never decodes to something else.
@@ -113,7 +151,8 @@ fn describe(name: &str, data: &[u8], dicts: &DictSet) -> String {
         let versions = versioned::list_versions(data).unwrap_or_else(|e| panic!("{name}: version list: {e}"));
         assert!(!versions.is_empty(), "{name}: empty version log");
         for (ts, _) in versions {
-            let b = versioned::read_at_with_dicts(data, ts, dicts).unwrap_or_else(|e| panic!("{name} version {ts}: {e}"));
+            let b =
+                versioned::read_at_with_dicts(data, ts, dicts).unwrap_or_else(|e| panic!("{name} version {ts}: {e}"));
             out += &format!("-- version {ts}\n{}", digest(&b));
         }
     }
@@ -124,9 +163,13 @@ fn parse_oracle(text: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let mut cur: Option<(String, String)> = None;
     for line in text.replace("\r\n", "\n").lines() {
-        if line.starts_with('#') || line.is_empty() { continue; }
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("== ") {
-            if let Some((k, v)) = cur.take() { map.insert(k, v); }
+            if let Some((k, v)) = cur.take() {
+                map.insert(k, v);
+            }
             let name = rest.split(' ').next().unwrap().to_string();
             cur = Some((name, format!("{line}\n")));
         } else if let Some((_, v)) = cur.as_mut() {
@@ -134,7 +177,9 @@ fn parse_oracle(text: &str) -> BTreeMap<String, String> {
             *v += "\n";
         }
     }
-    if let Some((k, v)) = cur.take() { map.insert(k, v); }
+    if let Some((k, v)) = cur.take() {
+        map.insert(k, v);
+    }
     map
 }
 
@@ -160,15 +205,20 @@ fn every_committed_old_file_opens_and_decodes_to_the_pinned_data() {
 
     if std::env::var("KORE_REGEN_OLD_FILES").map(|v| v == "1").unwrap_or(false) {
         let mut text = HEADER.to_string();
-        for v in got.values() { text += v; }
+        for v in got.values() {
+            text += v;
+        }
         std::fs::write(oracle_path(), text).unwrap();
     }
 
-    let want = parse_oracle(&std::fs::read_to_string(oracle_path())
-        .expect("tests/fixtures/old_files.digest missing (KORE_REGEN_OLD_FILES=1 to create it)"));
+    let want = parse_oracle(
+        &std::fs::read_to_string(oracle_path())
+            .expect("tests/fixtures/old_files.digest missing (KORE_REGEN_OLD_FILES=1 to create it)"),
+    );
     for (name, text) in &got {
-        let pinned = want.get(name).unwrap_or_else(|| panic!(
-            "{name} has no pinned digest in tests/fixtures/old_files.digest; pin it with KORE_REGEN_OLD_FILES=1"));
+        let pinned = want.get(name).unwrap_or_else(|| {
+            panic!("{name} has no pinned digest in tests/fixtures/old_files.digest; pin it with KORE_REGEN_OLD_FILES=1")
+        });
         assert_eq!(text, pinned, "{name}: the current reader decodes this older file differently than before");
     }
     for name in want.keys() {
@@ -179,7 +229,9 @@ fn every_committed_old_file_opens_and_decodes_to_the_pinned_data() {
 #[test]
 fn oracle_is_parseable_and_nonempty() {
     let text = std::fs::read_to_string(oracle_path()).unwrap_or_default();
-    if text.is_empty() { return; } // created by the test above on first run with KORE_REGEN_OLD_FILES=1
+    if text.is_empty() {
+        return;
+    } // created by the test above on first run with KORE_REGEN_OLD_FILES=1
     let map = parse_oracle(&text);
     assert!(map.len() >= 30, "pinned files: {}", map.len());
     assert!(map.keys().all(|k| Path::new(k).extension().map_or(false, |e| e == "kore")));

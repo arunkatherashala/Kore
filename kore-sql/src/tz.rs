@@ -6,31 +6,56 @@
 use crate::datetime::{civil_from_days, days_from_civil, days_in_month};
 
 #[derive(Clone, Copy)]
-enum Rule { None, Us, Eu, Au }
+enum Rule {
+    None,
+    Us,
+    Eu,
+    Au,
+}
 
-struct Zone { std: i64, rule: Rule, from_year: i64 }
+struct Zone {
+    std: i64,
+    rule: Rule,
+    from_year: i64,
+}
 
 fn parse_offset(s: &str) -> Option<i64> {
-    let (sign, rest) = match s.chars().next()? { '+' => (1, &s[1..]), '-' => (-1, &s[1..]), _ => return None };
+    let (sign, rest) = match s.chars().next()? {
+        '+' => (1, &s[1..]),
+        '-' => (-1, &s[1..]),
+        _ => return None,
+    };
     let mut it = rest.split(':');
     let h: i64 = it.next()?.parse().ok()?;
     let m: i64 = it.next().map(|x| x.parse().ok()).unwrap_or(Some(0))?;
     let sec: i64 = it.next().map(|x| x.parse().ok()).unwrap_or(Some(0))?;
-    if h > 18 || m > 59 || sec > 59 { return None; }
+    if h > 18 || m > 59 || sec > 59 {
+        return None;
+    }
     Some(sign * (h * 3600 + m * 60 + sec))
 }
 
 fn zone_of(name: &str) -> Option<Zone> {
     let n = name.trim();
     let up = n.to_ascii_uppercase();
-    if matches!(up.as_str(), "UTC" | "GMT" | "Z" | "UT" | "ETC/UTC" | "ETC/GMT" | "UCT" | "ZULU") { return Some(Zone { std: 0, rule: Rule::None, from_year: 0 }); }
-    if let Some(off) = parse_offset(n) { return Some(Zone { std: off, rule: Rule::None, from_year: 0 }); }
+    if matches!(up.as_str(), "UTC" | "GMT" | "Z" | "UT" | "ETC/UTC" | "ETC/GMT" | "UCT" | "ZULU") {
+        return Some(Zone { std: 0, rule: Rule::None, from_year: 0 });
+    }
+    if let Some(off) = parse_offset(n) {
+        return Some(Zone { std: off, rule: Rule::None, from_year: 0 });
+    }
     for p in ["UTC", "GMT", "UT"] {
-        if let Some(r) = up.strip_prefix(p) { if let Some(off) = parse_offset(r) { return Some(Zone { std: off, rule: Rule::None, from_year: 0 }); } }
+        if let Some(r) = up.strip_prefix(p) {
+            if let Some(off) = parse_offset(r) {
+                return Some(Zone { std: off, rule: Rule::None, from_year: 0 });
+            }
+        }
     }
     let h = 3600;
     let (std, rule, from) = match n {
-        "America/New_York" | "US/Eastern" | "America/Toronto" | "America/Detroit" | "EST5EDT" => (-5 * h, Rule::Us, 2007),
+        "America/New_York" | "US/Eastern" | "America/Toronto" | "America/Detroit" | "EST5EDT" => {
+            (-5 * h, Rule::Us, 2007)
+        }
         "America/Chicago" | "US/Central" | "CST6CDT" => (-6 * h, Rule::Us, 2007),
         "America/Denver" | "US/Mountain" | "MST7MDT" => (-7 * h, Rule::Us, 2007),
         "America/Los_Angeles" | "US/Pacific" | "America/Vancouver" | "PST8PDT" => (-8 * h, Rule::Us, 2007),
@@ -38,17 +63,20 @@ fn zone_of(name: &str) -> Option<Zone> {
         "America/Phoenix" | "US/Arizona" => (-7 * h, Rule::None, 1968),
         "Pacific/Honolulu" | "US/Hawaii" => (-10 * h, Rule::None, 1947),
         "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" => (0, Rule::Eu, 1996),
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome" | "Europe/Amsterdam" | "Europe/Brussels" | "Europe/Vienna"
-        | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Oslo" | "Europe/Copenhagen" | "Europe/Prague" | "Europe/Warsaw" | "Europe/Budapest"
-        | "Europe/Belgrade" | "Europe/Zagreb" | "Europe/Luxembourg" | "Europe/Monaco" => (h, Rule::Eu, 1996),
-        "Europe/Athens" | "Europe/Helsinki" | "Europe/Kiev" | "Europe/Kyiv" | "Europe/Bucharest" | "Europe/Sofia" | "Europe/Riga"
-        | "Europe/Tallinn" | "Europe/Vilnius" => (2 * h, Rule::Eu, 1996),
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome" | "Europe/Amsterdam" | "Europe/Brussels"
+        | "Europe/Vienna" | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Oslo" | "Europe/Copenhagen"
+        | "Europe/Prague" | "Europe/Warsaw" | "Europe/Budapest" | "Europe/Belgrade" | "Europe/Zagreb"
+        | "Europe/Luxembourg" | "Europe/Monaco" => (h, Rule::Eu, 1996),
+        "Europe/Athens" | "Europe/Helsinki" | "Europe/Kiev" | "Europe/Kyiv" | "Europe/Bucharest" | "Europe/Sofia"
+        | "Europe/Riga" | "Europe/Tallinn" | "Europe/Vilnius" => (2 * h, Rule::Eu, 1996),
         "Australia/Sydney" | "Australia/Melbourne" | "Australia/Canberra" => (10 * h, Rule::Au, 2008),
         "Australia/Brisbane" => (10 * h, Rule::None, 1992),
         "Asia/Kolkata" | "Asia/Calcutta" => (5 * h + 1800, Rule::None, 1946),
         "Asia/Kathmandu" => (5 * h + 2700, Rule::None, 1986),
         "Asia/Tokyo" | "Asia/Seoul" => (9 * h, Rule::None, 1962),
-        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Singapore" | "Asia/Manila" | "Asia/Taipei" => (8 * h, Rule::None, 1992),
+        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Singapore" | "Asia/Manila" | "Asia/Taipei" => {
+            (8 * h, Rule::None, 1992)
+        }
         "Asia/Dubai" => (4 * h, Rule::None, 1920),
         "Asia/Karachi" => (5 * h, Rule::None, 2009),
         "Asia/Dhaka" => (6 * h, Rule::None, 2010),
@@ -102,7 +130,9 @@ fn check_year(z: &Zone, name: &str, t: i64) -> Result<(), String> {
     let y = civil_from_days(t.div_euclid(86400)).0;
     if y < z.from_year || y > 2200 {
         Err(format!("time zone '{name}' is only supported for years {}..2200 (no tz database is bundled)", z.from_year))
-    } else { Ok(()) }
+    } else {
+        Ok(())
+    }
 }
 
 /// Offset (seconds east of UTC) of zone `name` at the UTC instant `utc` (epoch seconds).

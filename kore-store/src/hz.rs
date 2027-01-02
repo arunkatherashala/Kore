@@ -17,7 +17,8 @@ const MAX_DIST: usize = 1 << 20;
 const BLOCK_TOKENS: usize = 1 << 18;
 const CHAIN: usize = 32;
 
-const LBASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LBASE: [u16; 29] =
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
 const LEXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
 
 #[derive(Clone, Copy)]
@@ -299,7 +300,6 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     w.finish()
 }
 
-
 // ── segmented framing used by the kore-store stage ───────────────────────────
 
 /// Uncompressed bytes per independently coded segment (bounds memory; the match window is 1 MiB anyway).
@@ -328,22 +328,37 @@ pub fn decompress_segmented(inp: &[u8], total: usize) -> Result<Vec<u8>, String>
             let b = *inp.get(p).ok_or("hz: truncated frame")?;
             p += 1;
             l |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 { break; }
+            if b & 0x80 == 0 {
+                break;
+            }
             shift += 7;
-            if shift > 56 { return Err("hz: bad frame length".into()); }
+            if shift > 56 {
+                return Err("hz: bad frame length".into());
+            }
         }
-        let end = usize::try_from(l).ok().and_then(|l| p.checked_add(l)).filter(|&e| e <= inp.len())
+        let end = usize::try_from(l)
+            .ok()
+            .and_then(|l| p.checked_add(l))
+            .filter(|&e| e <= inp.len())
             .ok_or("hz: truncated segment")?;
         segs.push(&inp[p..end]);
         p = end;
-        if segs.len() > total + 1 { return Err("hz: too many segments".into()); }
+        if segs.len() > total + 1 {
+            return Err("hz: too many segments".into());
+        }
     }
-    if segs.len() != total.div_ceil(SEGMENT) { return Err("hz: segment count mismatch".into()); }
+    if segs.len() != total.div_ceil(SEGMENT) {
+        return Err("hz: segment count mismatch".into());
+    }
     use rayon::prelude::*;
     let outs: Result<Vec<Vec<u8>>, String> = segs.par_iter().map(|s| decompress_bounded(s, SEGMENT)).collect();
     let mut out = Vec::with_capacity(total);
-    for o in outs? { out.extend_from_slice(&o); }
-    if out.len() != total { return Err("hz: total length mismatch".into()); }
+    for o in outs? {
+        out.extend_from_slice(&o);
+    }
+    if out.len() != total {
+        return Err("hz: total length mismatch".into());
+    }
     Ok(out)
 }
 

@@ -1,19 +1,19 @@
 //! KoreWriter — serialize a DataBlock to bytes / a file.
 
+use crate::{compress, Compression, DType, MAGIC, VERSION};
+use kore_core::{ColumnData, DataBlock};
 use std::env;
 use std::io::{self, Write};
-use kore_core::{ColumnData, DataBlock};
-use crate::{Compression, DType, MAGIC, VERSION, compress};
 
 /// AES-256-GCM encryption marker in kore binary footer.
 const KORE_ENC_MARKER: &[u8] = b"KENC";
 
 /// Encrypt column data with AES-256-GCM using a password-derived key.
 pub fn encrypt_column(data: &[u8], password: &[u8]) -> Result<(Vec<u8>, crate::EncryptionMetadata), String> {
-    use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
     use aes_gcm::Nonce;
-    use sha2::Sha256;
+    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
     use pbkdf2::pbkdf2_hmac;
+    use sha2::Sha256;
 
     let mut salt = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
@@ -37,10 +37,10 @@ pub fn encrypt_column(data: &[u8], password: &[u8]) -> Result<(Vec<u8>, crate::E
 
 /// Decrypt column data with AES-256-GCM.
 pub fn decrypt_column(ciphertext: &[u8], password: &[u8], meta: &crate::EncryptionMetadata) -> Result<Vec<u8>, String> {
-    use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
     use aes_gcm::Nonce;
-    use sha2::Sha256;
+    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
     use pbkdf2::pbkdf2_hmac;
+    use sha2::Sha256;
 
     let mut key = [0u8; 32];
     pbkdf2_hmac::<Sha256>(password, &meta.salt, 100_000, &mut key);
@@ -65,28 +65,34 @@ enum ReadableMode {
 /// Try both LZ4 and Zstd, pick the best.
 /// Returns (compression_codec, compressed) with best ratio.
 fn try_best_compression(comp: Compression, data: Vec<u8>) -> (Compression, Vec<u8>) {
-    if data.len() < 64 { return (comp, data); }  // not worth it for tiny cols
-    
+    if data.len() < 64 {
+        return (comp, data);
+    } // not worth it for tiny cols
+
     // Opt-in (KORE_SHUFFLE=1): also try byte-plane shuffling on fixed-width records. Files that use
     // it carry codec 7, which readers older than this feature reject.
-    let stride = match comp { Compression::Delta => 9, Compression::Rle => 13, Compression::NanRaw => 8, _ => 0 };
-    let try_shuffle = stride > 0 && data.len() % stride == 0
-        && std::env::var("KORE_SHUFFLE").map(|v| v == "1").unwrap_or(false);
+    let stride = match comp {
+        Compression::Delta => 9,
+        Compression::Rle => 13,
+        Compression::NanRaw => 8,
+        _ => 0,
+    };
+    let try_shuffle =
+        stride > 0 && data.len() % stride == 0 && std::env::var("KORE_SHUFFLE").map(|v| v == "1").unwrap_or(false);
 
     let (lz4, (zstd, shuffled)) = rayon::join(
         || lz4_flex::compress_prepend_size(&data),
-        || rayon::join(
-            || compress::zstd_encode(&data),
-            || if try_shuffle { Some(compress::zstd_encode(&compress::byte_shuffle(&data, stride))) } else { None },
-        ),
+        || {
+            rayon::join(
+                || compress::zstd_encode(&data),
+                || if try_shuffle { Some(compress::zstd_encode(&compress::byte_shuffle(&data, stride))) } else { None },
+            )
+        },
     );
 
     // Pick best compression ratio
-    let (mut final_codec, mut final_data) = if lz4.len() < zstd.len() {
-        (Compression::Lz4, lz4)
-    } else {
-        (Compression::Zstd, zstd)
-    };
+    let (mut final_codec, mut final_data) =
+        if lz4.len() < zstd.len() { (Compression::Lz4, lz4) } else { (Compression::Zstd, zstd) };
     if let Some(sh) = shuffled {
         if sh.len() + 1 < final_data.len() {
             let mut payload = vec![stride as u8];
@@ -95,7 +101,7 @@ fn try_best_compression(comp: Compression, data: Vec<u8>) -> (Compression, Vec<u
             final_data = payload;
         }
     }
-    
+
     if final_data.len() < data.len() {
         // Encode the original comp type in first byte so reader can round-trip
         let mut out = vec![comp as u8];
@@ -112,13 +118,7 @@ fn compute_col_stats(data: &ColumnData) -> compress::ColStats {
         ColumnData::Int64(vals) => compress::ColStats::for_int64(vals),
         ColumnData::Float64(vals) => compress::ColStats::for_f64(vals),
         ColumnData::Bool(_) | ColumnData::Str(_) | ColumnData::StrDict { .. } => {
-            compress::ColStats {
-                null_count: 0,
-                min_i64: None,
-                max_i64: None,
-                min_f64: None,
-                max_f64: None,
-            }
+            compress::ColStats { null_count: 0, min_i64: None, max_i64: None, min_f64: None, max_f64: None }
         }
     }
 }
@@ -128,7 +128,9 @@ fn generate_bloom_filter(data: &ColumnData, fpp: f64) -> Option<compress::BloomF
     match data {
         ColumnData::Str(vals) => {
             let non_null: Vec<&String> = vals.iter().filter_map(|v| v.as_ref()).collect();
-            if non_null.is_empty() { return None; }
+            if non_null.is_empty() {
+                return None;
+            }
             let mut bf = compress::BloomFilter::new(non_null.len(), fpp);
             for v in non_null {
                 bf.insert(v.as_bytes());
@@ -162,28 +164,14 @@ fn generate_nonce() -> [u8; 12] {
 /// Create initial version snapshot for MVCC/time travel.
 fn create_version_snapshot(version_id: u32, row_count: u64, block_offset: u64) -> crate::VersionSnapshot {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64;
-    
-    crate::VersionSnapshot {
-        version_id,
-        timestamp,
-        block_offset,
-        row_count,
-        prev_version: None,
-    }
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+
+    crate::VersionSnapshot { version_id, timestamp, block_offset, row_count, prev_version: None }
 }
 
 /// Create default partition spec (no partitioning).
 fn create_default_partition_spec() -> crate::PartitionSpec {
-    crate::PartitionSpec {
-        spec_id: 0,
-        columns: vec![],
-        transforms: vec![],
-        parent_spec_id: None,
-    }
+    crate::PartitionSpec { spec_id: 0, columns: vec![], transforms: vec![], parent_spec_id: None }
 }
 
 /// Check if any rows are deleted (placeholder for future delete tracking).
@@ -218,7 +206,9 @@ impl KoreWriter {
 
     /// Several version-4 files at once, encoded concurrently. Each output is byte-identical to
     /// `to_bytes_compact` of that block alone (only faster in total, e.g. for a bulk rewrite).
-    pub fn to_bytes_compact_many(items: &[(&DataBlock, &crate::CompactOptions)]) -> Result<Vec<Vec<u8>>, kore_core::KoreError> {
+    pub fn to_bytes_compact_many(
+        items: &[(&DataBlock, &crate::CompactOptions)],
+    ) -> Result<Vec<Vec<u8>>, kore_core::KoreError> {
         crate::v4::write_many(items)
     }
 
@@ -230,7 +220,11 @@ impl KoreWriter {
     }
 
     /// Write a version-3 file to `path`.
-    pub fn write_file_with(path: &std::path::Path, block: &DataBlock, opts: &crate::WriteOptions) -> Result<(), kore_core::KoreError> {
+    pub fn write_file_with(
+        path: &std::path::Path,
+        block: &DataBlock,
+        opts: &crate::WriteOptions,
+    ) -> Result<(), kore_core::KoreError> {
         let bytes = Self::to_bytes_with(block, opts)?;
         std::fs::write(path, bytes).map_err(|e| kore_core::KoreError::InvalidArgument(format!("io: {e}")))
     }
@@ -297,10 +291,10 @@ impl KoreWriter {
             w.write_all(&(name_bytes.len() as u16).to_le_bytes())?;
             w.write_all(name_bytes)?;
             let dtype: u8 = match &col.data {
-                ColumnData::Int64(_)       => DType::I64     as u8,
-                ColumnData::Float64(_)     => DType::F64     as u8,
-                ColumnData::Bool(_)        => DType::Bool    as u8,
-                ColumnData::Str(_)         => DType::Str     as u8,
+                ColumnData::Int64(_) => DType::I64 as u8,
+                ColumnData::Float64(_) => DType::F64 as u8,
+                ColumnData::Bool(_) => DType::Bool as u8,
+                ColumnData::Str(_) => DType::Str as u8,
                 ColumnData::StrDict { .. } => DType::StrDict as u8,
             };
             w.write_all(&[dtype])?;
@@ -309,7 +303,9 @@ impl KoreWriter {
         // ── Column data ───────────────────────────────────────────────────
         // Use parallel encoding for massive write speedup on multi-core systems.
         use rayon::prelude::*;
-        let encoded_cols: Vec<(Compression, Vec<u8>, compress::ColStats)> = block.columns.par_iter()
+        let encoded_cols: Vec<(Compression, Vec<u8>, compress::ColStats)> = block
+            .columns
+            .par_iter()
             .map(|col| {
                 let (comp, data) = encode_column(&col.data);
                 let stats = compute_col_stats(&col.data);
@@ -324,7 +320,7 @@ impl KoreWriter {
             // CRC32 checksum for this column
             let checksum = compress::crc32(final_data);
             stats_section.extend_from_slice(&checksum.to_le_bytes());
-            
+
             // Column statistics
             stats_section.push(col_stats.null_count.min(u8::MAX as usize) as u8); // saturate: layout is 1 byte
             if let Some(m) = col_stats.min_i64 {
@@ -337,14 +333,14 @@ impl KoreWriter {
                 stats_section.push(0); // no i64 stats
             }
         }
-        
+
         // ── Column data with inline checksums ──────────────────────────────
         for (final_comp, final_data, _) in encoded_cols {
             w.write_all(&[final_comp as u8])?;
             w.write_all(&(final_data.len() as u64).to_le_bytes())?;
             w.write_all(&final_data)?;
         }
-        
+
         // Write stats section
         w.write_all(&(stats_section.len() as u32).to_le_bytes())?;
         w.write_all(&stats_section)?;
@@ -461,12 +457,22 @@ fn dtype_name(data: &ColumnData) -> &'static str {
 
 fn format_cell(data: &ColumnData, row: usize) -> String {
     match data {
-        ColumnData::Int64(values) => values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string()),
-        ColumnData::Float64(values) => values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string()),
-        ColumnData::Bool(values) => values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string()),
-        ColumnData::Str(values) => values.get(row).and_then(|v| v.as_ref()).cloned().unwrap_or_else(|| "NULL".to_string()),
+        ColumnData::Int64(values) => {
+            values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string())
+        }
+        ColumnData::Float64(values) => {
+            values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string())
+        }
+        ColumnData::Bool(values) => {
+            values.get(row).and_then(|v| *v).map(|v| v.to_string()).unwrap_or_else(|| "NULL".to_string())
+        }
+        ColumnData::Str(values) => {
+            values.get(row).and_then(|v| v.as_ref()).cloned().unwrap_or_else(|| "NULL".to_string())
+        }
         ColumnData::StrDict { codes, dict } => match codes.get(row).copied() {
-            Some(code) if code != kore_core::DICT_NULL => dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string()),
+            Some(code) if code != kore_core::DICT_NULL => {
+                dict.get(code as usize).cloned().unwrap_or_else(|| "NULL".to_string())
+            }
             _ => "NULL".to_string(),
         },
     }
@@ -503,8 +509,8 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
                 (Compression::NanRaw, compress::nan_encode_f64(v))
             }
         }
-        ColumnData::Bool(v)    => (Compression::Raw, compress::raw_encode_bool(v)),
-        ColumnData::Str(v)     => {
+        ColumnData::Bool(v) => (Compression::Raw, compress::raw_encode_bool(v)),
+        ColumnData::Str(v) => {
             // Auto-detect dictionary opportunity for strings.
             // If < 255 unique strings and n > 1000, dictionary is 10x faster/smaller.
             if v.len() > 1000 {
@@ -517,7 +523,10 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
                         if let Some(&code) = map.get(s.as_str()) {
                             codes.push(code);
                         } else {
-                            if dict.len() >= 254 { ok = false; break; }
+                            if dict.len() >= 254 {
+                                ok = false;
+                                break;
+                            }
                             let code = dict.len() as u32;
                             map.insert(s.as_str(), code);
                             dict.push(s.clone());
@@ -538,11 +547,9 @@ fn encode_column(data: &ColumnData) -> (Compression, Vec<u8>) {
             } else {
                 (Compression::Raw, compress::encode_strs(v))
             }
-        },
+        }
         // StrDict: store codes directly (1 byte/row) + tiny dict — no string explosion. Only columns that
         // fit the block get here (`compress::storable`).
-        ColumnData::StrDict { codes, dict } => {
-            (Compression::Raw, compress::encode_strdict(codes, dict))
-        }
+        ColumnData::StrDict { codes, dict } => (Compression::Raw, compress::encode_strdict(codes, dict)),
     }
 }

@@ -13,9 +13,7 @@ const PASS: &str = "t3st-only-pw-9f2c";
 
 fn cfg(args: &[&str], env: &[(&str, &str)]) -> Result<ServerConfig, String> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    ServerConfig::from_sources(&args, |k| {
-        env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-    })
+    ServerConfig::from_sources(&args, |k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 }
 
 #[test]
@@ -108,7 +106,11 @@ fn login(addr: std::net::SocketAddr, user: &str, pw: &str) -> Option<TcpStream> 
     let (t, body) = read_msg(&mut s)?;
     assert_eq!((t, body), (b'R', 3i32.to_be_bytes().to_vec()), "must ask for a password");
     send(&mut s, b'p', pw);
-    if ready(&mut s) { Some(s) } else { None }
+    if ready(&mut s) {
+        Some(s)
+    } else {
+        None
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -155,9 +157,7 @@ async fn library_without_auth_refuses_to_serve() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_auth_loopback_works() {
     let a = start(KoreServer::new("t").allow_no_auth()).await;
-    tokio::task::spawn_blocking(move || assert!(ready(&mut connect(a, "x"))))
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking(move || assert!(ready(&mut connect(a, "x")))).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -203,11 +203,8 @@ fn wait(mut c: Child) -> (Option<i32>, String) {
 
 #[test]
 fn binary_refuses_unsafe_starts() {
-    let cases: [(&[&str], &str); 3] = [
-        (&[], "127.0.0.1:0"),
-        (&[], "0.0.0.0:0"),
-        (&["--insecure-no-auth"], "0.0.0.0:0"),
-    ];
+    let cases: [(&[&str], &str); 3] =
+        [(&[], "127.0.0.1:0"), (&[], "0.0.0.0:0"), (&["--insecure-no-auth"], "0.0.0.0:0")];
     for (args, addr) in cases {
         let (code, err) = wait(command(args, &[("KORE_SERVER_ADDR", addr)]).spawn().unwrap());
         assert_eq!(code, Some(2), "{args:?} {addr}: {err}");

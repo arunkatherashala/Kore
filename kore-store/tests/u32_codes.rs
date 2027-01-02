@@ -4,24 +4,39 @@ use kore_core::{Column, ColumnData, DataBlock, DICT_NULL};
 use kore_store::{compress, dict::DictSet, CompactOptions, KoreReader, KoreWriter, RuleOptions, WriteOptions};
 
 fn sd_block(rows: usize, distinct: usize) -> DataBlock {
-    let codes: Vec<u32> = (0..rows).map(|i| if i % 13 == 5 { DICT_NULL } else { ((i * 7919) % distinct) as u32 }).collect();
+    let codes: Vec<u32> =
+        (0..rows).map(|i| if i % 13 == 5 { DICT_NULL } else { ((i * 7919) % distinct) as u32 }).collect();
     let dict: Vec<String> = (0..distinct).map(|i| format!("id-{i:06}")).collect();
-    DataBlock { num_rows: rows, columns: vec![Column::int64("n", (0..rows as i64).map(Some).collect()), Column::str_dict("k", codes, dict)] }
+    DataBlock {
+        num_rows: rows,
+        columns: vec![Column::int64("n", (0..rows as i64).map(Some).collect()), Column::str_dict("k", codes, dict)],
+    }
 }
 
 fn plain_twin(b: &DataBlock) -> DataBlock {
-    let columns = b.columns.iter().map(|c| match &c.data {
-        ColumnData::StrDict { .. } => Column::str_col(&c.name, c.data.dict_to_str_vec()),
-        _ => c.clone(),
-    }).collect();
+    let columns = b
+        .columns
+        .iter()
+        .map(|c| match &c.data {
+            ColumnData::StrDict { .. } => Column::str_col(&c.name, c.data.dict_to_str_vec()),
+            _ => c.clone(),
+        })
+        .collect();
     DataBlock { columns, num_rows: b.num_rows }
 }
 
 fn values(b: &DataBlock) -> Vec<Vec<Option<String>>> {
-    b.columns.iter().map(|c| (0..c.data.len()).map(|i| match &c.data {
-        ColumnData::Int64(v) => v[i].map(|x| x.to_string()),
-        d => d.get_str(i).map(String::from),
-    }).collect()).collect()
+    b.columns
+        .iter()
+        .map(|c| {
+            (0..c.data.len())
+                .map(|i| match &c.data {
+                    ColumnData::Int64(v) => v[i].map(|x| x.to_string()),
+                    d => d.get_str(i).map(String::from),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 type Writer = (&'static str, fn(&DataBlock) -> Vec<u8>);

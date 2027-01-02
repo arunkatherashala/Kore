@@ -30,7 +30,9 @@ pub const KIND_TRAINED: u8 = 2;
 
 const ZSTD_DICT_MAGIC: [u8; 4] = [0x37, 0xA4, 0x30, 0xEC];
 
-fn bad(m: impl Into<String>) -> KoreError { KoreError::InvalidArgument(m.into()) }
+fn bad(m: impl Into<String>) -> KoreError {
+    KoreError::InvalidArgument(m.into())
+}
 
 /// A loaded, verified shared dictionary. Cheap to clone.
 #[derive(Clone)]
@@ -55,8 +57,12 @@ impl std::fmt::Debug for SharedDict {
 
 impl SharedDict {
     fn build(kind: u8, content: Vec<u8>) -> Result<SharedDict, KoreError> {
-        if content.is_empty() { return Err(bad("empty dictionary")); }
-        if content.len() > MAX_DICT { return Err(bad("dictionary too large")); }
+        if content.is_empty() {
+            return Err(bad("empty dictionary"));
+        }
+        if content.len() > MAX_DICT {
+            return Err(bad("dictionary too large"));
+        }
         let mut bytes = Vec::with_capacity(content.len() + 43);
         bytes.extend_from_slice(DICT_MAGIC);
         bytes.extend_from_slice(&DICT_VERSION.to_le_bytes());
@@ -65,36 +71,51 @@ impl SharedDict {
         bytes.extend_from_slice(&content);
         let id: [u8; 32] = Sha256::digest(&bytes).into();
         bytes.extend_from_slice(&id);
-        Ok(SharedDict { inner: Arc::new(Inner { kind, content, id, bytes, ddict: OnceLock::new(), cdicts: Mutex::new(Vec::new()) }) })
+        Ok(SharedDict {
+            inner: Arc::new(Inner { kind, content, id, bytes, ddict: OnceLock::new(), cdicts: Mutex::new(Vec::new()) }),
+        })
     }
 
     /// Raw-content dictionary (e.g. the text of a first segment). If the bytes happen to start with the
     /// zstd dictionary magic a zero byte is put in front, so zstd always treats them as raw content.
     pub fn from_content(content: &[u8]) -> Result<SharedDict, KoreError> {
         let mut c = Vec::with_capacity(content.len() + 1);
-        if content.len() >= 4 && content[..4] == ZSTD_DICT_MAGIC { c.push(0); }
+        if content.len() >= 4 && content[..4] == ZSTD_DICT_MAGIC {
+            c.push(0);
+        }
         c.extend_from_slice(content);
         Self::build(KIND_RAW, c)
     }
 
     /// zstd-trained dictionary of at most `max_size` bytes from `samples`.
     pub fn train<S: AsRef<[u8]>>(samples: &[S], max_size: usize) -> Result<SharedDict, KoreError> {
-        let d = zstd::dict::from_samples(samples, max_size).map_err(|e| bad(format!("dictionary training failed: {e}")))?;
+        let d =
+            zstd::dict::from_samples(samples, max_size).map_err(|e| bad(format!("dictionary training failed: {e}")))?;
         Self::build(KIND_TRAINED, d)
     }
 
     /// Parse and verify a serialized dictionary object (strict: exact length, known version and kind,
     /// sha256 must match).
     pub fn from_bytes(data: &[u8]) -> Result<SharedDict, KoreError> {
-        if data.len() < 4 + 2 + 1 + 4 + 32 || &data[..4] != DICT_MAGIC { return Err(bad("not a KORE dictionary object")); }
+        if data.len() < 4 + 2 + 1 + 4 + 32 || &data[..4] != DICT_MAGIC {
+            return Err(bad("not a KORE dictionary object"));
+        }
         let ver = u16::from_le_bytes([data[4], data[5]]);
-        if ver != DICT_VERSION { return Err(bad(format!("unsupported dictionary version {ver}"))); }
+        if ver != DICT_VERSION {
+            return Err(bad(format!("unsupported dictionary version {ver}")));
+        }
         let kind = data[6];
-        if kind != KIND_RAW && kind != KIND_TRAINED { return Err(bad(format!("unknown dictionary kind {kind}"))); }
+        if kind != KIND_RAW && kind != KIND_TRAINED {
+            return Err(bad(format!("unknown dictionary kind {kind}")));
+        }
         let len = u32::from_le_bytes(data[7..11].try_into().unwrap()) as usize;
-        if len == 0 || len > MAX_DICT || data.len() != 11 + len + 32 { return Err(bad("dictionary object length mismatch")); }
+        if len == 0 || len > MAX_DICT || data.len() != 11 + len + 32 {
+            return Err(bad("dictionary object length mismatch"));
+        }
         let want: [u8; 32] = Sha256::digest(&data[..11 + len]).into();
-        if want[..] != data[11 + len..] { return Err(bad("dictionary checksum (sha256) mismatch")); }
+        if want[..] != data[11 + len..] {
+            return Err(bad("dictionary checksum (sha256) mismatch"));
+        }
         Self::build(kind, data[11..11 + len].to_vec())
     }
 
@@ -104,13 +125,25 @@ impl SharedDict {
     }
 
     /// The serialized object (what `from_bytes` accepts).
-    pub fn to_bytes(&self) -> &[u8] { &self.inner.bytes }
-    pub fn id(&self) -> [u8; 32] { self.inner.id }
-    pub fn id_hex(&self) -> String { hex(&self.inner.id) }
-    pub fn kind(&self) -> u8 { self.inner.kind }
-    pub fn content(&self) -> &[u8] { &self.inner.content }
+    pub fn to_bytes(&self) -> &[u8] {
+        &self.inner.bytes
+    }
+    pub fn id(&self) -> [u8; 32] {
+        self.inner.id
+    }
+    pub fn id_hex(&self) -> String {
+        hex(&self.inner.id)
+    }
+    pub fn kind(&self) -> u8 {
+        self.inner.kind
+    }
+    pub fn content(&self) -> &[u8] {
+        &self.inner.content
+    }
     /// File name convention for stores that keep dictionaries next to their segments.
-    pub fn file_name(&self) -> String { format!("{}.kdic", self.id_hex()) }
+    pub fn file_name(&self) -> String {
+        format!("{}.kdic", self.id_hex())
+    }
 
     pub(crate) fn compress(&self, raw: &[u8], level: i32) -> Vec<u8> {
         let cd = {
@@ -139,7 +172,10 @@ impl SharedDict {
 pub(crate) fn hex(b: &[u8]) -> String {
     const H: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(b.len() * 2);
-    for &x in b { s.push(H[(x >> 4) as usize] as char); s.push(H[(x & 15) as usize] as char); }
+    for &x in b {
+        s.push(H[(x >> 4) as usize] as char);
+        s.push(H[(x & 15) as usize] as char);
+    }
     s
 }
 
@@ -150,24 +186,51 @@ pub struct DictSet {
 }
 
 impl DictSet {
-    pub fn new() -> Self { DictSet { dicts: vec![] } }
-    pub fn with(mut self, d: SharedDict) -> Self { self.add(d); self }
-    pub fn add(&mut self, d: SharedDict) { if self.get(&d.id()).is_none() { self.dicts.push(d); } }
-    pub fn get(&self, id: &[u8; 32]) -> Option<&SharedDict> { self.dicts.iter().find(|d| &d.id() == id) }
-    pub fn len(&self) -> usize { self.dicts.len() }
-    pub fn is_empty(&self) -> bool { self.dicts.is_empty() }
+    pub fn new() -> Self {
+        DictSet { dicts: vec![] }
+    }
+    pub fn with(mut self, d: SharedDict) -> Self {
+        self.add(d);
+        self
+    }
+    pub fn add(&mut self, d: SharedDict) {
+        if self.get(&d.id()).is_none() {
+            self.dicts.push(d);
+        }
+    }
+    pub fn get(&self, id: &[u8; 32]) -> Option<&SharedDict> {
+        self.dicts.iter().find(|d| &d.id() == id)
+    }
+    pub fn len(&self) -> usize {
+        self.dicts.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dicts.is_empty()
+    }
     /// The dictionaries in the order they were added.
-    pub fn iter(&self) -> std::slice::Iter<'_, SharedDict> { self.dicts.iter() }
+    pub fn iter(&self) -> std::slice::Iter<'_, SharedDict> {
+        self.dicts.iter()
+    }
     /// Their ids, in the order they were added.
-    pub fn ids(&self) -> Vec<[u8; 32]> { self.dicts.iter().map(|d| d.id()).collect() }
+    pub fn ids(&self) -> Vec<[u8; 32]> {
+        self.dicts.iter().map(|d| d.id()).collect()
+    }
     /// Their ids as lowercase hex (`.kdic` file stems), in the order they were added.
-    pub fn ids_hex(&self) -> Vec<String> { self.dicts.iter().map(|d| d.id_hex()).collect() }
-    pub fn contains(&self, id: &[u8; 32]) -> bool { self.get(id).is_some() }
+    pub fn ids_hex(&self) -> Vec<String> {
+        self.dicts.iter().map(|d| d.id_hex()).collect()
+    }
+    pub fn contains(&self, id: &[u8; 32]) -> bool {
+        self.get(id).is_some()
+    }
     /// Load every `*.kdic` object in `dir` (each one verified).
     pub fn load_dir(dir: &std::path::Path) -> Result<DictSet, KoreError> {
         let mut s = DictSet::new();
-        let rd = match std::fs::read_dir(dir) { Ok(r) => r, Err(_) => return Ok(s) };
-        let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |e| e == "kdic")).collect();
+        let rd = match std::fs::read_dir(dir) {
+            Ok(r) => r,
+            Err(_) => return Ok(s),
+        };
+        let mut paths: Vec<_> =
+            rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |e| e == "kdic")).collect();
         paths.sort();
         for p in paths {
             let d = SharedDict::read_file(&p)?;
@@ -183,17 +246,25 @@ impl DictSet {
 impl<'a> IntoIterator for &'a DictSet {
     type Item = &'a SharedDict;
     type IntoIter = std::slice::Iter<'a, SharedDict>;
-    fn into_iter(self) -> Self::IntoIter { self.dicts.iter() }
+    fn into_iter(self) -> Self::IntoIter {
+        self.dicts.iter()
+    }
 }
 
 impl FromIterator<SharedDict> for DictSet {
     fn from_iter<I: IntoIterator<Item = SharedDict>>(it: I) -> Self {
         let mut s = DictSet::new();
-        for d in it { s.add(d); }
+        for d in it {
+            s.add(d);
+        }
         s
     }
 }
 
 impl Extend<SharedDict> for DictSet {
-    fn extend<I: IntoIterator<Item = SharedDict>>(&mut self, it: I) { for d in it { self.add(d); } }
+    fn extend<I: IntoIterator<Item = SharedDict>>(&mut self, it: I) {
+        for d in it {
+            self.add(d);
+        }
+    }
 }

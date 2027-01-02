@@ -1,14 +1,12 @@
 //! Worker — async TCP server that executes shard tasks.
 
+use crate::protocol::{recv_message, send_message, KoreMessage, Operation, ResultPayload, TaskPayload};
+use kore_core::{Column, DataBlock, KoreError};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
-use kore_core::{Column, DataBlock, KoreError};
-use crate::protocol::{
-    recv_message, send_message, KoreMessage, Operation, ResultPayload, TaskPayload,
-};
 
 pub struct Worker {
-    pub id:   String,
+    pub id: String,
     pub addr: String,
 }
 
@@ -20,10 +18,9 @@ impl Worker {
     /// Bind and start serving; returns a JoinHandle so the caller can await it.
     pub fn start(self) -> JoinHandle<Result<(), KoreError>> {
         tokio::spawn(async move {
-            let listener = TcpListener::bind(&self.addr).await
-                .map_err(|e| KoreError::Cluster(
-                    format!("Worker {} bind failed: {}", self.id, e)
-                ))?;
+            let listener = TcpListener::bind(&self.addr)
+                .await
+                .map_err(|e| KoreError::Cluster(format!("Worker {} bind failed: {}", self.id, e)))?;
             loop {
                 match listener.accept().await {
                     Ok((stream, _)) => {
@@ -44,8 +41,8 @@ impl Worker {
 async fn handle_connection(mut stream: TcpStream, worker_id: &str) -> Result<(), KoreError> {
     loop {
         let msg = match recv_message(&mut stream).await {
-            Ok(m)  => m,
-            Err(_) => break,  // connection closed
+            Ok(m) => m,
+            Err(_) => break, // connection closed
         };
 
         match msg {
@@ -66,10 +63,8 @@ async fn handle_connection(mut stream: TcpStream, worker_id: &str) -> Result<(),
 
 fn execute_task(task: TaskPayload) -> ResultPayload {
     let data = match run_operation(&task.operation, &task.data) {
-        Ok(d)  => d,
-        Err(e) => {
-            return ResultPayload { task_id: task.task_id, data: DataBlock::empty(), error: Some(e.to_string()) }
-        }
+        Ok(d) => d,
+        Err(e) => return ResultPayload { task_id: task.task_id, data: DataBlock::empty(), error: Some(e.to_string()) },
     };
     ResultPayload { task_id: task.task_id, data, error: None }
 }
@@ -84,14 +79,11 @@ fn run_operation(op: &Operation, data: &DataBlock) -> Result<DataBlock, KoreErro
         }
 
         Operation::Sum { column } => {
-            let col = data.column(column)
-                .ok_or_else(|| KoreError::ColumnNotFound(column.clone()))?;
-            let sum: f64 = (0..data.num_rows)
-                .filter_map(|i| col.data.get_value(i).as_f64())
-                .sum();
+            let col = data.column(column).ok_or_else(|| KoreError::ColumnNotFound(column.clone()))?;
+            let sum: f64 = (0..data.num_rows).filter_map(|i| col.data.get_value(i).as_f64()).sum();
             DataBlock::new(vec![
                 Column::str_col("column", vec![Some(column.clone())]),
-                Column::float64("sum",    vec![Some(sum)]),
+                Column::float64("sum", vec![Some(sum)]),
             ])
         }
     }

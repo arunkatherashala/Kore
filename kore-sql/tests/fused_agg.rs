@@ -11,30 +11,48 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
 }
 
 fn table(n: usize) -> KqlContext {
     let mut r = Rng(7);
     let modes = ["AIR", "MAIL", "SHIP", "RAIL", "TRUCK"];
     let flags = ["A", "N", "R"];
-    let key: Vec<Option<i64>> = (0..n).map(|_| if r.below(50) == 0 { None } else { Some(r.below(n / 4) as i64) }).collect();
+    let key: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(50) == 0 { None } else { Some(r.below(n / 4) as i64) }).collect();
     let kd: Vec<Option<i64>> = (0..n).map(|_| Some(1000 + r.below(n / 4) as i64)).collect();
     let k2: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(3) as i64)).collect();
-    let qty: Vec<Option<f64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some((r.below(50) + 1) as f64) }).collect();
+    let qty: Vec<Option<f64>> =
+        (0..n).map(|_| if r.below(20) == 0 { None } else { Some((r.below(50) + 1) as f64) }).collect();
     let price: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(100_000) as f64 / 100.0)).collect();
     let disc: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(11) as f64 / 100.0)).collect();
-    let ival: Vec<Option<i64>> = (0..n).map(|_| if r.below(30) == 0 { None } else { Some(r.below(1000) as i64 - 500) }).collect();
-    let date: Vec<Option<String>> = (0..n).map(|_| Some(format!("199{}-{:02}-{:02}", 2 + r.below(7), 1 + r.below(12), 1 + r.below(28)))).collect();
+    let ival: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(30) == 0 { None } else { Some(r.below(1000) as i64 - 500) }).collect();
+    let date: Vec<Option<String>> =
+        (0..n).map(|_| Some(format!("199{}-{:02}-{:02}", 2 + r.below(7), 1 + r.below(12), 1 + r.below(28)))).collect();
     let mode: Vec<Option<String>> = (0..n).map(|_| Some(modes[r.below(5)].to_string())).collect();
     let flag_codes: Vec<u32> = (0..n).map(|_| r.below(3) as u32).collect();
     let skey: Vec<Option<String>> = (0..n).map(|_| Some(format!("k{}", r.below(n / 8)))).collect();
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("k", key), Column::int64("kd", kd), Column::int64("k2", k2), Column::float64("qty", qty), Column::float64("price", price),
-        Column::float64("disc", disc), Column::int64("ival", ival), Column::str_col("d", date), Column::str_col("mode", mode),
-        Column::str_dict("flag", flag_codes, flags.iter().map(|s| s.to_string()).collect()), Column::str_col("sk", skey),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("k", key),
+            Column::int64("kd", kd),
+            Column::int64("k2", k2),
+            Column::float64("qty", qty),
+            Column::float64("price", price),
+            Column::float64("disc", disc),
+            Column::int64("ival", ival),
+            Column::str_col("d", date),
+            Column::str_col("mode", mode),
+            Column::str_dict("flag", flag_codes, flags.iter().map(|s| s.to_string()).collect()),
+            Column::str_col("sk", skey),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -43,7 +61,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.4e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }

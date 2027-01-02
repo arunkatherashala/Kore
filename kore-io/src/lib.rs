@@ -12,11 +12,11 @@
 //! let block2 = NdJsonReader::new("events.ndjson").read().unwrap();
 //! ```
 
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
-use std::fs::File;
-use std::path::{Path, PathBuf};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use rayon::prelude::*;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
 // ── Error type ────────────────────────────────────────────────────────────────
 
@@ -35,7 +35,12 @@ pub enum IoError {
 // ── Type inference ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum InferredType { Int64, Float64, Bool, Str }
+pub enum InferredType {
+    Int64,
+    Float64,
+    Bool,
+    Str,
+}
 
 /// True for values like "01", "007", "-01", "00.5": a leading zero followed by
 /// another digit. Such values are codes (zip, product, state codes), and
@@ -51,13 +56,21 @@ fn has_leading_zero(s: &str) -> bool {
 #[cfg(test)]
 fn infer_type(samples: &[&str]) -> InferredType {
     let non_empty: Vec<&str> = samples.iter().copied().filter(|s| !s.is_empty()).collect();
-    if non_empty.is_empty() { return InferredType::Str; }
-    if non_empty.iter().any(|s| has_leading_zero(s)) { return InferredType::Str; }
+    if non_empty.is_empty() {
+        return InferredType::Str;
+    }
+    if non_empty.iter().any(|s| has_leading_zero(s)) {
+        return InferredType::Str;
+    }
 
-    if non_empty.iter().all(|s| s.parse::<i64>().is_ok()) { return InferredType::Int64; }
-    if non_empty.iter().all(|s| s.parse::<f64>().is_ok()) { return InferredType::Float64; }
+    if non_empty.iter().all(|s| s.parse::<i64>().is_ok()) {
+        return InferredType::Int64;
+    }
+    if non_empty.iter().all(|s| s.parse::<f64>().is_ok()) {
+        return InferredType::Float64;
+    }
 
-    let bool_vals = ["true","false","1","0","yes","no","t","f"];
+    let bool_vals = ["true", "false", "1", "0", "yes", "no", "t", "f"];
     if non_empty.iter().all(|s| bool_vals.contains(&s.to_lowercase().as_str())) {
         return InferredType::Bool;
     }
@@ -66,8 +79,8 @@ fn infer_type(samples: &[&str]) -> InferredType {
 
 fn parse_bool(s: &str) -> Option<bool> {
     match s.to_lowercase().as_str() {
-        "true"|"1"|"yes"|"t" => Some(true),
-        "false"|"0"|"no"|"f" => Some(false),
+        "true" | "1" | "yes" | "t" => Some(true),
+        "false" | "0" | "no" | "f" => Some(false),
         _ => None,
     }
 }
@@ -78,10 +91,10 @@ fn parse_bool(s: &str) -> Option<bool> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MalformedRow {
     /// 1-based data row (not counting the header).
-    pub row:      usize,
+    pub row: usize,
     /// 1-based physical line where the row starts.
-    pub line:     u64,
-    pub fields:   usize,
+    pub line: u64,
+    pub fields: usize,
     pub expected: usize,
     pub unterminated_quote: bool,
 }
@@ -89,40 +102,58 @@ pub struct MalformedRow {
 /// What a CSV load saw besides the data.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CsvReport {
-    pub rows:           usize,
+    pub rows: usize,
     /// Rows with too few fields (padded with NULL) plus rows with too many
     /// (extra fields dropped) plus rows cut off by EOF inside quotes.
     pub malformed_rows: usize,
-    pub short_rows:     usize,
-    pub long_rows:      usize,
+    pub short_rows: usize,
+    pub long_rows: usize,
     pub first_malformed: Option<MalformedRow>,
 }
 
 pub struct CsvReader {
-    path:        PathBuf,
-    delimiter:   u8,
-    has_header:  bool,
-    sample_rows: usize,   // rows to sample for type inference
-    strict:      bool,
-    dict_pct:    usize,   // dictionary rule: distinct values at most this percent of the rows
+    path: PathBuf,
+    delimiter: u8,
+    has_header: bool,
+    sample_rows: usize, // rows to sample for type inference
+    strict: bool,
+    dict_pct: usize, // dictionary rule: distinct values at most this percent of the rows
 }
 
 impl CsvReader {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), delimiter: b',', has_header: true, sample_rows: 1000, strict: false,
-               dict_pct: kore_core::dict::DICT_MAX_PERCENT }
+        Self {
+            path: path.into(),
+            delimiter: b',',
+            has_header: true,
+            sample_rows: 1000,
+            strict: false,
+            dict_pct: kore_core::dict::DICT_MAX_PERCENT,
+        }
     }
 
-    pub fn delimiter(mut self, d: u8) -> Self { self.delimiter = d; self }
-    pub fn no_header(mut self) -> Self { self.has_header = false; self }
+    pub fn delimiter(mut self, d: u8) -> Self {
+        self.delimiter = d;
+        self
+    }
+    pub fn no_header(mut self) -> Self {
+        self.has_header = false;
+        self
+    }
     /// Strict mode: a row with the wrong number of fields (or EOF inside
     /// quotes) is an error. Default (false): short rows are padded with NULL,
     /// extra fields are dropped, and the rows are counted in `CsvReport`.
-    pub fn strict(mut self, on: bool) -> Self { self.strict = on; self }
+    pub fn strict(mut self, on: bool) -> Self {
+        self.strict = on;
+        self
+    }
     /// Dictionary rule for text columns (docs/TEXT_STORAGE.md): a text column of at least 65,536 rows is
     /// stored as `StrDict` when its distinct values are at most `pct` percent of its rows. Default 50;
     /// 0 keeps every text column plain `Str`.
-    pub fn dict_max_percent(mut self, pct: usize) -> Self { self.dict_pct = pct; self }
+    pub fn dict_max_percent(mut self, pct: usize) -> Self {
+        self.dict_pct = pct;
+        self
+    }
 
     pub fn read(&self) -> Result<DataBlock, IoError> {
         self.read_with_report().map(|(b, _)| b)
@@ -130,7 +161,7 @@ impl CsvReader {
 
     /// Like `read`, plus the report (malformed-row count).
     pub fn read_with_report(&self) -> Result<(DataBlock, CsvReport), IoError> {
-        let file   = File::open(&self.path)?;
+        let file = File::open(&self.path)?;
         self.read_from(BufReader::new(file))
     }
 
@@ -154,9 +185,16 @@ impl CsvReader {
     /// Count (or, in strict mode, reject) a record whose shape is wrong.
     fn check_record(&self, rec: &Record, row: usize, n_cols: usize, report: &mut CsvReport) -> Result<(), IoError> {
         let nf = rec.fields.len();
-        if nf == n_cols && !rec.unterminated_quote { return Ok(()); }
-        let bad = MalformedRow { row, line: rec.line, fields: nf, expected: n_cols,
-                                 unterminated_quote: rec.unterminated_quote };
+        if nf == n_cols && !rec.unterminated_quote {
+            return Ok(());
+        }
+        let bad = MalformedRow {
+            row,
+            line: rec.line,
+            fields: nf,
+            expected: n_cols,
+            unterminated_quote: rec.unterminated_quote,
+        };
         if self.strict {
             return Err(IoError::Parse(if bad.unterminated_quote {
                 format!("CSV row {row} (line {}): input ends inside a quoted field", bad.line)
@@ -165,8 +203,14 @@ impl CsvReader {
             }));
         }
         report.malformed_rows += 1;
-        if nf < n_cols { report.short_rows += 1; } else if nf > n_cols { report.long_rows += 1; }
-        if report.first_malformed.is_none() { report.first_malformed = Some(bad); }
+        if nf < n_cols {
+            report.short_rows += 1;
+        } else if nf > n_cols {
+            report.long_rows += 1;
+        }
+        if report.first_malformed.is_none() {
+            report.first_malformed = Some(bad);
+        }
         Ok(())
     }
 
@@ -179,16 +223,15 @@ impl CsvReader {
         if !parser.next_record(&mut rec)? {
             return Ok((DataBlock::empty(), report));
         }
-        let headers: Vec<String> = if self.has_header {
-            rec.strings()?
-        } else {
-            (0..rec.fields.len()).map(|i| format!("col{i}")).collect()
-        };
+        let headers: Vec<String> =
+            if self.has_header { rec.strings()? } else { (0..rec.fields.len()).map(|i| format!("col{i}")).collect() };
         let n_cols = headers.len();
         let mut cols: Vec<ColBuf> = (0..n_cols).map(|_| ColBuf::default()).collect();
         let mut n_rows = 0usize;
         if !self.has_header {
-            if rec.unterminated_quote { self.check_record(&rec, 1, n_cols, &mut report)?; }
+            if rec.unterminated_quote {
+                self.check_record(&rec, 1, n_cols, &mut report)?;
+            }
             push_record(&mut cols, &rec)?;
             n_rows += 1;
         }
@@ -203,9 +246,8 @@ impl CsvReader {
 
         // Build typed columns, one column per task.
         let sample_n = self.sample_rows.min(n_rows);
-        let built: Vec<Result<ColumnData, IoError>> = cols.into_par_iter()
-            .map(|c| c.build(sample_n, self.dict_pct))
-            .collect();
+        let built: Vec<Result<ColumnData, IoError>> =
+            cols.into_par_iter().map(|c| c.build(sample_n, self.dict_pct)).collect();
         let mut columns: Vec<Column> = Vec::with_capacity(n_cols);
         for (name, data) in headers.into_iter().zip(built) {
             columns.push(Column { name, data: data? });
@@ -214,15 +256,16 @@ impl CsvReader {
     }
 }
 
-
 /// Append one record's fields to the column buffers: a short record is
 /// padded with empty (NULL) fields, extra fields are dropped.
 fn push_record(cols: &mut [ColBuf], rec: &Record) -> Result<(), IoError> {
     let nf = rec.fields.len();
     for (ci, c) in cols.iter_mut().enumerate() {
-        if ci < nf { c.bytes.extend_from_slice(rec.field(ci)); }
-        let end = u32::try_from(c.bytes.len()).map_err(|_| IoError::Parse(
-            "CSV column with more than 4 GiB of text is not supported".into()))?;
+        if ci < nf {
+            c.bytes.extend_from_slice(rec.field(ci));
+        }
+        let end = u32::try_from(c.bytes.len())
+            .map_err(|_| IoError::Parse("CSV column with more than 4 GiB of text is not supported".into()))?;
         c.ends.push(end);
     }
     Ok(())
@@ -232,11 +275,14 @@ fn push_record(cols: &mut [ColBuf], rec: &Record) -> Result<(), IoError> {
 #[derive(Default)]
 struct ColBuf {
     bytes: Vec<u8>,
-    ends:  Vec<u32>,
+    ends: Vec<u32>,
 }
 
 /// Raw text of a column that passed UTF-8 validation.
-struct ColText<'a> { s: &'a str, ends: &'a [u32] }
+struct ColText<'a> {
+    s: &'a str,
+    ends: &'a [u32],
+}
 
 impl<'a> ColText<'a> {
     #[inline]
@@ -247,28 +293,48 @@ impl<'a> ColText<'a> {
         &self.s[a..self.ends[i] as usize]
     }
 
-    fn len(&self) -> usize { self.ends.len() }
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
 
     /// Same answer as `infer_type` over rows `0..n`, without collecting.
     fn infer(&self, n: usize) -> InferredType {
         let (mut any, mut int_ok, mut float_ok, mut bool_ok) = (false, true, true, true);
         for i in 0..n {
             let v = self.get(i);
-            if v.is_empty() { continue; }
+            if v.is_empty() {
+                continue;
+            }
             any = true;
-            if has_leading_zero(v) { return InferredType::Str; }
-            if int_ok && v.parse::<i64>().is_err() { int_ok = false; }
+            if has_leading_zero(v) {
+                return InferredType::Str;
+            }
+            if int_ok && v.parse::<i64>().is_err() {
+                int_ok = false;
+            }
             // An i64 always parses as f64, so floats only need checking once
             // the column is known not to be all-integer.
-            if !int_ok && float_ok && v.parse::<f64>().is_err() { float_ok = false; }
-            if bool_ok && parse_bool(v).is_none() { bool_ok = false; }
-            if !int_ok && !float_ok && !bool_ok { return InferredType::Str; }
+            if !int_ok && float_ok && v.parse::<f64>().is_err() {
+                float_ok = false;
+            }
+            if bool_ok && parse_bool(v).is_none() {
+                bool_ok = false;
+            }
+            if !int_ok && !float_ok && !bool_ok {
+                return InferredType::Str;
+            }
         }
-        if !any { InferredType::Str }
-        else if int_ok { InferredType::Int64 }
-        else if float_ok { InferredType::Float64 }
-        else if bool_ok { InferredType::Bool }
-        else { InferredType::Str }
+        if !any {
+            InferredType::Str
+        } else if int_ok {
+            InferredType::Int64
+        } else if float_ok {
+            InferredType::Float64
+        } else if bool_ok {
+            InferredType::Bool
+        } else {
+            InferredType::Str
+        }
     }
 
     /// Parse every row as i64. None if a value is not an integer or is a
@@ -277,8 +343,13 @@ impl<'a> ColText<'a> {
         let mut out = Vec::with_capacity(self.len());
         for i in 0..self.len() {
             let v = self.get(i);
-            if v.is_empty() { out.push(None); continue; }
-            if has_leading_zero(v) { return None; }
+            if v.is_empty() {
+                out.push(None);
+                continue;
+            }
+            if has_leading_zero(v) {
+                return None;
+            }
             out.push(Some(v.parse::<i64>().ok()?));
         }
         Some(out)
@@ -288,8 +359,13 @@ impl<'a> ColText<'a> {
         let mut out = Vec::with_capacity(self.len());
         for i in 0..self.len() {
             let v = self.get(i);
-            if v.is_empty() { out.push(None); continue; }
-            if has_leading_zero(v) { return None; }
+            if v.is_empty() {
+                out.push(None);
+                continue;
+            }
+            if has_leading_zero(v) {
+                return None;
+            }
             out.push(Some(v.parse::<f64>().ok()?));
         }
         Some(out)
@@ -300,13 +376,28 @@ impl<'a> ColText<'a> {
     fn text(&self, dict_pct: usize) -> ColumnData {
         let n = self.len();
         let max = kore_core::dict::dict_max_distinct_pct(n, dict_pct);
-        if let Some(d) = kore_core::dict::dict_encode(n, max, |i| { let v = self.get(i); if v.is_empty() { None } else { Some(v) } }) {
+        if let Some(d) = kore_core::dict::dict_encode(n, max, |i| {
+            let v = self.get(i);
+            if v.is_empty() {
+                None
+            } else {
+                Some(v)
+            }
+        }) {
             return d;
         }
-        ColumnData::Str((0..n).map(|i| {
-            let v = self.get(i);
-            if v.is_empty() { None } else { Some(v.to_string()) }
-        }).collect())
+        ColumnData::Str(
+            (0..n)
+                .map(|i| {
+                    let v = self.get(i);
+                    if v.is_empty() {
+                        None
+                    } else {
+                        Some(v.to_string())
+                    }
+                })
+                .collect(),
+        )
     }
 }
 
@@ -315,15 +406,22 @@ impl ColBuf {
     /// `sample_n` rows; a non-text type must then hold for the whole column,
     /// otherwise the type is re-inferred over the whole column.
     fn build(self, sample_n: usize, dict_pct: usize) -> Result<ColumnData, IoError> {
-        let s = std::str::from_utf8(&self.bytes).map_err(|_| IoError::Io(io::Error::new(
-            io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")))?;
+        let s = std::str::from_utf8(&self.bytes).map_err(|_| {
+            IoError::Io(io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+        })?;
         let t = ColText { s, ends: &self.ends };
         let n = t.len();
         let mut typ = t.infer(sample_n);
         if typ == InferredType::Int64 {
-            match t.try_int() { Some(v) => return Ok(ColumnData::Int64(v)), None => typ = t.infer(n) }
+            match t.try_int() {
+                Some(v) => return Ok(ColumnData::Int64(v)),
+                None => typ = t.infer(n),
+            }
         } else if typ == InferredType::Float64 {
-            match t.try_float() { Some(v) => return Ok(ColumnData::Float64(v)), None => typ = t.infer(n) }
+            match t.try_float() {
+                Some(v) => return Ok(ColumnData::Float64(v)),
+                None => typ = t.infer(n),
+            }
         } else if typ == InferredType::Bool && sample_n < n {
             typ = t.infer(n);
         }
@@ -341,7 +439,7 @@ impl ColBuf {
 /// One CSV record: the unescaped bytes of all fields, and each field's range.
 #[derive(Default)]
 struct Record {
-    buf:    Vec<u8>,
+    buf: Vec<u8>,
     fields: Vec<(usize, usize)>,
     /// The input ended inside a quoted field.
     unterminated_quote: bool,
@@ -356,14 +454,16 @@ impl Record {
     }
 
     fn strings(&self) -> Result<Vec<String>, IoError> {
-        (0..self.fields.len()).map(|i| {
-            String::from_utf8(self.field(i).to_vec()).map_err(|_| self.utf8_error())
-        }).collect()
+        (0..self.fields.len())
+            .map(|i| String::from_utf8(self.field(i).to_vec()).map_err(|_| self.utf8_error()))
+            .collect()
     }
 
     fn utf8_error(&self) -> IoError {
-        IoError::Io(io::Error::new(io::ErrorKind::InvalidData,
-            format!("stream did not contain valid UTF-8 (record at line {})", self.line)))
+        IoError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("stream did not contain valid UTF-8 (record at line {})", self.line),
+        ))
     }
 }
 
@@ -389,14 +489,16 @@ enum PState {
 /// a closing quote is appended, and EOF inside quotes ends the record (flagged
 /// in `Record::unterminated_quote`).
 struct RecordParser<R> {
-    reader:  R,
-    delim:   u8,
-    line:    u64,
+    reader: R,
+    delim: u8,
+    line: u64,
     started: bool,
 }
 
 impl<R: BufRead> RecordParser<R> {
-    fn new(reader: R, delim: u8) -> Self { Self { reader, delim, line: 1, started: false } }
+    fn new(reader: R, delim: u8) -> Self {
+        Self { reader, delim, line: 1, started: false }
+    }
 
     #[inline]
     fn end_field(rec: &mut Record, start: usize, quoted: bool) {
@@ -424,28 +526,43 @@ impl<R: BufRead> RecordParser<R> {
             };
             let n = chunk.len();
             if n == 0 {
-                if !any { return Ok(false); }
-                if state == PState::Quoted { rec.unterminated_quote = true; }
+                if !any {
+                    return Ok(false);
+                }
+                if state == PState::Quoted {
+                    rec.unterminated_quote = true;
+                }
                 Self::end_field(rec, fstart, quoted);
                 return Ok(true);
             }
             let mut i = 0usize;
             if !self.started {
                 self.started = true;
-                if chunk.starts_with(&[0xEF, 0xBB, 0xBF]) { i = 3; } // UTF-8 BOM
+                if chunk.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    i = 3;
+                } // UTF-8 BOM
             }
-            if i < n { any = true; }
+            if i < n {
+                any = true;
+            }
             while i < n {
                 match state {
                     PState::Start => match chunk[i] {
-                        b'"' => { state = PState::Quoted; quoted = true; i += 1; }
+                        b'"' => {
+                            state = PState::Quoted;
+                            quoted = true;
+                            i += 1;
+                        }
                         b' ' | b'\t' | b'\r' => i += 1,
                         _ => state = PState::Unquoted,
                     },
                     PState::Unquoted => {
                         // Copy the run up to the next delimiter or LF.
                         match chunk[i..].iter().position(|&c| c == d || c == b'\n') {
-                            None => { rec.buf.extend_from_slice(&chunk[i..]); i = n; }
+                            None => {
+                                rec.buf.extend_from_slice(&chunk[i..]);
+                                i = n;
+                            }
                             Some(k) => {
                                 rec.buf.extend_from_slice(&chunk[i..i + k]);
                                 let c = chunk[i + k];
@@ -469,11 +586,19 @@ impl<R: BufRead> RecordParser<R> {
                         self.line += run.iter().filter(|&&c| c == b'\n').count() as u64;
                         rec.buf.extend_from_slice(run);
                         i += k;
-                        if q.is_some() { state = PState::QuoteInQuoted; i += 1; }
+                        if q.is_some() {
+                            state = PState::QuoteInQuoted;
+                            i += 1;
+                        }
                     }
                     PState::QuoteInQuoted => {
-                        if chunk[i] == b'"' { rec.buf.push(b'"'); state = PState::Quoted; i += 1; }
-                        else { state = PState::AfterQuoted; }
+                        if chunk[i] == b'"' {
+                            rec.buf.push(b'"');
+                            state = PState::Quoted;
+                            i += 1;
+                        } else {
+                            state = PState::AfterQuoted;
+                        }
                     }
                     PState::AfterQuoted => match chunk[i] {
                         b' ' | b'\t' | b'\r' => i += 1,
@@ -489,13 +614,19 @@ impl<R: BufRead> RecordParser<R> {
 
 /// ASCII bytes that `str::trim` removes.
 #[inline]
-fn is_ws(c: u8) -> bool { matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) }
+fn is_ws(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
 
 /// Trim the byte range `buf[a..b]` the way `str::trim` would.
 #[inline]
 fn trim_range(buf: &[u8], mut a: usize, mut b: usize) -> (usize, usize) {
-    while a < b && is_ws(buf[a]) { a += 1; }
-    while b > a && is_ws(buf[b - 1]) { b -= 1; }
+    while a < b && is_ws(buf[a]) {
+        a += 1;
+    }
+    while b > a && is_ws(buf[b - 1]) {
+        b -= 1;
+    }
     // A non-ASCII edge may be Unicode whitespace (e.g. U+00A0): use str::trim.
     if a < b && (buf[a] >= 0x80 || buf[b - 1] >= 0x80) {
         if let Ok(s) = std::str::from_utf8(&buf[a..b]) {
@@ -513,8 +644,8 @@ pub struct CsvWriter;
 
 impl CsvWriter {
     pub fn write_file(block: &DataBlock, path: impl AsRef<Path>) -> io::Result<()> {
-        let file   = File::create(path)?;
-        let mut w  = BufWriter::new(file);
+        let file = File::create(path)?;
+        let mut w = BufWriter::new(file);
         w.write_all(Self::to_string(block).as_bytes())
     }
 
@@ -526,23 +657,33 @@ impl CsvWriter {
         out.push('\n');
         // Rows
         for i in 0..block.num_rows {
-            let row: Vec<String> = block.columns.iter().map(|c| {
-                match &c.data {
-                    ColumnData::Int64(v)   => v.get(i).and_then(|x| *x).map(|n| n.to_string()).unwrap_or_default(),
+            let row: Vec<String> = block
+                .columns
+                .iter()
+                .map(|c| match &c.data {
+                    ColumnData::Int64(v) => v.get(i).and_then(|x| *x).map(|n| n.to_string()).unwrap_or_default(),
                     ColumnData::Float64(v) => v.get(i).and_then(|x| *x).map(|f| format!("{f}")).unwrap_or_default(),
-                    ColumnData::Bool(v)    => v.get(i).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
-                    ColumnData::Str(v)     => v.get(i).and_then(|x| x.as_deref())
+                    ColumnData::Bool(v) => v.get(i).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
+                    ColumnData::Str(v) => v
+                        .get(i)
+                        .and_then(|x| x.as_deref())
                         .map(|s| if s.contains(',') { format!("\"{s}\"") } else { s.to_string() })
                         .unwrap_or_default(),
                     ColumnData::StrDict { codes, dict } => {
                         let c = codes.get(i).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { String::new() } else {
+                        if c == u32::MAX {
+                            String::new()
+                        } else {
                             let s = dict.get(c as usize).map(|s| s.as_str()).unwrap_or("");
-                            if s.contains(',') { format!("\"{}\"", s) } else { s.to_string() }
+                            if s.contains(',') {
+                                format!("\"{}\"", s)
+                            } else {
+                                s.to_string()
+                            }
                         }
                     }
-                }
-            }).collect();
+                })
+                .collect();
             out.push_str(&row.join(","));
             out.push('\n');
         }
@@ -557,18 +698,23 @@ pub struct NdJsonReader {
 }
 
 impl NdJsonReader {
-    pub fn new(path: impl Into<PathBuf>) -> Self { Self { path: path.into() } }
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
 
     pub fn read(&self) -> Result<DataBlock, IoError> {
-        let file   = File::open(&self.path)?;
+        let file = File::open(&self.path)?;
         let reader = BufReader::new(file);
-        let records: Vec<serde_json::Value> = reader.lines()
+        let records: Vec<serde_json::Value> = reader
+            .lines()
             .filter_map(|l| l.ok())
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(&l))
             .collect::<serde_json::Result<_>>()?;
 
-        if records.is_empty() { return Ok(DataBlock::empty()); }
+        if records.is_empty() {
+            return Ok(DataBlock::empty());
+        }
 
         // Collect all keys
         let keys: Vec<String> = {
@@ -580,26 +726,19 @@ impl NdJsonReader {
         let mut columns: Vec<Column> = Vec::new();
 
         for key in &keys {
-            let vals: Vec<&serde_json::Value> = records.iter()
-                .map(|r| r.get(key).unwrap_or(&serde_json::Value::Null))
-                .collect();
+            let vals: Vec<&serde_json::Value> =
+                records.iter().map(|r| r.get(key).unwrap_or(&serde_json::Value::Null)).collect();
 
             // Infer type from first non-null
             let first_non_null = vals.iter().find(|v| !v.is_null());
 
             let data = match first_non_null {
-                Some(serde_json::Value::Bool(_)) => ColumnData::Bool(
-                    vals.iter().map(|v| v.as_bool()).collect()
-                ),
-                Some(serde_json::Value::Number(n)) if n.is_i64() => ColumnData::Int64(
-                    vals.iter().map(|v| v.as_i64()).collect()
-                ),
-                Some(serde_json::Value::Number(_)) => ColumnData::Float64(
-                    vals.iter().map(|v| v.as_f64()).collect()
-                ),
-                _ => ColumnData::Str(
-                    vals.iter().map(|v| v.as_str().map(|s| s.to_string())).collect()
-                ),
+                Some(serde_json::Value::Bool(_)) => ColumnData::Bool(vals.iter().map(|v| v.as_bool()).collect()),
+                Some(serde_json::Value::Number(n)) if n.is_i64() => {
+                    ColumnData::Int64(vals.iter().map(|v| v.as_i64()).collect())
+                }
+                Some(serde_json::Value::Number(_)) => ColumnData::Float64(vals.iter().map(|v| v.as_f64()).collect()),
+                _ => ColumnData::Str(vals.iter().map(|v| v.as_str().map(|s| s.to_string())).collect()),
             };
             columns.push(Column { name: key.clone(), data });
         }
@@ -610,7 +749,7 @@ impl NdJsonReader {
 
 fn indexmap_like(records: &[serde_json::Value]) -> Vec<String> {
     let mut seen = std::collections::LinkedList::new();
-    let mut set  = std::collections::HashSet::new();
+    let mut set = std::collections::HashSet::new();
     for rec in records {
         if let Some(obj) = rec.as_object() {
             for k in obj.keys() {
@@ -639,24 +778,50 @@ impl NdJsonWriter {
     }
 
     pub fn to_lines(block: &DataBlock) -> Vec<String> {
-        (0..block.num_rows).map(|i| {
-            let obj: serde_json::Map<String, serde_json::Value> = block.columns.iter()
-                .map(|c| {
-                    let val = match &c.data {
-                        ColumnData::Int64(v)   => v.get(i).and_then(|x| *x).map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
-                        ColumnData::Float64(v) => v.get(i).and_then(|x| *x).map(|f| serde_json::json!(f)).unwrap_or(serde_json::Value::Null),
-                        ColumnData::Bool(v)    => v.get(i).and_then(|x| *x).map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null),
-                        ColumnData::Str(v)     => v.get(i).and_then(|x| x.as_deref()).map(|s| serde_json::Value::String(s.to_string())).unwrap_or(serde_json::Value::Null),
-                        ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
-                            if c == u32::MAX { serde_json::Value::Null } else { dict.get(c as usize).map(|s| serde_json::Value::String(s.clone())).unwrap_or(serde_json::Value::Null) }
-                        }
-                    };
-                    (c.name.clone(), val)
-                })
-                .collect();
-            serde_json::to_string(&serde_json::Value::Object(obj)).unwrap_or_default()
-        }).collect()
+        (0..block.num_rows)
+            .map(|i| {
+                let obj: serde_json::Map<String, serde_json::Value> = block
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        let val = match &c.data {
+                            ColumnData::Int64(v) => v
+                                .get(i)
+                                .and_then(|x| *x)
+                                .map(serde_json::Value::from)
+                                .unwrap_or(serde_json::Value::Null),
+                            ColumnData::Float64(v) => v
+                                .get(i)
+                                .and_then(|x| *x)
+                                .map(|f| serde_json::json!(f))
+                                .unwrap_or(serde_json::Value::Null),
+                            ColumnData::Bool(v) => v
+                                .get(i)
+                                .and_then(|x| *x)
+                                .map(serde_json::Value::Bool)
+                                .unwrap_or(serde_json::Value::Null),
+                            ColumnData::Str(v) => v
+                                .get(i)
+                                .and_then(|x| x.as_deref())
+                                .map(|s| serde_json::Value::String(s.to_string()))
+                                .unwrap_or(serde_json::Value::Null),
+                            ColumnData::StrDict { codes, dict } => {
+                                let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                                if c == u32::MAX {
+                                    serde_json::Value::Null
+                                } else {
+                                    dict.get(c as usize)
+                                        .map(|s| serde_json::Value::String(s.clone()))
+                                        .unwrap_or(serde_json::Value::Null)
+                                }
+                            }
+                        };
+                        (c.name.clone(), val)
+                    })
+                    .collect();
+                serde_json::to_string(&serde_json::Value::Object(obj)).unwrap_or_default()
+            })
+            .collect()
     }
 }
 
@@ -671,10 +836,11 @@ mod tests {
 
     fn simple_block() -> DataBlock {
         DataBlock::new(vec![
-            Column::int64("id",   vec![Some(1), Some(2), Some(3)]),
+            Column::int64("id", vec![Some(1), Some(2), Some(3)]),
             Column::float64("val", vec![Some(1.5), Some(2.5), Some(3.5)]),
             Column::str_col("name", vec![Some("Alice".into()), Some("Bob".into()), Some("Carol".into())]),
-        ]).unwrap()
+        ])
+        .unwrap()
     }
 
     #[test]
@@ -684,7 +850,7 @@ mod tests {
         assert!(csv.contains("id,val,name"));
         assert!(csv.contains("Alice"));
         // Write to temp file and read back
-        let dir  = std::env::temp_dir();
+        let dir = std::env::temp_dir();
         let path = dir.join("kore_io_test.csv");
         std::fs::write(&path, &csv).unwrap();
         let block2 = CsvReader::new(&path).read().unwrap();
@@ -695,11 +861,11 @@ mod tests {
     #[test]
     fn test_csv_from_bytes_matches_file_read() {
         let csv = "id,score,name,flag\n1,3.5,Alice,true\n2,,Bob,false\n3,1.25,,true\n";
-        let dir  = std::env::temp_dir().join("kore_io_csv_bytes_test");
+        let dir = std::env::temp_dir().join("kore_io_csv_bytes_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("b.csv");
         std::fs::write(&path, csv).unwrap();
-        let from_file  = CsvReader::new(&path).read().unwrap();
+        let from_file = CsvReader::new(&path).read().unwrap();
         let from_bytes = CsvReader::from_bytes(csv.as_bytes()).unwrap();
         assert_eq!(from_file.num_rows, from_bytes.num_rows);
         assert_eq!(from_file.columns.len(), from_bytes.columns.len());
@@ -720,7 +886,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("Alice"));
 
-        let dir  = std::env::temp_dir();
+        let dir = std::env::temp_dir();
         let path = dir.join("kore_io_test.ndjson");
         std::fs::write(&path, lines.join("\n")).unwrap();
         let block2 = NdJsonReader::new(&path).read().unwrap();
@@ -778,10 +944,15 @@ mod tests {
     fn test_types_late_float_and_late_leading_zero() {
         // Int in the sample, a float later -> Float64 (not NULL).
         let mut s = String::from("v,z\n");
-        for i in 0..1100 { s.push_str(&format!("{i},{i}\n")); }
+        for i in 0..1100 {
+            s.push_str(&format!("{i},{i}\n"));
+        }
         s.push_str("2.5,007\n");
         let b = CsvReader::from_bytes(s.as_bytes()).unwrap();
-        assert_eq!(b.columns[0].data, ColumnData::Float64((0..1100).map(|i| Some(i as f64)).chain([Some(2.5)]).collect()));
+        assert_eq!(
+            b.columns[0].data,
+            ColumnData::Float64((0..1100).map(|i| Some(i as f64)).chain([Some(2.5)]).collect())
+        );
         // A leading-zero code past the sample turns the column into text.
         let ColumnData::Str(z) = &b.columns[1].data else { panic!("z should be Str") };
         assert_eq!(z[1100].as_deref(), Some("007"));
@@ -797,9 +968,11 @@ mod tests {
         std::fs::write(&path, csv).unwrap();
         let from_file = CsvReader::new(&path).read().unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        vec![from_file,
-             CsvReader::from_bytes(csv.as_bytes()).unwrap(),
-             CsvReader::new("unused").read_bytes(csv.as_bytes()).unwrap()]
+        vec![
+            from_file,
+            CsvReader::from_bytes(csv.as_bytes()).unwrap(),
+            CsvReader::new("unused").read_bytes(csv.as_bytes()).unwrap(),
+        ]
     }
 
     fn strs(b: &DataBlock, name: &str) -> Vec<Option<String>> {
@@ -821,10 +994,21 @@ mod tests {
         for b in all_readers(csv, "c1") {
             assert_eq!(b.num_rows, 4);
             // Quoted commas and line breaks do not shift the columns after them.
-            assert_eq!(strs(&b, "tail"), vec![Some("t1".into()), Some("t2".into()), Some("t3".into()), Some("t4".into())]);
-            assert!(matches!(&b.columns[0].data, ColumnData::Int64(v) if *v == vec![Some(1), Some(2), Some(3), Some(4)]));
-            assert_eq!(strs(&b, "name"), vec![Some("Smith, Ann".into()), Some("two\nlines".into()), Some("x".into()), None]);
-            assert_eq!(strs(&b, "note"), vec![Some("plain".into()), Some("say \"hi\", ok".into()), Some("a\r\nb".into()), Some("\"".into())]);
+            assert_eq!(
+                strs(&b, "tail"),
+                vec![Some("t1".into()), Some("t2".into()), Some("t3".into()), Some("t4".into())]
+            );
+            assert!(
+                matches!(&b.columns[0].data, ColumnData::Int64(v) if *v == vec![Some(1), Some(2), Some(3), Some(4)])
+            );
+            assert_eq!(
+                strs(&b, "name"),
+                vec![Some("Smith, Ann".into()), Some("two\nlines".into()), Some("x".into()), None]
+            );
+            assert_eq!(
+                strs(&b, "note"),
+                vec![Some("plain".into()), Some("say \"hi\", ok".into()), Some("a\r\nb".into()), Some("\"".into())]
+            );
         }
         // Quoted header names, a delimiter other than comma inside quotes.
         let b = CsvReader::new("unused").delimiter(b';').read_bytes(b"\"a;b\";c\n\"1;2\";3\n").unwrap();
@@ -837,8 +1021,12 @@ mod tests {
 
     #[test]
     fn test_has_leading_zero() {
-        for v in ["01", "00", "007", "-01", "+01", "00.5", "0123456789"] { assert!(has_leading_zero(v), "{v}"); }
-        for v in ["0", "0.5", "-0", "-0.5", "10", "1", "", "-", "0e5", "0x1", "abc"] { assert!(!has_leading_zero(v), "{v}"); }
+        for v in ["01", "00", "007", "-01", "+01", "00.5", "0123456789"] {
+            assert!(has_leading_zero(v), "{v}");
+        }
+        for v in ["0", "0.5", "-0", "-0.5", "10", "1", "", "-", "0e5", "0x1", "abc"] {
+            assert!(!has_leading_zero(v), "{v}");
+        }
         assert_eq!(infer_type(&["0", "1", "10"]), InferredType::Int64);
         assert_eq!(infer_type(&["0.5", "0", "-0.25"]), InferredType::Float64);
         assert_eq!(infer_type(&["01", "2"]), InferredType::Str);
@@ -861,7 +1049,9 @@ mod tests {
         // Empty values after the sample do not change the type; a code with an
         // empty value after the sample still turns the column into text.
         let mut s = String::from("n,c\n");
-        for i in 0..1100 { s.push_str(&format!("{i},{i}\n")); }
+        for i in 0..1100 {
+            s.push_str(&format!("{i},{i}\n"));
+        }
         s.push_str(",\n,01\n");
         let b = CsvReader::from_bytes(s.as_bytes()).unwrap();
         let ColumnData::Int64(n) = &b.columns[0].data else { panic!("n should be Int64") };
@@ -879,10 +1069,18 @@ mod tests {
         assert_eq!(b.num_rows, 5);
         assert_eq!(rep.rows, 5);
         assert_eq!((rep.malformed_rows, rep.short_rows, rep.long_rows), (3, 2, 1));
-        assert_eq!(rep.first_malformed, Some(MalformedRow { row: 2, line: 3, fields: 2, expected: 3, unterminated_quote: false }));
+        assert_eq!(
+            rep.first_malformed,
+            Some(MalformedRow { row: 2, line: 3, fields: 2, expected: 3, unterminated_quote: false })
+        );
         // Default: short rows padded with NULL, extra fields dropped.
-        assert_eq!(strs(&b, "b"), vec![Some("x".into()), Some("y".into()), Some("z".into()), Some("w, q".into()), None]);
-        assert!(matches!(&b.columns[2].data, ColumnData::Float64(v) if *v == vec![Some(2.5), None, Some(1.5), Some(0.5), None]));
+        assert_eq!(
+            strs(&b, "b"),
+            vec![Some("x".into()), Some("y".into()), Some("z".into()), Some("w, q".into()), None]
+        );
+        assert!(
+            matches!(&b.columns[2].data, ColumnData::Float64(v) if *v == vec![Some(2.5), None, Some(1.5), Some(0.5), None])
+        );
         // File path gives the same report.
         let dir = std::env::temp_dir().join("kore_io_csvp0_c2");
         std::fs::create_dir_all(&dir).unwrap();

@@ -5,8 +5,8 @@
 //!   pipeline.transform(data)    → applies transformers (inference pre-processing)
 //!   pipeline.predict(data)      → transform then predict
 
-pub mod transformer;
 pub mod pipeline;
+pub mod transformer;
 
-pub use transformer::{LabelEncoder, MinMaxScaler, StandardScaler};
 pub use pipeline::Pipeline;
+pub use transformer::{LabelEncoder, MinMaxScaler, StandardScaler};

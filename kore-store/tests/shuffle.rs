@@ -3,13 +3,19 @@ use kore_store::{compress, reader::KoreReader, KoreWriter};
 
 fn block(n: usize) -> DataBlock {
     let mut s = 42u64;
-    let mut rnd = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
     DataBlock::new(vec![
         Column::int64("id", (0..n as i64).map(Some).collect()),
         Column::float64("price", (0..n).map(|_| Some((rnd() % 1_000_000_000) as f64 / 1e6)).collect()),
         Column::int64("qty", (0..n).map(|_| Some((rnd() % 10_000) as i64 + 1)).collect()),
         Column::float64("sparse", (0..n).map(|i| if i % 5 == 0 { None } else { Some(i as f64 * 0.25) }).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 #[test]

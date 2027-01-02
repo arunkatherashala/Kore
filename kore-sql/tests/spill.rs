@@ -9,36 +9,53 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
 }
 
 fn rows_of(b: &DataBlock) -> Vec<Vec<String>> {
     (0..b.num_rows).map(|r| b.columns.iter().map(|c| format!("{:?}", c.data.get_value(r))).collect()).collect()
 }
-fn sorted_rows(b: &DataBlock) -> Vec<Vec<String>> { let mut v = rows_of(b); v.sort(); v }
-fn names(b: &DataBlock) -> Vec<String> { b.columns.iter().map(|c| c.name.clone()).collect() }
+fn sorted_rows(b: &DataBlock) -> Vec<Vec<String>> {
+    let mut v = rows_of(b);
+    v.sort();
+    v
+}
+fn names(b: &DataBlock) -> Vec<String> {
+    b.columns.iter().map(|c| c.name.clone()).collect()
+}
 
 /// Table: id (unique), k (Int key with NULLs, duplicates), s (Str with NULLs), v (Float with NULLs).
 fn table(n: usize, key_card: u64, seed: u64, null_every: u64) -> DataBlock {
     let mut g = Rng(seed);
-    let mut id = vec![]; let mut k = vec![]; let mut s = vec![]; let mut v = vec![];
+    let mut id = vec![];
+    let mut k = vec![];
+    let mut s = vec![];
+    let mut v = vec![];
     for i in 0..n {
         id.push(Some(i as i64));
         k.push(if g.below(null_every) == 0 { None } else { Some(g.below(key_card) as i64 - 3) });
         s.push(if g.below(null_every) == 0 { None } else { Some(format!("s{}", g.below(key_card))) });
         v.push(if g.below(null_every) == 0 { None } else { Some((g.below(2000) as f64) / 8.0 - 100.0) });
     }
-    DataBlock { num_rows: n, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Int64(id) },
-        Column { name: "k".into(),  data: ColumnData::Int64(k) },
-        Column { name: "s".into(),  data: ColumnData::Str(s) },
-        Column { name: "v".into(),  data: ColumnData::Float64(v) },
-    ]}
+    DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column { name: "id".into(), data: ColumnData::Int64(id) },
+            Column { name: "k".into(), data: ColumnData::Int64(k) },
+            Column { name: "s".into(), data: ColumnData::Str(s) },
+            Column { name: "v".into(), data: ColumnData::Float64(v) },
+        ],
+    }
 }
 
 fn pair(l: DataBlock, r: DataBlock) -> (KqlContext, KqlContext) {
-    let mut a = KqlContext::new(); a.register("l", l); a.register("r", r);
-    let mut b = a.clone(); b.set_memory_limit(1); // 1 byte: everything must spill
+    let mut a = KqlContext::new();
+    a.register("l", l);
+    a.register("r", r);
+    let mut b = a.clone();
+    b.set_memory_limit(1); // 1 byte: everything must spill
     (a, b)
 }
 
@@ -57,9 +74,9 @@ fn join_all_types_match_unlimited() {
     // Left has NULL keys and heavy duplicates; few distinct keys => many empty partitions.
     let cases = [
         (table(1500, 40, 11, 9), table(900, 40, 12, 11)),
-        (table(800, 3, 13, 5),   table(60, 3, 14, 4)),      // very few keys: nearly all partitions empty
-        (table(300, 20, 15, 6),  table(0, 20, 16, 6)),      // empty right side
-        (table(0, 20, 17, 6),    table(300, 20, 18, 6)),    // empty left side
+        (table(800, 3, 13, 5), table(60, 3, 14, 4)), // very few keys: nearly all partitions empty
+        (table(300, 20, 15, 6), table(0, 20, 16, 6)), // empty right side
+        (table(0, 20, 17, 6), table(300, 20, 18, 6)), // empty left side
     ];
     for (ci, (l, r)) in cases.into_iter().enumerate() {
         let (mem, spill) = pair(l, r);
@@ -73,16 +90,21 @@ fn join_all_types_match_unlimited() {
                 assert_eq!(sorted_rows(&want), sorted_rows(&got), "case {ci} {sql}");
             }
         }
-        if ci == 0 { assert!(spill.spill_stats().join_spills > 0); }
+        if ci == 0 {
+            assert!(spill.spill_stats().join_spills > 0);
+        }
     }
 }
 
 #[test]
 fn join_with_null_keys_only() {
-    let n = |len: usize| DataBlock { num_rows: len, columns: vec![
-        Column { name: "k".into(), data: ColumnData::Int64(vec![None; len]) },
-        Column { name: "x".into(), data: ColumnData::Int64((0..len as i64).map(Some).collect()) },
-    ]};
+    let n = |len: usize| DataBlock {
+        num_rows: len,
+        columns: vec![
+            Column { name: "k".into(), data: ColumnData::Int64(vec![None; len]) },
+            Column { name: "x".into(), data: ColumnData::Int64((0..len as i64).map(Some).collect()) },
+        ],
+    };
     let (mem, spill) = pair(n(20), n(30));
     for jt in ["INNER JOIN", "LEFT JOIN", "FULL JOIN"] {
         let sql = format!("SELECT * FROM l AS a {jt} r AS b ON a.k = b.k");
@@ -170,7 +192,10 @@ fn multi_key_order_by_is_lexicographic() {
     let mut c = KqlContext::new();
     c.register("t", table(3000, 4, 77, 1_000_000));
     let r = c.query("SELECT k, id FROM t ORDER BY k, id DESC").unwrap();
-    let g = |col: usize, i: usize| match r.columns[col].data.get_value(i) { Value::Int(x) => x, _ => i64::MIN };
+    let g = |col: usize, i: usize| match r.columns[col].data.get_value(i) {
+        Value::Int(x) => x,
+        _ => i64::MIN,
+    };
     for i in 1..r.num_rows {
         let (a, b) = ((g(0, i - 1), g(1, i - 1)), (g(0, i), g(1, i)));
         assert!(a.0 < b.0 || (a.0 == b.0 && a.1 > b.1), "{:?} then {:?}", a, b);

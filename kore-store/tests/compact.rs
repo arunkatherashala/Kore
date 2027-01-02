@@ -15,14 +15,19 @@ fn fixture(name: &str) -> Vec<u8> {
 fn strs(c: &ColumnData) -> Vec<Option<String>> {
     match c {
         ColumnData::Str(v) => v.clone(),
-        ColumnData::StrDict { codes, dict } => codes.iter().map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) }).collect(),
+        ColumnData::StrDict { codes, dict } => codes
+            .iter()
+            .map(|&k| if k == kore_core::DICT_NULL { None } else { Some(dict[k as usize].clone()) })
+            .collect(),
         _ => panic!("not a string column"),
     }
 }
 
 fn same_col(a: &ColumnData, b: &ColumnData) -> bool {
     match (a, b) {
-        (ColumnData::Float64(x), ColumnData::Float64(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.map(f64::to_bits) == q.map(f64::to_bits)),
+        (ColumnData::Float64(x), ColumnData::Float64(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.map(f64::to_bits) == q.map(f64::to_bits))
+        }
         (ColumnData::Int64(x), ColumnData::Int64(y)) => x == y,
         (ColumnData::Bool(x), ColumnData::Bool(y)) => x == y,
         (ColumnData::Str(x), ColumnData::Str(y)) => x == y,
@@ -39,7 +44,9 @@ fn assert_same(a: &DataBlock, b: &DataBlock) {
     }
 }
 
-fn s(v: &str) -> Option<String> { Some(v.to_string()) }
+fn s(v: &str) -> Option<String> {
+    Some(v.to_string())
+}
 
 /// 64 pseudo-random lowercase hex chars (like a sha256 id), splitmix64 of k.
 fn hex(k: usize) -> String {
@@ -58,31 +65,84 @@ fn hex(k: usize) -> String {
 /// A segment shaped like a Digital Life events segment (ids, text timestamps, low-cardinality strings,
 /// comma lists, text), with nulls in a few columns.
 fn events(n: usize, seed: usize) -> DataBlock {
-    let pool = ["Standup done, nothing blocked.", "Deployed the release to staging and ran the smoke tests.",
-        "Talked to Mara about the move; she prefers the office on Tuesdays.", "Battery replaced, the sensor reports again.",
-        "Read two chapters of the book about distributed systems."];
-    let text: Vec<Option<String>> = (0..n).map(|k| {
-        let m = 1 + (k * 7 + seed) % 6;
-        let mut t = String::new();
-        for j in 0..m { t.push_str(pool[(k * 3 + j + seed) % pool.len()]); t.push(' '); }
-        t.push_str(&format!("#{}", k + seed * n));
-        Some(t)
-    }).collect();
-    DataBlock { num_rows: n, columns: vec![
-        Column { name: "event_id".into(), data: ColumnData::Str((0..n).map(|k| Some(hex(k + seed * n))).collect()) },
-        Column { name: "occurred_at".into(), data: ColumnData::Str((0..n).map(|k| {
-            let t = 1_735_689_600 + 30 * (k + seed * n) as i64 + (k as i64 * 7) % 30;
-            Some(fmt(t))
-        }).collect()) },
-        Column { name: "recorded_at".into(), data: ColumnData::Str((0..n).map(|_| s("2026-01-01T00:00:00Z")).collect()) },
-        Column { name: "source".into(), data: ColumnData::Str((0..n).map(|k| s(["journal", "chat", "email", "voice"][k % 4])).collect()) },
-        Column { name: "kind".into(), data: ColumnData::Str((0..n).map(|k| if k % 17 == 3 { None } else { s(["note", "action", "decision"][(k / 3) % 3]) }).collect()) },
-        Column { name: "text".into(), data: ColumnData::Str(text) },
-        Column { name: "tags".into(), data: ColumnData::Str((0..n).map(|k| match k % 5 { 0 => s(""), 1 => s("tag01"), 2 => s("tag02,tag07"), 3 => None, _ => s("tag03,tag01,tag09") }).collect()) },
-        Column { name: "redacted".into(), data: ColumnData::Bool((0..n).map(|k| Some(k % 11 == 0)).collect()) },
-        Column { name: "conf".into(), data: ColumnData::Float64((0..n).map(|k| if k % 9 == 0 { None } else { Some(k as f64 / 100.0) }).collect()) },
-        Column { name: "seq".into(), data: ColumnData::Int64((0..n as i64).map(|k| Some(k * 3 - 7)).collect()) },
-    ] }
+    let pool = [
+        "Standup done, nothing blocked.",
+        "Deployed the release to staging and ran the smoke tests.",
+        "Talked to Mara about the move; she prefers the office on Tuesdays.",
+        "Battery replaced, the sensor reports again.",
+        "Read two chapters of the book about distributed systems.",
+    ];
+    let text: Vec<Option<String>> = (0..n)
+        .map(|k| {
+            let m = 1 + (k * 7 + seed) % 6;
+            let mut t = String::new();
+            for j in 0..m {
+                t.push_str(pool[(k * 3 + j + seed) % pool.len()]);
+                t.push(' ');
+            }
+            t.push_str(&format!("#{}", k + seed * n));
+            Some(t)
+        })
+        .collect();
+    DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column {
+                name: "event_id".into(),
+                data: ColumnData::Str((0..n).map(|k| Some(hex(k + seed * n))).collect()),
+            },
+            Column {
+                name: "occurred_at".into(),
+                data: ColumnData::Str(
+                    (0..n)
+                        .map(|k| {
+                            let t = 1_735_689_600 + 30 * (k + seed * n) as i64 + (k as i64 * 7) % 30;
+                            Some(fmt(t))
+                        })
+                        .collect(),
+                ),
+            },
+            Column {
+                name: "recorded_at".into(),
+                data: ColumnData::Str((0..n).map(|_| s("2026-01-01T00:00:00Z")).collect()),
+            },
+            Column {
+                name: "source".into(),
+                data: ColumnData::Str((0..n).map(|k| s(["journal", "chat", "email", "voice"][k % 4])).collect()),
+            },
+            Column {
+                name: "kind".into(),
+                data: ColumnData::Str(
+                    (0..n)
+                        .map(|k| if k % 17 == 3 { None } else { s(["note", "action", "decision"][(k / 3) % 3]) })
+                        .collect(),
+                ),
+            },
+            Column { name: "text".into(), data: ColumnData::Str(text) },
+            Column {
+                name: "tags".into(),
+                data: ColumnData::Str(
+                    (0..n)
+                        .map(|k| match k % 5 {
+                            0 => s(""),
+                            1 => s("tag01"),
+                            2 => s("tag02,tag07"),
+                            3 => None,
+                            _ => s("tag03,tag01,tag09"),
+                        })
+                        .collect(),
+                ),
+            },
+            Column { name: "redacted".into(), data: ColumnData::Bool((0..n).map(|k| Some(k % 11 == 0)).collect()) },
+            Column {
+                name: "conf".into(),
+                data: ColumnData::Float64(
+                    (0..n).map(|k| if k % 9 == 0 { None } else { Some(k as f64 / 100.0) }).collect(),
+                ),
+            },
+            Column { name: "seq".into(), data: ColumnData::Int64((0..n as i64).map(|k| Some(k * 3 - 7)).collect()) },
+        ],
+    }
 }
 
 // reference formatter for test data (independent of the crate's)
@@ -105,7 +165,9 @@ fn fmt(t: i64) -> String {
 
 fn dict_for(block: &DataBlock) -> SharedDict {
     let mut c = Vec::new();
-    for t in strs(&block.columns[5].data).into_iter().flatten() { c.extend_from_slice(t.as_bytes()); }
+    for t in strs(&block.columns[5].data).into_iter().flatten() {
+        c.extend_from_slice(t.as_bytes());
+    }
     SharedDict::from_content(&c).unwrap()
 }
 
@@ -133,19 +195,44 @@ fn compact_auto_round_trips_and_uses_the_new_transforms() {
 #[test]
 fn every_explicit_codec_round_trips_including_edge_values() {
     let n = 77;
-    let ts: Vec<Option<String>> = (0..n).map(|k| match k % 6 {
-        0 => None, 1 => s("0000-01-01T00:00:00Z"), 2 => s("9999-12-31T23:59:59Z"), 3 => s("1970-01-01T00:00:00Z"),
-        4 => s("2024-02-29T12:00:00Z"), _ => s("1969-12-31T23:59:59Z"),
-    }).collect();
-    let toks: Vec<Option<String>> = (0..n).map(|k| match k % 8 {
-        0 => None, 1 => s(""), 2 => s(","), 3 => s("a,,b"), 4 => s(",x"), 5 => s("y,"), 6 => s("ü,日本"), _ => s("a"),
-    }).collect();
-    let block = DataBlock { num_rows: n, columns: vec![
-        Column { name: "ts".into(), data: ColumnData::Str(ts.clone()) },
-        Column { name: "tok".into(), data: ColumnData::Str(toks.clone()) },
-    ] };
+    let ts: Vec<Option<String>> = (0..n)
+        .map(|k| match k % 6 {
+            0 => None,
+            1 => s("0000-01-01T00:00:00Z"),
+            2 => s("9999-12-31T23:59:59Z"),
+            3 => s("1970-01-01T00:00:00Z"),
+            4 => s("2024-02-29T12:00:00Z"),
+            _ => s("1969-12-31T23:59:59Z"),
+        })
+        .collect();
+    let toks: Vec<Option<String>> = (0..n)
+        .map(|k| match k % 8 {
+            0 => None,
+            1 => s(""),
+            2 => s(","),
+            3 => s("a,,b"),
+            4 => s(",x"),
+            5 => s("y,"),
+            6 => s("ü,日本"),
+            _ => s("a"),
+        })
+        .collect();
+    let block = DataBlock {
+        num_rows: n,
+        columns: vec![
+            Column { name: "ts".into(), data: ColumnData::Str(ts.clone()) },
+            Column { name: "tok".into(), data: ColumnData::Str(toks.clone()) },
+        ],
+    };
     for stage in [Stage::None, Stage::Lz4, Stage::Hz, Stage::Zstd, Stage::Auto] {
-        for (col, t) in [("ts", Transform::TsText), ("ts", Transform::Plain), ("ts", Transform::Dict), ("tok", Transform::Tokens), ("tok", Transform::Plain), ("tok", Transform::Dict)] {
+        for (col, t) in [
+            ("ts", Transform::TsText),
+            ("ts", Transform::Plain),
+            ("ts", Transform::Dict),
+            ("tok", Transform::Tokens),
+            ("tok", Transform::Plain),
+            ("tok", Transform::Dict),
+        ] {
             let o = CompactOptions::new().with_column(col, ColumnCodec::new(t, stage));
             let bytes = KoreWriter::to_bytes_compact(&block, &o).unwrap();
             assert_same(&KoreReader::from_bytes(&bytes).unwrap(), &block);
@@ -154,19 +241,39 @@ fn every_explicit_codec_round_trips_including_edge_values() {
     // the generic types and an all-null / empty block
     let b = events(64, 3);
     for stage in [Stage::None, Stage::Lz4, Stage::Hz, Stage::Zstd] {
-        let o = CompactOptions { codecs: WriteOptions { default: ColumnCodec::new(Transform::Auto, stage), columns: vec![] }, ..CompactOptions::new() };
+        let o = CompactOptions {
+            codecs: WriteOptions { default: ColumnCodec::new(Transform::Auto, stage), columns: vec![] },
+            ..CompactOptions::new()
+        };
         assert_same(&KoreReader::from_bytes(&KoreWriter::to_bytes_compact(&b, &o).unwrap()).unwrap(), &b);
     }
     let empty = DataBlock { num_rows: 0, columns: vec![Column { name: "x".into(), data: ColumnData::Str(vec![]) }] };
-    assert_same(&KoreReader::from_bytes(&KoreWriter::to_bytes_compact(&empty, &CompactOptions::new()).unwrap()).unwrap(), &empty);
-    let nulls = DataBlock { num_rows: 5, columns: vec![Column { name: "x".into(), data: ColumnData::Str(vec![None; 5]) }] };
-    assert_same(&KoreReader::from_bytes(&KoreWriter::to_bytes_compact(&nulls, &CompactOptions::new()).unwrap()).unwrap(), &nulls);
+    assert_same(
+        &KoreReader::from_bytes(&KoreWriter::to_bytes_compact(&empty, &CompactOptions::new()).unwrap()).unwrap(),
+        &empty,
+    );
+    let nulls =
+        DataBlock { num_rows: 5, columns: vec![Column { name: "x".into(), data: ColumnData::Str(vec![None; 5]) }] };
+    assert_same(
+        &KoreReader::from_bytes(&KoreWriter::to_bytes_compact(&nulls, &CompactOptions::new()).unwrap()).unwrap(),
+        &nulls,
+    );
 }
 
 #[test]
 fn non_canonical_timestamps_are_refused_explicitly_and_kept_verbatim_under_auto() {
-    for bad in ["2026-01-01 00:00:00Z", "2026-02-30T00:00:00Z", "2026-01-01T00:00:60Z", "2026-1-01T00:00:00Z", "+026-01-01T00:00:00Z", "2026-01-01T00:00:00z"] {
-        let block = DataBlock { num_rows: 2, columns: vec![Column { name: "t".into(), data: ColumnData::Str(vec![s("2026-01-01T00:00:00Z"), s(bad)]) }] };
+    for bad in [
+        "2026-01-01 00:00:00Z",
+        "2026-02-30T00:00:00Z",
+        "2026-01-01T00:00:60Z",
+        "2026-1-01T00:00:00Z",
+        "+026-01-01T00:00:00Z",
+        "2026-01-01T00:00:00z",
+    ] {
+        let block = DataBlock {
+            num_rows: 2,
+            columns: vec![Column { name: "t".into(), data: ColumnData::Str(vec![s("2026-01-01T00:00:00Z"), s(bad)]) }],
+        };
         let o = CompactOptions::new().with_column("t", ColumnCodec::new(Transform::TsText, Stage::None));
         assert!(KoreWriter::to_bytes_compact(&block, &o).is_err(), "{bad}");
         let bytes = KoreWriter::to_bytes_compact(&block, &CompactOptions::new()).unwrap();
@@ -253,7 +360,9 @@ fn projection_reads_only_needed_columns_and_needs_only_their_dictionaries() {
 fn tamper_at_every_byte_of_a_v4_file_is_detected() {
     let b = events(40, 0);
     let d = SharedDict::from_content(b"Standup done, nothing blocked. Deployed the release to staging").unwrap();
-    let o = CompactOptions::new().with_dict("text", d.clone()).with_column("text", ColumnCodec::new(Transform::Plain, Stage::Zstd));
+    let o = CompactOptions::new()
+        .with_dict("text", d.clone())
+        .with_column("text", ColumnCodec::new(Transform::Plain, Stage::Zstd));
     let bytes = KoreWriter::to_bytes_compact(&b, &o).unwrap();
     let ds = DictSet::new().with(d);
     assert_same(&KoreReader::from_bytes_with_dicts(&bytes, &ds).unwrap(), &b);
@@ -261,10 +370,16 @@ fn tamper_at_every_byte_of_a_v4_file_is_detected() {
         for mask in [0x01u8, 0x80, 0xff] {
             let mut t = bytes.clone();
             t[i] ^= mask;
-            assert!(KoreReader::from_bytes_with_dicts(&t, &ds).is_err(), "flip {mask:#x} at byte {i} of {} not detected", bytes.len());
+            assert!(
+                KoreReader::from_bytes_with_dicts(&t, &ds).is_err(),
+                "flip {mask:#x} at byte {i} of {} not detected",
+                bytes.len()
+            );
         }
     }
-    for cut in 0..bytes.len() { assert!(KoreReader::from_bytes_with_dicts(&bytes[..cut], &ds).is_err(), "truncated at {cut}"); }
+    for cut in 0..bytes.len() {
+        assert!(KoreReader::from_bytes_with_dicts(&bytes[..cut], &ds).is_err(), "truncated at {cut}");
+    }
     let mut longer = bytes.clone();
     longer.push(0);
     assert!(KoreReader::from_bytes_with_dicts(&longer, &ds).is_err());
@@ -282,7 +397,9 @@ fn tamper_at_every_byte_of_a_dictionary_object_is_detected() {
             assert!(SharedDict::from_bytes(&t).is_err(), "flip {mask:#x} at byte {i}");
         }
     }
-    for cut in 0..obj.len() { assert!(SharedDict::from_bytes(&obj[..cut]).is_err()); }
+    for cut in 0..obj.len() {
+        assert!(SharedDict::from_bytes(&obj[..cut]).is_err());
+    }
     // a dictionary file whose name is not its id is refused by load_dir
     let dir = std::env::temp_dir().join(format!("kore_kdic_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -306,8 +423,12 @@ fn consistent_checksums_over_garbage_payloads_fail_cleanly() {
     for round in 0..200 {
         let mut t = bytes.clone();
         for k in header_len + 4..t.len() {
-            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-            if (x % 5) as usize == round % 5 { t[k] = x as u8; }
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if (x % 5) as usize == round % 5 {
+                t[k] = x as u8;
+            }
         }
         // recompute every payload CRC and the directory CRC
         let mut pos = 4 + 2 + 4 + 8 + 2; // no dictionaries in this file
@@ -360,7 +481,11 @@ fn files_of_earlier_writers_still_read_and_writers_are_unchanged() {
     // both writers reproduce the old bytes exactly
     let block = DataBlock { num_rows: 200, columns: b.columns.clone() };
     assert_eq!(KoreWriter::to_bytes(&block), v2, "default writer output changed");
-    assert_eq!(KoreWriter::to_bytes_with(&block, &WriteOptions::auto()).unwrap(), v3, "version-3 writer output changed");
+    assert_eq!(
+        KoreWriter::to_bytes_with(&block, &WriteOptions::auto()).unwrap(),
+        v3,
+        "version-3 writer output changed"
+    );
 }
 
 // ── versioning / time travel ─────────────────────────────────────────────────
@@ -393,10 +518,14 @@ fn version_log_with_v4_entries_time_travels_with_dictionaries() {
 }
 
 fn materialize(b: DataBlock) -> DataBlock {
-    let cols = b.columns.into_iter().map(|c| match &c.data {
-        ColumnData::StrDict { .. } => Column { name: c.name.clone(), data: ColumnData::Str(strs(&c.data)) },
-        _ => c,
-    }).collect();
+    let cols = b
+        .columns
+        .into_iter()
+        .map(|c| match &c.data {
+            ColumnData::StrDict { .. } => Column { name: c.name.clone(), data: ColumnData::Str(strs(&c.data)) },
+            _ => c,
+        })
+        .collect();
     DataBlock { columns: cols, num_rows: b.num_rows }
 }
 

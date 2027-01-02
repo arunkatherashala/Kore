@@ -23,5 +23,6 @@ fn main() {
     let v1 = versioned::append_version(None, &compat_data::sorted_ints(), 10).unwrap();
     let v2 = versioned::append_version(Some(&v1), &compat_data::mixed(), 20).unwrap();
     std::fs::write(out.join("versionlog.kore"), v2).unwrap();
-    let _ = (Column { name: String::new(), data: ColumnData::Bool(vec![]) }, DataBlock { columns: vec![], num_rows: 0 });
+    let _ =
+        (Column { name: String::new(), data: ColumnData::Bool(vec![]) }, DataBlock { columns: vec![], num_rows: 0 });
 }

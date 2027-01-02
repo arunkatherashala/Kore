@@ -17,13 +17,31 @@ const NZ: f64 = -0.0;
 
 /// ids 1..10: f = -0.0, 0.0, -0.0, 0.0, NaN, NULL, -1.0, 1.0, NaN, 0.0; g = 0, 1, 0, 1, ...
 fn ctx() -> KqlContext {
-    let f = [Some(NZ), Some(0.0), Some(NZ), Some(0.0), Some(f64::NAN), None, Some(-1.0), Some(1.0), Some(f64::NAN), Some(0.0)];
+    let f = [
+        Some(NZ),
+        Some(0.0),
+        Some(NZ),
+        Some(0.0),
+        Some(f64::NAN),
+        None,
+        Some(-1.0),
+        Some(1.0),
+        Some(f64::NAN),
+        Some(0.0),
+    ];
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (1..=10).map(Some).collect()),
-        Column::float64("f", f.to_vec()),
-        Column::int64("g", vec![Some(0), Some(1), Some(0), Some(1), Some(0), Some(1), Some(0), Some(1), Some(1), Some(0)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (1..=10).map(Some).collect()),
+            Column::float64("f", f.to_vec()),
+            Column::int64(
+                "g",
+                vec![Some(0), Some(1), Some(0), Some(1), Some(0), Some(1), Some(0), Some(1), Some(1), Some(0)],
+            ),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -36,7 +54,9 @@ fn ints(c: &KqlContext, sql: &str, col: usize) -> Vec<i64> {
     }
 }
 
-fn ids(c: &KqlContext, sql: &str) -> Vec<i64> { ints(c, sql, 0) }
+fn ids(c: &KqlContext, sql: &str) -> Vec<i64> {
+    ints(c, sql, 0)
+}
 
 const CASES: [(&str, [i64; 10]); 8] = [
     ("f ASC NULLS LAST", [7, 1, 2, 3, 4, 10, 8, 5, 9, 6]),
@@ -56,7 +76,11 @@ fn zeros_tie_and_nan_is_last_like_duckdb() {
     for (ob, want) in CASES {
         assert_eq!(ids(&c, &format!("SELECT id FROM t ORDER BY {ob}")), want, "ORDER BY {ob}");
         // LIMIT / OFFSET take the first rows of the same order
-        assert_eq!(ids(&c, &format!("SELECT id FROM t ORDER BY {ob} LIMIT 4 OFFSET 2")), want[2..6], "ORDER BY {ob} LIMIT 4 OFFSET 2");
+        assert_eq!(
+            ids(&c, &format!("SELECT id FROM t ORDER BY {ob} LIMIT 4 OFFSET 2")),
+            want[2..6],
+            "ORDER BY {ob} LIMIT 4 OFFSET 2"
+        );
         // ORDER BY an expression, and the general path, sort the same way
         let e = ob.replacen("f ", "f * 1.0 ", 1);
         assert_eq!(ids(&c, &format!("SELECT id FROM t ORDER BY {e}")), want, "ORDER BY {e}");
@@ -109,13 +133,28 @@ fn windows_rank_zeros_as_peers() {
 fn top_n_on_a_large_table() {
     let _l = LOCK.lock().unwrap();
     // 60,000 rows (above the top-N threshold): the pattern of `ctx` repeated; ids 1..60000
-    let base = [Some(NZ), Some(0.0), Some(NZ), Some(0.0), Some(f64::NAN), None, Some(-1.0), Some(1.0), Some(f64::NAN), Some(0.0)];
+    let base = [
+        Some(NZ),
+        Some(0.0),
+        Some(NZ),
+        Some(0.0),
+        Some(f64::NAN),
+        None,
+        Some(-1.0),
+        Some(1.0),
+        Some(f64::NAN),
+        Some(0.0),
+    ];
     let n = 60_000usize;
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (1..=n as i64).map(Some).collect()),
-        Column::float64("f", (0..n).map(|i| if i < 10 { base[i] } else { Some(5.0) }).collect()),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (1..=n as i64).map(Some).collect()),
+            Column::float64("f", (0..n).map(|i| if i < 10 { base[i] } else { Some(5.0) }).collect()),
+        ])
+        .unwrap(),
+    );
     for (ob, want) in &CASES[..6] {
         let got = ids(&c, &format!("SELECT id FROM t ORDER BY {ob} LIMIT 12"));
         // the ten rows of `ctx` keep their order; the 59,990 rows of 5.0 (ids 11..) sit right after 1.0 (id 8)

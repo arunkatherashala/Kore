@@ -11,22 +11,28 @@
 //! ```
 //! `offset` is counted from the start of the file.
 
-use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use crate::{KoreReader, KoreWriter};
+use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 pub const START: &[u8; 4] = b"KRGP";
 pub const END: &[u8; 4] = b"KRGE";
 const VERSION: u8 = 1;
 const MAX_GROUPS: usize = 1 << 24;
 
-fn bad(m: &str) -> KoreError { KoreError::InvalidArgument(m.into()) }
+fn bad(m: &str) -> KoreError {
+    KoreError::InvalidArgument(m.into())
+}
 
 pub fn is_row_group_file(data: &[u8]) -> bool {
     data.len() >= 4 + 1 + 4 + 4 && &data[..4] == START && &data[data.len() - 4..] == END
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Stat { None, I64 { min: i64, max: i64 }, F64 { min: f64, max: f64 } }
+pub enum Stat {
+    None,
+    I64 { min: i64, max: i64 },
+    F64 { min: f64, max: f64 },
+}
 
 #[derive(Debug, Clone)]
 pub struct GroupInfo {
@@ -77,19 +83,25 @@ fn column_stats(col: &Column) -> (Stat, u64) {
         }
         ColumnData::Bool(v) => (Stat::None, v.iter().filter(|x| x.is_none()).count() as u64),
         ColumnData::Str(v) => (Stat::None, v.iter().filter(|x| x.is_none()).count() as u64),
-        ColumnData::StrDict { codes, .. } => (Stat::None, codes.iter().filter(|&&c| c == kore_core::DICT_NULL).count() as u64),
+        ColumnData::StrDict { codes, .. } => {
+            (Stat::None, codes.iter().filter(|&&c| c == kore_core::DICT_NULL).count() as u64)
+        }
     }
 }
 
 /// Split `block` into groups of at most `group_rows` rows and encode the container.
 pub fn write(block: &DataBlock, group_rows: usize) -> Result<Vec<u8>, KoreError> {
-    if group_rows == 0 { return Err(bad("group_rows must be positive")); }
+    if group_rows == 0 {
+        return Err(bad("group_rows must be positive"));
+    }
     let storable = crate::compress::storable(block);
     let block: &DataBlock = &storable;
     let n = block.num_rows;
-    let ranges: Vec<(usize, usize)> = if n == 0 { vec![(0, 0)] }
-        else { (0..n).step_by(group_rows).map(|s| (s, (s + group_rows).min(n))).collect() };
-    if ranges.len() > MAX_GROUPS { return Err(bad("too many row groups")); }
+    let ranges: Vec<(usize, usize)> =
+        if n == 0 { vec![(0, 0)] } else { (0..n).step_by(group_rows).map(|s| (s, (s + group_rows).min(n))).collect() };
+    if ranges.len() > MAX_GROUPS {
+        return Err(bad("too many row groups"));
+    }
 
     let mut out = Vec::new();
     out.extend_from_slice(START);
@@ -137,45 +149,68 @@ pub fn write(block: &DataBlock, group_rows: usize) -> Result<Vec<u8>, KoreError>
     Ok(out)
 }
 
-struct Cursor<'a> { d: &'a [u8], pos: usize }
+struct Cursor<'a> {
+    d: &'a [u8],
+    pos: usize,
+}
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], KoreError> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.d.len()).ok_or_else(|| bad("truncated row-group index"))?;
+        let end =
+            self.pos.checked_add(n).filter(|&e| e <= self.d.len()).ok_or_else(|| bad("truncated row-group index"))?;
         let s = &self.d[self.pos..end];
         self.pos = end;
         Ok(s)
     }
-    fn u8(&mut self) -> Result<u8, KoreError> { Ok(self.take(1)?[0]) }
-    fn u16(&mut self) -> Result<u16, KoreError> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
-    fn u32(&mut self) -> Result<u32, KoreError> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
-    fn u64(&mut self) -> Result<u64, KoreError> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
+    fn u8(&mut self) -> Result<u8, KoreError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, KoreError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> Result<u32, KoreError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64, KoreError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
 }
 
 /// Parse and validate the footer index (cheap: does not touch the group data).
 pub fn index(data: &[u8]) -> Result<Index, KoreError> {
-    if !is_row_group_file(data) { return Err(bad("not a row-group file")); }
-    if data[4] != VERSION { return Err(bad("unsupported row-group version")); }
+    if !is_row_group_file(data) {
+        return Err(bad("not a row-group file"));
+    }
+    if data[4] != VERSION {
+        return Err(bad("unsupported row-group version"));
+    }
     let tail = data.len() - 8;
     let index_len = u32::from_le_bytes(data[tail..tail + 4].try_into().unwrap()) as usize;
-    let index_start = tail.checked_sub(index_len).filter(|&s| s >= 5).ok_or_else(|| bad("bad row-group index length"))?;
+    let index_start =
+        tail.checked_sub(index_len).filter(|&s| s >= 5).ok_or_else(|| bad("bad row-group index length"))?;
     let mut c = Cursor { d: &data[index_start..tail], pos: 0 };
 
     let ncols = c.u32()? as usize;
-    if ncols > c.d.len() / 2 { return Err(bad("implausible column count")); }
+    if ncols > c.d.len() / 2 {
+        return Err(bad("implausible column count"));
+    }
     let mut columns = Vec::with_capacity(ncols);
     for _ in 0..ncols {
         let l = c.u16()? as usize;
         columns.push(String::from_utf8(c.take(l)?.to_vec()).map_err(|_| bad("invalid UTF-8 column name"))?);
     }
     let ngroups = c.u32()? as usize;
-    if ngroups > MAX_GROUPS || ngroups > c.d.len() / 24 { return Err(bad("implausible group count")); }
+    if ngroups > MAX_GROUPS || ngroups > c.d.len() / 24 {
+        return Err(bad("implausible group count"));
+    }
     let mut groups = Vec::with_capacity(ngroups);
     for _ in 0..ngroups {
         let offset = c.u64()?;
         let len = c.u64()?;
         let rows = c.u64()?;
         let end = offset.checked_add(len).ok_or_else(|| bad("group range overflow"))?;
-        if offset < 5 || end > index_start as u64 { return Err(bad("group lies outside the data area")); }
+        if offset < 5 || end > index_start as u64 {
+            return Err(bad("group lies outside the data area"));
+        }
         let mut stats = Vec::with_capacity(ncols);
         for _ in 0..ncols {
             let kind = c.u8()?;
@@ -212,9 +247,15 @@ fn may_overlap(stat: Stat, lo: Option<f64>, hi: Option<f64>) -> bool {
 
 /// Indexes of groups that may contain rows inside `range`.
 pub fn matching_groups(idx: &Index, range: &Range) -> Result<Vec<usize>, KoreError> {
-    let col = idx.columns.iter().position(|c| *c == range.column)
+    let col = idx
+        .columns
+        .iter()
+        .position(|c| *c == range.column)
         .ok_or_else(|| bad(&format!("column not found: {}", range.column)))?;
-    Ok(idx.groups.iter().enumerate()
+    Ok(idx
+        .groups
+        .iter()
+        .enumerate()
         .filter(|(_, g)| may_overlap(g.stats[col].0, range.min, range.max))
         .map(|(i, _)| i)
         .collect())
@@ -224,7 +265,9 @@ pub fn matching_groups(idx: &Index, range: &Range) -> Result<Vec<usize>, KoreErr
 /// Rows inside a surviving group are returned unfiltered: pruning is per group, not per row.
 pub fn read(data: &[u8], columns: Option<&[&str]>, range: Option<&Range>) -> Result<DataBlock, KoreError> {
     let idx = index(data)?;
-    if idx.groups.is_empty() { return Ok(DataBlock::empty()); }
+    if idx.groups.is_empty() {
+        return Ok(DataBlock::empty());
+    }
     let keep: Vec<usize> = match range {
         Some(r) => matching_groups(&idx, r)?,
         None => (0..idx.groups.len()).collect(),
@@ -235,7 +278,9 @@ pub fn read(data: &[u8], columns: Option<&[&str]>, range: Option<&Range>) -> Res
             Some(c) => KoreReader::from_bytes_columns(bytes, c)?,
             None => KoreReader::from_bytes(bytes)?,
         };
-        if b.num_rows as u64 != g.rows { return Err(bad("row group length disagrees with the index")); }
+        if b.num_rows as u64 != g.rows {
+            return Err(bad("row group length disagrees with the index"));
+        }
         Ok(b)
     };
     // groups are independent files: decode them in parallel (results kept in group order; the first
@@ -253,8 +298,12 @@ pub fn read(data: &[u8], columns: Option<&[&str]>, range: Option<&Range>) -> Res
 /// Concatenate groups. Unlike `DataBlock::concat` this tolerates a column being dictionary-encoded in
 /// one group and plain in another, and never merges two different dictionaries (it falls back to text).
 fn concat(mut parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
-    if parts.len() == 1 { return Ok(parts.pop().unwrap()); }
-    if movable(&parts) { return Ok(concat_moving(parts)); }
+    if parts.len() == 1 {
+        return Ok(parts.pop().unwrap());
+    }
+    if movable(&parts) {
+        return Ok(concat_moving(parts));
+    }
     concat_values(parts)
 }
 
@@ -263,13 +312,17 @@ fn concat(mut parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
 /// gives exactly what `concat_values` gives without copying each value.
 fn movable(parts: &[DataBlock]) -> bool {
     let first = &parts[0];
-    parts.iter().all(|p| p.columns.len() == first.columns.len()
-        && p.columns.iter().zip(&first.columns).all(|(c, f)| c.name == f.name
-            && std::mem::discriminant(&c.data) == std::mem::discriminant(&f.data)
-            && match (&c.data, &f.data) {
-                (ColumnData::StrDict { dict: a, .. }, ColumnData::StrDict { dict: b, .. }) => a == b,
-                _ => true,
-            }))
+    parts.iter().all(|p| {
+        p.columns.len() == first.columns.len()
+            && p.columns.iter().zip(&first.columns).all(|(c, f)| {
+                c.name == f.name
+                    && std::mem::discriminant(&c.data) == std::mem::discriminant(&f.data)
+                    && match (&c.data, &f.data) {
+                        (ColumnData::StrDict { dict: a, .. }, ColumnData::StrDict { dict: b, .. }) => a == b,
+                        _ => true,
+                    }
+            })
+    })
 }
 
 fn concat_moving(parts: Vec<DataBlock>) -> DataBlock {
@@ -302,28 +355,53 @@ fn concat_values(parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
             return Err(bad("row groups disagree on the schema"));
         }
         let data = match &first.columns[ci].data {
-            ColumnData::Int64(_) => ColumnData::Int64(gather(&parts, ci, |d| if let ColumnData::Int64(v) = d { Some(v) } else { None })?),
-            ColumnData::Float64(_) => ColumnData::Float64(gather(&parts, ci, |d| if let ColumnData::Float64(v) = d { Some(v) } else { None })?),
-            ColumnData::Bool(_) => ColumnData::Bool(gather(&parts, ci, |d| if let ColumnData::Bool(v) = d { Some(v) } else { None })?),
+            ColumnData::Int64(_) => {
+                ColumnData::Int64(gather(&parts, ci, |d| if let ColumnData::Int64(v) = d { Some(v) } else { None })?)
+            }
+            ColumnData::Float64(_) => {
+                ColumnData::Float64(gather(
+                    &parts,
+                    ci,
+                    |d| if let ColumnData::Float64(v) = d { Some(v) } else { None },
+                )?)
+            }
+            ColumnData::Bool(_) => {
+                ColumnData::Bool(gather(&parts, ci, |d| if let ColumnData::Bool(v) = d { Some(v) } else { None })?)
+            }
             ColumnData::Str(_) | ColumnData::StrDict { .. } => {
                 let same_dict = match &first.columns[ci].data {
-                    ColumnData::StrDict { dict, .. } => parts.iter().all(|p| matches!(&p.columns[ci].data,
-                        ColumnData::StrDict { dict: d, .. } if d == dict)),
+                    ColumnData::StrDict { dict, .. } => parts.iter().all(|p| {
+                        matches!(&p.columns[ci].data,
+                        ColumnData::StrDict { dict: d, .. } if d == dict)
+                    }),
                     _ => false,
                 };
                 if same_dict {
-                    let dict = if let ColumnData::StrDict { dict, .. } = &first.columns[ci].data { dict.clone() } else { unreachable!() };
-                    let codes = parts.iter().flat_map(|p| match &p.columns[ci].data {
-                        ColumnData::StrDict { codes, .. } => codes.clone(), _ => vec![],
-                    }).collect();
+                    let dict = if let ColumnData::StrDict { dict, .. } = &first.columns[ci].data {
+                        dict.clone()
+                    } else {
+                        unreachable!()
+                    };
+                    let codes = parts
+                        .iter()
+                        .flat_map(|p| match &p.columns[ci].data {
+                            ColumnData::StrDict { codes, .. } => codes.clone(),
+                            _ => vec![],
+                        })
+                        .collect();
                     ColumnData::StrDict { codes, dict }
                 } else {
                     let mut out: Vec<Option<String>> = Vec::new();
                     for p in &parts {
                         match &p.columns[ci].data {
                             ColumnData::Str(v) => out.extend(v.iter().cloned()),
-                            ColumnData::StrDict { codes, dict } => out.extend(codes.iter()
-                                .map(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).cloned() })),
+                            ColumnData::StrDict { codes, dict } => out.extend(codes.iter().map(|&c| {
+                                if c == kore_core::DICT_NULL {
+                                    None
+                                } else {
+                                    dict.get(c as usize).cloned()
+                                }
+                            })),
                             _ => return Err(bad("row groups disagree on a column type")),
                         }
                     }
@@ -337,10 +415,16 @@ fn concat_values(parts: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
     Ok(DataBlock { columns, num_rows })
 }
 
-fn gather<T: Clone>(parts: &[DataBlock], ci: usize, pick: impl Fn(&ColumnData) -> Option<&Vec<T>>) -> Result<Vec<T>, KoreError> {
+fn gather<T: Clone>(
+    parts: &[DataBlock],
+    ci: usize,
+    pick: impl Fn(&ColumnData) -> Option<&Vec<T>>,
+) -> Result<Vec<T>, KoreError> {
     let mut out = Vec::new();
     for p in parts {
-        out.extend(pick(&p.columns[ci].data).ok_or_else(|| bad("row groups disagree on a column type"))?.iter().cloned());
+        out.extend(
+            pick(&p.columns[ci].data).ok_or_else(|| bad("row groups disagree on a column type"))?.iter().cloned(),
+        );
     }
     Ok(out)
 }
@@ -354,7 +438,8 @@ mod tests {
             Column::int64("id", (0..n as i64).map(Some).collect()),
             Column::float64("x", (0..n).map(|i| if i % 50 == 7 { None } else { Some(i as f64 / 4.0) }).collect()),
             Column::str_col("s", (0..n).map(|i| Some(format!("v{}", i % if i < n / 2 { 5 } else { 400 }))).collect()),
-        ]).unwrap()
+        ])
+        .unwrap()
     }
 
     #[test]
@@ -394,20 +479,36 @@ mod tests {
 
     #[test]
     fn moving_concat_equals_value_copying_concat() {
-        let mk = |k: usize, dict: bool| DataBlock::new(vec![
-            Column::int64("i", (0..50).map(|x| if x % 7 == 0 { None } else { Some((x * k) as i64) }).collect()),
-            Column::float64("f", (0..50).map(|x| Some(x as f64 * 0.5 + k as f64)).collect()),
-            Column::bool_col("b", (0..50).map(|x| if x % 5 == 0 { None } else { Some(x % 2 == 0) }).collect()),
-            Column { name: "s".into(), data: if dict {
-                ColumnData::StrDict { codes: (0..50).map(|x| if x % 9 == 0 { kore_core::DICT_NULL } else { (x % 3) as u32 }).collect(), dict: vec!["a".into(), "b".into(), "c".into()] }
-            } else { ColumnData::Str((0..50).map(|x| Some(format!("{k}-{x}"))).collect()) } },
-        ]).unwrap();
+        let mk = |k: usize, dict: bool| {
+            DataBlock::new(vec![
+                Column::int64("i", (0..50).map(|x| if x % 7 == 0 { None } else { Some((x * k) as i64) }).collect()),
+                Column::float64("f", (0..50).map(|x| Some(x as f64 * 0.5 + k as f64)).collect()),
+                Column::bool_col("b", (0..50).map(|x| if x % 5 == 0 { None } else { Some(x % 2 == 0) }).collect()),
+                Column {
+                    name: "s".into(),
+                    data: if dict {
+                        ColumnData::StrDict {
+                            codes: (0..50)
+                                .map(|x| if x % 9 == 0 { kore_core::DICT_NULL } else { (x % 3) as u32 })
+                                .collect(),
+                            dict: vec!["a".into(), "b".into(), "c".into()],
+                        }
+                    } else {
+                        ColumnData::Str((0..50).map(|x| Some(format!("{k}-{x}"))).collect())
+                    },
+                },
+            ])
+            .unwrap()
+        };
         for groups in [vec![mk(1, false), mk(2, false), mk(3, false)], vec![mk(1, true), mk(2, true)]] {
             assert!(movable(&groups));
             let a = concat_moving(groups.clone());
             let b = concat_values(groups).unwrap();
             assert_eq!((a.num_rows, a.columns.len()), (b.num_rows, b.columns.len()));
-            for (x, y) in a.columns.iter().zip(&b.columns) { assert_eq!(x.name, y.name); assert_eq!(x.data, y.data); }
+            for (x, y) in a.columns.iter().zip(&b.columns) {
+                assert_eq!(x.name, y.name);
+                assert_eq!(x.data, y.data);
+            }
         }
         // mixed dictionary / plain: not movable, goes the copying way
         let mixed = vec![mk(1, true), mk(2, false)];
@@ -418,7 +519,10 @@ mod tests {
     #[test]
     fn malformed_indexes_are_errors() {
         let bytes = write(&block(100), 10).unwrap();
-        for cut in 0..bytes.len() { let _ = index(&bytes[..cut]); let _ = read(&bytes[..cut], None, None); }
+        for cut in 0..bytes.len() {
+            let _ = index(&bytes[..cut]);
+            let _ = read(&bytes[..cut], None, None);
+        }
         for i in (0..bytes.len()).step_by(7) {
             let mut m = bytes.clone();
             m[i] ^= 0xA5;

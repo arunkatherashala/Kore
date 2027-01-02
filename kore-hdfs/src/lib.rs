@@ -6,11 +6,11 @@
 //!
 //! All HTTP communication uses raw TCP + HTTP/1.1 to keep dependencies minimal.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use serde::{Deserialize, Serialize};
 use kore_core::{DataBlock, KoreError};
 use kore_object_store::{ObjectMeta, ObjectStore};
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 
 // ─── Configuration ───────────────────────────────────────────────────────────
 
@@ -35,10 +35,7 @@ impl Default for HdfsConfig {
 
 impl HdfsConfig {
     pub fn new(namenode_url: impl Into<String>) -> Self {
-        Self {
-            namenode_url: namenode_url.into(),
-            ..Default::default()
-        }
+        Self { namenode_url: namenode_url.into(), ..Default::default() }
     }
 
     pub fn with_user(mut self, user: impl Into<String>) -> Self {
@@ -58,9 +55,7 @@ impl HdfsConfig {
 }
 
 fn whoami() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "hdfs".to_string())
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "hdfs".to_string())
 }
 
 // ─── Error type ──────────────────────────────────────────────────────────────
@@ -135,18 +130,12 @@ impl HdfsClient {
 
     fn op_url(&self, path: &str, op: &str) -> String {
         let clean_path = path.trim_start_matches('/');
-        format!(
-            "{}/{}?op={}&user.name={}",
-            self.base_url, clean_path, op, self.config.user
-        )
+        format!("{}/{}?op={}&user.name={}", self.base_url, clean_path, op, self.config.user)
     }
 
     fn op_url_with_params(&self, path: &str, op: &str, extra: &str) -> String {
         let clean_path = path.trim_start_matches('/');
-        format!(
-            "{}/{}?op={}&user.name={}&{}",
-            self.base_url, clean_path, op, self.config.user, extra
-        )
+        format!("{}/{}?op={}&user.name={}&{}", self.base_url, clean_path, op, self.config.user, extra)
     }
 
     /// Read a file from HDFS.
@@ -165,10 +154,8 @@ impl HdfsClient {
 
     /// Write data to a file in HDFS.
     pub fn write(&self, path: &str, data: &[u8]) -> Result<(), HdfsError> {
-        let extra = format!(
-            "overwrite=true&replication={}&blocksize={}",
-            self.config.replication, self.config.block_size
-        );
+        let extra =
+            format!("overwrite=true&replication={}&blocksize={}", self.config.replication, self.config.block_size);
         let url = self.op_url_with_params(path, "CREATE", &extra);
         let (host, req_path) = parse_url(&url)?;
         let response = http_put(&host, &req_path, data)?;
@@ -281,11 +268,7 @@ impl ObjectStore for HdfsStore {
         let metas = entries
             .into_iter()
             .filter(|e| !e.is_dir)
-            .map(|e| ObjectMeta {
-                path: e.path,
-                size_bytes: e.length as usize,
-                modified: Some(e.modification_time),
-            })
+            .map(|e| ObjectMeta { path: e.path, size_bytes: e.length as usize, modified: Some(e.modification_time) })
             .collect();
         Ok(metas)
     }
@@ -307,11 +290,7 @@ pub fn read_parquet_from_hdfs(client: &HdfsClient, path: &str) -> Result<DataBlo
 }
 
 /// Write a DataBlock as KORE binary to HDFS.
-pub fn write_parquet_to_hdfs(
-    client: &HdfsClient,
-    path: &str,
-    block: &DataBlock,
-) -> Result<(), KoreError> {
+pub fn write_parquet_to_hdfs(client: &HdfsClient, path: &str, block: &DataBlock) -> Result<(), KoreError> {
     let mem = kore_object_store::MemoryStore::new();
     kore_object_store::write_block(&mem, path, block)?;
     let bytes = mem.get(path)?;
@@ -325,32 +304,20 @@ pub fn write_parquet_to_hdfs(
 /// `hdfs://namenode:9000/root/path?user=hdfs&replication=3`
 pub fn from_url(url: &str) -> Result<HdfsStore, KoreError> {
     if !url.starts_with("hdfs://") {
-        return Err(KoreError::InvalidArgument(format!(
-            "Not an HDFS URL: {url}"
-        )));
+        return Err(KoreError::InvalidArgument(format!("Not an HDFS URL: {url}")));
     }
 
     let rest = url.trim_start_matches("hdfs://");
     let (host_and_path, params) = rest.split_once('?').unwrap_or((rest, ""));
 
-    let (host_port, root_path) = host_and_path
-        .split_once('/')
-        .unwrap_or((host_and_path, ""));
+    let (host_port, root_path) = host_and_path.split_once('/').unwrap_or((host_and_path, ""));
 
     let user = extract_param(params, "user").unwrap_or_else(whoami);
-    let replication: u16 = extract_param(params, "replication")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
-    let block_size: usize = extract_param(params, "blocksize")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(128 * 1024 * 1024);
+    let replication: u16 = extract_param(params, "replication").and_then(|s| s.parse().ok()).unwrap_or(3);
+    let block_size: usize =
+        extract_param(params, "blocksize").and_then(|s| s.parse().ok()).unwrap_or(128 * 1024 * 1024);
 
-    let config = HdfsConfig {
-        namenode_url: format!("hdfs://{host_port}"),
-        user,
-        replication,
-        block_size,
-    };
+    let config = HdfsConfig { namenode_url: format!("hdfs://{host_port}"), user, replication, block_size };
 
     let client = HdfsClient::new(config);
     Ok(HdfsStore::new(client, format!("/{root_path}")))
@@ -364,13 +331,10 @@ struct HttpResponse {
 }
 
 fn http_get(host: &str, path: &str) -> Result<HttpResponse, HdfsError> {
-    let mut stream = TcpStream::connect(host)
-        .map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
+    let mut stream = TcpStream::connect(host).map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
 
     let host_name = host.split(':').next().unwrap_or(host);
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_name}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
-    );
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host_name}\r\nConnection: close\r\nAccept: */*\r\n\r\n");
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
 
@@ -378,8 +342,7 @@ fn http_get(host: &str, path: &str) -> Result<HttpResponse, HdfsError> {
 }
 
 fn http_put(host: &str, path: &str, body: &[u8]) -> Result<HttpResponse, HdfsError> {
-    let mut stream = TcpStream::connect(host)
-        .map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
+    let mut stream = TcpStream::connect(host).map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
 
     let host_name = host.split(':').next().unwrap_or(host);
     let request = format!(
@@ -396,13 +359,10 @@ fn http_put(host: &str, path: &str, body: &[u8]) -> Result<HttpResponse, HdfsErr
 }
 
 fn http_delete(host: &str, path: &str) -> Result<HttpResponse, HdfsError> {
-    let mut stream = TcpStream::connect(host)
-        .map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
+    let mut stream = TcpStream::connect(host).map_err(|e| HdfsError::ConnectionFailed(format!("{host}: {e}")))?;
 
     let host_name = host.split(':').next().unwrap_or(host);
-    let request = format!(
-        "DELETE {path} HTTP/1.1\r\nHost: {host_name}\r\nConnection: close\r\n\r\n"
-    );
+    let request = format!("DELETE {path} HTTP/1.1\r\nHost: {host_name}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes())?;
     stream.flush()?;
 
@@ -413,19 +373,12 @@ fn read_http_response(stream: &mut TcpStream) -> Result<HttpResponse, HdfsError>
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
 
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(raw.len());
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
 
     let header_str = String::from_utf8_lossy(&raw[..header_end]);
     let status = parse_status_code(&header_str);
 
-    let body_start = if header_end + 4 <= raw.len() {
-        header_end + 4
-    } else {
-        raw.len()
-    };
+    let body_start = if header_end + 4 <= raw.len() { header_end + 4 } else { raw.len() };
     let body = raw[body_start..].to_vec();
 
     Ok(HttpResponse { status, body })
@@ -443,18 +396,12 @@ fn parse_status_code(header: &str) -> u16 {
 // ─── URL / JSON parsing helpers ──────────────────────────────────────────────
 
 fn webhdfs_base_url(namenode_url: &str) -> String {
-    let stripped = namenode_url
-        .trim_start_matches("hdfs://")
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
+    let stripped =
+        namenode_url.trim_start_matches("hdfs://").trim_start_matches("http://").trim_start_matches("https://");
 
     let host = stripped.split(':').next().unwrap_or("localhost");
     let port = if stripped.contains(":9870") || stripped.contains(":50070") {
-        stripped
-            .split(':')
-            .nth(1)
-            .and_then(|p| p.split('/').next())
-            .unwrap_or("9870")
+        stripped.split(':').nth(1).and_then(|p| p.split('/').next()).unwrap_or("9870")
     } else {
         "9870"
     };
@@ -463,22 +410,16 @@ fn webhdfs_base_url(namenode_url: &str) -> String {
 }
 
 fn parse_url(url: &str) -> Result<(String, String), HdfsError> {
-    let stripped = url
-        .trim_start_matches("http://")
-        .trim_start_matches("https://");
+    let stripped = url.trim_start_matches("http://").trim_start_matches("https://");
     let (host_part, path_part) = stripped.split_once('/').unwrap_or((stripped, ""));
-    let host = if host_part.contains(':') {
-        host_part.to_string()
-    } else {
-        format!("{host_part}:80")
-    };
+    let host = if host_part.contains(':') { host_part.to_string() } else { format!("{host_part}:80") };
     Ok((host, format!("/{path_part}")))
 }
 
 fn parse_list_status_response(body: &[u8], parent_path: &str) -> Result<Vec<FileStatus>, HdfsError> {
     let text = String::from_utf8_lossy(body);
-    let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| HdfsError::ParseError(format!("JSON parse: {e}")))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| HdfsError::ParseError(format!("JSON parse: {e}")))?;
 
     let statuses = json
         .pointer("/FileStatuses/FileStatus")
@@ -489,30 +430,14 @@ fn parse_list_status_response(body: &[u8], parent_path: &str) -> Result<Vec<File
     let results = statuses
         .iter()
         .map(|entry| {
-            let suffix = entry
-                .get("pathSuffix")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let suffix = entry.get("pathSuffix").and_then(|v| v.as_str()).unwrap_or("");
             FileStatus {
                 path: format!("{parent}/{suffix}"),
                 length: entry.get("length").and_then(|v| v.as_u64()).unwrap_or(0),
-                is_dir: entry
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .map(|t| t == "DIRECTORY")
-                    .unwrap_or(false),
-                modification_time: entry
-                    .get("modificationTime")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                replication: entry
-                    .get("replication")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u16,
-                block_size: entry
-                    .get("blockSize")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
+                is_dir: entry.get("type").and_then(|v| v.as_str()).map(|t| t == "DIRECTORY").unwrap_or(false),
+                modification_time: entry.get("modificationTime").and_then(|v| v.as_u64()).unwrap_or(0),
+                replication: entry.get("replication").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+                block_size: entry.get("blockSize").and_then(|v| v.as_u64()).unwrap_or(0),
             }
         })
         .collect();
@@ -557,22 +482,10 @@ mod tests {
 
     #[test]
     fn test_webhdfs_base_url_conversion() {
-        assert_eq!(
-            webhdfs_base_url("hdfs://namenode:9000"),
-            "http://namenode:9870/webhdfs/v1"
-        );
-        assert_eq!(
-            webhdfs_base_url("hdfs://myhost:9000"),
-            "http://myhost:9870/webhdfs/v1"
-        );
-        assert_eq!(
-            webhdfs_base_url("hdfs://node1:9870"),
-            "http://node1:9870/webhdfs/v1"
-        );
-        assert_eq!(
-            webhdfs_base_url("hdfs://node2:50070"),
-            "http://node2:50070/webhdfs/v1"
-        );
+        assert_eq!(webhdfs_base_url("hdfs://namenode:9000"), "http://namenode:9870/webhdfs/v1");
+        assert_eq!(webhdfs_base_url("hdfs://myhost:9000"), "http://myhost:9870/webhdfs/v1");
+        assert_eq!(webhdfs_base_url("hdfs://node1:9870"), "http://node1:9870/webhdfs/v1");
+        assert_eq!(webhdfs_base_url("hdfs://node2:50070"), "http://node2:50070/webhdfs/v1");
     }
 
     #[test]

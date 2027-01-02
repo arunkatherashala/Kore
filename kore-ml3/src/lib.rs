@@ -3,16 +3,16 @@
 //! All algorithms work on raw `&[Vec<f64>]` feature matrices and implement
 //! the `kore_core::Estimator` trait for DataBlock compatibility.
 
-pub mod linear;
 pub mod knn;
-pub mod svm;
+pub mod linear;
 pub mod logistic;
-pub mod pca;
 pub mod metrics;
+pub mod pca;
+pub mod svm;
 
-pub use linear::LinearRegressor;
 pub use knn::KNearestNeighbors;
-pub use svm::LinearSVM;
+pub use linear::LinearRegressor;
 pub use logistic::LogisticRegressor;
-pub use pca::PCA;
 pub use metrics::*;
+pub use pca::PCA;
+pub use svm::LinearSVM;

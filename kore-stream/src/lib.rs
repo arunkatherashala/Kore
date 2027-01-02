@@ -15,10 +15,10 @@
 //! - Sliding window:  overlapping intervals
 //! - Session window:  gap-based (FUTURE)
 
+use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use kore_core::{Column, ColumnData, DataBlock, KoreError};
 
 // ── Source trait ──────────────────────────────────────────────────────────────
 
@@ -45,8 +45,8 @@ pub trait Sink: Send + Sync {
 // ── In-memory source (testing / simulation) ───────────────────────────────────
 
 pub struct MemorySource {
-    pub queue:    Arc<Mutex<VecDeque<DataBlock>>>,
-    pub offset:   u64,
+    pub queue: Arc<Mutex<VecDeque<DataBlock>>>,
+    pub offset: u64,
 }
 
 impl MemorySource {
@@ -64,14 +64,20 @@ impl MemorySource {
     }
 }
 
-impl Default for MemorySource { fn default() -> Self { Self::new() } }
+impl Default for MemorySource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Source for MemorySource {
     fn next_batch(&mut self) -> Result<DataBlock, KoreError> {
         let batch = self.queue.lock().unwrap().pop_front();
         Ok(batch.unwrap_or_else(DataBlock::empty))
     }
-    fn commit(&mut self, offset: u64) { self.offset = offset; }
+    fn commit(&mut self, offset: u64) {
+        self.offset = offset;
+    }
 }
 
 // ── In-memory sink ────────────────────────────────────────────────────────────
@@ -81,26 +87,35 @@ pub struct MemorySink {
 }
 
 impl MemorySink {
-    pub fn new() -> Self { Self { batches: vec![] } }
+    pub fn new() -> Self {
+        Self { batches: vec![] }
+    }
 
-    pub fn all_rows(&self) -> usize { self.batches.iter().map(|b| b.num_rows).sum() }
+    pub fn all_rows(&self) -> usize {
+        self.batches.iter().map(|b| b.num_rows).sum()
+    }
 
     /// Merge all collected batches into one DataBlock.
     pub fn collect(&self) -> Result<DataBlock, KoreError> {
-        let non_empty: Vec<DataBlock> = self.batches.iter()
-            .filter(|b| b.num_rows > 0)
-            .cloned()
-            .collect();
-        if non_empty.is_empty() { return Ok(DataBlock::empty()); }
+        let non_empty: Vec<DataBlock> = self.batches.iter().filter(|b| b.num_rows > 0).cloned().collect();
+        if non_empty.is_empty() {
+            return Ok(DataBlock::empty());
+        }
         DataBlock::concat(non_empty)
     }
 }
 
-impl Default for MemorySink { fn default() -> Self { Self::new() } }
+impl Default for MemorySink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Sink for MemorySink {
     fn write_batch(&mut self, batch: &DataBlock) -> Result<(), KoreError> {
-        if batch.num_rows > 0 { self.batches.push(batch.clone()); }
+        if batch.num_rows > 0 {
+            self.batches.push(batch.clone());
+        }
         Ok(())
     }
 }
@@ -118,8 +133,8 @@ pub trait Transform: Send + Sync {
 /// Rows earlier than the watermark are considered late and dropped.
 pub struct Watermark {
     allowed_late_ms: i64,
-    current_ms:      i64,
-    timestamp_col:   String,
+    current_ms: i64,
+    timestamp_col: String,
 }
 
 impl Watermark {
@@ -131,7 +146,7 @@ impl Watermark {
     pub fn advance(&mut self, batch: &DataBlock) {
         if let Some(col) = batch.column(&self.timestamp_col) {
             let max_ts = match &col.data {
-                ColumnData::Int64(v)   => v.iter().filter_map(|x| *x).max().unwrap_or(0) as i64,
+                ColumnData::Int64(v) => v.iter().filter_map(|x| *x).max().unwrap_or(0) as i64,
                 ColumnData::Float64(v) => v.iter().filter_map(|x| *x).map(|f| f as i64).max().unwrap_or(0),
                 _ => return,
             };
@@ -143,78 +158,93 @@ impl Watermark {
 
     /// Filter out rows below the watermark (late data).
     pub fn filter_late(&self, batch: &DataBlock) -> Result<DataBlock, KoreError> {
-        if self.current_ms == 0 { return Ok(batch.clone()); }
+        if self.current_ms == 0 {
+            return Ok(batch.clone());
+        }
         let col = match batch.column(&self.timestamp_col) {
             Some(c) => c,
-            None    => return Ok(batch.clone()),
+            None => return Ok(batch.clone()),
         };
         let indices: Vec<usize> = match &col.data {
-            ColumnData::Int64(v) => v.iter().enumerate()
+            ColumnData::Int64(v) => v
+                .iter()
+                .enumerate()
                 .filter(|(_, x)| x.map_or(false, |t| t as i64 >= self.current_ms))
-                .map(|(i, _)| i).collect(),
-            ColumnData::Float64(v) => v.iter().enumerate()
+                .map(|(i, _)| i)
+                .collect(),
+            ColumnData::Float64(v) => v
+                .iter()
+                .enumerate()
                 .filter(|(_, x)| x.map_or(false, |t| t as i64 >= self.current_ms))
-                .map(|(i, _)| i).collect(),
+                .map(|(i, _)| i)
+                .collect(),
             _ => (0..batch.num_rows).collect(),
         };
         Ok(batch.select_rows(&indices))
     }
 
-    pub fn current_ms(&self) -> i64 { self.current_ms }
+    pub fn current_ms(&self) -> i64 {
+        self.current_ms
+    }
 }
 
 // ── Window types ──────────────────────────────────────────────────────────────
 
 /// Assigns rows to tumbling (non-overlapping) windows.
 /// Returns the block with an added `__window_start` and `__window_end` column.
-pub fn assign_tumbling_windows(
-    batch:         &DataBlock,
-    timestamp_col: &str,
-    window_ms:     i64,
-) -> Result<DataBlock, KoreError> {
-    let ts_col = batch.column(timestamp_col)
-        .ok_or_else(|| KoreError::ColumnNotFound(timestamp_col.into()))?;
+pub fn assign_tumbling_windows(batch: &DataBlock, timestamp_col: &str, window_ms: i64) -> Result<DataBlock, KoreError> {
+    let ts_col = batch.column(timestamp_col).ok_or_else(|| KoreError::ColumnNotFound(timestamp_col.into()))?;
 
     let (starts, ends): (Vec<Option<i64>>, Vec<Option<i64>>) = match &ts_col.data {
-        ColumnData::Int64(v) => v.iter().map(|&t| {
-            t.map(|ts| {
-                let ws = (ts / window_ms) * window_ms;
-                (ws, ws + window_ms)
-            }).map(|(s, e)| (Some(s), Some(e))).unwrap_or((None, None))
-        }).unzip(),
-        ColumnData::Float64(v) => v.iter().map(|&t| {
-            t.map(|ts| {
-                let ts = ts as i64;
-                let ws = (ts / window_ms) * window_ms;
-                (Some(ws), Some(ws + window_ms))
-            }).unwrap_or((None, None))
-        }).unzip(),
+        ColumnData::Int64(v) => v
+            .iter()
+            .map(|&t| {
+                t.map(|ts| {
+                    let ws = (ts / window_ms) * window_ms;
+                    (ws, ws + window_ms)
+                })
+                .map(|(s, e)| (Some(s), Some(e)))
+                .unwrap_or((None, None))
+            })
+            .unzip(),
+        ColumnData::Float64(v) => v
+            .iter()
+            .map(|&t| {
+                t.map(|ts| {
+                    let ts = ts as i64;
+                    let ws = (ts / window_ms) * window_ms;
+                    (Some(ws), Some(ws + window_ms))
+                })
+                .unwrap_or((None, None))
+            })
+            .unzip(),
         _ => return Err(KoreError::InvalidArgument("timestamp column must be numeric".into())),
     };
 
     let mut cols = batch.columns.clone();
     cols.push(Column { name: "__window_start".into(), data: ColumnData::Int64(starts) });
-    cols.push(Column { name: "__window_end".into(),   data: ColumnData::Int64(ends)   });
+    cols.push(Column { name: "__window_end".into(), data: ColumnData::Int64(ends) });
     Ok(DataBlock { columns: cols, num_rows: batch.num_rows })
 }
 
 /// Assigns rows to sliding windows.  Each row may appear in multiple windows.
 pub fn assign_sliding_windows(
-    batch:         &DataBlock,
+    batch: &DataBlock,
     timestamp_col: &str,
-    window_ms:     i64,
-    slide_ms:      i64,
+    window_ms: i64,
+    slide_ms: i64,
 ) -> Result<Vec<(i64, DataBlock)>, KoreError> {
-    let ts_col = batch.column(timestamp_col)
-        .ok_or_else(|| KoreError::ColumnNotFound(timestamp_col.into()))?;
+    let ts_col = batch.column(timestamp_col).ok_or_else(|| KoreError::ColumnNotFound(timestamp_col.into()))?;
 
     let timestamps: Vec<i64> = match &ts_col.data {
-        ColumnData::Int64(v)   => v.iter().filter_map(|x| *x).collect(),
+        ColumnData::Int64(v) => v.iter().filter_map(|x| *x).collect(),
         ColumnData::Float64(v) => v.iter().filter_map(|x| *x).map(|f| f as i64).collect(),
         _ => return Err(KoreError::InvalidArgument("timestamp column must be numeric".into())),
     };
 
-    if timestamps.is_empty() { return Ok(vec![]); }
+    if timestamps.is_empty() {
+        return Ok(vec![]);
+    }
     let min_ts = *timestamps.iter().min().unwrap();
     let max_ts = *timestamps.iter().max().unwrap();
 
@@ -224,12 +254,18 @@ pub fn assign_sliding_windows(
     while start <= max_ts {
         let end = start + window_ms;
         let indices: Vec<usize> = match &ts_col.data {
-            ColumnData::Int64(v) => v.iter().enumerate()
+            ColumnData::Int64(v) => v
+                .iter()
+                .enumerate()
                 .filter(|(_, x)| x.map_or(false, |t| t >= start && t < end))
-                .map(|(i, _)| i).collect(),
-            ColumnData::Float64(v) => v.iter().enumerate()
+                .map(|(i, _)| i)
+                .collect(),
+            ColumnData::Float64(v) => v
+                .iter()
+                .enumerate()
                 .filter(|(_, x)| x.map_or(false, |t| t as i64 >= start && (t as i64) < end))
-                .map(|(i, _)| i).collect(),
+                .map(|(i, _)| i)
+                .collect(),
             _ => vec![],
         };
         if !indices.is_empty() {
@@ -245,60 +281,64 @@ pub fn assign_sliding_windows(
 #[derive(Debug, Clone, Default)]
 pub struct BatchStats {
     pub batch_number: u64,
-    pub input_rows:   usize,
-    pub output_rows:  usize,
-    pub duration_ms:  f64,
+    pub input_rows: usize,
+    pub output_rows: usize,
+    pub duration_ms: f64,
     pub watermark_ms: i64,
 }
 
 // ── MicroBatchEngine ──────────────────────────────────────────────────────────
 
 pub struct MicroBatchEngine {
-    pub trigger_ms:    u64,
-    pub max_batch:     usize,
-    source:            Box<dyn Source>,
-    sink:              Box<dyn Sink>,
-    transforms:        Vec<Box<dyn Transform>>,
-    watermark:         Option<Watermark>,
-    batch_counter:     u64,
+    pub trigger_ms: u64,
+    pub max_batch: usize,
+    source: Box<dyn Source>,
+    sink: Box<dyn Sink>,
+    transforms: Vec<Box<dyn Transform>>,
+    watermark: Option<Watermark>,
+    batch_counter: u64,
     pub total_batches: u64,
-    pub stats:         Vec<BatchStats>,
+    pub stats: Vec<BatchStats>,
 }
 
 impl MicroBatchEngine {
-    pub fn new(
-        trigger_ms: u64,
-        source:     Box<dyn Source>,
-        sink:       Box<dyn Sink>,
-    ) -> Self {
+    pub fn new(trigger_ms: u64, source: Box<dyn Source>, sink: Box<dyn Sink>) -> Self {
         Self {
-            trigger_ms, max_batch: usize::MAX,
-            source, sink,
+            trigger_ms,
+            max_batch: usize::MAX,
+            source,
+            sink,
             transforms: vec![],
             watermark: None,
-            batch_counter: 0, total_batches: 0,
+            batch_counter: 0,
+            total_batches: 0,
             stats: vec![],
         }
     }
 
     pub fn transform(mut self, t: impl Transform + 'static) -> Self {
-        self.transforms.push(Box::new(t)); self
+        self.transforms.push(Box::new(t));
+        self
     }
 
     pub fn with_watermark(mut self, w: Watermark) -> Self {
-        self.watermark = Some(w); self
+        self.watermark = Some(w);
+        self
     }
 
     pub fn max_batches(mut self, n: u64) -> Self {
-        self.total_batches = n; self
+        self.total_batches = n;
+        self
     }
 
     /// Process exactly one micro-batch. Returns stats or None if no data.
     pub fn run_once(&mut self) -> Result<Option<BatchStats>, KoreError> {
-        let t0  = Instant::now();
+        let t0 = Instant::now();
         let raw = self.source.next_batch()?;
 
-        if raw.num_rows == 0 { return Ok(None); }
+        if raw.num_rows == 0 {
+            return Ok(None);
+        }
 
         // Apply watermark filtering
         let filtered = if let Some(wm) = &mut self.watermark {
@@ -319,9 +359,9 @@ impl MicroBatchEngine {
 
         let stat = BatchStats {
             batch_number: self.batch_counter,
-            input_rows:   raw.num_rows,
-            output_rows:  out_rows,
-            duration_ms:  t0.elapsed().as_secs_f64() * 1000.0,
+            input_rows: raw.num_rows,
+            output_rows: out_rows,
+            duration_ms: t0.elapsed().as_secs_f64() * 1000.0,
             watermark_ms: self.watermark.as_ref().map(|w| w.current_ms()).unwrap_or(0),
         };
         self.batch_counter += 1;
@@ -337,10 +377,14 @@ impl MicroBatchEngine {
                 break;
             }
             match self.run_once()? {
-                Some(_) => { empty_streak = 0; }
-                None    => {
+                Some(_) => {
+                    empty_streak = 0;
+                }
+                None => {
                     empty_streak += 1;
-                    if empty_streak >= 3 { break; }
+                    if empty_streak >= 3 {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(self.trigger_ms)).await;
                 }
             }
@@ -348,8 +392,12 @@ impl MicroBatchEngine {
         Ok(())
     }
 
-    pub fn total_input_rows(&self)  -> usize { self.stats.iter().map(|s| s.input_rows).sum() }
-    pub fn total_output_rows(&self) -> usize { self.stats.iter().map(|s| s.output_rows).sum() }
+    pub fn total_input_rows(&self) -> usize {
+        self.stats.iter().map(|s| s.input_rows).sum()
+    }
+    pub fn total_output_rows(&self) -> usize {
+        self.stats.iter().map(|s| s.output_rows).sum()
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -361,9 +409,10 @@ mod tests {
 
     fn events_block(timestamps: &[i64]) -> DataBlock {
         DataBlock::new(vec![
-            Column::int64("ts",    timestamps.iter().map(|&t| Some(t)).collect()),
+            Column::int64("ts", timestamps.iter().map(|&t| Some(t)).collect()),
             Column::float64("val", timestamps.iter().map(|&t| Some(t as f64 * 0.1)).collect()),
-        ]).unwrap()
+        ])
+        .unwrap()
     }
 
     #[test]
@@ -396,10 +445,10 @@ mod tests {
     #[test]
     fn test_watermark_drops_late() {
         let mut wm = Watermark::new("ts", 50);
-        let early  = events_block(&[1000, 2000, 3000]);
-        wm.advance(&early);                        // watermark = 3000-50 = 2950
-        let late   = events_block(&[1000, 2900, 3100]);
-        let kept   = wm.filter_late(&late).unwrap();
+        let early = events_block(&[1000, 2000, 3000]);
+        wm.advance(&early); // watermark = 3000-50 = 2950
+        let late = events_block(&[1000, 2900, 3100]);
+        let kept = wm.filter_late(&late).unwrap();
         // ts=1000 < 2950: dropped; ts=2900 < 2950: dropped; ts=3100 >= 2950: kept
         assert_eq!(kept.num_rows, 1);
     }
@@ -408,14 +457,14 @@ mod tests {
     fn test_engine_run_once() {
         let mut source = MemorySource::new();
         source.push(events_block(&[1, 2, 3, 4, 5]));
-        let mut sink   = MemorySink::new();
-        let     _engine = &mut MicroBatchEngine::new(
+        let mut sink = MemorySink::new();
+        let _engine = &mut MicroBatchEngine::new(
             100,
-            Box::new(MemorySource::new()),  // dummy; we'll use source directly
+            Box::new(MemorySource::new()), // dummy; we'll use source directly
             Box::new(MemorySink::new()),
         );
         // Direct test
-        let batch  = source.next_batch().unwrap();
+        let batch = source.next_batch().unwrap();
         sink.write_batch(&batch).unwrap();
         assert_eq!(sink.all_rows(), 5);
     }

@@ -16,7 +16,9 @@ fn same(a: &DataBlock, b: &DataBlock) {
         assert_eq!(x.name, y.name);
         assert_eq!(rules::digest(&x.data), rules::digest(&y.data), "column {}", x.name);
         match (&x.data, &y.data) {
-            (ColumnData::Float64(p), ColumnData::Float64(q)) => assert!(p.iter().zip(q).all(|(u, v)| u.map(f64::to_bits) == v.map(f64::to_bits)), "column {}", x.name),
+            (ColumnData::Float64(p), ColumnData::Float64(q)) => {
+                assert!(p.iter().zip(q).all(|(u, v)| u.map(f64::to_bits) == v.map(f64::to_bits)), "column {}", x.name)
+            }
             (ColumnData::Int64(p), ColumnData::Int64(q)) => assert_eq!(p, q, "column {}", x.name),
             (ColumnData::Str(p), ColumnData::Str(q)) => assert_eq!(p, q, "column {}", x.name),
             (ColumnData::Bool(p), ColumnData::Bool(q)) => assert_eq!(p, q, "column {}", x.name),
@@ -31,7 +33,9 @@ fn roundtrip(b: &DataBlock) -> (Vec<u8>, Vec<rules::ColumnChoice>) {
     let v4b = KoreWriter::to_bytes_compact(b, &CompactOptions::default()).unwrap();
     let (bytes, report) = rules::write_explained(b, &RuleOptions::default()).unwrap();
     assert!(bytes.len() <= v4b.len(), "rule mode larger than v4: {} > {}", bytes.len(), v4b.len());
-    if report.iter().all(|c| c.rule.is_none()) { assert_eq!(bytes, v4b, "no rule won: must be the v4 file"); }
+    if report.iter().all(|c| c.rule.is_none()) {
+        assert_eq!(bytes, v4b, "no rule won: must be the v4 file");
+    }
     same(b, &KoreReader::from_bytes(&bytes).unwrap());
     same(b, &KoreReader::from_bytes_with_dicts(&bytes, &DictSet::new()).unwrap());
     assert_eq!(KoreWriter::to_bytes_rules(b, &RuleOptions::default()).unwrap(), bytes, "deterministic");
@@ -42,7 +46,9 @@ fn rule_of<'a>(r: &'a [rules::ColumnChoice], name: &str) -> Option<&'a str> {
     r.iter().find(|c| c.name == name).unwrap().rule.as_ref().map(|x| x.0.as_str())
 }
 
-fn block(cols: Vec<Column>) -> DataBlock { DataBlock::new(cols).unwrap() }
+fn block(cols: Vec<Column>) -> DataBlock {
+    DataBlock::new(cols).unwrap()
+}
 
 #[test]
 fn every_family_round_trips_and_wins_where_built_for() {
@@ -52,7 +58,13 @@ fn every_family_round_trips_and_wins_where_built_for() {
     assert!(rule_of(&r, "ts_ms").unwrap().contains("affine"), "{:?}", rule_of(&r, "ts_ms"));
     assert!(rule_of(&r, "ts_text").unwrap().starts_with("timestamp text"));
     assert!(rule_of(&r, "temp_c").unwrap().contains("k/10^2"));
-    { let c = rule_of(&r, "cycle").unwrap(); assert!(c.starts_with("int: lag ") && c.split_whitespace().nth(2).unwrap().parse::<usize>().unwrap() % 96 == 0, "{c}"); }
+    {
+        let c = rule_of(&r, "cycle").unwrap();
+        assert!(
+            c.starts_with("int: lag ") && c.split_whitespace().nth(2).unwrap().parse::<usize>().unwrap() % 96 == 0,
+            "{c}"
+        );
+    }
 
     let o = gen::orders(n, 2);
     let (_, r) = roundtrip(&o);
@@ -67,7 +79,13 @@ fn every_family_round_trips_and_wins_where_built_for() {
     let l = gen::logs(n, 3);
     let (_, r) = roundtrip(&l);
     assert!(rule_of(&r, "message").unwrap().contains("template"), "{:?}", rule_of(&r, "message"));
-    assert!(rule_of(&r, "host").map_or(false, |x| x.contains("lookup(service)")) || rule_of(&r, "service").map_or(false, |x| x.contains("lookup(host)")), "{:?} {:?}", rule_of(&r, "host"), rule_of(&r, "service"));
+    assert!(
+        rule_of(&r, "host").map_or(false, |x| x.contains("lookup(service)"))
+            || rule_of(&r, "service").map_or(false, |x| x.contains("lookup(host)")),
+        "{:?} {:?}",
+        rule_of(&r, "host"),
+        rule_of(&r, "service")
+    );
 
     let q = gen::sequences(n, 4);
     let (_, r) = roundtrip(&q);
@@ -85,11 +103,17 @@ fn markov_family_round_trips() {
     let mut r = Rng::new(9);
     let syms = ["idle", "connect", "auth", "query", "close"];
     let mut k = 0;
-    let v: Vec<Option<String>> = (0..30_000).map(|_| { k = if r.below(50) == 0 { r.below(5) as usize } else { (k + 1) % 5 }; Some(syms[k].to_string()) }).collect();
+    let v: Vec<Option<String>> = (0..30_000)
+        .map(|_| {
+            k = if r.below(50) == 0 { r.below(5) as usize } else { (k + 1) % 5 };
+            Some(syms[k].to_string())
+        })
+        .collect();
     let b = block(vec![Column::str_col("state", v)]);
     roundtrip(&b);
     // forced through the family decoder too: shuffled symbols with nulls
-    let v: Vec<Option<String>> = (0..5000).map(|i| if i % 7 == 0 { None } else { Some(syms[r.below(5) as usize].to_string()) }).collect();
+    let v: Vec<Option<String>> =
+        (0..5000).map(|i| if i % 7 == 0 { None } else { Some(syms[r.below(5) as usize].to_string()) }).collect();
     roundtrip(&block(vec![Column::str_col("s", v)]));
 }
 
@@ -113,17 +137,41 @@ fn random_property_cases() {
         let mut ts = vec![];
         for i in 0..n {
             let e = noise > 0 && r.below(100) < noise;
-            ints.push(if nul(&mut r) { None } else { Some(a0.wrapping_add(st.wrapping_mul(i as i64)).wrapping_add(if e { r.next() as i64 } else { 0 })) });
-            lagged.push(if nul(&mut r) { None } else { Some(((i % p) as i64) * 31 + if e { r.below(5) as i64 } else { 0 }) });
+            ints.push(if nul(&mut r) {
+                None
+            } else {
+                Some(a0.wrapping_add(st.wrapping_mul(i as i64)).wrapping_add(if e { r.next() as i64 } else { 0 }))
+            });
+            lagged.push(if nul(&mut r) {
+                None
+            } else {
+                Some(((i % p) as i64) * 31 + if e { r.below(5) as i64 } else { 0 })
+            });
             dec.push(if nul(&mut r) { None } else { Some(((r.below(200_000) as i64 - 100_000) as f64) / 100.0) });
             fl.push(if nul(&mut r) { None } else { Some(f64::from_bits(r.next())) });
-            strs.push(if nul(&mut r) { None } else { Some(format!("id {} at {} x{}", i, r.below(10), if e { "\u{e9}" } else { "" })) });
+            strs.push(if nul(&mut r) {
+                None
+            } else {
+                Some(format!("id {} at {} x{}", i, r.below(10), if e { "\u{e9}" } else { "" }))
+            });
             ts.push(if nul(&mut r) { None } else { Some(gen::iso(1_700_000_000 + 60 * i as i64 + r.below(3) as i64)) });
         }
-        let prod: Vec<Option<i64>> = ints.iter().zip(&lagged).map(|(a, b)| match (a, b) { (Some(a), Some(b)) => Some(a.wrapping_mul(*b)), _ => None }).collect();
+        let prod: Vec<Option<i64>> = ints
+            .iter()
+            .zip(&lagged)
+            .map(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => Some(a.wrapping_mul(*b)),
+                _ => None,
+            })
+            .collect();
         let b = block(vec![
-            Column::int64("ints", ints), Column::int64("lagged", lagged), Column::float64("dec", dec), Column::float64("bits", fl),
-            Column::str_col("text", strs), Column::str_col("ts", ts), Column::int64("prod", prod),
+            Column::int64("ints", ints),
+            Column::int64("lagged", lagged),
+            Column::float64("dec", dec),
+            Column::float64("bits", fl),
+            Column::str_col("text", strs),
+            Column::str_col("ts", ts),
+            Column::int64("prod", prod),
         ]);
         roundtrip(&b);
     }
@@ -134,13 +182,30 @@ fn random_streams_through_every_int_model() {
     // the integer DSL decodes any residual stream (not only those the search picks)
     use rules::intseq::{decode, encode_model, IntModel};
     let lv_bytes = |m: &IntModel, v: &[i64]| encode_model(m, v, rules_levels());
-    let models = vec![IntModel::delta(0), IntModel::delta(1), IntModel::delta(2), IntModel::delta(3), IntModel::Runs,
-        IntModel::Affine { a: i64::MIN, b: i64::MAX }, IntModel::Lag { p: 1 }, IntModel::Lag { p: 7 }, IntModel::LagTrend { p: 3 },
-        IntModel::Rec { c: vec![1, 1], c0: 0 }, IntModel::Rec { c: vec![0, 0, -5], c0: i64::MIN }];
+    let models = vec![
+        IntModel::delta(0),
+        IntModel::delta(1),
+        IntModel::delta(2),
+        IntModel::delta(3),
+        IntModel::Runs,
+        IntModel::Affine { a: i64::MIN, b: i64::MAX },
+        IntModel::Lag { p: 1 },
+        IntModel::Lag { p: 7 },
+        IntModel::LagTrend { p: 3 },
+        IntModel::Rec { c: vec![1, 1], c0: 0 },
+        IntModel::Rec { c: vec![0, 0, -5], c0: i64::MIN },
+    ];
     for seed in 0..20 {
         let mut r = Rng::new(seed);
         let n = r.below(3000) as usize;
-        let v: Vec<i64> = (0..n).map(|_| match r.below(4) { 0 => r.next() as i64, 1 => i64::MIN, 2 => i64::MAX, _ => r.below(10) as i64 }).collect();
+        let v: Vec<i64> = (0..n)
+            .map(|_| match r.below(4) {
+                0 => r.next() as i64,
+                1 => i64::MIN,
+                2 => i64::MAX,
+                _ => r.below(10) as i64,
+            })
+            .collect();
         for m in &models {
             let b = lv_bytes(m, &v);
             let mut rd = rules::stream::Rd::new(&b);
@@ -150,18 +215,28 @@ fn random_streams_through_every_int_model() {
     }
 }
 
-fn rules_levels() -> rules::stream::Levels { rules::stream::Levels { large: 9, small: 19 } }
+fn rules_levels() -> rules::stream::Levels {
+    rules::stream::Levels { large: 9, small: 19 }
+}
 
 #[test]
 fn adversarial_values() {
     let n = 4000;
     // a rule that almost fits: one value off in the middle and at the ends
     let mut v: Vec<Option<i64>> = (0..n as i64).map(|i| Some(5 + 3 * i)).collect();
-    v[0] = Some(i64::MIN); v[n / 2] = Some(i64::MAX); v[n - 1] = Some(-1);
+    v[0] = Some(i64::MIN);
+    v[n / 2] = Some(i64::MAX);
+    v[n - 1] = Some(-1);
     // floats: NaN (two payloads), -0.0, infinities, subnormal, among decimals
     let mut f: Vec<Option<f64>> = (0..n).map(|i| Some(i as f64 / 100.0)).collect();
-    f[1] = Some(f64::NAN); f[2] = Some(f64::from_bits(0x7ff8_0000_0000_beef)); f[3] = Some(-0.0); f[4] = Some(f64::INFINITY);
-    f[5] = Some(f64::NEG_INFINITY); f[6] = Some(f64::from_bits(1)); f[7] = None; f[8] = Some(1e300);
+    f[1] = Some(f64::NAN);
+    f[2] = Some(f64::from_bits(0x7ff8_0000_0000_beef));
+    f[3] = Some(-0.0);
+    f[4] = Some(f64::INFINITY);
+    f[5] = Some(f64::NEG_INFINITY);
+    f[6] = Some(f64::from_bits(1));
+    f[7] = None;
+    f[8] = Some(1e300);
     // derived float where the source has NaN / -0.0
     let g: Vec<Option<f64>> = f.iter().map(|x| x.map(|x| x * 2.0)).collect();
     let k: Vec<Option<f64>> = (0..n).map(|_| Some(2.0)).collect();
@@ -170,14 +245,30 @@ fn adversarial_values() {
     let b2: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 11 == 0 { None } else { Some(i64::MAX - i) }).collect();
     let s: Vec<Option<i64>> = a.iter().zip(&b2).map(|(x, y)| Some(x.unwrap().wrapping_add(y.unwrap_or(0)))).collect();
     // template edge cases: leading zeros, 19-digit runs, empty strings, unicode, 0x00 in text
-    let t: Vec<Option<String>> = (0..n).map(|i| Some(match i % 6 {
-        0 => format!("v{i} 007 x"), 1 => "9999999999999999999 9".to_string(), 2 => String::new(), 3 => format!("\u{1F600}{i}\u{e9}"),
-        4 => format!("{i}"), _ => format!("n {i} {}", i * 2) })).collect();
+    let t: Vec<Option<String>> = (0..n)
+        .map(|i| {
+            Some(match i % 6 {
+                0 => format!("v{i} 007 x"),
+                1 => "9999999999999999999 9".to_string(),
+                2 => String::new(),
+                3 => format!("\u{1F600}{i}\u{e9}"),
+                4 => format!("{i}"),
+                _ => format!("n {i} {}", i * 2),
+            })
+        })
+        .collect();
     let mut t0 = t.clone();
     t0[17] = Some("a\0b1".to_string());
     let b = block(vec![
-        Column::int64("almost", v), Column::float64("f", f), Column::float64("k", k), Column::float64("g", g),
-        Column::int64("a", a), Column::int64("b", b2), Column::int64("s", s), Column::str_col("t", t), Column::str_col("t0", t0),
+        Column::int64("almost", v),
+        Column::float64("f", f),
+        Column::float64("k", k),
+        Column::float64("g", g),
+        Column::int64("a", a),
+        Column::int64("b", b2),
+        Column::int64("s", s),
+        Column::str_col("t", t),
+        Column::str_col("t0", t0),
     ]);
     roundtrip(&b);
 }
@@ -197,7 +288,11 @@ fn small_and_empty_columns() {
     roundtrip(&DataBlock::empty());
     // all-null columns of every type, long
     let n = 3000;
-    roundtrip(&block(vec![Column::int64("i", vec![None; n]), Column::float64("f", vec![None; n]), Column::str_col("s", vec![None; n])]));
+    roundtrip(&block(vec![
+        Column::int64("i", vec![None; n]),
+        Column::float64("f", vec![None; n]),
+        Column::str_col("s", vec![None; n]),
+    ]));
 }
 
 #[test]
@@ -222,7 +317,8 @@ fn no_rule_means_the_version4_bytes() {
 #[test]
 fn rules_with_shared_dictionary_and_projection() {
     let mut b = gen::orders(3000, 5);
-    let text: Vec<Option<String>> = (0..3000).map(|i| Some(format!("free text note number {} about the order", i * 7919 % 1000))).collect();
+    let text: Vec<Option<String>> =
+        (0..3000).map(|i| Some(format!("free text note number {} about the order", i * 7919 % 1000))).collect();
     b.columns.push(Column::str_col("note", text));
     let d = kore_store::SharedDict::from_content(&b"free text note number about the order ".repeat(40)).unwrap();
     let o = CompactOptions::default().with_dict("note", d.clone()).with_rules();
@@ -273,18 +369,34 @@ fn rules_fixture_block() -> DataBlock {
 fn fixture_bytes_are_stable() {
     let bytes = KoreWriter::to_bytes_rules(&rules_fixture_block(), &RuleOptions::default()).unwrap();
     let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rules_v6.kore");
-    if std::env::var("KORE_WRITE_RULES_FIXTURE").is_ok() { std::fs::write(&p, &bytes).unwrap(); }
+    if std::env::var("KORE_WRITE_RULES_FIXTURE").is_ok() {
+        std::fs::write(&p, &bytes).unwrap();
+    }
     assert_eq!(std::fs::read(p).unwrap(), bytes, "rule-mode writer output changed");
 }
 
 fn small_rule_file() -> (DataBlock, Vec<u8>) {
     let n = 400;
     let mut r = Rng::new(3);
-    let city: Vec<Option<String>> = (0..n).map(|_| Some(["Paris", "Lyon", "Rome", "Oslo"][r.below(4) as usize].to_string())).collect();
-    let country: Vec<Option<String>> = city.iter().map(|c| Some(match c.as_deref().unwrap() { "Rome" => "IT", "Oslo" => "NO", _ => "FR" }.to_string())).collect();
+    let city: Vec<Option<String>> =
+        (0..n).map(|_| Some(["Paris", "Lyon", "Rome", "Oslo"][r.below(4) as usize].to_string())).collect();
+    let country: Vec<Option<String>> = city
+        .iter()
+        .map(|c| {
+            Some(
+                match c.as_deref().unwrap() {
+                    "Rome" => "IT",
+                    "Oslo" => "NO",
+                    _ => "FR",
+                }
+                .to_string(),
+            )
+        })
+        .collect();
     let b = block(vec![
         Column::int64("t", (0..n).map(|i| Some(1_000_000 + 60 * i as i64 + r.below(3) as i64)).collect()),
-        Column::str_col("city", city), Column::str_col("country", country),
+        Column::str_col("city", city),
+        Column::str_col("country", country),
         Column::float64("x", (0..n).map(|i| Some((i % 7) as f64 / 10.0)).collect()),
         Column::str_col("msg", (0..n).map(|i| Some(format!("job {} took {}s", 500 + i, r.below(9)))).collect()),
     ]);
@@ -309,7 +421,9 @@ fn corruption_and_truncation_never_panic_or_return_wrong_data() {
             assert!(KoreReader::from_bytes(&d).is_err(), "flip at {i} mask {mask:#x} accepted");
         }
     }
-    for len in 0..bytes.len() { assert!(KoreReader::from_bytes(&bytes[..len]).is_err(), "truncated to {len} accepted"); }
+    for len in 0..bytes.len() {
+        assert!(KoreReader::from_bytes(&bytes[..len]).is_err(), "truncated to {len} accepted");
+    }
     let mut long = bytes.clone();
     long.push(0);
     assert!(KoreReader::from_bytes(&long).is_err());
@@ -318,7 +432,15 @@ fn corruption_and_truncation_never_panic_or_return_wrong_data() {
 
 fn varint(d: &[u8], pos: &mut usize) -> u64 {
     let (mut v, mut sh) = (0u64, 0);
-    loop { let b = d[*pos]; *pos += 1; v |= ((b & 0x7f) as u64) << sh; if b & 0x80 == 0 { return v; } sh += 7; }
+    loop {
+        let b = d[*pos];
+        *pos += 1;
+        v |= ((b & 0x7f) as u64) << sh;
+        if b & 0x80 == 0 {
+            return v;
+        }
+        sh += 7;
+    }
 }
 
 /// Version-6 directory: per column (offset of its payload CRC, payload length), the end of the directory.
@@ -327,14 +449,19 @@ fn v6_dir(d: &[u8]) -> (Vec<(usize, usize)>, usize) {
     let ncols = varint(d, &mut pos) as usize;
     let _rows = varint(d, &mut pos);
     let nd = varint(d, &mut pos) as usize;
-    for _ in 0..nd { pos += 32; varint(d, &mut pos); }
+    for _ in 0..nd {
+        pos += 32;
+        varint(d, &mut pos);
+    }
     let mut ents = vec![];
     for _ in 0..ncols {
         let nl = varint(d, &mut pos) as usize;
         pos += nl + 1;
         let codec = d[pos];
         pos += 1;
-        if codec != 0x80 && codec >> 4 == 4 { pos += 1; }
+        if codec != 0x80 && codec >> 4 == 4 {
+            pos += 1;
+        }
         let len = varint(d, &mut pos) as usize;
         ents.push((pos, len));
         pos += 4;
@@ -367,7 +494,10 @@ fn payload_garbage_with_valid_crcs_is_refused_or_exact() {
             d[i] ^= mask;
             recrc(&mut d);
             match KoreReader::from_bytes(&d) {
-                Ok(got) => { same(&b, &got); ok_exact += 1; }
+                Ok(got) => {
+                    same(&b, &got);
+                    ok_exact += 1;
+                }
                 Err(_) => refused += 1,
             }
         }
@@ -392,7 +522,9 @@ fn payload_garbage_with_valid_crcs_is_refused_or_exact() {
 #[test]
 fn explicit_codecs_are_respected_and_options_checked() {
     let b = gen::sequences(2000, 1);
-    let o = CompactOptions::default().with_column("arithmetic", kore_store::ColumnCodec::new(kore_store::Transform::Plain, kore_store::Stage::None)).with_rules();
+    let o = CompactOptions::default()
+        .with_column("arithmetic", kore_store::ColumnCodec::new(kore_store::Transform::Plain, kore_store::Stage::None))
+        .with_rules();
     let (bytes, rep) = rules::write_explained(&b, &o).unwrap();
     assert!(rule_of(&rep, "arithmetic").is_none());
     same(&b, &KoreReader::from_bytes(&bytes).unwrap());
@@ -413,15 +545,25 @@ fn no_rule_output_equals_every_v4_option_set() {
     // version-5 compact directory, quick(), fast() and level 19
     let mut b = gen::random(3000, 21);
     b.columns.retain(|c| c.name != "f64_unit");
-    for o in [CompactOptions::default(), CompactOptions::default().with_compact_directory(true), CompactOptions::quick(),
-              CompactOptions::fast(), CompactOptions::default().with_zstd_level(19), CompactOptions::quick().with_compact_directory(true)] {
+    for o in [
+        CompactOptions::default(),
+        CompactOptions::default().with_compact_directory(true),
+        CompactOptions::quick(),
+        CompactOptions::fast(),
+        CompactOptions::default().with_zstd_level(19),
+        CompactOptions::quick().with_compact_directory(true),
+    ] {
         let want = KoreWriter::to_bytes_compact(&b, &o).unwrap();
         let got = KoreWriter::to_bytes_rules(&b, &o.clone().with_rules()).unwrap();
         assert_eq!(got, want, "{o:?}");
     }
     // with rules winning, other option sets still produce version 6 files that read back exactly
     let s = gen::sensors(3000, 22);
-    for o in [CompactOptions::default().with_compact_directory(true), CompactOptions::quick(), CompactOptions::default().with_zstd_level(19)] {
+    for o in [
+        CompactOptions::default().with_compact_directory(true),
+        CompactOptions::quick(),
+        CompactOptions::default().with_zstd_level(19),
+    ] {
         let bytes = KoreWriter::to_bytes_rules(&s, &o.with_rules()).unwrap();
         assert!(rules::is_v6(&bytes));
         same(&s, &KoreReader::from_bytes(&bytes).unwrap());
@@ -438,12 +580,15 @@ fn partial_row_reads_equal_the_full_read() {
         for cols in [None, Some(&["total_cents", "country"][..]), Some(&["line_total"][..])] {
             let got = KoreReader::from_bytes_rows_with_dicts(&bytes, cols, lo..hi, &DictSet::new()).unwrap();
             assert_eq!(got.num_rows, hi - lo);
-            let names: Vec<&str> = cols.map(|c| c.to_vec()).unwrap_or_else(|| full.columns.iter().map(|c| c.name.as_str()).collect());
+            let names: Vec<&str> =
+                cols.map(|c| c.to_vec()).unwrap_or_else(|| full.columns.iter().map(|c| c.name.as_str()).collect());
             assert_eq!(got.columns.len(), names.len());
             for (c, name) in got.columns.iter().zip(&names) {
                 assert_eq!(&c.name, name);
                 let f = &full.column(name).unwrap().data;
-                for r in lo..hi { assert_eq!(c.data.get_value(r - lo), f.get_value(r), "{name} row {r}"); }
+                for r in lo..hi {
+                    assert_eq!(c.data.get_value(r - lo), f.get_value(r), "{name} row {r}");
+                }
             }
         }
     }
@@ -460,24 +605,49 @@ fn float_sum_and_offset_families() {
     let money = |r: &mut Rng, hi: u64| (r.below(hi) as f64) / 100.0;
     let (mut a, mut b, mut c, mut d, mut e, mut t) = (vec![], vec![], vec![], vec![], vec![], vec![]);
     for i in 0..n {
-        let (x1, x2, x3, x4) = (money(&mut r, 10_000), [0.0, 0.5, 1.0, 2.5][r.below(4) as usize], 0.5, money(&mut r, 2_000));
+        let (x1, x2, x3, x4) =
+            (money(&mut r, 10_000), [0.0, 0.5, 1.0, 2.5][r.below(4) as usize], 0.5, money(&mut r, 2_000));
         let x5 = if i % 13 == 0 { None } else { Some([0.0, 2.5][r.below(2) as usize]) };
         let cents: i64 = [x1, x2, x3, x4, x5.unwrap_or(0.0)].iter().map(|v| (v * 100.0).round() as i64).sum();
-        let tot = match i % 97 { 0 => None, 1 => Some(f64::NAN), 2 => Some(-0.0), 3 => Some(1.0 / 3.0), _ => Some((cents + if i % 11 == 0 { -250 } else { 0 }) as f64 / 100.0) };
-        a.push(Some(x1)); b.push(Some(x2)); c.push(Some(x3)); d.push(Some(x4)); e.push(x5); t.push(tot);
+        let tot = match i % 97 {
+            0 => None,
+            1 => Some(f64::NAN),
+            2 => Some(-0.0),
+            3 => Some(1.0 / 3.0),
+            _ => Some((cents + if i % 11 == 0 { -250 } else { 0 }) as f64 / 100.0),
+        };
+        a.push(Some(x1));
+        b.push(Some(x2));
+        c.push(Some(x3));
+        d.push(Some(x4));
+        e.push(x5);
+        t.push(tot);
     }
     // an order relation: drop = pick + positive lag
     let mut clock = 1_700_000_000_000i64;
-    let pick: Vec<Option<i64>> = (0..n).map(|_| { clock += r.below(1_000_000) as i64; Some(clock) }).collect();
+    let pick: Vec<Option<i64>> = (0..n)
+        .map(|_| {
+            clock += r.below(1_000_000) as i64;
+            Some(clock)
+        })
+        .collect();
     let drop: Vec<Option<i64>> = pick.iter().map(|p| p.map(|p| p + 60_000 + r.below(1000) as i64)).collect();
     let blk = block(vec![
-        Column::float64("fare", a), Column::float64("extra", b), Column::float64("tax", c), Column::float64("tip", d),
-        Column::float64("fee", e), Column::float64("total", t), Column::int64("pickup", pick), Column::int64("dropoff", drop),
+        Column::float64("fare", a),
+        Column::float64("extra", b),
+        Column::float64("tax", c),
+        Column::float64("tip", d),
+        Column::float64("fee", e),
+        Column::float64("total", t),
+        Column::int64("pickup", pick),
+        Column::int64("dropoff", drop),
     ]);
     let (_, rep) = roundtrip(&blk);
     let tot = rule_of(&rep, "total").unwrap();
     assert!(tot.contains("(sum), in units of 10^-2"), "{tot}");
-    for x in ["fare", "extra", "tax", "tip", "fee"] { assert!(tot.contains(x), "{tot}"); }
+    for x in ["fare", "extra", "tax", "tip", "fee"] {
+        assert!(tot.contains(x), "{tot}");
+    }
     let dr = rule_of(&rep, "dropoff").unwrap_or("");
     assert!(dr.contains("pickup + offset residual"), "{dr}");
     // corrupted sum payloads with valid CRCs are refused or exact
@@ -487,6 +657,8 @@ fn float_sum_and_offset_families() {
         let mut d = bytes.clone();
         d[i] ^= 0x21;
         recrc(&mut d);
-        if let Ok(got) = KoreReader::from_bytes(&d) { same(&blk, &got); }
+        if let Ok(got) = KoreReader::from_bytes(&d) {
+            same(&blk, &got);
+        }
     }
 }

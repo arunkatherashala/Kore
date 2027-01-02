@@ -16,7 +16,9 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n.max(1) as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
 }
 
 fn table(r: &mut Rng, n: usize, kdom: usize) -> DataBlock {
@@ -28,7 +30,8 @@ fn table(r: &mut Rng, n: usize, kdom: usize) -> DataBlock {
         Column::str_col("s", (0..n).map(|_| if nul(r) { None } else { Some(S[r.below(5)].to_string()) }).collect()),
         Column::int64("v", (0..n).map(|_| if nul(r) { None } else { Some(r.below(10) as i64) }).collect()),
         Column::float64("f", (0..n).map(|_| if nul(r) { None } else { Some(r.below(4) as f64) }).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn rows(b: &DataBlock) -> Vec<String> {
@@ -88,9 +91,25 @@ fn hash_path_equals_nested_loop() {
 fn matching_on_key_but_failing_residual_is_unmatched() {
     let _lock = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = KqlContext::new();
-    c.register("ta", DataBlock::new(vec![Column::int64("k", vec![Some(1), Some(2), None]), Column::int64("v", vec![Some(5), Some(5), Some(5)])]).unwrap());
-    c.register("tb", DataBlock::new(vec![Column::int64("k", vec![Some(1), Some(1), None]), Column::int64("v", vec![Some(1), Some(9), Some(9)])]).unwrap());
-    let q = |kind: &str| rows(&c.query(&format!("select a.k, a.v, b.k, b.v from ta a {kind} tb b on a.k = b.k and a.v < b.v")).unwrap());
+    c.register(
+        "ta",
+        DataBlock::new(vec![
+            Column::int64("k", vec![Some(1), Some(2), None]),
+            Column::int64("v", vec![Some(5), Some(5), Some(5)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "tb",
+        DataBlock::new(vec![
+            Column::int64("k", vec![Some(1), Some(1), None]),
+            Column::int64("v", vec![Some(1), Some(9), Some(9)]),
+        ])
+        .unwrap(),
+    );
+    let q = |kind: &str| {
+        rows(&c.query(&format!("select a.k, a.v, b.k, b.v from ta a {kind} tb b on a.k = b.k and a.v < b.v")).unwrap())
+    };
     // a1 matches only (1,9); a2 and the NULL row are unmatched
     assert_eq!(q("left join").len(), 3);
     assert_eq!(q("join").len(), 1);
@@ -106,14 +125,22 @@ fn composite_left_join_scales() {
     let n = 250_000usize;
     let mut c = KqlContext::new();
     let k1: Vec<Option<i64>> = (0..n as i64).map(|i| Some(i % 5000)).collect();
-    c.register("ta", DataBlock::new(vec![
-        Column::int64("k1", k1.clone()),
-        Column::str_col("s", (0..n).map(|i| Some(format!("s{}", i % 7))).collect()),
-    ]).unwrap());
-    c.register("tc", DataBlock::new(vec![
-        Column::int64("k1", (0..5000i64).map(Some).collect()),
-        Column::str_col("s", (0..5000).map(|i| Some(format!("s{}", i % 7))).collect()),
-    ]).unwrap());
+    c.register(
+        "ta",
+        DataBlock::new(vec![
+            Column::int64("k1", k1.clone()),
+            Column::str_col("s", (0..n).map(|i| Some(format!("s{}", i % 7))).collect()),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "tc",
+        DataBlock::new(vec![
+            Column::int64("k1", (0..5000i64).map(Some).collect()),
+            Column::str_col("s", (0..5000).map(|i| Some(format!("s{}", i % 7))).collect()),
+        ])
+        .unwrap(),
+    );
     let t = Instant::now();
     let r = c.query("select count(*) as n from tc c left join ta a on a.k1 = c.k1 and a.s = c.s").unwrap();
     let el = t.elapsed();
@@ -131,5 +158,8 @@ fn theta_join_is_blocked() {
     let t = Instant::now();
     let r = c.query("select count(*) as n from ta a join tb b on a.v < b.v").unwrap();
     println!("theta 3k x 3k: {:?} {:?}", t.elapsed(), r.columns[0].data.get_value(0));
-    assert_eq!(format!("{:?}", r.columns[0].data.get_value(0)), format!("{:?}", kore_core::Value::Int((n * (n - 1) / 2) as i64)));
+    assert_eq!(
+        format!("{:?}", r.columns[0].data.get_value(0)),
+        format!("{:?}", kore_core::Value::Int((n * (n - 1) / 2) as i64))
+    );
 }

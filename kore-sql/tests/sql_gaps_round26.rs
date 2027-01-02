@@ -6,25 +6,48 @@ use kore_sql::KqlContext;
 
 fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (0..8).map(Some).collect()),
-        Column::str_col("g", ["a", "a", "a", "b", "b", "c", "c", "c"].iter().map(|s| Some(s.to_string())).collect()),
-        Column::int64("v", vec![Some(10), Some(20), Some(20), Some(5), Some(5), Some(7), Some(7), Some(9)]),
-        Column::str_col("s", ["2026-01-02", "3.5", "x", "42", "2026-12-26", "-1", "0", "9"].iter().map(|s| Some(s.to_string())).collect()),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (0..8).map(Some).collect()),
+            Column::str_col(
+                "g",
+                ["a", "a", "a", "b", "b", "c", "c", "c"].iter().map(|s| Some(s.to_string())).collect(),
+            ),
+            Column::int64("v", vec![Some(10), Some(20), Some(20), Some(5), Some(5), Some(7), Some(7), Some(9)]),
+            Column::str_col(
+                "s",
+                ["2026-01-02", "3.5", "x", "42", "2026-12-26", "-1", "0", "9"]
+                    .iter()
+                    .map(|s| Some(s.to_string()))
+                    .collect(),
+            ),
+        ])
+        .unwrap(),
+    );
     c
 }
 
 fn rows(c: &KqlContext, sql: &str) -> Vec<String> {
     let b = c.query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
-    (0..b.num_rows).map(|i| b.columns.iter().map(|col| match &col.data {
-        ColumnData::Int64(v) => format!("{:?}", v[i]),
-        ColumnData::Float64(v) => format!("{:?}", v[i]),
-        ColumnData::Bool(v) => format!("{:?}", v[i]),
-        ColumnData::Str(v) => format!("{:?}", v[i]),
-        ColumnData::StrDict { codes, dict } =>
-            format!("{:?}", if codes[i] == DICT_NULL { None } else { Some(dict[codes[i] as usize].clone()) }),
-    }).collect::<Vec<_>>().join("|")).collect()
+    (0..b.num_rows)
+        .map(|i| {
+            b.columns
+                .iter()
+                .map(|col| match &col.data {
+                    ColumnData::Int64(v) => format!("{:?}", v[i]),
+                    ColumnData::Float64(v) => format!("{:?}", v[i]),
+                    ColumnData::Bool(v) => format!("{:?}", v[i]),
+                    ColumnData::Str(v) => format!("{:?}", v[i]),
+                    ColumnData::StrDict { codes, dict } => format!(
+                        "{:?}",
+                        if codes[i] == DICT_NULL { None } else { Some(dict[codes[i] as usize].clone()) }
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
 }
 
 #[test]
@@ -46,18 +69,21 @@ fn double_colon_cast_default_dialect() {
 fn distinct_on_first_row_per_key() {
     let c = ctx();
     // DuckDB: [('a',20),('b',5),('c',9)]
-    assert_eq!(rows(&c, "SELECT DISTINCT ON (g) g, v FROM t ORDER BY g, v DESC"),
-               ["Some(\"a\")|Some(20)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(9)"]);
-    assert_eq!(rows(&c, "SELECT DISTINCT ON (g) g, v FROM t ORDER BY g, v ASC"),
-               ["Some(\"a\")|Some(10)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(7)"]);
+    assert_eq!(
+        rows(&c, "SELECT DISTINCT ON (g) g, v FROM t ORDER BY g, v DESC"),
+        ["Some(\"a\")|Some(20)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(9)"]
+    );
+    assert_eq!(
+        rows(&c, "SELECT DISTINCT ON (g) g, v FROM t ORDER BY g, v ASC"),
+        ["Some(\"a\")|Some(10)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(7)"]
+    );
     // multi-column key
     // pairs: (a,10) (a,20) (b,5) (c,7) (c,9)
     assert_eq!(rows(&c, "SELECT DISTINCT ON (g, v) g, v, id FROM t ORDER BY g, v, id").len(), 5);
     // LIMIT applies after DISTINCT ON, not before
     assert_eq!(rows(&c, "SELECT DISTINCT ON (g) g, v FROM t ORDER BY g, v DESC LIMIT 2").len(), 2);
     // key need not be projected
-    assert_eq!(rows(&c, "SELECT DISTINCT ON (g) v FROM t ORDER BY g, v DESC"),
-               ["Some(20)", "Some(5)", "Some(9)"]);
+    assert_eq!(rows(&c, "SELECT DISTINCT ON (g) v FROM t ORDER BY g, v DESC"), ["Some(20)", "Some(5)", "Some(9)"]);
     // plain DISTINCT still works
     assert_eq!(rows(&c, "SELECT DISTINCT g FROM t ORDER BY g").len(), 3);
 }
@@ -68,8 +94,10 @@ fn mode_within_group() {
     // values 10,20,20,5,5,7,7,9: 20/5/7 tie at 2 -> smallest in ORDER BY ordering (DuckDB/Postgres)
     assert_eq!(rows(&c, "SELECT MODE() WITHIN GROUP (ORDER BY v) AS m FROM t"), ["Some(5)"]);
     assert_eq!(rows(&c, "SELECT MODE() WITHIN GROUP (ORDER BY v DESC) AS m FROM t"), ["Some(20)"]);
-    assert_eq!(rows(&c, "SELECT g, MODE() WITHIN GROUP (ORDER BY v) AS m FROM t GROUP BY g ORDER BY g"),
-               ["Some(\"a\")|Some(20)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(7)"]);
+    assert_eq!(
+        rows(&c, "SELECT g, MODE() WITHIN GROUP (ORDER BY v) AS m FROM t GROUP BY g ORDER BY g"),
+        ["Some(\"a\")|Some(20)", "Some(\"b\")|Some(5)", "Some(\"c\")|Some(7)"]
+    );
     // plain MODE(x) unchanged (first-seen tie)
     assert_eq!(rows(&c, "SELECT MODE(v) AS m FROM t"), ["Some(20)"]);
     // empty / all-NULL -> NULL, not an error or a made-up value

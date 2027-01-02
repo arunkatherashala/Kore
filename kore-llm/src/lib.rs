@@ -62,13 +62,7 @@ pub struct GenerationParams {
 
 impl Default for GenerationParams {
     fn default() -> Self {
-        GenerationParams {
-            max_tokens: 256,
-            temperature: 0.7,
-            top_p: 0.9,
-            top_k: 40,
-            repetition_penalty: 1.0,
-        }
+        GenerationParams { max_tokens: 256, temperature: 0.7, top_p: 0.9, top_k: 40, repetition_penalty: 1.0 }
     }
 }
 
@@ -116,17 +110,11 @@ impl Tokenizer {
 
     pub fn encode(&self, text: &str) -> Vec<u32> {
         // Simplified tokenization
-        text.split_whitespace()
-            .map(|w| self.vocab.get(w).copied().unwrap_or(0))
-            .collect()
+        text.split_whitespace().map(|w| self.vocab.get(w).copied().unwrap_or(0)).collect()
     }
 
     pub fn decode(&self, tokens: &[u32]) -> String {
-        tokens
-            .iter()
-            .filter_map(|t| self.inv_vocab.get(t).map(|s| s.as_str()))
-            .collect::<Vec<_>>()
-            .join(" ")
+        tokens.iter().filter_map(|t| self.inv_vocab.get(t).map(|s| s.as_str())).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -134,20 +122,11 @@ impl LLMInference {
     pub fn new(config: ModelConfig, device: InferenceDevice) -> Self {
         let model_weights = vec![0.0; config.hidden_size * config.num_layers];
 
-        LLMInference {
-            config,
-            model_weights,
-            tokenizer: Tokenizer::new(),
-            device,
-        }
+        LLMInference { config, model_weights, tokenizer: Tokenizer::new(), device }
     }
 
     /// Generate text from prompt
-    pub async fn generate(
-        &self,
-        prompt: &str,
-        params: GenerationParams,
-    ) -> Result<String, String> {
+    pub async fn generate(&self, prompt: &str, params: GenerationParams) -> Result<String, String> {
         let tokens = self.tokenizer.encode(prompt);
         let mut output = tokens.clone();
 
@@ -163,11 +142,7 @@ impl LLMInference {
     }
 
     /// Stream tokens
-    pub async fn generate_stream(
-        &self,
-        prompt: &str,
-        params: GenerationParams,
-    ) -> Result<Vec<Token>, String> {
+    pub async fn generate_stream(&self, prompt: &str, params: GenerationParams) -> Result<Vec<Token>, String> {
         let mut tokens = Vec::new();
         let input_tokens = self.tokenizer.encode(prompt);
 
@@ -205,9 +180,7 @@ impl LLMInference {
 
     fn forward_pass(&self, tokens: &[u32]) -> Result<Vec<f32>, String> {
         // Simplified: return random logits
-        Ok((0..self.config.vocab_size)
-            .map(|_| rand::random::<f32>())
-            .collect())
+        Ok((0..self.config.vocab_size).map(|_| rand::random::<f32>()).collect())
     }
 
     fn sample_token(&self, logits: &[f32], temperature: f32, _top_k: usize) -> Result<u32, String> {
@@ -259,10 +232,7 @@ mod tests {
         };
 
         let llm = LLMInference::new(config, InferenceDevice::CPU);
-        let result = llm
-            .generate("Hello", GenerationParams::default())
-            .await
-            .unwrap();
+        let result = llm.generate("Hello", GenerationParams::default()).await.unwrap();
         assert!(!result.is_empty());
     }
 }

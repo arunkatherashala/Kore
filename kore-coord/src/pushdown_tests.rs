@@ -6,13 +6,23 @@ use kore_object_store::{LocalStore, ObjectMeta};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Counts every byte and request that leaves the store.
-struct CountingStore { inner: LocalStore, bytes: AtomicU64, requests: AtomicU64 }
+struct CountingStore {
+    inner: LocalStore,
+    bytes: AtomicU64,
+    requests: AtomicU64,
+}
 impl CountingStore {
-    fn new(root: &std::path::Path) -> Self { Self { inner: LocalStore::new(root), bytes: AtomicU64::new(0), requests: AtomicU64::new(0) } }
-    fn take(&self) -> (u64, u64) { (self.bytes.swap(0, Ordering::SeqCst), self.requests.swap(0, Ordering::SeqCst)) }
+    fn new(root: &std::path::Path) -> Self {
+        Self { inner: LocalStore::new(root), bytes: AtomicU64::new(0), requests: AtomicU64::new(0) }
+    }
+    fn take(&self) -> (u64, u64) {
+        (self.bytes.swap(0, Ordering::SeqCst), self.requests.swap(0, Ordering::SeqCst))
+    }
 }
 impl ObjectStore for CountingStore {
-    fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.inner.put(p, d) }
+    fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> {
+        self.inner.put(p, d)
+    }
     fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> {
         let v = self.inner.get(p)?;
         self.bytes.fetch_add(v.len() as u64, Ordering::SeqCst);
@@ -25,10 +35,18 @@ impl ObjectStore for CountingStore {
         self.requests.fetch_add(1, Ordering::SeqCst);
         Ok(v)
     }
-    fn object_size(&self, p: &str) -> Result<u64, KoreError> { self.inner.object_size(p) }
-    fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
-    fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> { self.inner.list(p) }
-    fn store_name(&self) -> &str { "counting" }
+    fn object_size(&self, p: &str) -> Result<u64, KoreError> {
+        self.inner.object_size(p)
+    }
+    fn delete(&self, p: &str) -> Result<(), KoreError> {
+        self.inner.delete(p)
+    }
+    fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+        self.inner.list(p)
+    }
+    fn store_name(&self) -> &str {
+        "counting"
+    }
 }
 
 /// Fact table `t`: 100 rows, 4 row groups of 25; `qty` = row index, so the
@@ -43,8 +61,12 @@ fn write_fact(path: &std::path::Path) {
     let camel: Int64Array = (0..n as i64).map(|i| Some((i * 7) % 13)).collect();
     let note: StringArray = (0..n).map(|i| Some(format!("note-{i}-{}", "x".repeat(40 + i % 9)))).collect();
     let cols: Vec<(&str, ArrayRef)> = vec![
-        ("id", Arc::new(id)), ("qty", Arc::new(qty)), ("amt", Arc::new(amt)),
-        ("grp", Arc::new(grp)), ("CamelCol", Arc::new(camel)), ("note", Arc::new(note)),
+        ("id", Arc::new(id)),
+        ("qty", Arc::new(qty)),
+        ("amt", Arc::new(amt)),
+        ("grp", Arc::new(grp)),
+        ("CamelCol", Arc::new(camel)),
+        ("note", Arc::new(note)),
     ];
     write_batch(path, RecordBatch::try_from_iter(cols).unwrap(), 25);
 }
@@ -53,14 +75,17 @@ fn write_fact(path: &std::path::Path) {
 fn write_dim(path: &std::path::Path) {
     use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
     let grp: StringArray = vec![Some("a"), Some("b"), Some("c"), Some("e"), None].into_iter().collect();
-    let label: StringArray = vec![Some("alpha"), Some("beta"), Some("gamma"), Some("eps"), Some("none")].into_iter().collect();
+    let label: StringArray =
+        vec![Some("alpha"), Some("beta"), Some("gamma"), Some("eps"), Some("none")].into_iter().collect();
     let weight: Int64Array = vec![Some(1), Some(2), None, Some(4), Some(5)].into_iter().collect();
-    let cols: Vec<(&str, ArrayRef)> = vec![("grp", Arc::new(grp)), ("label", Arc::new(label)), ("weight", Arc::new(weight))];
+    let cols: Vec<(&str, ArrayRef)> =
+        vec![("grp", Arc::new(grp)), ("label", Arc::new(label)), ("weight", Arc::new(weight))];
     write_batch(path, RecordBatch::try_from_iter(cols).unwrap(), 1024);
 }
 
 fn write_batch(path: &std::path::Path, b: arrow_array::RecordBatch, rg_rows: usize) {
-    let props = parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(rg_rows)).build();
+    let props =
+        parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(rg_rows)).build();
     let f = std::fs::File::create(path).unwrap();
     let mut w = parquet::arrow::ArrowWriter::try_new(f, b.schema(), Some(props)).unwrap();
     w.write(&b).unwrap();
@@ -76,7 +101,12 @@ fn bucket(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-struct Fixture { dir: std::path::PathBuf, store: Arc<CountingStore>, push: PushdownContext, before: KqlContext }
+struct Fixture {
+    dir: std::path::PathBuf,
+    store: Arc<CountingStore>,
+    push: PushdownContext,
+    before: KqlContext,
+}
 
 /// `push`: lazy `t` and `d` + eager `e`. `before`: the old way, whole objects
 /// loaded through the store and registered.
@@ -86,7 +116,10 @@ fn fixture(tag: &str) -> Fixture {
     let eager = DataBlock {
         num_rows: 3,
         columns: vec![
-            kore_core::Column { name: "grp".into(), data: ColumnData::Str(vec![Some("a".into()), Some("b".into()), Some("z".into())]) },
+            kore_core::Column {
+                name: "grp".into(),
+                data: ColumnData::Str(vec![Some("a".into()), Some("b".into()), Some("z".into())]),
+            },
             kore_core::Column { name: "bonus".into(), data: ColumnData::Int64(vec![Some(10), Some(20), Some(30)]) },
         ],
     };
@@ -104,13 +137,19 @@ fn fixture(tag: &str) -> Fixture {
 }
 
 fn row_strings(b: &DataBlock) -> Vec<String> {
-    (0..b.num_rows).map(|r| {
-        let one = b.select_rows(&[r]);
-        one.columns.iter().map(|c| match &c.data {
-            ColumnData::Float64(v) => format!("F{:?}", v[0].map(f64::to_bits)),
-            other => format!("{other:?}"),
-        }).collect::<Vec<_>>().join("|")
-    }).collect()
+    (0..b.num_rows)
+        .map(|r| {
+            let one = b.select_rows(&[r]);
+            one.columns
+                .iter()
+                .map(|c| match &c.data {
+                    ColumnData::Float64(v) => format!("F{:?}", v[0].map(f64::to_bits)),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
 }
 
 fn assert_same_result(a: &DataBlock, b: &DataBlock, ordered: bool, sql: &str) {
@@ -119,7 +158,10 @@ fn assert_same_result(a: &DataBlock, b: &DataBlock, ordered: bool, sql: &str) {
     assert_eq!(na, nb, "column names: {sql}");
     assert_eq!(a.num_rows, b.num_rows, "rows: {sql}");
     let (mut ra, mut rb) = (row_strings(a), row_strings(b));
-    if !ordered { ra.sort(); rb.sort(); }
+    if !ordered {
+        ra.sort();
+        rb.sort();
+    }
     assert_eq!(ra, rb, "values: {sql}");
 }
 
@@ -180,8 +222,12 @@ fn test_p1_pushdown_equals_full_load() {
         let rep = f.push.last_report();
         assert!(!rep.retried_full, "pushdown run failed and fell back: {sql}");
         assert_same_result(&want, &got, ordered, sql);
-        if rep.scans.iter().any(|s| s.row_groups.is_some()) { pruned += 1; }
-        if rep.full_load_reason.is_none() { narrowed += 1; }
+        if rep.scans.iter().any(|s| s.row_groups.is_some()) {
+            pruned += 1;
+        }
+        if rep.full_load_reason.is_none() {
+            narrowed += 1;
+        }
     }
     println!("P1 queries={} narrowed={narrowed} row_group_skips={pruned}", P1_QUERIES.len());
     assert!(pruned >= 6, "row-group skipping used {pruned} times");
@@ -206,7 +252,12 @@ fn chunk_bytes(t: &LazyParquetTable, cols: &[&str], rgs: Option<&[usize]>) -> u6
     }
     r.sort_unstable();
     let mut m: Vec<(u64, u64)> = Vec::new();
-    for (s, e) in r { match m.last_mut() { Some(x) if s <= x.1 => x.1 = x.1.max(e), _ => m.push((s, e)) } }
+    for (s, e) in r {
+        match m.last_mut() {
+            Some(x) if s <= x.1 => x.1 = x.1.max(e),
+            _ => m.push((s, e)),
+        }
+    }
     m.iter().map(|(s, e)| e - s).sum()
 }
 
@@ -283,7 +334,9 @@ fn test_p3_unknown_column_same_error() {
 #[test]
 fn test_full_load_fallbacks_and_words() {
     let f = fixture("fb");
-    for sql in ["SELECT * FROM t", "SELECT t.* FROM t", "SHOW TABLES", "DESCRIBE t", "SELECT t.id FROM t NATURAL JOIN d"] {
+    for sql in
+        ["SELECT * FROM t", "SELECT t.* FROM t", "SHOW TABLES", "DESCRIBE t", "SELECT t.id FROM t NATURAL JOIN d"]
+    {
         assert!(f.push.plan_columns(sql).is_err(), "should fall back: {sql}");
     }
     let p = f.push.plan_columns("SELECT COUNT(*) FROM t").unwrap();
@@ -295,7 +348,9 @@ fn test_full_load_fallbacks_and_words() {
     let b = f.push.query("SHOW TABLES").unwrap();
     assert_same_result(&a, &b, false, "SHOW TABLES");
     let w = sql_words("SELECT \"Camel Col\", `x``y`, 'it''s' FROM [my t] -- c1\n");
-    for x in ["camel col", "camel", "x`y", "it's", "my t", "c1", "select", "from"] { assert!(w.contains(x), "{x}"); }
+    for x in ["camel col", "camel", "x`y", "it's", "my t", "c1", "select", "from"] {
+        assert!(w.contains(x), "{x}");
+    }
     assert!(f.store.take().1 > 0);
     std::fs::remove_dir_all(&f.dir).ok();
 }
@@ -316,7 +371,10 @@ fn test_taxi_pushdown_numbers() {
     let t0 = Instant::now();
     push.register_url("trips", &url, store.clone()).unwrap();
     let (fb, fr) = store.take();
-    println!("NUM register footer_bytes={fb} requests={fr} ms={:.1} file_bytes={file_len}", t0.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "NUM register footer_bytes={fb} requests={fr} ms={:.1} file_bytes={file_len}",
+        t0.elapsed().as_secs_f64() * 1e3
+    );
     let queries = [
         "SELECT payment_type, COUNT(*) AS n, SUM(fare_amount) AS fare FROM trips GROUP BY payment_type ORDER BY payment_type",
         "SELECT COUNT(*) AS n, AVG(trip_distance) AS d FROM trips WHERE passenger_count > 2",
@@ -376,14 +434,38 @@ fn write_ids(path: &std::path::Path, n: usize, rg: usize) {
     use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
     let contract: StringArray = (0..n).map(|i| Some(format!("C{i:07}"))).collect();
     let qty: Int64Array = (0..n as i64).map(|i| Some(i % 1000)).collect();
-    let amt: Float64Array = (0..n).map(|i| if i == 12_345 { Some(f64::NAN) } else if i % 97 == 0 { None } else { Some(i as f64 * 0.25) }).collect();
+    let amt: Float64Array = (0..n)
+        .map(|i| {
+            if i == 12_345 {
+                Some(f64::NAN)
+            } else if i % 97 == 0 {
+                None
+            } else {
+                Some(i as f64 * 0.25)
+            }
+        })
+        .collect();
     let flag: BooleanArray = (0..n).map(|i| Some((i / rg) % 2 == 1)).collect();
-    let note: StringArray = (0..n).map(|i| { let g = i / rg; if g == 2 || g == 5 || (g == 6 && i % 10 == 0) { None } else { Some(format!("n{i}")) } }).collect();
+    let note: StringArray = (0..n)
+        .map(|i| {
+            let g = i / rg;
+            if g == 2 || g == 5 || (g == 6 && i % 10 == 0) {
+                None
+            } else {
+                Some(format!("n{i}"))
+            }
+        })
+        .collect();
     let region: StringArray = (0..n).map(|i| Some(["east", "west", "north", "south"][(i * 7) % 4])).collect();
     let longtxt: StringArray = (0..n).map(|i| Some(format!("L{}{i:07}", "x".repeat(40)))).collect();
     let cols: Vec<(&str, ArrayRef)> = vec![
-        ("CONTRACTNO", Arc::new(contract)), ("qty", Arc::new(qty)), ("amt", Arc::new(amt)), ("flag", Arc::new(flag)),
-        ("note", Arc::new(note)), ("region", Arc::new(region)), ("longtxt", Arc::new(longtxt)),
+        ("CONTRACTNO", Arc::new(contract)),
+        ("qty", Arc::new(qty)),
+        ("amt", Arc::new(amt)),
+        ("flag", Arc::new(flag)),
+        ("note", Arc::new(note)),
+        ("region", Arc::new(region)),
+        ("longtxt", Arc::new(longtxt)),
     ];
     write_props(path, RecordBatch::try_from_iter(cols).unwrap(), rg);
 }
@@ -392,20 +474,28 @@ fn write_ids(path: &std::path::Path, n: usize, rg: usize) {
 /// micros (with a .123456 fraction), ev_ts_ms millis with a UTC zone,
 /// ev_day_txt the date as plain text.
 fn write_events(path: &std::path::Path, per_day: usize, rg: usize) {
-    use arrow_array::{ArrayRef, Date32Array, Float32Array, RecordBatch, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray};
+    use arrow_array::{
+        ArrayRef, Date32Array, Float32Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+        TimestampMillisecondArray,
+    };
     let n = per_day * 365;
     let step = (86_400 / per_day) as i64;
     let day = |i: usize| DAY0 + (i / per_day) as i64;
     let secs = |i: usize| day(i) * 86_400 + (i % per_day) as i64 * step;
     let ev_date: Date32Array = (0..n).map(|i| Some(day(i) as i32)).collect();
     let ev_ts = TimestampMicrosecondArray::from((0..n).map(|i| secs(i) * 1_000_000 + 123_456).collect::<Vec<i64>>());
-    let ev_ts_ms = TimestampMillisecondArray::from((0..n).map(|i| secs(i) * 1_000).collect::<Vec<i64>>()).with_timezone("UTC");
+    let ev_ts_ms =
+        TimestampMillisecondArray::from((0..n).map(|i| secs(i) * 1_000).collect::<Vec<i64>>()).with_timezone("UTC");
     let txt: StringArray = (0..n).map(|i| Some(kore_sql::datetime::fmt_date(day(i)))).collect();
     let val: Float32Array = (0..n).map(|i| Some((i % 1000) as f32)).collect();
     let kind: StringArray = (0..n).map(|i| Some(["a", "b"][i % 2])).collect();
     let cols: Vec<(&str, ArrayRef)> = vec![
-        ("ev_date", Arc::new(ev_date)), ("ev_ts", Arc::new(ev_ts)), ("ev_ts_ms", Arc::new(ev_ts_ms)),
-        ("ev_day_txt", Arc::new(txt)), ("val", Arc::new(val)), ("kind", Arc::new(kind)),
+        ("ev_date", Arc::new(ev_date)),
+        ("ev_ts", Arc::new(ev_ts)),
+        ("ev_ts_ms", Arc::new(ev_ts_ms)),
+        ("ev_day_txt", Arc::new(txt)),
+        ("val", Arc::new(val)),
+        ("kind", Arc::new(kind)),
     ];
     write_props(path, RecordBatch::try_from_iter(cols).unwrap(), rg);
 }
@@ -415,7 +505,13 @@ const IDS_RG: usize = 5_000; // 8 groups
 const EV_PER_DAY: usize = 100;
 const EV_RG: usize = 3_650; // 10 groups of 36.5 days
 
-struct ZoneFx { dir: std::path::PathBuf, store: Arc<CountingStore>, on: PushdownContext, off: PushdownContext, full: KqlContext }
+struct ZoneFx {
+    dir: std::path::PathBuf,
+    store: Arc<CountingStore>,
+    on: PushdownContext,
+    off: PushdownContext,
+    full: KqlContext,
+}
 
 fn zone_fixture(tag: &str) -> ZoneFx {
     let dir = std::env::temp_dir().join(format!("kore_zone_{tag}"));
@@ -512,20 +608,25 @@ fn test_z1_pruning_on_equals_off() {
         assert_same_result(&want, &off, ordered, sql);
         assert_same_result(&want, &on, ordered, sql);
         let rgs = rep.scans.first().and_then(|s| s.row_groups.clone());
-        if rgs.is_some() { pruned += 1; }
-        println!("Z1 rows={} rgs={rgs:?} bytes_on={} bytes_off={} : {sql}", on.num_rows, rep.bytes_fetched, rep_off.bytes_fetched);
+        if rgs.is_some() {
+            pruned += 1;
+        }
+        println!(
+            "Z1 rows={} rgs={rgs:?} bytes_on={} bytes_off={} : {sql}",
+            on.num_rows, rep.bytes_fetched, rep_off.bytes_fetched
+        );
     }
     // shapes that must keep every group
     for sql in [
         "SELECT CONTRACTNO FROM ids WHERE longtxt = 'Lxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0000005'", // truncated stats
-        "SELECT COUNT(*) AS n FROM ids WHERE amt > 9000",            // float >: NaN
+        "SELECT COUNT(*) AS n FROM ids WHERE amt > 9000",                                                // float >: NaN
         "SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO = 'C0012345' OR qty = 5", // one OR branch unprunable
         "SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO LIKE 'C00123%'",
         "SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO = 12345",
         "SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO NOT IN ('C0000001')",
         "SELECT qty AS CONTRACTNO FROM ids WHERE CONTRACTNO = 'C0000001'", // alias shadows the column
         "SELECT COUNT(*) AS n FROM ev WHERE ev_day_txt = '2023-02-03 00:00:00'", // instants only bounded by year
-        "SELECT COUNT(*) AS n FROM ev WHERE ev_day_txt >= '2023-10-01'", // same: text dates, groups span months
+        "SELECT COUNT(*) AS n FROM ev WHERE ev_day_txt >= '2023-10-01'",   // same: text dates, groups span months
     ] {
         let p = f.on.plan_columns(sql).unwrap();
         assert_eq!(p[0].2, None, "must not prune: {sql}");
@@ -546,20 +647,56 @@ fn test_z2_skipped_groups_not_fetched() {
     assert_eq!(ev.metadata().num_row_groups(), 10);
     // ev group g holds rows [3650g, 3650g+3649] = days [floor(36.5g), floor(36.5g+36.49)]
     let cases: Vec<(&str, u64, Vec<usize>)> = vec![
-        ("SELECT qty FROM ids WHERE CONTRACTNO = 'C0012345'", chunk_bytes(ids, &["qty", "CONTRACTNO"], Some(&[2])), vec![2]),
-        ("SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO IN ('C0000007', 'C0039999')", chunk_bytes(ids, &["CONTRACTNO"], Some(&[0, 7])), vec![0, 7]),
-        ("SELECT COUNT(*) AS n FROM ids WHERE flag", chunk_bytes(ids, &["flag"], Some(&[1, 3, 5, 7])), vec![1, 3, 5, 7]),
-        ("SELECT COUNT(*) AS n FROM ids WHERE note IS NULL", chunk_bytes(ids, &["note"], Some(&[2, 5, 6])), vec![2, 5, 6]),
-        ("SELECT SUM(qty) AS s FROM ids WHERE CONTRACTNO BETWEEN 'C0012000' AND 'C0016000'", chunk_bytes(ids, &["qty", "CONTRACTNO"], Some(&[2, 3])), vec![2, 3]),
+        (
+            "SELECT qty FROM ids WHERE CONTRACTNO = 'C0012345'",
+            chunk_bytes(ids, &["qty", "CONTRACTNO"], Some(&[2])),
+            vec![2],
+        ),
+        (
+            "SELECT COUNT(*) AS n FROM ids WHERE CONTRACTNO IN ('C0000007', 'C0039999')",
+            chunk_bytes(ids, &["CONTRACTNO"], Some(&[0, 7])),
+            vec![0, 7],
+        ),
+        (
+            "SELECT COUNT(*) AS n FROM ids WHERE flag",
+            chunk_bytes(ids, &["flag"], Some(&[1, 3, 5, 7])),
+            vec![1, 3, 5, 7],
+        ),
+        (
+            "SELECT COUNT(*) AS n FROM ids WHERE note IS NULL",
+            chunk_bytes(ids, &["note"], Some(&[2, 5, 6])),
+            vec![2, 5, 6],
+        ),
+        (
+            "SELECT SUM(qty) AS s FROM ids WHERE CONTRACTNO BETWEEN 'C0012000' AND 'C0016000'",
+            chunk_bytes(ids, &["qty", "CONTRACTNO"], Some(&[2, 3])),
+            vec![2, 3],
+        ),
         // June 2023 = days 151..180: group 4 (days 146..182)
-        ("SELECT COUNT(*) AS n FROM ev WHERE ev_date >= '2023-06-01' AND ev_date < '2023-07-01'", chunk_bytes(ev, &["ev_date"], Some(&[4])), vec![4]),
+        (
+            "SELECT COUNT(*) AS n FROM ev WHERE ev_date >= '2023-06-01' AND ev_date < '2023-07-01'",
+            chunk_bytes(ev, &["ev_date"], Some(&[4])),
+            vec![4],
+        ),
         // day 19: group 0
-        ("SELECT COUNT(*) AS n FROM ev WHERE ev_ts < TIMESTAMP '2023-01-20 12:00:00'", chunk_bytes(ev, &["ev_ts"], Some(&[0])), vec![0]),
+        (
+            "SELECT COUNT(*) AS n FROM ev WHERE ev_ts < TIMESTAMP '2023-01-20 12:00:00'",
+            chunk_bytes(ev, &["ev_ts"], Some(&[0])),
+            vec![0],
+        ),
         // Dec 21..31 = days 354..364: group 9 (days 328..364); Jan: group 0
-        ("SELECT COUNT(*) AS n FROM ev WHERE ev_ts < '2023-02-01' OR ev_date > '2023-12-20'", chunk_bytes(ev, &["ev_ts", "ev_date"], Some(&[0, 9])), vec![0, 9]),
+        (
+            "SELECT COUNT(*) AS n FROM ev WHERE ev_ts < '2023-02-01' OR ev_date > '2023-12-20'",
+            chunk_bytes(ev, &["ev_ts", "ev_date"], Some(&[0, 9])),
+            vec![0, 9],
+        ),
         // a literal that is not date-like compares byte-wise only: "2023-12" > every "2023-0x"/"2023-11"
         // text except in group 9 (Nov 25 .. Dec 31)
-        ("SELECT COUNT(*) AS n FROM ev WHERE ev_day_txt >= '2023-12'", chunk_bytes(ev, &["ev_day_txt"], Some(&[9])), vec![9]),
+        (
+            "SELECT COUNT(*) AS n FROM ev WHERE ev_day_txt >= '2023-12'",
+            chunk_bytes(ev, &["ev_day_txt"], Some(&[9])),
+            vec![9],
+        ),
     ];
     for (sql, want, rgs) in cases {
         let got_block = f.on.query(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -660,8 +797,12 @@ fn test_zone_numbers() {
     use std::time::Instant;
     let dir = std::path::PathBuf::from(std::env::var("KORE_ZONE_DIR").expect("set KORE_ZONE_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
-    if !dir.join("ids_big.parquet").exists() { write_ids(&dir.join("ids_big.parquet"), 4_000_000, 65_536); }
-    if !dir.join("ev_big.parquet").exists() { write_events(&dir.join("ev_big.parquet"), 10_000, 65_536); }
+    if !dir.join("ids_big.parquet").exists() {
+        write_ids(&dir.join("ids_big.parquet"), 4_000_000, 65_536);
+    }
+    if !dir.join("ev_big.parquet").exists() {
+        write_events(&dir.join("ev_big.parquet"), 10_000, 65_536);
+    }
     let mut sets: Vec<(std::path::PathBuf, Vec<(&str, String, &str)>)> = vec![(dir.clone(), vec![
         ("ids", "ids_big.parquet".into(), "SELECT COUNT(*) AS n, SUM(qty) AS s FROM ids WHERE CONTRACTNO = 'C1234567'"),
         ("ids", "ids_big.parquet".into(), "SELECT COUNT(*) AS n, SUM(amt) AS s FROM ids WHERE CONTRACTNO IN ('C0000007', 'C2000000', 'C3999999')"),
@@ -709,7 +850,10 @@ fn test_zone_numbers() {
                 assert!(!rep.retried_full, "{sql}");
                 assert_same_result(&a, &b, true, sql);
                 let read = rep.scans[0].row_groups.as_ref().map_or(groups, |g| g.len());
-                let first = format!("{:?}", b.select_rows(&[0]).columns.iter().map(|c| format!("{:?}", c.data)).collect::<Vec<_>>());
+                let first = format!(
+                    "{:?}",
+                    b.select_rows(&[0]).columns.iter().map(|c| format!("{:?}", c.data)).collect::<Vec<_>>()
+                );
                 println!("ZNUM run={run} file={key} groups_read={read}/{groups} off_bytes={off_b} off_req={off_r} off_ms={off_ms:.1} on_bytes={on_b} on_req={on_r} on_ms={on_ms:.1} first_row={first} : {sql}");
             }
         }

@@ -27,10 +27,7 @@ impl TableStore {
     /// that need multi-table access (e.g. broadcast join: fact + dim on the
     /// same worker).
     pub fn snapshot_all(&self) -> Vec<(String, DataBlock)> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     pub fn table_count(&self) -> usize {
@@ -48,10 +45,7 @@ mod tests {
         let store = TableStore::new();
         let block = DataBlock {
             num_rows: 1,
-            columns: vec![Column {
-                name: "x".into(),
-                data: ColumnData::Int64(vec![Some(1)]),
-            }],
+            columns: vec![Column { name: "x".into(), data: ColumnData::Int64(vec![Some(1)]) }],
         };
         store.register("t", block.clone());
         assert_eq!(store.get("t").unwrap().num_rows, 1);

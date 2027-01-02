@@ -9,10 +9,10 @@
 //!                  pass-through) and returns partial DataBlocks.
 //!   Protocol     — length-prefixed JSON messages (u32 BE length + JSON body).
 
+pub mod coordinator;
 pub mod protocol;
 pub mod worker;
-pub mod coordinator;
 
 pub use coordinator::Coordinator;
+pub use protocol::{KoreMessage, ResultPayload, TaskPayload};
 pub use worker::Worker;
-pub use protocol::{KoreMessage, TaskPayload, ResultPayload};

@@ -4,9 +4,9 @@
 //! off and all of them on and the rows (including group order) are compared.
 //! Own test binary because the switches are process-wide; tests inside serialise on a lock.
 
-use std::sync::Mutex;
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::{testing, KqlContext};
+use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -16,7 +16,9 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
 }
 
 fn new_paths(on: bool) {
@@ -31,7 +33,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -51,7 +59,9 @@ fn same(ctx: &KqlContext, q: &str) {
     match (old, new) {
         (Ok(a), Ok(b)) => {
             assert_eq!(a.len(), b.len(), "row count differs for {q}");
-            for (i, (x, y)) in a.iter().zip(&b).enumerate() { assert_eq!(x, y, "row {i} differs for {q}"); }
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert_eq!(x, y, "row {i} differs for {q}");
+            }
         }
         (Err(_), Err(_)) => {}
         (a, b) => panic!("one path failed for {q}: old ok={} new ok={}", a.is_ok(), b.is_ok()),
@@ -63,46 +73,107 @@ fn fact(n: usize, seed: u64, sorted_nulls: bool) -> DataBlock {
     let mut r = Rng(seed);
     let mut cur = 0i64;
     let mut left = 0usize;
-    let ok: Vec<Option<i64>> = (0..n).map(|i| {
-        if left == 0 { cur += 1 + r.below(3) as i64; left = 1 + r.below(5); }
-        left -= 1;
-        if sorted_nulls && i == n / 3 { None } else { Some(cur) }
-    }).collect();
-    let k: Vec<Option<i64>> = (0..n).map(|_| if r.below(40) == 0 { None } else { Some(r.below((n / 10).max(1)) as i64 - 5) }).collect();
+    let ok: Vec<Option<i64>> = (0..n)
+        .map(|i| {
+            if left == 0 {
+                cur += 1 + r.below(3) as i64;
+                left = 1 + r.below(5);
+            }
+            left -= 1;
+            if sorted_nulls && i == n / 3 {
+                None
+            } else {
+                Some(cur)
+            }
+        })
+        .collect();
+    let k: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(40) == 0 { None } else { Some(r.below((n / 10).max(1)) as i64 - 5) }).collect();
     let k2: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(3) as i64)).collect();
     let flv = [0.0, -0.0, 1.5, 2.25, -7.125, 1e10];
-    let fl: Vec<Option<f64>> = (0..n).map(|_| if r.below(15) == 0 { None } else { Some(flv[r.below(flv.len())]) }).collect();
-    let s: Vec<Option<String>> = (0..n).map(|_| if r.below(25) == 0 { None } else { Some(format!("v{}", r.below(50))) }).collect();
-    let s2: Vec<Option<String>> = (0..n).map(|_| Some(format!("x{}-long-text-{}", r.below((n / 6).max(1)), r.below(2)))).collect();
-    let dg: Vec<u32> = (0..n).map(|_| { let x = r.below(4); if x == 3 { u32::MAX } else { x as u32 } }).collect();
+    let fl: Vec<Option<f64>> =
+        (0..n).map(|_| if r.below(15) == 0 { None } else { Some(flv[r.below(flv.len())]) }).collect();
+    let s: Vec<Option<String>> =
+        (0..n).map(|_| if r.below(25) == 0 { None } else { Some(format!("v{}", r.below(50))) }).collect();
+    let s2: Vec<Option<String>> =
+        (0..n).map(|_| Some(format!("x{}-long-text-{}", r.below((n / 6).max(1)), r.below(2)))).collect();
+    let dg: Vec<u32> = (0..n)
+        .map(|_| {
+            let x = r.below(4);
+            if x == 3 {
+                u32::MAX
+            } else {
+                x as u32
+            }
+        })
+        .collect();
     let i2: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(8) as i64)).collect();
-    let v: Vec<Option<i64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(1000) as i64 - 300) }).collect();
-    let w: Vec<Option<f64>> = (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(100_000) as f64 / 100.0) }).collect();
+    let v: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(1000) as i64 - 300) }).collect();
+    let w: Vec<Option<f64>> =
+        (0..n).map(|_| if r.below(20) == 0 { None } else { Some(r.below(100_000) as f64 / 100.0) }).collect();
     let qty: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(50) as f64)).collect();
     DataBlock::new(vec![
-        Column::int64("ok", ok), Column::int64("k", k), Column::int64("k2", k2), Column::float64("fl", fl),
-        Column::str_col("s", s), Column::str_col("s2", s2),
+        Column::int64("ok", ok),
+        Column::int64("k", k),
+        Column::int64("k2", k2),
+        Column::float64("fl", fl),
+        Column::str_col("s", s),
+        Column::str_col("s2", s2),
         Column::str_dict("dg", dg, vec!["a".into(), "b".into(), "c".into()]),
-        Column::int64("i2", i2), Column::int64("v", v), Column::float64("w", w), Column::float64("qty", qty),
-    ]).unwrap()
+        Column::int64("i2", i2),
+        Column::int64("v", v),
+        Column::float64("w", w),
+        Column::float64("qty", qty),
+    ])
+    .unwrap()
 }
 
 const GROUP_POOL: [&str; 8] = ["ok", "k", "k2", "fl", "s", "s2", "dg", "i2"];
 const AGG_POOL: [&str; 13] = [
-    "sum(v)", "sum(w)", "avg(w)", "avg(v)", "count(*)", "count(v)", "count(w)", "min(v)", "max(w)", "min(w)", "max(v)",
-    "count(distinct v)", "sum(w * (1 - qty / 100))",
+    "sum(v)",
+    "sum(w)",
+    "avg(w)",
+    "avg(v)",
+    "count(*)",
+    "count(v)",
+    "count(w)",
+    "min(v)",
+    "max(w)",
+    "min(w)",
+    "max(v)",
+    "count(distinct v)",
+    "sum(w * (1 - qty / 100))",
 ];
-const WHERE_POOL: [&str; 6] = ["", "where i2 < 6", "where w > 10", "where s <> 'v3'", "where k is not null and k2 > 0", "where qty < 0"];
+const WHERE_POOL: [&str; 6] =
+    ["", "where i2 < 6", "where w > 10", "where s <> 'v3'", "where k is not null and k2 > 0", "where qty < 0"];
 const HAVING_POOL: [&str; 4] = ["", "", "having count(*) > 1", "having sum(w) > 100"];
 
 fn random_query(r: &mut Rng) -> String {
     let ng = 1 + r.below(8);
     let mut gs: Vec<&str> = Vec::new();
-    while gs.len() < ng { let c = GROUP_POOL[r.below(GROUP_POOL.len())]; if !gs.contains(&c) { gs.push(c); } }
+    while gs.len() < ng {
+        let c = GROUP_POOL[r.below(GROUP_POOL.len())];
+        if !gs.contains(&c) {
+            gs.push(c);
+        }
+    }
     let na = 1 + r.below(4);
     let mut aggs: Vec<String> = Vec::new();
-    while aggs.len() < na { let a = AGG_POOL[r.below(AGG_POOL.len())]; if !aggs.iter().any(|x| x.starts_with(a)) { aggs.push(format!("{a} as a{}", aggs.len())); } }
-    format!("select {}, {} from f {} group by {} {}", gs.join(", "), aggs.join(", "), WHERE_POOL[r.below(WHERE_POOL.len())], gs.join(", "), HAVING_POOL[r.below(HAVING_POOL.len())])
+    while aggs.len() < na {
+        let a = AGG_POOL[r.below(AGG_POOL.len())];
+        if !aggs.iter().any(|x| x.starts_with(a)) {
+            aggs.push(format!("{a} as a{}", aggs.len()));
+        }
+    }
+    format!(
+        "select {}, {} from f {} group by {} {}",
+        gs.join(", "),
+        aggs.join(", "),
+        WHERE_POOL[r.below(WHERE_POOL.len())],
+        gs.join(", "),
+        HAVING_POOL[r.below(HAVING_POOL.len())]
+    )
 }
 
 #[test]
@@ -112,7 +183,9 @@ fn random_group_by_shapes() {
     for (n, seed, queries) in [(60_000usize, 1u64, 90usize), (5_000, 2, 50), (200, 3, 30), (130_000, 4, 40)] {
         let mut ctx = KqlContext::new();
         ctx.register("f", fact(n, seed, false));
-        for _ in 0..queries { same(&ctx, &random_query(&mut r)); }
+        for _ in 0..queries {
+            same(&ctx, &random_query(&mut r));
+        }
     }
 }
 
@@ -150,15 +223,32 @@ fn sorted_key_runs() {
     }
     // inversion at the very end
     let mut t = fact(300_000, 8, false);
-    if let ColumnData::Int64(v) = &mut t.columns[0].data { let n = v.len(); v[n - 1] = Some(0); }
+    if let ColumnData::Int64(v) = &mut t.columns[0].data {
+        let n = v.len();
+        v[n - 1] = Some(0);
+    }
     let mut ctx = KqlContext::new();
     ctx.register("f", t);
     same(&ctx, "select ok, sum(w) as sw, count(*) as c from f group by ok");
     // all equal and strictly increasing keys
     let n = 200_000;
     let mut ctx = KqlContext::new();
-    ctx.register("a", DataBlock::new(vec![Column::int64("ok", vec![Some(7); n]), Column::float64("w", (0..n).map(|i| Some(i as f64)).collect())]).unwrap());
-    ctx.register("b", DataBlock::new(vec![Column::int64("ok", (0..n as i64).map(Some).collect()), Column::float64("w", (0..n).map(|i| Some(i as f64)).collect())]).unwrap());
+    ctx.register(
+        "a",
+        DataBlock::new(vec![
+            Column::int64("ok", vec![Some(7); n]),
+            Column::float64("w", (0..n).map(|i| Some(i as f64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "b",
+        DataBlock::new(vec![
+            Column::int64("ok", (0..n as i64).map(Some).collect()),
+            Column::float64("w", (0..n).map(|i| Some(i as f64)).collect()),
+        ])
+        .unwrap(),
+    );
     same(&ctx, "select ok, sum(w) as sw, count(*) as c from a group by ok");
     same(&ctx, "select ok, sum(w) as sw, count(*) as c from b group by ok");
 }
@@ -168,15 +258,30 @@ fn substr_dictionary_columns() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let n = 40_000;
     let mut r = Rng(11);
-    let dates: Vec<Option<String>> = (0..n).map(|_| if r.below(30) == 0 { None } else { Some(format!("{}-{:02}-{:02}", 1990 + r.below(9), 1 + r.below(12), 1 + r.below(28))) }).collect();
+    let dates: Vec<Option<String>> = (0..n)
+        .map(|_| {
+            if r.below(30) == 0 {
+                None
+            } else {
+                Some(format!("{}-{:02}-{:02}", 1990 + r.below(9), 1 + r.below(12), 1 + r.below(28)))
+            }
+        })
+        .collect();
     // more than 254 distinct prefixes: falls back to String columns
     let many: Vec<Option<String>> = (0..n).map(|_| Some(format!("{:05}-é", r.below(2000)))).collect();
-    let uni: Vec<Option<String>> = (0..n).map(|_| Some(["éàü-1", "ab", "", "日本語テキスト", "x"][r.below(5)].to_string())).collect();
+    let uni: Vec<Option<String>> =
+        (0..n).map(|_| Some(["éàü-1", "ab", "", "日本語テキスト", "x"][r.below(5)].to_string())).collect();
     let mut ctx = KqlContext::new();
-    ctx.register("t", DataBlock::new(vec![
-        Column::str_col("d", dates), Column::str_col("m", many), Column::str_col("u", uni),
-        Column::float64("w", (0..n).map(|i| Some((i % 97) as f64)).collect()),
-    ]).unwrap());
+    ctx.register(
+        "t",
+        DataBlock::new(vec![
+            Column::str_col("d", dates),
+            Column::str_col("m", many),
+            Column::str_col("u", uni),
+            Column::float64("w", (0..n).map(|i| Some((i % 97) as f64)).collect()),
+        ])
+        .unwrap(),
+    );
     for q in [
         "select substr(d, 1, 4) as y, sum(w) as s from t group by substr(d, 1, 4)",
         "select y, sum(w) as s, count(*) as c from (select substr(d, 1, 4) as y, w from t) as x group by y",
@@ -205,22 +310,49 @@ fn join_shapes() {
     let mut ctx = KqlContext::new();
     let mut f = fact(nf, 12, false);
     // join column drawn from the dimension keys plus a few misses and NULLs
-    let jk: Vec<Option<i64>> = (0..nf).map(|_| if r.below(30) == 0 { None } else { Some(r.below(nd + 200) as i64) }).collect();
+    let jk: Vec<Option<i64>> =
+        (0..nf).map(|_| if r.below(30) == 0 { None } else { Some(r.below(nd + 200) as i64) }).collect();
     f.columns.push(Column::int64("jk", jk));
     ctx.register("f", f);
     let dk: Vec<Option<i64>> = (0..nd as i64).map(Some).collect();
     let dname: Vec<Option<String>> = (0..nd).map(|i| Some(format!("name{}", i % 40))).collect();
     let dval: Vec<Option<f64>> = (0..nd).map(|i| if i % 17 == 0 { None } else { Some((i % 13) as f64) }).collect();
-    ctx.register("du", DataBlock::new(vec![Column::int64("dk", dk.clone()), Column::str_col("dname", dname.clone()), Column::float64("dval", dval.clone())]).unwrap());
+    ctx.register(
+        "du",
+        DataBlock::new(vec![
+            Column::int64("dk", dk.clone()),
+            Column::str_col("dname", dname.clone()),
+            Column::float64("dval", dval.clone()),
+        ])
+        .unwrap(),
+    );
     // duplicate keys: every key twice, and some keys 3 times, plus NULL keys
-    let dup_k: Vec<Option<i64>> = (0..nd as i64).flat_map(|i| { let c = if i % 5 == 0 { 3 } else { 2 }; std::iter::repeat(Some(i)).take(c) }).chain([None, None]).collect();
+    let dup_k: Vec<Option<i64>> = (0..nd as i64)
+        .flat_map(|i| {
+            let c = if i % 5 == 0 { 3 } else { 2 };
+            std::iter::repeat(Some(i)).take(c)
+        })
+        .chain([None, None])
+        .collect();
     let m = dup_k.len();
-    ctx.register("dd", DataBlock::new(vec![
-        Column::int64("dk", dup_k),
-        Column::str_col("dname", (0..m).map(|i| Some(format!("name{}", i % 40))).collect()),
-        Column::float64("dval", (0..m).map(|i| Some((i % 7) as f64)).collect()),
-    ]).unwrap());
-    ctx.register("de", DataBlock::new(vec![Column::int64("dk", vec![]), Column::str_col("dname", vec![]), Column::float64("dval", vec![])]).unwrap());
+    ctx.register(
+        "dd",
+        DataBlock::new(vec![
+            Column::int64("dk", dup_k),
+            Column::str_col("dname", (0..m).map(|i| Some(format!("name{}", i % 40))).collect()),
+            Column::float64("dval", (0..m).map(|i| Some((i % 7) as f64)).collect()),
+        ])
+        .unwrap(),
+    );
+    ctx.register(
+        "de",
+        DataBlock::new(vec![
+            Column::int64("dk", vec![]),
+            Column::str_col("dname", vec![]),
+            Column::float64("dval", vec![]),
+        ])
+        .unwrap(),
+    );
     for dim in ["du", "dd", "de"] {
         for q in [
             format!("select jk, sum(w) as sw, count(*) as c from f, {dim} where jk = dk group by jk"),
@@ -282,14 +414,23 @@ fn text_keys_following_numeric_keys() {
     let name = |i: i64| format!("customer#{i:09}");
     let build = |id: &Vec<Option<i64>>, tweak: Option<(usize, Option<String>)>| {
         let mut nm: Vec<Option<String>> = id.iter().map(|i| i.map(name)).collect();
-        let cat: Vec<Option<String>> = id.iter().map(|i| i.filter(|i| i % 11 != 0).map(|i| format!("c{}", i % 7))).collect();
-        if let Some((row, v)) = tweak { nm[row] = v; }
+        let cat: Vec<Option<String>> =
+            id.iter().map(|i| i.filter(|i| i % 11 != 0).map(|i| format!("c{}", i % 7))).collect();
+        if let Some((row, v)) = tweak {
+            nm[row] = v;
+        }
         let mut ctx = KqlContext::new();
-        ctx.register("t", DataBlock::new(vec![
-            Column::int64("id", id.clone()), Column::str_col("name", nm), Column::str_col("cat", cat),
-            Column::float64("w", (0..id.len()).map(|i| Some((i % 101) as f64)).collect()),
-            Column::float64("fl", id.iter().map(|i| i.map(|i| (i % 5) as f64 / 2.0)).collect()),
-        ]).unwrap());
+        ctx.register(
+            "t",
+            DataBlock::new(vec![
+                Column::int64("id", id.clone()),
+                Column::str_col("name", nm),
+                Column::str_col("cat", cat),
+                Column::float64("w", (0..id.len()).map(|i| Some((i % 101) as f64)).collect()),
+                Column::float64("fl", id.iter().map(|i| i.map(|i| (i % 5) as f64 / 2.0)).collect()),
+            ])
+            .unwrap(),
+        );
         ctx
     };
     let queries = [
@@ -299,12 +440,21 @@ fn text_keys_following_numeric_keys() {
         "select id, cat, count(*) as c from t group by id, cat",
     ];
     let clean = build(&id, None);
-    for q in queries { same(&clean, q); }
+    for q in queries {
+        same(&clean, q);
+    }
     assert!(testing::fd_hits() > fd0, "the verified-text path did not run");
     // violations: last row, first row, NULL replacing a value, a value replacing NULL
     let last = n - 1;
-    for tweak in [(last, Some("other".to_string())), (0, Some("other".to_string())), (n / 2, None), (n / 3, Some("customer#000000000".to_string()))] {
+    for tweak in [
+        (last, Some("other".to_string())),
+        (0, Some("other".to_string())),
+        (n / 2, None),
+        (n / 3, Some("customer#000000000".to_string())),
+    ] {
         let ctx = build(&id, Some(tweak));
-        for q in queries { same(&ctx, q); }
+        for q in queries {
+            same(&ctx, q);
+        }
     }
 }

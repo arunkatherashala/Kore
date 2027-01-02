@@ -13,7 +13,7 @@
 use kore_core::types::{Column, ColumnData, DataBlock};
 
 pub mod ipc;
-pub use ipc::{encode as ipc_encode, decode as ipc_decode, IpcError, IPC_MAGIC};
+pub use ipc::{decode as ipc_decode, encode as ipc_encode, IpcError, IPC_MAGIC};
 
 // ─── Core Arrow types ─────────────────────────────────────────────────────────
 
@@ -21,9 +21,9 @@ pub use ipc::{encode as ipc_encode, decode as ipc_decode, IpcError, IPC_MAGIC};
 /// 50% less memory than Vec<Option<T>> for numeric types.
 #[derive(Debug, Clone)]
 pub struct ArrowArray<T: Copy + Default> {
-    pub values:   Vec<T>,   // raw values (null slots have default value)
-    pub validity: Vec<u8>,  // validity bitmap: bit i = 1 means values[i] is valid
-    pub len:      usize,
+    pub values: Vec<T>,    // raw values (null slots have default value)
+    pub validity: Vec<u8>, // validity bitmap: bit i = 1 means values[i] is valid
+    pub len: usize,
 }
 
 impl<T: Copy + Default> ArrowArray<T> {
@@ -39,14 +39,18 @@ impl<T: Copy + Default> ArrowArray<T> {
         let len = v.len();
         let nbytes = (len + 7) / 8;
         let mut validity = vec![0u8; nbytes];
-        let values: Vec<T> = v.iter().enumerate().map(|(i, opt)| {
-            if let Some(val) = opt {
-                validity[i / 8] |= 1 << (i % 8);
-                *val
-            } else {
-                T::default()
-            }
-        }).collect();
+        let values: Vec<T> = v
+            .iter()
+            .enumerate()
+            .map(|(i, opt)| {
+                if let Some(val) = opt {
+                    validity[i / 8] |= 1 << (i % 8);
+                    *val
+                } else {
+                    T::default()
+                }
+            })
+            .collect();
         Self { values, validity, len }
     }
 
@@ -57,7 +61,11 @@ impl<T: Copy + Default> ArrowArray<T> {
 
     #[inline(always)]
     pub fn get(&self, i: usize) -> Option<T> {
-        if self.is_valid(i) { Some(self.values[i]) } else { None }
+        if self.is_valid(i) {
+            Some(self.values[i])
+        } else {
+            None
+        }
     }
 
     /// Memory in bytes
@@ -70,10 +78,10 @@ impl<T: Copy + Default> ArrowArray<T> {
 /// Much more cache-friendly than Vec<Option<String>> (no heap ptr per value).
 #[derive(Debug, Clone)]
 pub struct ArrowStringArray {
-    pub offsets:  Vec<u32>,   // offsets[i..i+1] = byte range for value i
-    pub data:     Vec<u8>,    // flat UTF-8 bytes for all values
-    pub validity: Vec<u8>,    // validity bitmap
-    pub len:      usize,
+    pub offsets: Vec<u32>, // offsets[i..i+1] = byte range for value i
+    pub data: Vec<u8>,     // flat UTF-8 bytes for all values
+    pub validity: Vec<u8>, // validity bitmap
+    pub len: usize,
 }
 
 impl ArrowStringArray {
@@ -95,9 +103,11 @@ impl ArrowStringArray {
     }
 
     pub fn get(&self, i: usize) -> Option<&str> {
-        if (self.validity[i / 8] >> (i % 8)) & 1 == 0 { return None; }
+        if (self.validity[i / 8] >> (i % 8)) & 1 == 0 {
+            return None;
+        }
         let start = self.offsets[i] as usize;
-        let end   = self.offsets[i + 1] as usize;
+        let end = self.offsets[i + 1] as usize;
         std::str::from_utf8(&self.data[start..end]).ok()
     }
 
@@ -125,57 +135,67 @@ pub struct ArrowColumn {
 #[derive(Debug, Clone)]
 pub struct ArrowBlock {
     pub num_rows: usize,
-    pub columns:  Vec<ArrowColumn>,
+    pub columns: Vec<ArrowColumn>,
 }
 
 impl ArrowBlock {
     /// Convert from existing kore-core DataBlock.
     /// Reads all columns and converts Vec<Option<T>> → compact Arrow format.
     pub fn from_data_block(block: &DataBlock) -> Self {
-        let columns = block.columns.iter().map(|col| {
-            let data = match &col.data {
-                ColumnData::Int64(v)   => ArrowColumnData::Int64(ArrowArray::from_option_vec(v)),
-                ColumnData::Float64(v) => ArrowColumnData::Float64(ArrowArray::from_option_vec(v)),
-                ColumnData::Bool(v)    => ArrowColumnData::Bool(ArrowArray::from_option_vec(v)),
-                ColumnData::Str(v)     => ArrowColumnData::Str(ArrowStringArray::from_option_vec(v)),
-                ColumnData::StrDict { codes, dict } => {
-                    let v: Vec<Option<String>> = codes.iter().map(|&c| {
-                        if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
-                    }).collect();
-                    ArrowColumnData::Str(ArrowStringArray::from_option_vec(&v))
-                }
-            };
-            ArrowColumn { name: col.name.clone(), data }
-        }).collect();
+        let columns = block
+            .columns
+            .iter()
+            .map(|col| {
+                let data = match &col.data {
+                    ColumnData::Int64(v) => ArrowColumnData::Int64(ArrowArray::from_option_vec(v)),
+                    ColumnData::Float64(v) => ArrowColumnData::Float64(ArrowArray::from_option_vec(v)),
+                    ColumnData::Bool(v) => ArrowColumnData::Bool(ArrowArray::from_option_vec(v)),
+                    ColumnData::Str(v) => ArrowColumnData::Str(ArrowStringArray::from_option_vec(v)),
+                    ColumnData::StrDict { codes, dict } => {
+                        let v: Vec<Option<String>> = codes
+                            .iter()
+                            .map(|&c| if c == u32::MAX { None } else { dict.get(c as usize).cloned() })
+                            .collect();
+                        ArrowColumnData::Str(ArrowStringArray::from_option_vec(&v))
+                    }
+                };
+                ArrowColumn { name: col.name.clone(), data }
+            })
+            .collect();
         Self { num_rows: block.num_rows, columns }
     }
 
     /// Convert back to kore-core DataBlock (for compatibility with existing SQL engine).
     pub fn to_data_block(&self) -> DataBlock {
-        let columns = self.columns.iter().map(|col| {
-            let data = match &col.data {
-                ArrowColumnData::Int64(a) =>
-                    ColumnData::Int64((0..a.len).map(|i| a.get(i)).collect()),
-                ArrowColumnData::Float64(a) =>
-                    ColumnData::Float64((0..a.len).map(|i| a.get(i)).collect()),
-                ArrowColumnData::Bool(a) =>
-                    ColumnData::Bool((0..a.len).map(|i| a.get(i)).collect()),
-                ArrowColumnData::Str(a) =>
-                    ColumnData::Str((0..a.len).map(|i| a.get(i).map(|s| s.to_string())).collect()),
-            };
-            Column { name: col.name.clone(), data }
-        }).collect();
+        let columns = self
+            .columns
+            .iter()
+            .map(|col| {
+                let data = match &col.data {
+                    ArrowColumnData::Int64(a) => ColumnData::Int64((0..a.len).map(|i| a.get(i)).collect()),
+                    ArrowColumnData::Float64(a) => ColumnData::Float64((0..a.len).map(|i| a.get(i)).collect()),
+                    ArrowColumnData::Bool(a) => ColumnData::Bool((0..a.len).map(|i| a.get(i)).collect()),
+                    ArrowColumnData::Str(a) => {
+                        ColumnData::Str((0..a.len).map(|i| a.get(i).map(|s| s.to_string())).collect())
+                    }
+                };
+                Column { name: col.name.clone(), data }
+            })
+            .collect();
         DataBlock { num_rows: self.num_rows, columns }
     }
 
     /// Memory usage in bytes
     pub fn memory_bytes(&self) -> usize {
-        self.columns.iter().map(|c| match &c.data {
-            ArrowColumnData::Int64(a)   => a.memory_bytes(),
-            ArrowColumnData::Float64(a) => a.memory_bytes(),
-            ArrowColumnData::Bool(a)    => a.memory_bytes(),
-            ArrowColumnData::Str(a)     => a.memory_bytes(),
-        }).sum()
+        self.columns
+            .iter()
+            .map(|c| match &c.data {
+                ArrowColumnData::Int64(a) => a.memory_bytes(),
+                ArrowColumnData::Float64(a) => a.memory_bytes(),
+                ArrowColumnData::Bool(a) => a.memory_bytes(),
+                ArrowColumnData::Str(a) => a.memory_bytes(),
+            })
+            .sum()
     }
 
     /// Build an ArrowBlock directly — skips Option<T> heap allocations entirely.
@@ -186,14 +206,22 @@ impl ArrowBlock {
     /// Get a Float64 column by name for fast numeric operations.
     pub fn get_f64(&self, name: &str) -> Option<&ArrowArray<f64>> {
         self.columns.iter().find(|c| c.name == name).and_then(|c| {
-            if let ArrowColumnData::Float64(a) = &c.data { Some(a) } else { None }
+            if let ArrowColumnData::Float64(a) = &c.data {
+                Some(a)
+            } else {
+                None
+            }
         })
     }
 
     /// Get an Int64 column by name.
     pub fn get_i64(&self, name: &str) -> Option<&ArrowArray<i64>> {
         self.columns.iter().find(|c| c.name == name).and_then(|c| {
-            if let ArrowColumnData::Int64(a) = &c.data { Some(a) } else { None }
+            if let ArrowColumnData::Int64(a) = &c.data {
+                Some(a)
+            } else {
+                None
+            }
         })
     }
 }
@@ -201,24 +229,29 @@ impl ArrowBlock {
 // ─── Memory stats ─────────────────────────────────────────────────────────────
 
 pub struct MemoryReport {
-    pub arrow_bytes:  usize,
+    pub arrow_bytes: usize,
     pub option_bytes: usize,
-    pub savings_pct:  f64,
+    pub savings_pct: f64,
 }
 
 /// Compare memory usage between Arrow and kore-core Option formats.
 pub fn memory_report(block: &DataBlock) -> MemoryReport {
-    let option_bytes: usize = block.columns.iter().map(|c| match &c.data {
-        ColumnData::Int64(v)   => v.len() * 16,   // Option<i64> = 16 bytes
-        ColumnData::Float64(v) => v.len() * 16,   // Option<f64> = 16 bytes
-        ColumnData::Bool(v)    => v.len() * 2,    // Option<bool> = 2 bytes
-        ColumnData::Str(v)     => v.iter().map(|s|
-            s.as_ref().map(|x| x.len()).unwrap_or(0) + 24  // String = 24 + data
-        ).sum(),
-        ColumnData::StrDict { codes, dict } => {
-            codes.len() + dict.iter().map(|s| s.len() + 24).sum::<usize>()
-        }
-    }).sum();
+    let option_bytes: usize = block
+        .columns
+        .iter()
+        .map(|c| match &c.data {
+            ColumnData::Int64(v) => v.len() * 16,   // Option<i64> = 16 bytes
+            ColumnData::Float64(v) => v.len() * 16, // Option<f64> = 16 bytes
+            ColumnData::Bool(v) => v.len() * 2,     // Option<bool> = 2 bytes
+            ColumnData::Str(v) => v
+                .iter()
+                .map(
+                    |s| s.as_ref().map(|x| x.len()).unwrap_or(0) + 24, // String = 24 + data
+                )
+                .sum(),
+            ColumnData::StrDict { codes, dict } => codes.len() + dict.iter().map(|s| s.len() + 24).sum::<usize>(),
+        })
+        .sum();
 
     let arrow = ArrowBlock::from_data_block(block);
     let arrow_bytes = arrow.memory_bytes();
@@ -239,13 +272,17 @@ mod tests {
             num_rows: n,
             columns: vec![
                 Column { name: "val".into(), data: ColumnData::Float64((0..n).map(|i| Some(i as f64)).collect()) },
-                Column { name: "id".into(),  data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
             ],
         };
         let report = memory_report(&block);
         assert!(report.savings_pct > 40.0, "Expected >40% savings, got {:.1}%", report.savings_pct);
-        println!("Arrow saves {:.1}% memory ({} MB → {} MB)",
-            report.savings_pct, report.option_bytes / 1_000_000, report.arrow_bytes / 1_000_000);
+        println!(
+            "Arrow saves {:.1}% memory ({} MB → {} MB)",
+            report.savings_pct,
+            report.option_bytes / 1_000_000,
+            report.arrow_bytes / 1_000_000
+        );
     }
 
     #[test]
@@ -258,11 +295,14 @@ mod tests {
             ],
         };
         let arrow = ArrowBlock::from_data_block(&block);
-        let back  = arrow.to_data_block();
+        let back = arrow.to_data_block();
         assert_eq!(back.num_rows, 3);
         match &back.columns[0].data {
-            ColumnData::Float64(v) => { assert_eq!(v[0], Some(1.0)); assert_eq!(v[1], None); }
-            _ => panic!()
+            ColumnData::Float64(v) => {
+                assert_eq!(v[0], Some(1.0));
+                assert_eq!(v[1], None);
+            }
+            _ => panic!(),
         }
     }
 }

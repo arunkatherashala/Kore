@@ -36,7 +36,11 @@ fn csv_p0_copy_codes_late_text_and_quotes() {
     for i in 0..1500 {
         let code = if i % 2 == 0 { "01" } else { "03" };
         let kind = if i == 1200 { "XO".to_string() } else { i.to_string() };
-        let name = match i % 500 { 7 => "\"Lee, Ann\"".to_string(), 8 => "\"two\nlines \"\"q\"\"\"".to_string(), _ => format!("n{i}") };
+        let name = match i % 500 {
+            7 => "\"Lee, Ann\"".to_string(),
+            8 => "\"two\nlines \"\"q\"\"\"".to_string(),
+            _ => format!("n{i}"),
+        };
         csv.push_str(&format!("{i},{code},{kind},{name},t{i}\n"));
     }
     let (dir, path) = write("codes", &csv);
@@ -79,10 +83,24 @@ fn csv_p0_copy_empty_is_null_every_type() {
     let mut csv = String::from("id,i,f,b,code,late,none\n");
     for r in 0..1200 {
         let e = r % 4 == 1;
-        let late = if r == 1100 { "\"\"".to_string() } else if r == 1150 { "007".to_string() } else { r.to_string() };
-        csv.push_str(&format!("{r},{},{},{},{},{late},\n",
-            if e { "" } else { "5" }, if e { "" } else { "1.5" }, if e { "" } else { "true" },
-            match r % 4 { 0 => "01", 1 => "", _ => "03" }));
+        let late = if r == 1100 {
+            "\"\"".to_string()
+        } else if r == 1150 {
+            "007".to_string()
+        } else {
+            r.to_string()
+        };
+        csv.push_str(&format!(
+            "{r},{},{},{},{},{late},\n",
+            if e { "" } else { "5" },
+            if e { "" } else { "1.5" },
+            if e { "" } else { "true" },
+            match r % 4 {
+                0 => "01",
+                1 => "",
+                _ => "03",
+            }
+        ));
     }
     let (dir, path) = write("empty", &csv);
     let mut ctx = KqlContext::new();
@@ -114,11 +132,22 @@ fn csv_p0_copy_dictionary_text_column() {
     let cats = ["red", "green", "blue", "Lee, Ann"];
     let n = 70_000usize;
     let mut csv = String::from("id,cat,code\n");
-    let mut red = 0; let mut nulls = 0; let mut lee_sum = 0i64;
+    let mut red = 0;
+    let mut nulls = 0;
+    let mut lee_sum = 0i64;
     for i in 0..n {
-        let c = if i % 97 == 0 { nulls += 1; "" } else { cats[(i * 7 + i / 3) % 4] };
-        if c == "red" { red += 1; }
-        if c == "Lee, Ann" { lee_sum += i as i64; }
+        let c = if i % 97 == 0 {
+            nulls += 1;
+            ""
+        } else {
+            cats[(i * 7 + i / 3) % 4]
+        };
+        if c == "red" {
+            red += 1;
+        }
+        if c == "Lee, Ann" {
+            lee_sum += i as i64;
+        }
         let cq = if c.contains(',') { format!("\"{c}\"") } else { c.to_string() };
         csv.push_str(&format!("{i},{cq},{:02}\n", i % 12));
     }

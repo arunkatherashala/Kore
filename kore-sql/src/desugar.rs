@@ -10,12 +10,19 @@ use crate::ast_walk::{map_expr, map_stmt_exprs, walk_own_exprs};
 use crate::executor::{execute_select, KqlContext};
 use crate::sfdialect::LATERAL_NAME;
 
-fn err(msg: impl Into<String>) -> KoreError { KoreError::InvalidArgument(msg.into()) }
+fn err(msg: impl Into<String>) -> KoreError {
+    KoreError::InvalidArgument(msg.into())
+}
 
-fn bare(name: &str) -> String { name.rsplit('.').next().unwrap_or(name).to_string() }
+fn bare(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_string()
+}
 
 fn and(a: Option<Expr>, b: Expr) -> Expr {
-    match a { None => b, Some(a) => Expr::BinOp { op: BinOpKind::And, left: Box::new(a), right: Box::new(b) } }
+    match a {
+        None => b,
+        Some(a) => Expr::BinOp { op: BinOpKind::And, left: Box::new(a), right: Box::new(b) },
+    }
 }
 
 /// `t.c` / `c` as a column expression.
@@ -26,11 +33,15 @@ fn col_expr(name: &str) -> Expr {
     }
 }
 
-fn alias_of(t: &TableExpr) -> String { t.alias.clone().unwrap_or_else(|| t.name.clone()) }
+fn alias_of(t: &TableExpr) -> String {
+    t.alias.clone().unwrap_or_else(|| t.name.clone())
+}
 
 /// Column names a FROM item produces.
 fn table_columns(t: &TableExpr, ctx: &KqlContext) -> Result<Vec<String>, KoreError> {
-    if !t.col_aliases.is_empty() { return Ok(t.col_aliases.clone()); }
+    if !t.col_aliases.is_empty() {
+        return Ok(t.col_aliases.clone());
+    }
     if let Some(rows) = &t.values {
         return Ok((0..rows.first().map_or(0, |r| r.len())).map(|i| format!("col{}", i + 1)).collect());
     }
@@ -42,25 +53,45 @@ fn table_columns(t: &TableExpr, ctx: &KqlContext) -> Result<Vec<String>, KoreErr
         let b = execute_select(&probe, ctx)?;
         return Ok(b.columns.iter().map(|c| bare(&c.name)).collect());
     }
-    if let Some(b) = ctx.get(&t.name) { return Ok(b.columns.iter().map(|c| bare(&c.name)).collect()); }
-    let q = ctx.query(&format!("SELECT * FROM {} LIMIT 0", t.name))
+    if let Some(b) = ctx.get(&t.name) {
+        return Ok(b.columns.iter().map(|c| bare(&c.name)).collect());
+    }
+    let q = ctx
+        .query(&format!("SELECT * FROM {} LIMIT 0", t.name))
         .map_err(|_| err(format!("unknown table: {}", t.name)))?;
     Ok(q.columns.iter().map(|c| bare(&c.name)).collect())
 }
 
 /// `Some(rewritten)` when the statement uses a form this module desugars.
-pub fn rewrite_stmt(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<(SelectStmt, Option<KqlContext>)>, KoreError> {
+pub fn rewrite_stmt(
+    stmt: &SelectStmt,
+    ctx: &KqlContext,
+) -> Result<Option<(SelectStmt, Option<KqlContext>)>, KoreError> {
     // cheap test first: most statements need none of these rewrites and must not pay for a clone
     let mut has_quant = false;
-    walk_own_exprs(stmt, &mut |e| { if matches!(e, Expr::QuantSubquery { .. }) { has_quant = true; } });
+    walk_own_exprs(stmt, &mut |e| {
+        if matches!(e, Expr::QuantSubquery { .. }) {
+            has_quant = true;
+        }
+    });
     let needs = has_quant
-        || stmt.pivot.is_some() || stmt.unpivot.is_some() || !stmt.lateral_views.is_empty()
+        || stmt.pivot.is_some()
+        || stmt.unpivot.is_some()
+        || !stmt.lateral_views.is_empty()
         || stmt.projections.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Explode(_), .. }))
-        || stmt.joins.iter().any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural)
-        || stmt.from.name == LATERAL_NAME || stmt.joins.iter().any(|j| j.table.name == LATERAL_NAME);
-    if !needs { return Ok(None); }
+        || stmt
+            .joins
+            .iter()
+            .any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural)
+        || stmt.from.name == LATERAL_NAME
+        || stmt.joins.iter().any(|j| j.table.name == LATERAL_NAME);
+    if !needs {
+        return Ok(None);
+    }
     // LATERAL (subquery): one at a time, the rewritten statement comes back here for the next one
-    if stmt.from.name == LATERAL_NAME { return Err(err("LATERAL needs a FROM item before it")); }
+    if stmt.from.name == LATERAL_NAME {
+        return Err(err("LATERAL needs a FROM item before it"));
+    }
     if stmt.joins.iter().any(|j| j.table.name == LATERAL_NAME) {
         let (s2, c2) = rewrite_lateral_subquery(stmt.clone(), ctx)?;
         return Ok(Some((s2, Some(c2))));
@@ -71,9 +102,17 @@ pub fn rewrite_stmt(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<(Selec
     let mut local_ctx: Option<KqlContext> = None;
 
     // PIVOT / UNPIVOT / LATERAL VIEW / EXPLODE in the select list
-    if cur.pivot.is_some() { cur = rewrite_pivot(cur, ctx)?; changed = true; }
-    if cur.unpivot.is_some() { cur = rewrite_unpivot(cur, ctx)?; changed = true; }
-    if !cur.lateral_views.is_empty() || cur.projections.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Explode(_), .. })) {
+    if cur.pivot.is_some() {
+        cur = rewrite_pivot(cur, ctx)?;
+        changed = true;
+    }
+    if cur.unpivot.is_some() {
+        cur = rewrite_unpivot(cur, ctx)?;
+        changed = true;
+    }
+    if !cur.lateral_views.is_empty()
+        || cur.projections.iter().any(|p| matches!(p, Projection::Expr { expr: Expr::Explode(_), .. }))
+    {
         let (rewritten, c2) = rewrite_lateral(cur, ctx)?;
         cur = rewritten;
         local_ctx = Some(c2);
@@ -86,16 +125,25 @@ pub fn rewrite_stmt(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<(Selec
         cur = map_stmt_exprs(&cur, &mut |e| match e {
             Expr::QuantSubquery { expr, op, all, subquery } => match quant_to_plain(expr, op, *all, subquery) {
                 Ok(r) => Some(r),
-                Err(er) => { *failure.borrow_mut() = Some(er); Some(Expr::Null) }
+                Err(er) => {
+                    *failure.borrow_mut() = Some(er);
+                    Some(Expr::Null)
+                }
             },
             _ => None,
         });
-        if let Some(e) = failure.into_inner() { return Err(e); }
+        if let Some(e) = failure.into_inner() {
+            return Err(e);
+        }
         changed = true;
     }
 
     // joins
-    if cur.joins.iter().any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural) {
+    if cur
+        .joins
+        .iter()
+        .any(|j| matches!(j.join_type, JoinKind::Semi | JoinKind::Anti) || !j.using.is_empty() || j.natural)
+    {
         cur = rewrite_joins(cur, ctx)?;
         changed = true;
     }
@@ -106,8 +154,16 @@ pub fn rewrite_stmt(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<(Selec
 fn quant_to_plain(lhs: &Expr, op: &BinOpKind, all: bool, sub: &SelectStmt) -> Result<Expr, KoreError> {
     use BinOpKind::*;
     match (op, all) {
-        (Eq, false) => return Ok(Expr::InSubquery { expr: Box::new(lhs.clone()), subquery: Box::new(sub.clone()), negated: false }),
-        (Ne, true) => return Ok(Expr::InSubquery { expr: Box::new(lhs.clone()), subquery: Box::new(sub.clone()), negated: true }),
+        (Eq, false) => {
+            return Ok(Expr::InSubquery {
+                expr: Box::new(lhs.clone()),
+                subquery: Box::new(sub.clone()),
+                negated: false,
+            })
+        }
+        (Ne, true) => {
+            return Ok(Expr::InSubquery { expr: Box::new(lhs.clone()), subquery: Box::new(sub.clone()), negated: true })
+        }
         (Ne, false) => return Err(err("<> ANY (subquery) is not supported")),
         _ => {}
     }
@@ -120,8 +176,12 @@ fn quant_to_plain(lhs: &Expr, op: &BinOpKind, all: bool, sub: &SelectStmt) -> Re
     inner.projections.truncate(1);
     let scalar = |func: &str| {
         let mut s = SelectStmt::star_from(TableExpr {
-            name: "__q".into(), alias: Some("__q".into()), subquery: Some(Box::new(inner.clone())),
-            values: None, push_filter: None, col_aliases: Vec::new(),
+            name: "__q".into(),
+            alias: Some("__q".into()),
+            subquery: Some(Box::new(inner.clone())),
+            values: None,
+            push_filter: None,
+            col_aliases: Vec::new(),
         });
         s.projections = vec![Projection::Expr {
             expr: Expr::AggX { name: func.into(), args: vec![Expr::Col("__q0".into())], distinct: false, filter: None },
@@ -133,8 +193,12 @@ fn quant_to_plain(lhs: &Expr, op: &BinOpKind, all: bool, sub: &SelectStmt) -> Re
     // so a NULL in the set has to be excluded explicitly
     let no_null_in_set = || {
         let mut s = SelectStmt::star_from(TableExpr {
-            name: "__qn".into(), alias: Some("__qn".into()), subquery: Some(Box::new(inner.clone())),
-            values: None, push_filter: None, col_aliases: Vec::new(),
+            name: "__qn".into(),
+            alias: Some("__qn".into()),
+            subquery: Some(Box::new(inner.clone())),
+            values: None,
+            push_filter: None,
+            col_aliases: Vec::new(),
         });
         s.projections = vec![Projection::Expr { expr: Expr::Int(1), alias: None }];
         s.where_clause = Some(Expr::IsNull(Box::new(Expr::Col("__q0".into()))));
@@ -149,15 +213,27 @@ fn quant_to_plain(lhs: &Expr, op: &BinOpKind, all: bool, sub: &SelectStmt) -> Re
             let eq_max = Expr::BinOp { op: Eq, left: Box::new(lhs.clone()), right: Box::new(scalar("MAX")) };
             let both = Expr::BinOp { op: And, left: Box::new(eq_min), right: Box::new(eq_max) };
             let both = Expr::BinOp { op: And, left: Box::new(both), right: Box::new(no_null_in_set()) };
-            return Ok(Expr::BinOp { op: Or, left: Box::new(Expr::Exists { subquery: Box::new(sub.clone()), negated: true }), right: Box::new(both) });
+            return Ok(Expr::BinOp {
+                op: Or,
+                left: Box::new(Expr::Exists { subquery: Box::new(sub.clone()), negated: true }),
+                right: Box::new(both),
+            });
         }
         _ => return Err(err("unsupported quantified comparison")),
     };
-    let cmp = Expr::BinOp { op: op.clone(), left: Box::new(lhs.clone()), right: Box::new(scalar(if use_max { "MAX" } else { "MIN" })) };
+    let cmp = Expr::BinOp {
+        op: op.clone(),
+        left: Box::new(lhs.clone()),
+        right: Box::new(scalar(if use_max { "MAX" } else { "MIN" })),
+    };
     if all {
         // ALL over an empty set is true
         let cmp = Expr::BinOp { op: And, left: Box::new(cmp), right: Box::new(no_null_in_set()) };
-        Ok(Expr::BinOp { op: Or, left: Box::new(Expr::Exists { subquery: Box::new(sub.clone()), negated: true }), right: Box::new(cmp) })
+        Ok(Expr::BinOp {
+            op: Or,
+            left: Box::new(Expr::Exists { subquery: Box::new(sub.clone()), negated: true }),
+            right: Box::new(cmp),
+        })
     } else {
         Ok(cmp)
     }
@@ -167,7 +243,8 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
     // visible tables so far: (alias, columns)
     let mut scopes: Vec<(String, Vec<String>)> = vec![(alias_of(&s.from), table_columns(&s.from, ctx)?)];
     // columns of `SELECT *` in output order (qualifier, expression, name)
-    let mut star: Vec<(Expr, String)> = scopes[0].1.iter().map(|c| (Expr::QualCol(scopes[0].0.clone(), c.clone()), c.clone())).collect();
+    let mut star: Vec<(Expr, String)> =
+        scopes[0].1.iter().map(|c| (Expr::QualCol(scopes[0].0.clone(), c.clone()), c.clone())).collect();
     // unqualified references to a USING / NATURAL column
     let mut merged: Vec<(String, Expr)> = Vec::new();
     let mut used_star = false;
@@ -180,7 +257,11 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
             JoinKind::Semi | JoinKind::Anti => {
                 let cond = match (&j.on.expr, j.on.left_col.is_empty()) {
                     (Some(e), _) => e.clone(),
-                    (None, false) => Expr::BinOp { op: BinOpKind::Eq, left: Box::new(col_expr(&j.on.left_col)), right: Box::new(col_expr(&j.on.right_col)) },
+                    (None, false) => Expr::BinOp {
+                        op: BinOpKind::Eq,
+                        left: Box::new(col_expr(&j.on.left_col)),
+                        right: Box::new(col_expr(&j.on.right_col)),
+                    },
                     _ => return Err(err("SEMI / ANTI JOIN needs an ON condition")),
                 };
                 let mut sub = SelectStmt::star_from(j.table.clone());
@@ -195,21 +276,32 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
                     let mut common = Vec::new();
                     for (_, cols) in &scopes {
                         for c in cols {
-                            if right_cols.iter().any(|r| r.eq_ignore_ascii_case(c)) && !common.iter().any(|x: &String| x.eq_ignore_ascii_case(c)) { common.push(c.clone()); }
+                            if right_cols.iter().any(|r| r.eq_ignore_ascii_case(c))
+                                && !common.iter().any(|x: &String| x.eq_ignore_ascii_case(c))
+                            {
+                                common.push(c.clone());
+                            }
                         }
                     }
                     common
-                } else { j.using.clone() };
+                } else {
+                    j.using.clone()
+                };
                 let mut on: Option<Expr> = None;
                 for c in &using {
-                    let owner = scopes.iter().find(|(_, cols)| cols.iter().any(|x| x.eq_ignore_ascii_case(c)))
+                    let owner = scopes
+                        .iter()
+                        .find(|(_, cols)| cols.iter().any(|x| x.eq_ignore_ascii_case(c)))
                         .ok_or_else(|| err(format!("USING column '{c}' not found on the left side of the join")))?;
                     if !right_cols.iter().any(|x| x.eq_ignore_ascii_case(c)) {
                         return Err(err(format!("USING column '{c}' not found on the right side of the join")));
                     }
                     let l = Expr::QualCol(owner.0.clone(), c.clone());
                     let r = Expr::QualCol(right_alias.clone(), c.clone());
-                    on = Some(and(on, Expr::BinOp { op: BinOpKind::Eq, left: Box::new(l.clone()), right: Box::new(r.clone()) }));
+                    on = Some(and(
+                        on,
+                        Expr::BinOp { op: BinOpKind::Eq, left: Box::new(l.clone()), right: Box::new(r.clone()) },
+                    ));
                     let prev = merged.iter().position(|(m, _)| m.eq_ignore_ascii_case(c));
                     let prev_expr = prev.map(|i| merged[i].1.clone()).unwrap_or(l);
                     let value = match j.join_type {
@@ -217,21 +309,36 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
                         JoinKind::Full => Expr::FuncCall { name: "COALESCE".into(), args: vec![prev_expr, r] },
                         _ => prev_expr,
                     };
-                    match prev { Some(i) => merged[i].1 = value, None => merged.push((c.clone(), value)) }
+                    match prev {
+                        Some(i) => merged[i].1 = value,
+                        None => merged.push((c.clone(), value)),
+                    }
                 }
                 // SELECT *: the joined columns once and first, then what is left of both sides
                 let is_used = |n: &str| using.iter().any(|u| u.eq_ignore_ascii_case(n));
-                let mut new_star: Vec<(Expr, String)> = using.iter().map(|c| (merged.iter().find(|(m, _)| m.eq_ignore_ascii_case(c)).unwrap().1.clone(), c.clone())).collect();
+                let mut new_star: Vec<(Expr, String)> = using
+                    .iter()
+                    .map(|c| (merged.iter().find(|(m, _)| m.eq_ignore_ascii_case(c)).unwrap().1.clone(), c.clone()))
+                    .collect();
                 new_star.extend(star.iter().filter(|(_, n)| !is_used(n)).cloned());
-                new_star.extend(right_cols.iter().filter(|c| !is_used(c)).map(|c| (Expr::QualCol(right_alias.clone(), c.clone()), c.clone())));
+                new_star.extend(
+                    right_cols
+                        .iter()
+                        .filter(|c| !is_used(c))
+                        .map(|c| (Expr::QualCol(right_alias.clone(), c.clone()), c.clone())),
+                );
                 star = new_star;
                 used_star = true;
                 let mut nj = j.clone();
                 nj.using = Vec::new();
                 nj.natural = false;
                 match on {
-                    Some(e) => { nj.on = JoinOn { left_col: String::new(), right_col: String::new(), expr: Some(e) }; }
-                    None => { nj.join_type = JoinKind::Cross; }
+                    Some(e) => {
+                        nj.on = JoinOn { left_col: String::new(), right_col: String::new(), expr: Some(e) };
+                    }
+                    None => {
+                        nj.join_type = JoinKind::Cross;
+                    }
                 }
                 scopes.push((right_alias, right_cols));
                 new_joins.push(nj);
@@ -258,13 +365,17 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
             None
         };
         // SELECT-list items keep their visible name
-        let projections: Vec<Projection> = s.projections.iter().map(|p| match p {
-            Projection::Expr { expr, alias } => {
-                let alias = alias.clone().or_else(|| if let Expr::Col(c) = expr { Some(c.clone()) } else { None });
-                Projection::Expr { expr: map_expr(expr, &mut f), alias }
-            }
-            other => other.clone(),
-        }).collect();
+        let projections: Vec<Projection> = s
+            .projections
+            .iter()
+            .map(|p| match p {
+                Projection::Expr { expr, alias } => {
+                    let alias = alias.clone().or_else(|| if let Expr::Col(c) = expr { Some(c.clone()) } else { None });
+                    Projection::Expr { expr: map_expr(expr, &mut f), alias }
+                }
+                other => other.clone(),
+            })
+            .collect();
         let mut mapped = map_stmt_exprs(&s, &mut f);
         mapped.projections = projections;
         s = mapped;
@@ -273,7 +384,9 @@ fn rewrite_joins(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
         let mut out = Vec::new();
         for p in std::mem::take(&mut s.projections) {
             match p {
-                Projection::Star => out.extend(star.iter().map(|(e, n)| Projection::Expr { expr: e.clone(), alias: Some(n.clone()) })),
+                Projection::Star => {
+                    out.extend(star.iter().map(|(e, n)| Projection::Expr { expr: e.clone(), alias: Some(n.clone()) }))
+                }
                 other => out.push(other),
             }
         }
@@ -298,20 +411,31 @@ fn pivot_label(e: &Expr) -> String {
 /// `FROM src PIVOT (agg(c) FOR p IN (v1, v2))` = group by every other column, one FILTERed aggregate per value.
 fn rewrite_pivot(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, KoreError> {
     let p = s.pivot.take().unwrap();
-    if !s.joins.is_empty() { return Err(err("PIVOT after a join is not supported; pivot a subquery instead")); }
+    if !s.joins.is_empty() {
+        return Err(err("PIVOT after a join is not supported; pivot a subquery instead"));
+    }
     let cols = table_columns(&s.from, ctx)?;
     for needed in [&p.for_col, &p.agg_col] {
-        if !cols.iter().any(|c| c.eq_ignore_ascii_case(needed)) { return Err(err(format!("PIVOT column '{needed}' not found"))); }
+        if !cols.iter().any(|c| c.eq_ignore_ascii_case(needed)) {
+            return Err(err(format!("PIVOT column '{needed}' not found")));
+        }
     }
-    let group_cols: Vec<String> = cols.iter()
+    let group_cols: Vec<String> = cols
+        .iter()
         .filter(|c| !c.eq_ignore_ascii_case(&p.for_col) && !c.eq_ignore_ascii_case(&p.agg_col))
-        .cloned().collect();
+        .cloned()
+        .collect();
     let agg_name = match p.agg_func {
-        AggFunc::Sum => "SUM", AggFunc::Avg => "AVG", AggFunc::Count | AggFunc::CountDistinct => "COUNT",
-        AggFunc::Min => "MIN", AggFunc::Max => "MAX", _ => return Err(err("unsupported PIVOT aggregate")),
+        AggFunc::Sum => "SUM",
+        AggFunc::Avg => "AVG",
+        AggFunc::Count | AggFunc::CountDistinct => "COUNT",
+        AggFunc::Min => "MIN",
+        AggFunc::Max => "MAX",
+        _ => return Err(err("unsupported PIVOT aggregate")),
     };
     let mut inner = SelectStmt::star_from(s.from.clone());
-    inner.projections = group_cols.iter().map(|c| Projection::Expr { expr: Expr::Col(c.clone()), alias: None }).collect();
+    inner.projections =
+        group_cols.iter().map(|c| Projection::Expr { expr: Expr::Col(c.clone()), alias: None }).collect();
     for v in &p.in_values {
         let cond = if matches!(v, Expr::Null) {
             Expr::IsNull(Box::new(Expr::Col(p.for_col.clone())))
@@ -319,22 +443,37 @@ fn rewrite_pivot(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Kore
             Expr::BinOp { op: BinOpKind::Eq, left: Box::new(Expr::Col(p.for_col.clone())), right: Box::new(v.clone()) }
         };
         inner.projections.push(Projection::Expr {
-            expr: Expr::AggX { name: agg_name.into(), args: vec![Expr::Col(p.agg_col.clone())], distinct: false, filter: Some(Box::new(cond)) },
+            expr: Expr::AggX {
+                name: agg_name.into(),
+                args: vec![Expr::Col(p.agg_col.clone())],
+                distinct: false,
+                filter: Some(Box::new(cond)),
+            },
             alias: Some(pivot_label(v)),
         });
     }
     inner.group_by = group_cols;
     let alias = s.from.alias.clone().unwrap_or_else(|| "__pivot".to_string());
-    s.from = TableExpr { name: alias.clone(), alias: Some(alias), subquery: Some(Box::new(inner)), values: None, push_filter: None, col_aliases: Vec::new() };
+    s.from = TableExpr {
+        name: alias.clone(),
+        alias: Some(alias),
+        subquery: Some(Box::new(inner)),
+        values: None,
+        push_filter: None,
+        col_aliases: Vec::new(),
+    };
     Ok(s)
 }
 
 /// `FROM src UNPIVOT (value FOR key IN (c1, c2))` = UNION ALL of one SELECT per column, NULL values excluded.
 fn rewrite_unpivot(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, KoreError> {
     let u = s.unpivot.take().unwrap();
-    if !s.joins.is_empty() { return Err(err("UNPIVOT after a join is not supported; unpivot a subquery instead")); }
+    if !s.joins.is_empty() {
+        return Err(err("UNPIVOT after a join is not supported; unpivot a subquery instead"));
+    }
     let cols = table_columns(&s.from, ctx)?;
-    let keep: Vec<String> = cols.iter().filter(|c| !u.in_cols.iter().any(|x| x.eq_ignore_ascii_case(c))).cloned().collect();
+    let keep: Vec<String> =
+        cols.iter().filter(|c| !u.in_cols.iter().any(|x| x.eq_ignore_ascii_case(c))).cloned().collect();
     let arm = |c: &str| {
         let mut a = SelectStmt::star_from(s.from.clone());
         a.projections = keep.iter().map(|k| Projection::Expr { expr: Expr::Col(k.clone()), alias: None }).collect();
@@ -346,7 +485,14 @@ fn rewrite_unpivot(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Ko
     let mut head = arm(&u.in_cols[0]);
     head.set_ops = u.in_cols[1..].iter().map(|c| (SetOpKind::UnionAll, arm(c))).collect();
     let alias = s.from.alias.clone().unwrap_or_else(|| "__unpivot".to_string());
-    s.from = TableExpr { name: alias.clone(), alias: Some(alias), subquery: Some(Box::new(head)), values: None, push_filter: None, col_aliases: Vec::new() };
+    s.from = TableExpr {
+        name: alias.clone(),
+        alias: Some(alias),
+        subquery: Some(Box::new(head)),
+        values: None,
+        push_filter: None,
+        col_aliases: Vec::new(),
+    };
     Ok(s)
 }
 
@@ -355,7 +501,10 @@ fn rewrite_unpivot(mut s: SelectStmt, ctx: &KqlContext) -> Result<SelectStmt, Ko
 /// (positional, outer, inner) of a generator: `__POSEXPLODE(x)` -> (true, false, x)
 fn generator_kind(e: &Expr) -> (bool, bool, &Expr) {
     match e {
-        Expr::FuncCall { name, args } if args.len() == 1 && matches!(name.as_str(), "__POSEXPLODE" | "__EXPLODE_OUTER" | "__POSEXPLODE_OUTER") => {
+        Expr::FuncCall { name, args }
+            if args.len() == 1
+                && matches!(name.as_str(), "__POSEXPLODE" | "__EXPLODE_OUTER" | "__POSEXPLODE_OUTER") =>
+        {
             (name.contains("POS"), name.ends_with("OUTER"), &args[0])
         }
         other => (false, false, other),
@@ -377,49 +526,104 @@ fn rewrite_lateral_subquery(mut s: SelectStmt, ctx: &KqlContext) -> Result<(Sele
     if k == 0 {
         // a single FROM item: its columns are read as `alias.col`
         let a = alias_of(&s.from);
-        for c in &mut block.columns { if !c.name.contains('.') { c.name = format!("{a}.{}", c.name); } }
+        for c in &mut block.columns {
+            if !c.name.contains('.') {
+                c.name = format!("{a}.{}", c.name);
+            }
+        }
     }
-    block.columns.push(kore_core::Column::int64(&format!("{BASE}.{RID}"), (0..block.num_rows as i64).map(Some).collect()));
+    block
+        .columns
+        .push(kore_core::Column::int64(&format!("{BASE}.{RID}"), (0..block.num_rows as i64).map(Some).collect()));
     let mut c2 = ctx.clone();
     c2.register_raw(BASE, block);
-    let base_te = TableExpr { name: BASE.into(), alias: Some(BASE.into()), subquery: None, values: None, push_filter: None, col_aliases: Vec::new() };
+    let base_te = TableExpr {
+        name: BASE.into(),
+        alias: Some(BASE.into()),
+        subquery: None,
+        values: None,
+        push_filter: None,
+        col_aliases: Vec::new(),
+    };
 
     let mut rest = s.joins.split_off(k);
     let lj = rest.remove(0);
     let alias = alias_of(&lj.table);
     let mut sub = *lj.table.subquery.clone().ok_or_else(|| err("LATERAL needs a subquery"))?;
     fn arm(a: &mut SelectStmt, base_te: &TableExpr) -> Result<(), KoreError> {
-        if !a.group_by.is_empty() || !a.group_exprs.is_empty() || a.projections.iter().any(|p| match p {
-            Projection::Star => true,
-            Projection::Expr { expr, .. } => matches!(expr, Expr::Star) || crate::rewrite::contains_agg(expr),
-        }) {
+        if !a.group_by.is_empty()
+            || !a.group_exprs.is_empty()
+            || a.projections.iter().any(|p| match p {
+                Projection::Star => true,
+                Projection::Expr { expr, .. } => matches!(expr, Expr::Star) || crate::rewrite::contains_agg(expr),
+            })
+        {
             return Err(err("LATERAL subquery: aggregates, GROUP BY and * are not supported in its SELECT list"));
         }
         let own = std::mem::replace(&mut a.from, base_te.clone());
         if own.name != "__dual__" {
-            a.joins.insert(0, JoinClause { join_type: JoinKind::Implicit, table: own, on: JoinOn { left_col: String::new(), right_col: String::new(), expr: None }, push_filter: None, using: Vec::new(), natural: false });
+            a.joins.insert(
+                0,
+                JoinClause {
+                    join_type: JoinKind::Implicit,
+                    table: own,
+                    on: JoinOn { left_col: String::new(), right_col: String::new(), expr: None },
+                    push_filter: None,
+                    using: Vec::new(),
+                    natural: false,
+                },
+            );
         }
-        a.projections.insert(0, Projection::Expr { expr: Expr::QualCol(BASE.into(), RID.into()), alias: Some(RID.into()) });
+        a.projections
+            .insert(0, Projection::Expr { expr: Expr::QualCol(BASE.into(), RID.into()), alias: Some(RID.into()) });
         Ok(())
     }
     if !sub.set_ops.is_empty() && (sub.limit.is_some() || !sub.order_by.is_empty() || sub.offset.is_some()) {
         return Err(err("LATERAL subquery: ORDER BY / LIMIT on a set operation is not supported"));
     }
     arm(&mut sub, &base_te)?;
-    for (_, a) in sub.set_ops.iter_mut() { arm(a, &base_te)?; }
+    for (_, a) in sub.set_ops.iter_mut() {
+        arm(a, &base_te)?;
+    }
     if sub.set_ops.is_empty() && (sub.limit.is_some() || sub.offset.is_some()) {
         // top-n per outer row
         let (lim, off) = (sub.limit.take(), sub.offset.take().unwrap_or(0));
-        let rn = Expr::Window { func: WindowFn::RowNumber, spec: WindowSpec { base: None, partition_by: vec![Expr::QualCol(BASE.into(), RID.into())], order_by: std::mem::take(&mut sub.order_by), frame: None } };
-        let mut q = Expr::BinOp { op: BinOpKind::Gt, left: Box::new(rn.clone()), right: Box::new(Expr::Int(off as i64)) };
+        let rn = Expr::Window {
+            func: WindowFn::RowNumber,
+            spec: WindowSpec {
+                base: None,
+                partition_by: vec![Expr::QualCol(BASE.into(), RID.into())],
+                order_by: std::mem::take(&mut sub.order_by),
+                frame: None,
+            },
+        };
+        let mut q =
+            Expr::BinOp { op: BinOpKind::Gt, left: Box::new(rn.clone()), right: Box::new(Expr::Int(off as i64)) };
         if let Some(l) = lim {
-            q = Expr::BinOp { op: BinOpKind::And, left: Box::new(q), right: Box::new(Expr::BinOp { op: BinOpKind::Le, left: Box::new(rn), right: Box::new(Expr::Int((off + l) as i64)) }) };
+            q = Expr::BinOp {
+                op: BinOpKind::And,
+                left: Box::new(q),
+                right: Box::new(Expr::BinOp {
+                    op: BinOpKind::Le,
+                    left: Box::new(rn),
+                    right: Box::new(Expr::Int((off + l) as i64)),
+                }),
+            };
         }
         sub.qualify = Some(and(sub.qualify.take(), q));
     }
     let mut col_aliases = lj.table.col_aliases.clone();
-    if !col_aliases.is_empty() { col_aliases.insert(0, RID.into()); }
-    let table = TableExpr { name: alias.clone(), alias: Some(alias.clone()), subquery: Some(Box::new(sub)), values: None, push_filter: None, col_aliases };
+    if !col_aliases.is_empty() {
+        col_aliases.insert(0, RID.into());
+    }
+    let table = TableExpr {
+        name: alias.clone(),
+        alias: Some(alias.clone()),
+        subquery: Some(Box::new(sub)),
+        values: None,
+        push_filter: None,
+        col_aliases,
+    };
     let join_type = match lj.join_type {
         JoinKind::Inner | JoinKind::Cross | JoinKind::Implicit => JoinKind::Inner,
         JoinKind::Left => JoinKind::Left,
@@ -427,16 +631,35 @@ fn rewrite_lateral_subquery(mut s: SelectStmt, ctx: &KqlContext) -> Result<(Sele
     };
     let user_on = match (&lj.on.expr, lj.on.left_col.is_empty()) {
         (Some(e), _) => Some(e.clone()),
-        (None, false) => Some(Expr::BinOp { op: BinOpKind::Eq, left: Box::new(col_expr(&lj.on.left_col)), right: Box::new(col_expr(&lj.on.right_col)) }),
+        (None, false) => Some(Expr::BinOp {
+            op: BinOpKind::Eq,
+            left: Box::new(col_expr(&lj.on.left_col)),
+            right: Box::new(col_expr(&lj.on.right_col)),
+        }),
         (None, true) => None,
     };
     let on = match user_on {
-        None | Some(Expr::Bool(true)) => JoinOn { left_col: format!("{BASE}.{RID}"), right_col: format!("{alias}.{RID}"), expr: None },
-        Some(e) => JoinOn { left_col: String::new(), right_col: String::new(), expr: Some(and(Some(Expr::BinOp {
-            op: BinOpKind::Eq, left: Box::new(Expr::QualCol(BASE.into(), RID.into())), right: Box::new(Expr::QualCol(alias.clone(), RID.into())) }), e)) },
+        None | Some(Expr::Bool(true)) => {
+            JoinOn { left_col: format!("{BASE}.{RID}"), right_col: format!("{alias}.{RID}"), expr: None }
+        }
+        Some(e) => JoinOn {
+            left_col: String::new(),
+            right_col: String::new(),
+            expr: Some(and(
+                Some(Expr::BinOp {
+                    op: BinOpKind::Eq,
+                    left: Box::new(Expr::QualCol(BASE.into(), RID.into())),
+                    right: Box::new(Expr::QualCol(alias.clone(), RID.into())),
+                }),
+                e,
+            )),
+        },
     };
     s.from = base_te;
-    s.joins = std::iter::once(JoinClause { join_type, table, on, push_filter: None, using: Vec::new(), natural: false }).chain(rest).collect();
+    s.joins =
+        std::iter::once(JoinClause { join_type, table, on, push_filter: None, using: Vec::new(), natural: false })
+            .chain(rest)
+            .collect();
     Ok((s, c2))
 }
 
@@ -474,34 +697,49 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
                 let mut cols: Vec<Vec<V>> = Vec::new();
                 let mut def_names: Vec<String> = Vec::new();
                 let push_row = |cols: &mut Vec<Vec<V>>, vals: Vec<V>| {
-                    while cols.len() < vals.len() { cols.push(Vec::new()); }
+                    while cols.len() < vals.len() {
+                        cols.push(Vec::new());
+                    }
                     let n = cols.len();
-                    for (i, c) in cols.iter_mut().enumerate() { c.push(vals.get(i).cloned().unwrap_or(V::Null)); }
+                    for (i, c) in cols.iter_mut().enumerate() {
+                        c.push(vals.get(i).cloned().unwrap_or(V::Null));
+                    }
                     let _ = n;
                 };
                 match gname.as_str() {
                     "__STACK" => {
-                        let n = match gargs.first() { Some(Expr::Int(n)) if *n >= 1 => *n as usize, _ => return Err(err("stack() needs a constant positive row count as its first argument")) };
+                        let n = match gargs.first() {
+                            Some(Expr::Int(n)) if *n >= 1 => *n as usize,
+                            _ => return Err(err("stack() needs a constant positive row count as its first argument")),
+                        };
                         let k = gargs.len() - 1;
                         let ncols = (k + n - 1) / n;
                         def_names = (0..ncols).map(|i| format!("col{i}")).collect();
                         cols = vec![Vec::new(); ncols];
                         for r in 0..block.num_rows {
-                            let vals: Vec<V> = gargs[1..].iter().map(|a| crate::executor::eval_expr(a, &block, r)).collect();
+                            let vals: Vec<V> =
+                                gargs[1..].iter().map(|a| crate::executor::eval_expr(a, &block, r)).collect();
                             for i in 0..n {
                                 rows.push(r);
-                                for c in 0..ncols { cols[c].push(vals.get(i * ncols + c).cloned().unwrap_or(V::Null)); }
+                                for c in 0..ncols {
+                                    cols[c].push(vals.get(i * ncols + c).cloned().unwrap_or(V::Null));
+                                }
                             }
                         }
                     }
                     "__JSON_TUPLE" => {
-                        if gargs.len() < 2 { return Err(err("json_tuple() needs a JSON string and at least one key")); }
+                        if gargs.len() < 2 {
+                            return Err(err("json_tuple() needs a JSON string and at least one key"));
+                        }
                         let nk = gargs.len() - 1;
                         def_names = (0..nk).map(|i| format!("c{i}")).collect();
                         cols = vec![Vec::new(); nk];
                         for r in 0..block.num_rows {
                             let vals: Vec<V> = gargs.iter().map(|a| crate::executor::eval_expr(a, &block, r)).collect();
-                            let parsed = match &vals[0] { V::Str(s) => serde_json::from_str::<serde_json::Value>(s).ok(), _ => None };
+                            let parsed = match &vals[0] {
+                                V::Str(s) => serde_json::from_str::<serde_json::Value>(s).ok(),
+                                _ => None,
+                            };
                             rows.push(r);
                             for (i, kv) in vals[1..].iter().enumerate() {
                                 let out = match (&parsed, kv) {
@@ -517,30 +755,68 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
                         }
                     }
                     _ => {
-                        if gargs.len() != 1 { return Err(err("inline() takes one argument")); }
+                        if gargs.len() != 1 {
+                            return Err(err("inline() takes one argument"));
+                        }
                         for r in 0..block.num_rows {
                             let v0 = crate::executor::eval_expr(&gargs[0], &block, r);
-                            let items = if matches!(v0, V::Null) { Vec::new() } else { crate::arrays::decode(&v0).ok_or_else(|| err("inline() needs an array of structs"))? };
-                            if items.is_empty() && outer { rows.push(r); for c in cols.iter_mut() { c.push(V::Null); } if cols.is_empty() { cols.push(vec![V::Null]); } continue; }
+                            let items = if matches!(v0, V::Null) {
+                                Vec::new()
+                            } else {
+                                crate::arrays::decode(&v0).ok_or_else(|| err("inline() needs an array of structs"))?
+                            };
+                            if items.is_empty() && outer {
+                                rows.push(r);
+                                for c in cols.iter_mut() {
+                                    c.push(V::Null);
+                                }
+                                if cols.is_empty() {
+                                    cols.push(vec![V::Null]);
+                                }
+                                continue;
+                            }
                             for it in items {
-                                let fields = crate::structs::decode(&it).ok_or_else(|| err("inline() needs an array of structs"))?;
-                                if def_names.is_empty() { def_names = fields.iter().map(|(n, _)| n.clone()).collect(); }
+                                let fields = crate::structs::decode(&it)
+                                    .ok_or_else(|| err("inline() needs an array of structs"))?;
+                                if def_names.is_empty() {
+                                    def_names = fields.iter().map(|(n, _)| n.clone()).collect();
+                                }
                                 rows.push(r);
                                 push_row(&mut cols, fields.into_iter().map(|(_, x)| x).collect());
                             }
                         }
-                        if def_names.is_empty() { def_names = (0..cols.len().max(1)).map(|i| format!("col{}", i + 1)).collect(); }
+                        if def_names.is_empty() {
+                            def_names = (0..cols.len().max(1)).map(|i| format!("col{}", i + 1)).collect();
+                        }
                         // earlier NULL rows of an OUTER inline may have been pushed before the width was known
                         let n = rows.len();
-                        for c in cols.iter_mut() { while c.len() < n { c.push(V::Null); } }
-                        while cols.len() < def_names.len() { cols.push(vec![V::Null; n]); }
+                        for c in cols.iter_mut() {
+                            while c.len() < n {
+                                c.push(V::Null);
+                            }
+                        }
+                        while cols.len() < def_names.len() {
+                            cols.push(vec![V::Null; n]);
+                        }
                     }
                 }
-                let given: Vec<String> = v.col_alias.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
-                let names: Vec<String> = (0..cols.len()).map(|i| given.get(i).cloned().unwrap_or_else(|| def_names.get(i).cloned().unwrap_or_else(|| format!("col{i}")))).collect();
+                let given: Vec<String> =
+                    v.col_alias.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
+                let names: Vec<String> = (0..cols.len())
+                    .map(|i| {
+                        given
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| def_names.get(i).cloned().unwrap_or_else(|| format!("col{i}")))
+                    })
+                    .collect();
                 let mut next = block.select_rows(&rows);
                 for (name, vals) in names.iter().zip(cols) {
-                    next.columns.push(crate::general::vals_to_column(format!("{}.{}", v.table_alias, name), vals, None));
+                    next.columns.push(crate::general::vals_to_column(
+                        format!("{}.{}", v.table_alias, name),
+                        vals,
+                        None,
+                    ));
                 }
                 generated.insert(v.table_alias.clone(), names);
                 block = next;
@@ -559,7 +835,11 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
             } else if matches!(v0, V::Null) {
                 Vec::new()
             } else {
-                crate::arrays::decode(&v0).ok_or_else(|| err("EXPLODE needs an array or map argument"))?.into_iter().map(|x| vec![x]).collect()
+                crate::arrays::decode(&v0)
+                    .ok_or_else(|| err("EXPLODE needs an array or map argument"))?
+                    .into_iter()
+                    .map(|x| vec![x])
+                    .collect()
             };
             per_row.push(items);
         }
@@ -568,19 +848,36 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
         let mut rows: Vec<usize> = Vec::new();
         for (r, items) in per_row.into_iter().enumerate() {
             if items.is_empty() {
-                if outer { rows.push(r); for c in cols.iter_mut() { c.push(V::Null); } }
+                if outer {
+                    rows.push(r);
+                    for c in cols.iter_mut() {
+                        c.push(V::Null);
+                    }
+                }
                 continue;
             }
             for (i, it) in items.into_iter().enumerate() {
                 rows.push(r);
                 let mut k = 0;
-                if pos { cols[0].push(V::Int(i as i64)); k = 1; }
-                for x in it { cols[k].push(x); k += 1; }
+                if pos {
+                    cols[0].push(V::Int(i as i64));
+                    k = 1;
+                }
+                for x in it {
+                    cols[k].push(x);
+                    k += 1;
+                }
             }
         }
-        let defaults: Vec<&str> = match (pos, is_map) { (false, false) => vec!["col"], (true, false) => vec!["pos", "col"], (false, true) => vec!["key", "value"], (true, true) => vec!["pos", "key", "value"] };
+        let defaults: Vec<&str> = match (pos, is_map) {
+            (false, false) => vec!["col"],
+            (true, false) => vec!["pos", "col"],
+            (false, true) => vec!["key", "value"],
+            (true, true) => vec!["pos", "key", "value"],
+        };
         let given: Vec<String> = v.col_alias.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
-        let names: Vec<String> = (0..ncols).map(|i| given.get(i).cloned().unwrap_or_else(|| defaults[i].to_string())).collect();
+        let names: Vec<String> =
+            (0..ncols).map(|i| given.get(i).cloned().unwrap_or_else(|| defaults[i].to_string())).collect();
         let mut next = block.select_rows(&rows);
         for (name, vals) in names.iter().zip(cols) {
             next.columns.push(crate::general::vals_to_column(format!("{}.{}", v.table_alias, name), vals, None));
@@ -595,7 +892,8 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
             Projection::Expr { expr: Expr::Star, alias: Some(a) } if a.starts_with("__gen:") => {
                 let talias = &a["__gen:".len()..];
                 for n in generated.get(talias).cloned().unwrap_or_default() {
-                    expanded.push(Projection::Expr { expr: Expr::QualCol(talias.to_string(), n.clone()), alias: Some(n) });
+                    expanded
+                        .push(Projection::Expr { expr: Expr::QualCol(talias.to_string(), n.clone()), alias: Some(n) });
                 }
             }
             _ => expanded.push(p),
@@ -604,6 +902,13 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
     s.projections = expanded;
     let mut c2 = ctx.clone();
     c2.register_raw("__lateral", block);
-    s.from = TableExpr { name: "__lateral".into(), alias: Some("__lateral".into()), subquery: None, values: None, push_filter: None, col_aliases: Vec::new() };
+    s.from = TableExpr {
+        name: "__lateral".into(),
+        alias: Some("__lateral".into()),
+        subquery: None,
+        values: None,
+        push_filter: None,
+        col_aliases: Vec::new(),
+    };
     Ok((s, c2))
 }

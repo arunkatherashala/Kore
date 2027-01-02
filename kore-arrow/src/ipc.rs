@@ -47,9 +47,9 @@ use crate::{ArrowArray, ArrowBlock, ArrowColumn, ArrowColumnData, ArrowStringArr
 /// Magic prefix — 4 bytes, ASCII "KRA1" (KORE Arrow codec, version 1).
 pub const IPC_MAGIC: [u8; 4] = *b"KRA1";
 
-const TAG_INT64:  u8 = 0;
-const TAG_FLOAT:  u8 = 1;
-const TAG_BOOL:   u8 = 2;
+const TAG_INT64: u8 = 0;
+const TAG_FLOAT: u8 = 1;
+const TAG_BOOL: u8 = 2;
 const TAG_STRING: u8 = 3;
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
@@ -73,7 +73,7 @@ pub fn encode(block: &ArrowBlock) -> Vec<u8> {
     let mut out = Vec::with_capacity(estimate_size(block));
     out.extend_from_slice(&IPC_MAGIC);
     out.extend_from_slice(&(block.columns.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(block.num_rows    as u32).to_le_bytes());
+    out.extend_from_slice(&(block.num_rows as u32).to_le_bytes());
     for col in &block.columns {
         encode_col(col, &mut out);
     }
@@ -85,7 +85,8 @@ pub fn decode(bytes: &[u8]) -> Result<ArrowBlock, IpcError> {
     let mut c = Cursor::new(bytes);
     let magic = c.read_bytes(4)?;
     if magic != IPC_MAGIC {
-        let mut m = [0u8; 4]; m.copy_from_slice(magic);
+        let mut m = [0u8; 4];
+        m.copy_from_slice(magic);
         return Err(IpcError::BadMagic(m));
     }
     let n_cols = c.read_u32()? as usize;
@@ -104,7 +105,7 @@ fn encode_col(col: &ArrowColumn, out: &mut Vec<u8>) {
     out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
     out.extend_from_slice(name_bytes);
     match &col.data {
-        ArrowColumnData::Int64(a)   => {
+        ArrowColumnData::Int64(a) => {
             out.push(TAG_INT64);
             encode_numeric_array_i64(a, out);
         }
@@ -112,11 +113,11 @@ fn encode_col(col: &ArrowColumn, out: &mut Vec<u8>) {
             out.push(TAG_FLOAT);
             encode_numeric_array_f64(a, out);
         }
-        ArrowColumnData::Bool(a)    => {
+        ArrowColumnData::Bool(a) => {
             out.push(TAG_BOOL);
             encode_numeric_array_bool(a, out);
         }
-        ArrowColumnData::Str(a)     => {
+        ArrowColumnData::Str(a) => {
             out.push(TAG_STRING);
             encode_string_array(a, out);
         }
@@ -127,13 +128,13 @@ fn decode_col(c: &mut Cursor, n_rows: usize) -> Result<ArrowColumn, IpcError> {
     let name_len = c.read_u16()? as usize;
     let name_bytes = c.read_bytes(name_len)?.to_vec();
     let name = String::from_utf8(name_bytes).map_err(IpcError::BadColumnName)?;
-    let tag  = c.read_u8()?;
+    let tag = c.read_u8()?;
     let data = match tag {
-        TAG_INT64  => ArrowColumnData::Int64(decode_numeric_array_i64(c, n_rows)?),
-        TAG_FLOAT  => ArrowColumnData::Float64(decode_numeric_array_f64(c, n_rows)?),
-        TAG_BOOL   => ArrowColumnData::Bool(decode_numeric_array_bool(c, n_rows)?),
+        TAG_INT64 => ArrowColumnData::Int64(decode_numeric_array_i64(c, n_rows)?),
+        TAG_FLOAT => ArrowColumnData::Float64(decode_numeric_array_f64(c, n_rows)?),
+        TAG_BOOL => ArrowColumnData::Bool(decode_numeric_array_bool(c, n_rows)?),
         TAG_STRING => ArrowColumnData::Str(decode_string_array(c, n_rows)?),
-        other      => return Err(IpcError::BadDType(other)),
+        other => return Err(IpcError::BadDType(other)),
     };
     Ok(ArrowColumn { name, data })
 }
@@ -157,7 +158,7 @@ fn decode_numeric_array_i64(c: &mut Cursor, n_rows: usize) -> Result<ArrowArray<
     for i in 0..n_rows {
         let start = i * 8;
         let mut buf = [0u8; 8];
-        buf.copy_from_slice(&bytes[start..start+8]);
+        buf.copy_from_slice(&bytes[start..start + 8]);
         values.push(i64::from_le_bytes(buf));
     }
     let vblen = c.read_u32()? as usize;
@@ -182,7 +183,7 @@ fn decode_numeric_array_f64(c: &mut Cursor, n_rows: usize) -> Result<ArrowArray<
     for i in 0..n_rows {
         let start = i * 8;
         let mut buf = [0u8; 8];
-        buf.copy_from_slice(&bytes[start..start+8]);
+        buf.copy_from_slice(&bytes[start..start + 8]);
         values.push(f64::from_le_bytes(buf));
     }
     let vblen = c.read_u32()? as usize;
@@ -193,7 +194,9 @@ fn decode_numeric_array_f64(c: &mut Cursor, n_rows: usize) -> Result<ArrowArray<
 fn encode_numeric_array_bool(a: &ArrowArray<bool>, out: &mut Vec<u8>) {
     let vlen = a.len;
     out.extend_from_slice(&(vlen as u32).to_le_bytes());
-    for v in &a.values { out.push(if *v { 1 } else { 0 }); }
+    for v in &a.values {
+        out.push(if *v { 1 } else { 0 });
+    }
     out.extend_from_slice(&(a.validity.len() as u32).to_le_bytes());
     out.extend_from_slice(&a.validity);
 }
@@ -211,7 +214,9 @@ fn decode_numeric_array_bool(c: &mut Cursor, n_rows: usize) -> Result<ArrowArray
 
 fn encode_string_array(a: &ArrowStringArray, out: &mut Vec<u8>) {
     out.extend_from_slice(&(a.offsets.len() as u32).to_le_bytes());
-    for &off in &a.offsets { out.extend_from_slice(&off.to_le_bytes()); }
+    for &off in &a.offsets {
+        out.extend_from_slice(&off.to_le_bytes());
+    }
     out.extend_from_slice(&(a.data.len() as u32).to_le_bytes());
     out.extend_from_slice(&a.data);
     out.extend_from_slice(&(a.validity.len() as u32).to_le_bytes());
@@ -233,12 +238,19 @@ fn decode_string_array(c: &mut Cursor, n_rows: usize) -> Result<ArrowStringArray
 
 // ─── Cursor helper ───────────────────────────────────────────────────────────
 
-struct Cursor<'a> { buf: &'a [u8], pos: usize }
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
 
 impl<'a> Cursor<'a> {
-    fn new(buf: &'a [u8]) -> Self { Self { buf, pos: 0 } }
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
     fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], IpcError> {
-        if self.pos + n > self.buf.len() { return Err(IpcError::Truncated(self.pos)); }
+        if self.pos + n > self.buf.len() {
+            return Err(IpcError::Truncated(self.pos));
+        }
         let out = &self.buf[self.pos..self.pos + n];
         self.pos += n;
         Ok(out)
@@ -261,10 +273,10 @@ fn estimate_size(block: &ArrowBlock) -> usize {
     for col in &block.columns {
         n += 2 + col.name.len() + 1;
         n += match &col.data {
-            ArrowColumnData::Int64(a)   => 8 + a.values.len() * 8 + a.validity.len(),
+            ArrowColumnData::Int64(a) => 8 + a.values.len() * 8 + a.validity.len(),
             ArrowColumnData::Float64(a) => 8 + a.values.len() * 8 + a.validity.len(),
-            ArrowColumnData::Bool(a)    => 8 + a.values.len() + a.validity.len(),
-            ArrowColumnData::Str(a)     => 4 + a.offsets.len() * 4 + 4 + a.data.len() + 4 + a.validity.len(),
+            ArrowColumnData::Bool(a) => 8 + a.values.len() + a.validity.len(),
+            ArrowColumnData::Str(a) => 4 + a.offsets.len() * 4 + 4 + a.data.len() + 4 + a.validity.len(),
         };
     }
     n
@@ -282,38 +294,52 @@ mod tests {
         let src = DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),
-                    data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
-                Column { name: "amount".into(),
-                    data: ColumnData::Float64((0..n)
-                        .map(|i| if i % 7 == 0 { None } else { Some(i as f64 * 1.5) })
-                        .collect()) },
-                Column { name: "flag".into(),
-                    data: ColumnData::Bool((0..n).map(|i| Some(i % 2 == 0)).collect()) },
-                Column { name: "region".into(),
-                    data: ColumnData::Str((0..n).map(|i| Some(["EU","US","AP"][i % 3].to_string())).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column {
+                    name: "amount".into(),
+                    data: ColumnData::Float64(
+                        (0..n).map(|i| if i % 7 == 0 { None } else { Some(i as f64 * 1.5) }).collect(),
+                    ),
+                },
+                Column { name: "flag".into(), data: ColumnData::Bool((0..n).map(|i| Some(i % 2 == 0)).collect()) },
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str((0..n).map(|i| Some(["EU", "US", "AP"][i % 3].to_string())).collect()),
+                },
             ],
         };
         ArrowBlock::from_data_block(&src)
     }
 
     fn arrow_blocks_equal(a: &ArrowBlock, b: &ArrowBlock) -> bool {
-        if a.num_rows != b.num_rows { return false; }
-        if a.columns.len() != b.columns.len() { return false; }
+        if a.num_rows != b.num_rows {
+            return false;
+        }
+        if a.columns.len() != b.columns.len() {
+            return false;
+        }
         for (x, y) in a.columns.iter().zip(b.columns.iter()) {
-            if x.name != y.name { return false; }
+            if x.name != y.name {
+                return false;
+            }
             let ok = match (&x.data, &y.data) {
-                (ArrowColumnData::Int64(l), ArrowColumnData::Int64(r)) =>
-                    l.values == r.values && l.validity == r.validity && l.len == r.len,
-                (ArrowColumnData::Float64(l), ArrowColumnData::Float64(r)) =>
-                    l.values == r.values && l.validity == r.validity && l.len == r.len,
-                (ArrowColumnData::Bool(l), ArrowColumnData::Bool(r)) =>
-                    l.values == r.values && l.validity == r.validity && l.len == r.len,
-                (ArrowColumnData::Str(l), ArrowColumnData::Str(r)) =>
-                    l.offsets == r.offsets && l.data == r.data && l.validity == r.validity && l.len == r.len,
+                (ArrowColumnData::Int64(l), ArrowColumnData::Int64(r)) => {
+                    l.values == r.values && l.validity == r.validity && l.len == r.len
+                }
+                (ArrowColumnData::Float64(l), ArrowColumnData::Float64(r)) => {
+                    l.values == r.values && l.validity == r.validity && l.len == r.len
+                }
+                (ArrowColumnData::Bool(l), ArrowColumnData::Bool(r)) => {
+                    l.values == r.values && l.validity == r.validity && l.len == r.len
+                }
+                (ArrowColumnData::Str(l), ArrowColumnData::Str(r)) => {
+                    l.offsets == r.offsets && l.data == r.data && l.validity == r.validity && l.len == r.len
+                }
                 _ => false,
             };
-            if !ok { return false; }
+            if !ok {
+                return false;
+            }
         }
         true
     }
@@ -331,8 +357,7 @@ mod tests {
         let src = dense_arrow_block(100_000);
         let encoded = encode(&src);
         let decoded = decode(&encoded).expect("decode 100k");
-        assert!(arrow_blocks_equal(&src, &decoded),
-            "100k roundtrip did not preserve every byte");
+        assert!(arrow_blocks_equal(&src, &decoded), "100k roundtrip did not preserve every byte");
     }
 
     #[test]
@@ -361,19 +386,19 @@ mod tests {
         let src = ArrowBlock {
             num_rows: n,
             columns: vec![
-                ArrowColumn { name: "a".into(), data: ArrowColumnData::Float64(
-                    ArrowArray::non_null((0..n).map(|i| i as f64).collect())) },
-                ArrowColumn { name: "b".into(), data: ArrowColumnData::Float64(
-                    ArrowArray::non_null((0..n).map(|i| (i as f64).sqrt()).collect())) },
+                ArrowColumn {
+                    name: "a".into(),
+                    data: ArrowColumnData::Float64(ArrowArray::non_null((0..n).map(|i| i as f64).collect())),
+                },
+                ArrowColumn {
+                    name: "b".into(),
+                    data: ArrowColumnData::Float64(ArrowArray::non_null((0..n).map(|i| (i as f64).sqrt()).collect())),
+                },
             ],
         };
         let ipc = encode(&src);
         let json = serde_json::to_vec(&src.to_data_block()).expect("json");
-        assert!(
-            ipc.len() < json.len(),
-            "IPC ({} bytes) not smaller than JSON ({} bytes)",
-            ipc.len(), json.len(),
-        );
+        assert!(ipc.len() < json.len(), "IPC ({} bytes) not smaller than JSON ({} bytes)", ipc.len(), json.len(),);
     }
 
     #[test]
@@ -383,14 +408,16 @@ mod tests {
         let src = ArrowBlock::from_data_block(&DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "n".into(),
-                    data: ColumnData::Float64((0..n)
-                        .map(|i| if i % 3 == 0 { None } else { Some(i as f64) })
-                        .collect()) },
-                Column { name: "s".into(),
-                    data: ColumnData::Str((0..n)
-                        .map(|i| if i % 5 == 0 { None } else { Some(format!("row-{i}")) })
-                        .collect()) },
+                Column {
+                    name: "n".into(),
+                    data: ColumnData::Float64((0..n).map(|i| if i % 3 == 0 { None } else { Some(i as f64) }).collect()),
+                },
+                Column {
+                    name: "s".into(),
+                    data: ColumnData::Str(
+                        (0..n).map(|i| if i % 5 == 0 { None } else { Some(format!("row-{i}")) }).collect(),
+                    ),
+                },
             ],
         });
         let round = decode(&encode(&src)).expect("decode");

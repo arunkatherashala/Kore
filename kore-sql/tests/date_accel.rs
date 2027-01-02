@@ -11,10 +11,13 @@ impl Rng {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
 }
 
-const BOUNDARY: [&str; 8] = ["1995-06-15", "1995-06-14", "1995-06-16", "1995-01-01", "1994-12-31", "1995-12-31", "0000-01-01", "9999-12-31"];
+const BOUNDARY: [&str; 8] =
+    ["1995-06-15", "1995-06-14", "1995-06-16", "1995-01-01", "1994-12-31", "1995-12-31", "0000-01-01", "9999-12-31"];
 
 fn rand_date(r: &mut Rng) -> Option<String> {
     match r.below(20) {
@@ -34,19 +37,30 @@ fn dates(n: usize, seed: u64) -> Vec<Option<String>> {
 fn block(n: usize, seed: u64, d_override: Option<(usize, &str)>) -> DataBlock {
     let mut r = Rng(seed ^ 0x55);
     let mut d = dates(n, seed);
-    if let Some((i, s)) = d_override { d[i] = Some(s.to_string()); }
+    if let Some((i, s)) = d_override {
+        d[i] = Some(s.to_string());
+    }
     let e = dates(n, seed + 1);
     let id: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
     let k: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(50) as i64)).collect();
-    let v: Vec<Option<i64>> = (0..n).map(|_| if r.below(10) == 0 { None } else { Some(r.below(1000) as i64) }).collect();
-    DataBlock::new(vec![Column::int64("id", id), Column::int64("k", k), Column::int64("v", v), Column::str_col("d", d), Column::str_col("e", e)]).unwrap()
+    let v: Vec<Option<i64>> =
+        (0..n).map(|_| if r.below(10) == 0 { None } else { Some(r.below(1000) as i64) }).collect();
+    DataBlock::new(vec![
+        Column::int64("id", id),
+        Column::int64("k", k),
+        Column::int64("v", v),
+        Column::str_col("d", d),
+        Column::str_col("e", e),
+    ])
+    .unwrap()
 }
 
 fn small_dim() -> DataBlock {
     DataBlock::new(vec![
         Column::int64("k", (0..50).map(Some).collect()),
         Column::int64("w", (0..50).map(|i| Some(i * 3)).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn cell(c: &Column, r: usize) -> String {
@@ -54,7 +68,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Int64(v) => v[r].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Float64(v) => v[r].map_or("NULL".into(), |x| format!("{:.6e}", x)),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
         ColumnData::Bool(v) => format!("{:?}", v[r]),
     }
 }
@@ -67,7 +87,9 @@ fn rows(c: &KqlContext, sql: &str) -> Vec<String> {
 fn predicates(col: &str) -> Vec<String> {
     let d = col;
     let mut p: Vec<String> = Vec::new();
-    for lit in ["1995-06-15", "1995-01-01", "1990-01-01", "1999-12-31", "0000-01-01", "9999-12-31", "1995-02-31", "2000-01-01"] {
+    for lit in
+        ["1995-06-15", "1995-01-01", "1990-01-01", "1999-12-31", "0000-01-01", "9999-12-31", "1995-02-31", "2000-01-01"]
+    {
         for op in ["<", "<=", ">", ">=", "=", "<>", "!="] {
             p.push(format!("{d} {op} '{lit}'"));
             p.push(format!("'{lit}' {op} {d}"));
@@ -166,14 +188,19 @@ fn date_accelerator_matches_string_path() {
     }
 
     // one malformed value anywhere disables the column; answers still equal the string path
-    for bad in ["1995-06-15 10:00:00", "1995-6-15", "x", "", "1995-06-15 ", "１995-06-15", "1995/06/15", "1995-06-1\u{e9}"] {
+    for bad in
+        ["1995-06-15 10:00:00", "1995-6-15", "x", "", "1995-06-15 ", "１995-06-15", "1995/06/15", "1995-06-1\u{e9}"]
+    {
         for pos in [0usize, 2_999] {
             let mut ctx = KqlContext::new();
             ctx.register("b", block(3_000, 21, Some((pos, bad))));
             ctx.register("dim", small_dim());
             // the clean column `e` is still accelerated, so only the d-only queries can assert non-use
             let h = testing::date_accel_hits();
-            assert_eq!(rows(&ctx, "select count(*) from b where d < '1995-06-15' or substr(d, 1, 4) = '1995'").len(), 1);
+            assert_eq!(
+                rows(&ctx, "select count(*) from b where d < '1995-06-15' or substr(d, 1, 4) = '1995'").len(),
+                1
+            );
             assert_eq!(h, testing::date_accel_hits(), "bad {bad:?} at {pos}: malformed column must not be accelerated");
             run_all(&ctx, "b", "d", None, &format!("bad {bad:?} at {pos}"));
         }

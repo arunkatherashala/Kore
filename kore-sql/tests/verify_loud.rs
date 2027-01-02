@@ -5,9 +5,11 @@ use kore_sql::{selfcheck, KqlContext, VerifyMode};
 
 fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column { name: "a".into(), data: ColumnData::Int64((0..100).map(Some).collect()) },
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![Column { name: "a".into(), data: ColumnData::Int64((0..100).map(Some).collect()) }])
+            .unwrap(),
+    );
     c
 }
 
@@ -27,10 +29,14 @@ fn loud(fail: &str) {
 }
 
 #[test]
-fn v1_reference_error_is_an_error() { loud("injected failure"); }
+fn v1_reference_error_is_an_error() {
+    loud("injected failure");
+}
 
 #[test]
-fn v2_reference_panic_is_an_error() { loud("panic"); }
+fn v2_reference_panic_is_an_error() {
+    loud("panic");
+}
 
 #[test]
 fn v3_unchecked_statements_are_not_affected() {
@@ -46,7 +52,10 @@ fn v3_unchecked_statements_are_not_affected() {
 fn v4_record_states_what_was_checked() {
     let c = ctx();
     c.set_evidence(true);
-    let status = |c: &KqlContext, q: &str| { c.query(q).unwrap(); c.last_evidence().unwrap().verification };
+    let status = |c: &KqlContext, q: &str| {
+        c.query(q).unwrap();
+        c.last_evidence().unwrap().verification
+    };
     assert_eq!(status(&c, Q), "not_verified_off");
     c.set_verify(VerifyMode::Sample(0.0));
     assert_eq!(status(&c, Q), "not_verified_not_sampled");

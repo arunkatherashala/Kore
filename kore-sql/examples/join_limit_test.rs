@@ -1,17 +1,14 @@
+use kore_core::{Column, ColumnData, DataBlock};
 /// Quick test: self-join with 10000 rows, 5 distinct keys → LIMIT 5
 /// Verifies the pre-cap optimization prevents O(n²) output.
 use kore_sql::KqlContext;
-use kore_core::{Column, ColumnData, DataBlock};
 
 fn main() {
     // Build a table: 10000 rows, key has 5 distinct values (2000 rows each)
     let n = 10_000usize;
-    let ids:   Vec<Option<i64>>    = (0..n).map(|i| Some(i as i64)).collect();
+    let ids: Vec<Option<i64>> = (0..n).map(|i| Some(i as i64)).collect();
     let kinds: Vec<Option<String>> = (0..n).map(|i| Some(format!("kind_{}", i % 5))).collect();
-    let block = DataBlock::new(vec![
-        Column::int64("id",   ids),
-        Column::str_col("kind", kinds),
-    ]).unwrap();
+    let block = DataBlock::new(vec![Column::int64("id", ids), Column::str_col("kind", kinds)]).unwrap();
 
     let mut ctx = KqlContext::new();
     ctx.register("memories", block);

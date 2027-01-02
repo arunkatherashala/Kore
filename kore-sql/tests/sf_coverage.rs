@@ -25,7 +25,9 @@ const MIN_PASS_DEFAULT: usize = 142;
 fn ctx(sf: bool) -> KqlContext {
     let mut c = KqlContext::new();
     c.set_sf_dialect(sf);
-    for (n, b) in sf_tables() { c.register(n, b); }
+    for (n, b) in sf_tables() {
+        c.register(n, b);
+    }
     c
 }
 
@@ -35,7 +37,13 @@ fn cell(c: &Column, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[r] as usize].clone()
+            }
+        }
     }
 }
 
@@ -63,7 +71,9 @@ fn row_ok(exp: &[&str], act: &[String]) -> bool {
 fn run(p: &Probe, sf: bool) -> Result<(), String> {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut c = ctx(sf);
-        for s in p.setup { c.execute_dml(s)?; }
+        for s in p.setup {
+            c.execute_dml(s)?;
+        }
         c.query(p.sql)
     }));
     let block = match res {
@@ -71,14 +81,24 @@ fn run(p: &Probe, sf: bool) -> Result<(), String> {
         Ok(Err(e)) => return if p.expected == "ERR" { Ok(()) } else { Err(format!("ERR({e})")) },
         Ok(Ok(b)) => b,
     };
-    if p.expected == "ERR" { return Err("expected an error, got a result".into()); }
+    if p.expected == "ERR" {
+        return Err("expected an error, got a result".into());
+    }
     let act = rows_of(&block);
-    let exp: Vec<Vec<&str>> = if p.expected == "<EMPTY>" { vec![] } else { p.expected.split('\n').map(|r| r.split('\t').collect()).collect() };
+    let exp: Vec<Vec<&str>> = if p.expected == "<EMPTY>" {
+        vec![]
+    } else {
+        p.expected.split('\n').map(|r| r.split('\t').collect()).collect()
+    };
     let show = |rows: &[Vec<String>]| rows.iter().take(6).map(|r| r.join(",")).collect::<Vec<_>>().join(" | ");
-    if act.len() != exp.len() { return Err(format!("{} rows, expected {}: {}", act.len(), exp.len(), show(&act))); }
+    if act.len() != exp.len() {
+        return Err(format!("{} rows, expected {}: {}", act.len(), exp.len(), show(&act)));
+    }
     if p.ordered {
         for (i, (e, a)) in exp.iter().zip(&act).enumerate() {
-            if !row_ok(e, a) { return Err(format!("row {i}: got {} expected {}", a.join(","), e.join(","))); }
+            if !row_ok(e, a) {
+                return Err(format!("row {i}: got {} expected {}", a.join(","), e.join(",")));
+            }
         }
     } else {
         let mut used = vec![false; act.len()];
@@ -99,16 +119,39 @@ fn sf_coverage() {
     let mut groups: Vec<(&str, usize, usize, usize)> = vec![];
     let mut fails = vec![];
     for p in PROBES {
-        let g = match groups.iter().position(|g| g.0 == p.group) { Some(i) => i, None => { groups.push((p.group, 0, 0, 0)); groups.len() - 1 } };
+        let g = match groups.iter().position(|g| g.0 == p.group) {
+            Some(i) => i,
+            None => {
+                groups.push((p.group, 0, 0, 0));
+                groups.len() - 1
+            }
+        };
         groups[g].3 += 1;
-        if run(p, false).is_ok() { groups[g].1 += 1; }
-        match run(p, true) { Ok(()) => groups[g].2 += 1, Err(e) => fails.push(format!("{} [{}] {}\n    {}", p.id, p.group, p.sql, e)) }
+        if run(p, false).is_ok() {
+            groups[g].1 += 1;
+        }
+        match run(p, true) {
+            Ok(()) => groups[g].2 += 1,
+            Err(e) => fails.push(format!("{} [{}] {}\n    {}", p.id, p.group, p.sql, e)),
+        }
     }
     let (td, ts): (usize, usize) = (groups.iter().map(|g| g.1).sum(), groups.iter().map(|g| g.2).sum());
     println!("SF_COV group    default  snowflake  probes");
-    for g in &groups { println!("SF_COV {:<8} {:>7}  {:>9}  {:>6}", g.0, g.1, g.2, g.3); }
+    for g in &groups {
+        println!("SF_COV {:<8} {:>7}  {:>9}  {:>6}", g.0, g.1, g.2, g.3);
+    }
     println!("SF_COV total    {:>7}  {:>9}  {:>6}", td, ts, PROBES.len());
-    if verbose { for f in &fails { println!("FAIL {f}"); } }
+    if verbose {
+        for f in &fails {
+            println!("FAIL {f}");
+        }
+    }
     assert!(td >= MIN_PASS_DEFAULT, "{} probes pass in the default dialect, floor is {}", td, MIN_PASS_DEFAULT);
-    assert!(ts >= MIN_PASS, "{} probes pass in the Snowflake dialect, floor is {}:\n{}", ts, MIN_PASS, fails.join("\n"));
+    assert!(
+        ts >= MIN_PASS,
+        "{} probes pass in the Snowflake dialect, floor is {}:\n{}",
+        ts,
+        MIN_PASS,
+        fails.join("\n")
+    );
 }

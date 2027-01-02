@@ -37,10 +37,22 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-pub fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+pub fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
 
 pub fn days_in_month(y: i64, m: i64) -> i64 {
-    match m { 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31, 4 | 6 | 9 | 11 => 30, _ => if is_leap(y) { 29 } else { 28 } }
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if is_leap(y) {
+                29
+            } else {
+                28
+            }
+        }
+    }
 }
 
 pub fn valid_ymd(y: i64, m: i64, d: i64) -> bool {
@@ -50,7 +62,9 @@ pub fn valid_ymd(y: i64, m: i64, d: i64) -> bool {
 /// Parse `YYYY-MM-DD`, `YYYY-M-D`, optionally followed by `[ T]HH:MM[:SS[.fff]]`.
 pub fn parse(s: &str) -> Option<Dt> {
     if !crate::testing::no_fast_ts() {
-        if let Some(r) = parse_fixed(s) { return r; }
+        if let Some(r) = parse_fixed(s) {
+            return r;
+        }
     }
     parse_general(s)
 }
@@ -62,30 +76,56 @@ pub fn parse(s: &str) -> Option<Dt> {
 pub(crate) fn parse_fixed(s: &str) -> Option<Option<Dt>> {
     let b = s.as_bytes();
     let n = b.len();
-    if (n != 10 && n < 19) || b[4] != b'-' || b[7] != b'-' { return None; }
+    if (n != 10 && n < 19) || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
     #[inline(always)]
-    fn dg(c: u8) -> Option<i64> { if c.is_ascii_digit() { Some((c - b'0') as i64) } else { None } }
+    fn dg(c: u8) -> Option<i64> {
+        if c.is_ascii_digit() {
+            Some((c - b'0') as i64)
+        } else {
+            None
+        }
+    }
     let y = dg(b[0])? * 1000 + dg(b[1])? * 100 + dg(b[2])? * 10 + dg(b[3])?;
     let m = dg(b[5])? * 10 + dg(b[6])?;
     let d = dg(b[8])? * 10 + dg(b[9])?;
     if n == 10 {
-        return Some(if valid_ymd(y, m, d) { Some(Dt { days: days_from_civil(y, m, d), secs: 0, nanos: 0, has_time: false }) } else { None });
+        return Some(if valid_ymd(y, m, d) {
+            Some(Dt { days: days_from_civil(y, m, d), secs: 0, nanos: 0, has_time: false })
+        } else {
+            None
+        });
     }
-    if !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' { return None; }
+    if !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
     let h = dg(b[11])? * 10 + dg(b[12])?;
     let mi = dg(b[14])? * 10 + dg(b[15])?;
     let sec = dg(b[17])? * 10 + dg(b[18])?;
-    let nanos = if n == 19 { 0 } else {
-        if b[19] != b'.' || n == 20 { return None; }
+    let nanos = if n == 19 {
+        0
+    } else {
+        if b[19] != b'.' || n == 20 {
+            return None;
+        }
         let (mut v, mut k) = (0i64, 0);
         for &c in &b[20..] {
             let x = dg(c)?;
-            if k < 9 { v = v * 10 + x; k += 1; }
+            if k < 9 {
+                v = v * 10 + x;
+                k += 1;
+            }
         }
-        while k < 9 { v *= 10; k += 1; }
+        while k < 9 {
+            v *= 10;
+            k += 1;
+        }
         v
     };
-    if !valid_ymd(y, m, d) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&sec) { return Some(None); }
+    if !valid_ymd(y, m, d) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&sec) {
+        return Some(None);
+    }
     Some(Some(Dt { days: days_from_civil(y, m, d), secs: h * 3600 + mi * 60 + sec, nanos, has_time: true }))
 }
 
@@ -100,7 +140,9 @@ pub(crate) fn parse_general(s: &str) -> Option<Dt> {
     let y: i64 = it.next()?.parse().ok()?;
     let m: i64 = it.next().map(|x| x.parse().ok()).unwrap_or(Some(1))?;
     let d: i64 = it.next().map(|x| x.parse().ok()).unwrap_or(Some(1))?;
-    if it.next().is_some() || !valid_ymd(y, m, d) { return None; }
+    if it.next().is_some() || !valid_ymd(y, m, d) {
+        return None;
+    }
     let (mut secs, mut nanos, mut has_time) = (0, 0, false);
     if let Some(t) = time_part {
         if !t.is_empty() {
@@ -113,9 +155,13 @@ pub(crate) fn parse_general(s: &str) -> Option<Dt> {
                 Some((a, b)) => (a.parse::<i64>().ok()?, b),
                 None => (sec_str.parse::<i64>().ok()?, ""),
             };
-            if !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&sec) { return None; }
+            if !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0..60).contains(&sec) {
+                return None;
+            }
             let mut fr = frac.chars().take(9).collect::<String>();
-            while fr.len() < 9 { fr.push('0'); }
+            while fr.len() < 9 {
+                fr.push('0');
+            }
             nanos = if frac.is_empty() { 0 } else { fr.parse().ok()? };
             secs = h * 3600 + mi * 60 + sec;
             has_time = true;
@@ -126,9 +172,13 @@ pub(crate) fn parse_general(s: &str) -> Option<Dt> {
 
 /// Legacy support: integers shaped like YYYYMMDD are dates.
 pub fn from_yyyymmdd(i: i64) -> Option<Dt> {
-    if !(10000101..=99991231).contains(&i) { return None; }
+    if !(10000101..=99991231).contains(&i) {
+        return None;
+    }
     let (y, m, d) = (i / 10000, (i / 100) % 100, i % 100);
-    if !valid_ymd(y, m, d) { return None; }
+    if !valid_ymd(y, m, d) {
+        return None;
+    }
     Some(Dt { days: days_from_civil(y, m, d), secs: 0, nanos: 0, has_time: false })
 }
 
@@ -139,26 +189,43 @@ pub fn fmt_date(days: i64) -> String {
 
 pub fn fmt_ts(days: i64, secs: i64, nanos: i64) -> String {
     let base = format!("{} {:02}:{:02}:{:02}", fmt_date(days), secs / 3600, (secs / 60) % 60, secs % 60);
-    if nanos == 0 { base } else {
+    if nanos == 0 {
+        base
+    } else {
         let mut f = format!("{:09}", nanos);
-        while f.ends_with('0') { f.pop(); }
+        while f.ends_with('0') {
+            f.pop();
+        }
         format!("{base}.{f}")
     }
 }
 
 pub fn fmt(dt: &Dt) -> String {
-    if dt.has_time { fmt_ts(dt.days, dt.secs, dt.nanos) } else { fmt_date(dt.days) }
+    if dt.has_time {
+        fmt_ts(dt.days, dt.secs, dt.nanos)
+    } else {
+        fmt_date(dt.days)
+    }
 }
 
 impl Dt {
-    pub fn ymd(&self) -> (i64, i64, i64) { civil_from_days(self.days) }
+    pub fn ymd(&self) -> (i64, i64, i64) {
+        civil_from_days(self.days)
+    }
     pub fn from_epoch_secs(s: i64) -> Dt {
         Dt { days: s.div_euclid(86400), secs: s.rem_euclid(86400), nanos: 0, has_time: true }
     }
-    pub fn epoch_secs(&self) -> i64 { self.days * 86400 + self.secs }
+    pub fn epoch_secs(&self) -> i64 {
+        self.days * 86400 + self.secs
+    }
     /// Monday = 0 .. Sunday = 6
-    pub fn weekday(&self) -> i64 { (self.days + 3).rem_euclid(7) }
-    pub fn day_of_year(&self) -> i64 { let (y, _, _) = self.ymd(); self.days - days_from_civil(y, 1, 1) + 1 }
+    pub fn weekday(&self) -> i64 {
+        (self.days + 3).rem_euclid(7)
+    }
+    pub fn day_of_year(&self) -> i64 {
+        let (y, _, _) = self.ymd();
+        self.days - days_from_civil(y, 1, 1) + 1
+    }
     pub fn add_months(&self, n: i64) -> Dt {
         let (y, m, d) = self.ymd();
         let total = y * 12 + (m - 1) + n;
@@ -166,7 +233,9 @@ impl Dt {
         let nd = d.min(days_in_month(ny, nm));
         Dt { days: days_from_civil(ny, nm, nd), ..*self }
     }
-    pub fn add_days(&self, n: i64) -> Dt { Dt { days: self.days + n, ..*self } }
+    pub fn add_days(&self, n: i64) -> Dt {
+        Dt { days: self.days + n, ..*self }
+    }
     pub fn add_secs(&self, n: i64) -> Dt {
         let t = self.epoch_secs() + n;
         Dt { days: t.div_euclid(86400), secs: t.rem_euclid(86400), nanos: self.nanos, has_time: true }
@@ -183,7 +252,20 @@ pub fn cmp(a: &Dt, b: &Dt) -> Ordering {
     (a.days, a.secs, a.nanos).cmp(&(b.days, b.secs, b.nanos))
 }
 
-pub const MONTH_NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 pub const DAY_NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 /// Unit names accepted by DATEADD / DATEDIFF / DATE_TRUNC / INTERVAL, normalised.
@@ -228,9 +310,17 @@ pub fn diff_units(unit: &str, a: &Dt, b: &Dt) -> Option<i64> {
             // not a whole month yet when the day/time of `b` is before that of `a`
             let a_tail = (ad, a.secs, a.nanos);
             let b_tail = (bd, b.secs, b.nanos);
-            if months > 0 && b_tail < a_tail { months -= 1; }
-            if months < 0 && b_tail > a_tail { months += 1; }
-            match unit { "year" => months / 12, "quarter" => months / 3, _ => months }
+            if months > 0 && b_tail < a_tail {
+                months -= 1;
+            }
+            if months < 0 && b_tail > a_tail {
+                months += 1;
+            }
+            match unit {
+                "year" => months / 12,
+                "quarter" => months / 3,
+                _ => months,
+            }
         }
         "week" => (b.epoch_secs() - a.epoch_secs()) / (7 * 86400),
         "day" => (b.epoch_secs() - a.epoch_secs()) / 86400,
@@ -263,17 +353,26 @@ pub fn months_between(a: &Dt, b: &Dt, round: bool) -> f64 {
     let months = ((ay - by) * 12 + (am - bm)) as f64;
     let a_last = ad == days_in_month(ay, am);
     let b_last = bd == days_in_month(by, bm);
-    if ad == bd || (a_last && b_last) { return months; }
+    if ad == bd || (a_last && b_last) {
+        return months;
+    }
     let sec_a = (ad - 1) as f64 * 86400.0 + a.secs as f64;
     let sec_b = (bd - 1) as f64 * 86400.0 + b.secs as f64;
     let r = months + (sec_a - sec_b) / (31.0 * 86400.0);
-    if round { (r * 1e8).round() / 1e8 } else { r }
+    if round {
+        (r * 1e8).round() / 1e8
+    } else {
+        r
+    }
 }
 
 /// Date to the next given weekday (`Mon`, `Tuesday`, ...), strictly after `dt`.
 pub fn next_day(dt: &Dt, name: &str) -> Option<Dt> {
     let n = name.trim().to_ascii_lowercase();
-    let target = DAY_NAMES.iter().position(|d| { let dl = d.to_ascii_lowercase(); n == dl || (n.len() == 2 && dl.starts_with(&n)) || (n.len() == 3 && dl.starts_with(&n)) })? as i64;
+    let target = DAY_NAMES.iter().position(|d| {
+        let dl = d.to_ascii_lowercase();
+        n == dl || (n.len() == 2 && dl.starts_with(&n)) || (n.len() == 3 && dl.starts_with(&n))
+    })? as i64;
     let delta = (target - dt.weekday() + 6) % 7 + 1;
     Some(Dt { days: dt.days + delta, secs: 0, nanos: 0, has_time: false })
 }
@@ -289,16 +388,35 @@ pub fn format_pattern(dt: &Dt, pat: &str) -> String {
         let c = chars[i];
         if c == '\'' {
             i += 1;
-            if i < chars.len() && chars[i] == '\'' { out.push('\''); i += 1; continue; }
-            while i < chars.len() && chars[i] != '\'' { out.push(chars[i]); i += 1; }
+            if i < chars.len() && chars[i] == '\'' {
+                out.push('\'');
+                i += 1;
+                continue;
+            }
+            while i < chars.len() && chars[i] != '\'' {
+                out.push(chars[i]);
+                i += 1;
+            }
             i += 1;
             continue;
         }
-        if !c.is_ascii_alphabetic() { out.push(c); i += 1; continue; }
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
         let mut n = 1;
-        while i + n < chars.len() && chars[i + n] == c { n += 1; }
+        while i + n < chars.len() && chars[i + n] == c {
+            n += 1;
+        }
         match c {
-            'y' | 'u' => if n == 2 { out.push_str(&format!("{:02}", y % 100)) } else { out.push_str(&format!("{:0w$}", y, w = n.max(1))) },
+            'y' | 'u' => {
+                if n == 2 {
+                    out.push_str(&format!("{:02}", y % 100))
+                } else {
+                    out.push_str(&format!("{:0w$}", y, w = n.max(1)))
+                }
+            }
             'M' | 'L' => match n {
                 1 => out.push_str(&m.to_string()),
                 2 => out.push_str(&format!("{:02}", m)),
@@ -311,12 +429,26 @@ pub fn format_pattern(dt: &Dt, pat: &str) -> String {
             'h' => out.push_str(&format!("{:0w$}", if h % 12 == 0 { 12 } else { h % 12 }, w = n)),
             'm' => out.push_str(&format!("{:0w$}", mi, w = n)),
             's' => out.push_str(&format!("{:0w$}", s, w = n)),
-            'S' => { let f = format!("{:09}", dt.nanos); out.push_str(&f[..n.min(9)]); }
-            'E' => { let name = DAY_NAMES[dt.weekday() as usize]; if n >= 4 { out.push_str(name) } else { out.push_str(&name[..3]) } }
+            'S' => {
+                let f = format!("{:09}", dt.nanos);
+                out.push_str(&f[..n.min(9)]);
+            }
+            'E' => {
+                let name = DAY_NAMES[dt.weekday() as usize];
+                if n >= 4 {
+                    out.push_str(name)
+                } else {
+                    out.push_str(&name[..3])
+                }
+            }
             'e' => out.push_str(&(((dt.weekday() + 1) % 7) + 1).to_string()),
             'a' => out.push_str(if h < 12 { "AM" } else { "PM" }),
             'Q' | 'q' => out.push_str(&((m - 1) / 3 + 1).to_string()),
-            _ => { for _ in 0..n { out.push(c); } }
+            _ => {
+                for _ in 0..n {
+                    out.push(c);
+                }
+            }
         }
         i += n;
     }
@@ -334,52 +466,113 @@ pub fn parse_pattern(s: &str, pat: &str) -> Option<Dt> {
         let c = pc[j];
         if c == '\'' {
             j += 1;
-            while j < pc.len() && pc[j] != '\'' { if sc.get(i) != Some(&pc[j]) { return None; } i += 1; j += 1; }
+            while j < pc.len() && pc[j] != '\'' {
+                if sc.get(i) != Some(&pc[j]) {
+                    return None;
+                }
+                i += 1;
+                j += 1;
+            }
             j += 1;
             continue;
         }
         if !c.is_ascii_alphabetic() {
-            if sc.get(i) != Some(&c) { return None; }
-            i += 1; j += 1;
+            if sc.get(i) != Some(&c) {
+                return None;
+            }
+            i += 1;
+            j += 1;
             continue;
         }
         let mut n = 1;
-        while j + n < pc.len() && pc[j + n] == c { n += 1; }
+        while j + n < pc.len() && pc[j + n] == c {
+            n += 1;
+        }
         j += n;
         let read_num = |i: &mut usize, min: usize, max: usize| -> Option<i64> {
             let st = *i;
-            while *i < sc.len() && *i - st < max && sc[*i].is_ascii_digit() { *i += 1; }
-            if *i - st < min { return None; }
+            while *i < sc.len() && *i - st < max && sc[*i].is_ascii_digit() {
+                *i += 1;
+            }
+            if *i - st < min {
+                return None;
+            }
             sc[st..*i].iter().collect::<String>().parse().ok()
         };
         // a numeric field followed directly by another letter field has a fixed width
         let fixed = j < pc.len() && pc[j].is_ascii_alphabetic();
         match c {
-            'y' | 'u' => { y = read_num(&mut i, 1, if n == 2 { 2 } else if fixed { n } else { 9 })?; if n == 2 { y += 2000; } }
+            'y' | 'u' => {
+                y = read_num(
+                    &mut i,
+                    1,
+                    if n == 2 {
+                        2
+                    } else if fixed {
+                        n
+                    } else {
+                        9
+                    },
+                )?;
+                if n == 2 {
+                    y += 2000;
+                }
+            }
             'M' | 'L' if n >= 3 => {
                 let rest: String = sc[i..].iter().collect::<String>().to_ascii_lowercase();
-                let idx = MONTH_NAMES.iter().position(|mn| { let l = mn.to_ascii_lowercase(); if n == 3 { rest.starts_with(&l[..3]) } else { rest.starts_with(&l) } })?;
+                let idx = MONTH_NAMES.iter().position(|mn| {
+                    let l = mn.to_ascii_lowercase();
+                    if n == 3 {
+                        rest.starts_with(&l[..3])
+                    } else {
+                        rest.starts_with(&l)
+                    }
+                })?;
                 mo = idx as i64 + 1;
                 i += if n == 3 { 3 } else { MONTH_NAMES[idx].len() };
             }
             'M' | 'L' => mo = read_num(&mut i, 1, if n == 2 || fixed { 2 } else { 2 })?,
             'd' => d = read_num(&mut i, 1, 2)?,
-            'H' => { h = read_num(&mut i, 1, 2)?; has_time = true; }
-            'h' => { h = read_num(&mut i, 1, 2)?; has_time = true; }
-            'm' => { mi = read_num(&mut i, 1, 2)?; has_time = true; }
-            's' => { sec = read_num(&mut i, 1, 2)?; has_time = true; }
-            'S' => { read_num(&mut i, 1, 9)?; }
+            'H' => {
+                h = read_num(&mut i, 1, 2)?;
+                has_time = true;
+            }
+            'h' => {
+                h = read_num(&mut i, 1, 2)?;
+                has_time = true;
+            }
+            'm' => {
+                mi = read_num(&mut i, 1, 2)?;
+                has_time = true;
+            }
+            's' => {
+                sec = read_num(&mut i, 1, 2)?;
+                has_time = true;
+            }
+            'S' => {
+                read_num(&mut i, 1, 9)?;
+            }
             'a' => {
                 let t: String = sc.get(i..i + 2)?.iter().collect::<String>().to_ascii_uppercase();
-                pm = Some(match t.as_str() { "AM" => false, "PM" => true, _ => return None });
+                pm = Some(match t.as_str() {
+                    "AM" => false,
+                    "PM" => true,
+                    _ => return None,
+                });
                 i += 2;
             }
             _ => return None,
         }
     }
-    if i != sc.len() { return None; }
-    if let Some(p) = pm { h = h % 12 + if p { 12 } else { 0 }; }
-    if !valid_ymd(y, mo, d) || h > 23 || mi > 59 || sec > 59 { return None; }
+    if i != sc.len() {
+        return None;
+    }
+    if let Some(p) = pm {
+        h = h % 12 + if p { 12 } else { 0 };
+    }
+    if !valid_ymd(y, mo, d) || h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
     Some(Dt { days: days_from_civil(y, mo, d), secs: h * 3600 + mi * 60 + sec, nanos: 0, has_time })
 }
 

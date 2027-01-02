@@ -6,10 +6,14 @@ use kore_sql::{testing, KqlContext};
 
 fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("k", vec![Some(1), Some(2)]),
-        Column::float64("v", vec![Some(1.5), Some(2.5)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("k", vec![Some(1), Some(2)]),
+            Column::float64("v", vec![Some(1.5), Some(2.5)]),
+        ])
+        .unwrap(),
+    );
     c
 }
 

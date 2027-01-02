@@ -13,12 +13,21 @@ use std::sync::Arc;
 
 use kore_core::KoreError;
 
-fn err(m: impl Into<String>) -> KoreError { KoreError::InvalidArgument(format!("avro: {}", m.into())) }
+fn err(m: impl Into<String>) -> KoreError {
+    KoreError::InvalidArgument(format!("avro: {}", m.into()))
+}
 
 /// A parsed Avro schema.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Schema {
-    Null, Boolean, Int, Long, Float, Double, Bytes, String,
+    Null,
+    Boolean,
+    Int,
+    Long,
+    Float,
+    Double,
+    Bytes,
+    String,
     Record { name: String, names: Arc<Vec<String>>, fields: Vec<Schema> },
     Enum { name: String, symbols: Vec<String> },
     Array(Box<Schema>),
@@ -55,18 +64,33 @@ impl Value {
     }
     /// The value as i64 (int or long), `None` for NULL or another type.
     pub fn as_i64(&self) -> Option<i64> {
-        match self { Value::Int(v) => Some(*v as i64), Value::Long(v) => Some(*v), _ => None }
+        match self {
+            Value::Int(v) => Some(*v as i64),
+            Value::Long(v) => Some(*v),
+            _ => None,
+        }
     }
     pub fn as_str(&self) -> Option<&str> {
-        match self { Value::Str(s) => Some(s), _ => None }
+        match self {
+            Value::Str(s) => Some(s),
+            _ => None,
+        }
     }
     pub fn as_bytes(&self) -> Option<&[u8]> {
-        match self { Value::Bytes(b) | Value::Fixed(b) => Some(b), _ => None }
+        match self {
+            Value::Bytes(b) | Value::Fixed(b) => Some(b),
+            _ => None,
+        }
     }
     pub fn as_bool(&self) -> Option<bool> {
-        match self { Value::Bool(b) => Some(*b), _ => None }
+        match self {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
     }
-    pub fn is_null(&self) -> bool { matches!(self, Value::Null) }
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
 }
 
 /// Parse a schema from its JSON text.
@@ -77,14 +101,24 @@ pub fn parse_schema(json: &str) -> Result<Schema, KoreError> {
 }
 
 fn full_name(name: &str, ns: Option<&str>) -> String {
-    if name.contains('.') { name.to_string() } else { match ns { Some(n) if !n.is_empty() => format!("{n}.{name}"), _ => name.to_string() } }
+    if name.contains('.') {
+        name.to_string()
+    } else {
+        match ns {
+            Some(n) if !n.is_empty() => format!("{n}.{name}"),
+            _ => name.to_string(),
+        }
+    }
 }
 
 fn parse(v: &serde_json::Value, ns: Option<&str>, named: &mut HashMap<String, Schema>) -> Result<Schema, KoreError> {
     use serde_json::Value as J;
     match v {
         J::String(s) => primitive(s).map(Ok).unwrap_or_else(|| {
-            named.get(&full_name(s, ns)).or_else(|| named.get(s.as_str())).cloned()
+            named
+                .get(&full_name(s, ns))
+                .or_else(|| named.get(s.as_str()))
+                .cloned()
                 .ok_or_else(|| err(format!("unknown type {s}")))
         }),
         J::Array(items) => Ok(Schema::Union(items.iter().map(|i| parse(i, ns, named)).collect::<Result<_, _>>()?)),
@@ -99,29 +133,48 @@ fn parse(v: &serde_json::Value, ns: Option<&str>, named: &mut HashMap<String, Sc
             let fname = full_name(name, ns2);
             let s = match t {
                 "record" | "error" => {
-                    let fields = o.get("fields").and_then(|f| f.as_array()).ok_or_else(|| err("record without fields"))?;
+                    let fields =
+                        o.get("fields").and_then(|f| f.as_array()).ok_or_else(|| err("record without fields"))?;
                     let mut names = Vec::with_capacity(fields.len());
                     let mut types = Vec::with_capacity(fields.len());
                     for f in fields {
-                        names.push(f.get("name").and_then(|n| n.as_str()).ok_or_else(|| err("field without name"))?.to_string());
+                        names.push(
+                            f.get("name")
+                                .and_then(|n| n.as_str())
+                                .ok_or_else(|| err("field without name"))?
+                                .to_string(),
+                        );
                         types.push(parse(f.get("type").ok_or_else(|| err("field without type"))?, ns2, named)?);
                     }
                     Schema::Record { name: fname.clone(), names: Arc::new(names), fields: types }
                 }
                 "enum" => Schema::Enum {
                     name: fname.clone(),
-                    symbols: o.get("symbols").and_then(|s| s.as_array()).ok_or_else(|| err("enum without symbols"))?
-                        .iter().map(|s| s.as_str().unwrap_or("").to_string()).collect(),
+                    symbols: o
+                        .get("symbols")
+                        .and_then(|s| s.as_array())
+                        .ok_or_else(|| err("enum without symbols"))?
+                        .iter()
+                        .map(|s| s.as_str().unwrap_or("").to_string())
+                        .collect(),
                 },
-                "array" => Schema::Array(Box::new(parse(o.get("items").ok_or_else(|| err("array without items"))?, ns2, named)?)),
-                "map" => Schema::Map(Box::new(parse(o.get("values").ok_or_else(|| err("map without values"))?, ns2, named)?)),
+                "array" => Schema::Array(Box::new(parse(
+                    o.get("items").ok_or_else(|| err("array without items"))?,
+                    ns2,
+                    named,
+                )?)),
+                "map" => {
+                    Schema::Map(Box::new(parse(o.get("values").ok_or_else(|| err("map without values"))?, ns2, named)?))
+                }
                 "fixed" => Schema::Fixed {
                     name: fname.clone(),
                     size: o.get("size").and_then(|s| s.as_u64()).ok_or_else(|| err("fixed without size"))? as usize,
                 },
                 p => return primitive(p).ok_or_else(|| err(format!("unknown type {p}"))),
             };
-            if !name.is_empty() { named.insert(fname, s.clone()); }
+            if !name.is_empty() {
+                named.insert(fname, s.clone());
+            }
             Ok(s)
         }
         _ => Err(err("bad schema")),
@@ -130,18 +183,29 @@ fn parse(v: &serde_json::Value, ns: Option<&str>, named: &mut HashMap<String, Sc
 
 fn primitive(s: &str) -> Option<Schema> {
     Some(match s {
-        "null" => Schema::Null, "boolean" => Schema::Boolean, "int" => Schema::Int, "long" => Schema::Long,
-        "float" => Schema::Float, "double" => Schema::Double, "bytes" => Schema::Bytes, "string" => Schema::String,
+        "null" => Schema::Null,
+        "boolean" => Schema::Boolean,
+        "int" => Schema::Int,
+        "long" => Schema::Long,
+        "float" => Schema::Float,
+        "double" => Schema::Double,
+        "bytes" => Schema::Bytes,
+        "string" => Schema::String,
         _ => return None,
     })
 }
 
 /// Read position in a decoded block.
-pub struct Cursor<'a> { b: &'a [u8], p: usize }
+pub struct Cursor<'a> {
+    b: &'a [u8],
+    p: usize,
+}
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], KoreError> {
-        if self.p + n > self.b.len() { return Err(err("unexpected end of data")); }
+        if self.p + n > self.b.len() {
+            return Err(err("unexpected end of data"));
+        }
         let s = &self.b[self.p..self.p + n];
         self.p += n;
         Ok(s)
@@ -151,22 +215,33 @@ impl<'a> Cursor<'a> {
         let mut shift = 0;
         loop {
             let b = *self.take(1)?.first().unwrap();
-            if shift >= 64 { return Err(err("varint too long")); }
+            if shift >= 64 {
+                return Err(err("varint too long"));
+            }
             v |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 { break; }
+            if b & 0x80 == 0 {
+                break;
+            }
             shift += 7;
         }
         Ok(((v >> 1) as i64) ^ -((v & 1) as i64))
     }
     fn bytes(&mut self) -> Result<&'a [u8], KoreError> {
         let n = self.long()?;
-        if n < 0 { return Err(err("negative length")); }
+        if n < 0 {
+            return Err(err("negative length"));
+        }
         self.take(n as usize)
     }
     /// Item count of the next array/map block (0 = end).
     fn block_count(&mut self) -> Result<usize, KoreError> {
         let n = self.long()?;
-        if n < 0 { self.long()?; Ok(n.unsigned_abs() as usize) } else { Ok(n as usize) }
+        if n < 0 {
+            self.long()?;
+            Ok(n.unsigned_abs() as usize)
+        } else {
+            Ok(n as usize)
+        }
     }
 }
 
@@ -183,7 +258,9 @@ pub fn decode(s: &Schema, c: &mut Cursor) -> Result<Value, KoreError> {
         Schema::String => Value::Str(String::from_utf8(c.bytes()?.to_vec()).map_err(|_| err("invalid UTF-8 string"))?),
         Schema::Record { names, fields, .. } => {
             let mut values = Vec::with_capacity(fields.len());
-            for f in fields { values.push(decode(f, c)?); }
+            for f in fields {
+                values.push(decode(f, c)?);
+            }
             Value::Record { names: names.clone(), values }
         }
         Schema::Enum { symbols, .. } => {
@@ -195,8 +272,12 @@ pub fn decode(s: &Schema, c: &mut Cursor) -> Result<Value, KoreError> {
             let mut out = Vec::new();
             loop {
                 let n = c.block_count()?;
-                if n == 0 { break; }
-                for _ in 0..n { out.push(decode(item, c)?); }
+                if n == 0 {
+                    break;
+                }
+                for _ in 0..n {
+                    out.push(decode(item, c)?);
+                }
             }
             Value::Array(out)
         }
@@ -204,7 +285,9 @@ pub fn decode(s: &Schema, c: &mut Cursor) -> Result<Value, KoreError> {
             let mut out = Vec::new();
             loop {
                 let n = c.block_count()?;
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 for _ in 0..n {
                     let k = String::from_utf8(c.bytes()?.to_vec()).map_err(|_| err("invalid UTF-8 map key"))?;
                     out.push((k, decode(val, c)?));
@@ -240,7 +323,10 @@ impl Container {
 /// Decode an Avro object container file.
 pub fn read_container(data: &[u8]) -> Result<Container, KoreError> {
     let mut records = Vec::new();
-    let (schema, schema_json, meta) = read_blocks(data, |schema, c| { records.push(decode(schema, c)?); Ok(()) })?;
+    let (schema, schema_json, meta) = read_blocks(data, |schema, c| {
+        records.push(decode(schema, c)?);
+        Ok(())
+    })?;
     Ok(Container { schema, schema_json, meta, records })
 }
 
@@ -248,14 +334,19 @@ pub fn read_container(data: &[u8]) -> Result<Container, KoreError> {
 /// a record and must consume exactly that record ([`decode`] or [`skip`] it, or read its parts).
 /// Returns the writer schema, its JSON text and the header metadata.
 pub fn read_blocks(
-    data: &[u8], mut each: impl FnMut(&Schema, &mut Cursor) -> Result<(), KoreError>,
+    data: &[u8],
+    mut each: impl FnMut(&Schema, &mut Cursor) -> Result<(), KoreError>,
 ) -> Result<(Schema, String, Vec<(String, Vec<u8>)>), KoreError> {
-    if data.len() < 4 || &data[..4] != b"Obj\x01" { return Err(err("missing container magic")); }
+    if data.len() < 4 || &data[..4] != b"Obj\x01" {
+        return Err(err("missing container magic"));
+    }
     let mut c = Cursor { b: data, p: 4 };
     let mut meta = Vec::new();
     loop {
         let n = c.block_count()?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         for _ in 0..n {
             let k = String::from_utf8(c.bytes()?.to_vec()).map_err(|_| err("invalid header key"))?;
             meta.push((k, c.bytes()?.to_vec()));
@@ -270,13 +361,21 @@ pub fn read_blocks(
     while c.p < data.len() {
         let count = c.long()?;
         let size = c.long()?;
-        if count < 0 || size < 0 { return Err(err("negative block header")); }
+        if count < 0 || size < 0 {
+            return Err(err("negative block header"));
+        }
         let raw = c.take(size as usize)?;
-        if c.take(16)? != sync.as_slice() { return Err(err("sync marker mismatch")); }
+        if c.take(16)? != sync.as_slice() {
+            return Err(err("sync marker mismatch"));
+        }
         let block = decompress(&codec, raw)?;
         let mut bc = Cursor { b: &block, p: 0 };
-        for _ in 0..count { each(&schema, &mut bc)?; }
-        if bc.p != block.len() { return Err(err("block holds more bytes than its records")); }
+        for _ in 0..count {
+            each(&schema, &mut bc)?;
+        }
+        if bc.p != block.len() {
+            return Err(err("block holds more bytes than its records"));
+        }
     }
     Ok((schema, schema_json, meta))
 }
@@ -285,27 +384,49 @@ pub fn read_blocks(
 pub fn skip(s: &Schema, c: &mut Cursor) -> Result<(), KoreError> {
     match s {
         Schema::Null => {}
-        Schema::Boolean => { c.take(1)?; }
-        Schema::Int | Schema::Long | Schema::Enum { .. } => { c.long()?; }
-        Schema::Float => { c.take(4)?; }
-        Schema::Double => { c.take(8)?; }
-        Schema::Bytes | Schema::String => { c.bytes()?; }
-        Schema::Fixed { size, .. } => { c.take(*size)?; }
-        Schema::Record { fields, .. } => for f in fields { skip(f, c)?; },
+        Schema::Boolean => {
+            c.take(1)?;
+        }
+        Schema::Int | Schema::Long | Schema::Enum { .. } => {
+            c.long()?;
+        }
+        Schema::Float => {
+            c.take(4)?;
+        }
+        Schema::Double => {
+            c.take(8)?;
+        }
+        Schema::Bytes | Schema::String => {
+            c.bytes()?;
+        }
+        Schema::Fixed { size, .. } => {
+            c.take(*size)?;
+        }
+        Schema::Record { fields, .. } => {
+            for f in fields {
+                skip(f, c)?;
+            }
+        }
         Schema::Array(item) | Schema::Map(item) => {
             let is_map = matches!(s, Schema::Map(_));
             loop {
                 let n = c.long()?;
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 if n < 0 {
                     // a negative count is followed by the block's byte size: jump over it
                     let size = c.long()?;
-                    if size < 0 { return Err(err("negative block size")); }
+                    if size < 0 {
+                        return Err(err("negative block size"));
+                    }
                     c.take(size as usize)?;
                     continue;
                 }
                 for _ in 0..n {
-                    if is_map { c.bytes()?; }
+                    if is_map {
+                        c.bytes()?;
+                    }
                     skip(item, c)?;
                 }
             }
@@ -327,7 +448,9 @@ fn decompress(codec: &str, raw: &[u8]) -> Result<Vec<u8>, KoreError> {
             Ok(out)
         }
         "snappy" => {
-            if raw.len() < 4 { return Err(err("snappy block too short")); }
+            if raw.len() < 4 {
+                return Err(err("snappy block too short"));
+            }
             snap::raw::Decoder::new().decompress_vec(&raw[..raw.len() - 4]).map_err(|e| err(format!("snappy: {e}")))
         }
         "zstandard" => zstd::stream::decode_all(raw).map_err(|e| err(format!("zstandard: {e}"))),
@@ -340,22 +463,37 @@ fn decompress(codec: &str, raw: &[u8]) -> Result<Vec<u8>, KoreError> {
 fn put_long(out: &mut Vec<u8>, v: i64) {
     let mut z = ((v << 1) ^ (v >> 63)) as u64;
     loop {
-        if z < 0x80 { out.push(z as u8); break; }
+        if z < 0x80 {
+            out.push(z as u8);
+            break;
+        }
         out.push((z as u8 & 0x7f) | 0x80);
         z >>= 7;
     }
 }
 
-fn put_bytes(out: &mut Vec<u8>, b: &[u8]) { put_long(out, b.len() as i64); out.extend_from_slice(b); }
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    put_long(out, b.len() as i64);
+    out.extend_from_slice(b);
+}
 
 fn branch_matches(s: &Schema, v: &Value) -> bool {
-    matches!((s, v),
-        (Schema::Null, Value::Null) | (Schema::Boolean, Value::Bool(_)) | (Schema::Int, Value::Int(_))
-        | (Schema::Long, Value::Long(_)) | (Schema::Float, Value::Float(_)) | (Schema::Double, Value::Double(_))
-        | (Schema::Bytes, Value::Bytes(_)) | (Schema::String, Value::Str(_)) | (Schema::Record { .. }, Value::Record { .. })
-        | (Schema::Enum { .. }, Value::Enum(..)) | (Schema::Array(_), Value::Array(_)) | (Schema::Map(_), Value::Map(_))
-        | (Schema::Fixed { .. }, Value::Fixed(_)))
-        || matches!((s, v), (Schema::Long, Value::Int(_)))
+    matches!(
+        (s, v),
+        (Schema::Null, Value::Null)
+            | (Schema::Boolean, Value::Bool(_))
+            | (Schema::Int, Value::Int(_))
+            | (Schema::Long, Value::Long(_))
+            | (Schema::Float, Value::Float(_))
+            | (Schema::Double, Value::Double(_))
+            | (Schema::Bytes, Value::Bytes(_))
+            | (Schema::String, Value::Str(_))
+            | (Schema::Record { .. }, Value::Record { .. })
+            | (Schema::Enum { .. }, Value::Enum(..))
+            | (Schema::Array(_), Value::Array(_))
+            | (Schema::Map(_), Value::Map(_))
+            | (Schema::Fixed { .. }, Value::Fixed(_))
+    ) || matches!((s, v), (Schema::Long, Value::Int(_)))
 }
 
 fn encode(s: &Schema, v: &Value, out: &mut Vec<u8>) -> Result<(), KoreError> {
@@ -379,20 +517,28 @@ fn encode(s: &Schema, v: &Value, out: &mut Vec<u8>) -> Result<(), KoreError> {
         (Schema::Array(item), Value::Array(items)) => {
             if !items.is_empty() {
                 put_long(out, items.len() as i64);
-                for x in items { encode(item, x, out)?; }
+                for x in items {
+                    encode(item, x, out)?;
+                }
             }
             put_long(out, 0);
         }
         (Schema::Map(val), Value::Map(items)) => {
             if !items.is_empty() {
                 put_long(out, items.len() as i64);
-                for (k, x) in items { put_bytes(out, k.as_bytes()); encode(val, x, out)?; }
+                for (k, x) in items {
+                    put_bytes(out, k.as_bytes());
+                    encode(val, x, out)?;
+                }
             }
             put_long(out, 0);
         }
         (Schema::Fixed { size, .. }, Value::Fixed(b)) if b.len() == *size => out.extend_from_slice(b),
         (Schema::Union(branches), v) => {
-            let i = branches.iter().position(|b| branch_matches(b, v)).ok_or_else(|| err(format!("no union branch for {v:?}")))?;
+            let i = branches
+                .iter()
+                .position(|b| branch_matches(b, v))
+                .ok_or_else(|| err(format!("no union branch for {v:?}")))?;
             put_long(out, i as i64);
             encode(&branches[i], v, out)?;
         }
@@ -403,19 +549,32 @@ fn encode(s: &Schema, v: &Value, out: &mut Vec<u8>) -> Result<(), KoreError> {
 
 /// Write an object container file with the given schema JSON, extra header metadata and codec
 /// (`null`, `deflate`, `snappy` or `zstandard`). All records go into one block.
-pub fn write_container(schema_json: &str, meta: &[(&str, &[u8])], records: &[Value], codec: &str) -> Result<Vec<u8>, KoreError> {
+pub fn write_container(
+    schema_json: &str,
+    meta: &[(&str, &[u8])],
+    records: &[Value],
+    codec: &str,
+) -> Result<Vec<u8>, KoreError> {
     let schema = parse_schema(schema_json)?;
     let mut out = b"Obj\x01".to_vec();
-    let mut header: Vec<(&str, Vec<u8>)> = vec![("avro.schema", schema_json.as_bytes().to_vec()), ("avro.codec", codec.as_bytes().to_vec())];
-    for (k, v) in meta { header.push((k, v.to_vec())); }
+    let mut header: Vec<(&str, Vec<u8>)> =
+        vec![("avro.schema", schema_json.as_bytes().to_vec()), ("avro.codec", codec.as_bytes().to_vec())];
+    for (k, v) in meta {
+        header.push((k, v.to_vec()));
+    }
     put_long(&mut out, header.len() as i64);
-    for (k, v) in &header { put_bytes(&mut out, k.as_bytes()); put_bytes(&mut out, v); }
+    for (k, v) in &header {
+        put_bytes(&mut out, k.as_bytes());
+        put_bytes(&mut out, v);
+    }
     put_long(&mut out, 0);
     let sync: Vec<u8> = (0..16u8).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
     out.extend_from_slice(&sync);
     if !records.is_empty() {
         let mut block = Vec::new();
-        for r in records { encode(&schema, r, &mut block)?; }
+        for r in records {
+            encode(&schema, r, &mut block)?;
+        }
         let body = match codec {
             "null" => block,
             "deflate" => {
@@ -466,11 +625,30 @@ mod tests {
         record(vec![
             ("id", Value::Long(i * 1_000_000_007 - 3)),
             ("name", if i % 2 == 0 { Value::Null } else { Value::Str(format!("n{i}é")) }),
-            ("tags", Value::Array((0..i).map(|k| record(vec![("key", Value::Int(k as i32 - 1)), ("value", Value::Bytes(vec![k as u8; k as usize]))])).collect())),
+            (
+                "tags",
+                Value::Array(
+                    (0..i)
+                        .map(|k| {
+                            record(vec![
+                                ("key", Value::Int(k as i32 - 1)),
+                                ("value", Value::Bytes(vec![k as u8; k as usize])),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("props", Value::Map(vec![("a".into(), Value::Double(i as f64 / 3.0))])),
             ("kind", Value::Enum((i % 2) as u32, if i % 2 == 0 { "A".into() } else { "B".into() })),
             ("fx", Value::Fixed(vec![1, 2, 3, i as u8])),
-            ("again", if i % 3 == 0 { Value::Null } else { record(vec![("key", Value::Int(7)), ("value", Value::Bytes(vec![]))]) }),
+            (
+                "again",
+                if i % 3 == 0 {
+                    Value::Null
+                } else {
+                    record(vec![("key", Value::Int(7)), ("value", Value::Bytes(vec![]))])
+                },
+            ),
             ("ok", Value::Bool(i % 2 == 1)),
             ("f", Value::Float(i as f32 * 0.5)),
         ])
@@ -509,12 +687,19 @@ mod tests {
             let bytes = write_container(SCHEMA, &[], &recs, codec).unwrap();
             let mut n = 0;
             // read_blocks fails when a block's records do not end exactly at its end
-            read_blocks(&bytes, |s, c| { skip(s, c)?; n += 1; Ok(()) }).unwrap();
+            read_blocks(&bytes, |s, c| {
+                skip(s, c)?;
+                n += 1;
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(n, 40);
         }
         let s = parse_schema(r#"{"type":"array","items":"int"}"#).unwrap();
         let mut b = Vec::new();
-        for v in [-2i64, 2, 5, -6, 1, 9, 0] { put_long(&mut b, v); }
+        for v in [-2i64, 2, 5, -6, 1, 9, 0] {
+            put_long(&mut b, v);
+        }
         b.push(0xAB);
         let mut c = Cursor { b: &b, p: 0 };
         skip(&s, &mut c).unwrap();

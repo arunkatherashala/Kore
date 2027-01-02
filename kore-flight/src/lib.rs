@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use serde::{Deserialize, Serialize};
 use kore_core::{Column, ColumnData, DataBlock, DataType, KoreError};
+use serde::{Deserialize, Serialize};
 
 // ─── Arrow IPC types ─────────────────────────────────────────────────────────
 
@@ -26,10 +26,10 @@ pub enum ArrowDataType {
 impl From<DataType> for ArrowDataType {
     fn from(dt: DataType) -> Self {
         match dt {
-            DataType::Int64   => ArrowDataType::Int64,
+            DataType::Int64 => ArrowDataType::Int64,
             DataType::Float64 => ArrowDataType::Float64,
-            DataType::Str     => ArrowDataType::Utf8,
-            DataType::Bool    => ArrowDataType::Boolean,
+            DataType::Str => ArrowDataType::Utf8,
+            DataType::Bool => ArrowDataType::Boolean,
         }
     }
 }
@@ -37,18 +37,18 @@ impl From<DataType> for ArrowDataType {
 impl ArrowDataType {
     pub fn to_kore_type(self) -> DataType {
         match self {
-            ArrowDataType::Int64   => DataType::Int64,
+            ArrowDataType::Int64 => DataType::Int64,
             ArrowDataType::Float64 => DataType::Float64,
-            ArrowDataType::Utf8    => DataType::Str,
+            ArrowDataType::Utf8 => DataType::Str,
             ArrowDataType::Boolean => DataType::Bool,
         }
     }
 
     fn type_tag(self) -> u8 {
         match self {
-            ArrowDataType::Int64   => 0,
+            ArrowDataType::Int64 => 0,
             ArrowDataType::Float64 => 1,
-            ArrowDataType::Utf8    => 2,
+            ArrowDataType::Utf8 => 2,
             ArrowDataType::Boolean => 3,
         }
     }
@@ -103,10 +103,7 @@ pub fn datablock_to_arrow(block: &DataBlock) -> ArrowBatch {
 
     for col in &block.columns {
         let arrow_dt = ArrowDataType::from(col.data.dtype());
-        fields.push(ArrowField {
-            name: col.name.clone(),
-            data_type: arrow_dt,
-        });
+        fields.push(ArrowField { name: col.name.clone(), data_type: arrow_dt });
 
         let arrow_col = match &col.data {
             ColumnData::Int64(v) => {
@@ -163,11 +160,7 @@ pub fn datablock_to_arrow(block: &DataBlock) -> ArrowBatch {
         columns.push(arrow_col);
     }
 
-    ArrowBatch {
-        schema: ArrowSchema { fields },
-        num_rows: block.num_rows,
-        columns,
-    }
+    ArrowBatch { schema: ArrowSchema { fields }, num_rows: block.num_rows, columns }
 }
 
 /// Convert an `ArrowBatch` back to a `DataBlock`.
@@ -183,34 +176,18 @@ pub fn arrow_to_datablock(batch: &ArrowBatch) -> Result<DataBlock, KoreError> {
     let mut cols = Vec::with_capacity(batch.columns.len());
     for (field, arrow_col) in batch.schema.fields.iter().zip(batch.columns.iter()) {
         let col_data = match arrow_col {
-            ArrowColumn::Int64 { validity, values } => {
-                ColumnData::Int64(
-                    validity.iter().zip(values.iter())
-                        .map(|(&v, &val)| if v { Some(val) } else { None })
-                        .collect()
-                )
-            }
-            ArrowColumn::Float64 { validity, values } => {
-                ColumnData::Float64(
-                    validity.iter().zip(values.iter())
-                        .map(|(&v, &val)| if v { Some(val) } else { None })
-                        .collect()
-                )
-            }
-            ArrowColumn::Utf8 { validity, values } => {
-                ColumnData::Str(
-                    validity.iter().zip(values.iter())
-                        .map(|(&v, val)| if v { Some(val.clone()) } else { None })
-                        .collect()
-                )
-            }
-            ArrowColumn::Boolean { validity, values } => {
-                ColumnData::Bool(
-                    validity.iter().zip(values.iter())
-                        .map(|(&v, &val)| if v { Some(val) } else { None })
-                        .collect()
-                )
-            }
+            ArrowColumn::Int64 { validity, values } => ColumnData::Int64(
+                validity.iter().zip(values.iter()).map(|(&v, &val)| if v { Some(val) } else { None }).collect(),
+            ),
+            ArrowColumn::Float64 { validity, values } => ColumnData::Float64(
+                validity.iter().zip(values.iter()).map(|(&v, &val)| if v { Some(val) } else { None }).collect(),
+            ),
+            ArrowColumn::Utf8 { validity, values } => ColumnData::Str(
+                validity.iter().zip(values.iter()).map(|(&v, val)| if v { Some(val.clone()) } else { None }).collect(),
+            ),
+            ArrowColumn::Boolean { validity, values } => ColumnData::Bool(
+                validity.iter().zip(values.iter()).map(|(&v, &val)| if v { Some(val) } else { None }).collect(),
+            ),
         };
         cols.push(Column { name: field.name.clone(), data: col_data });
     }
@@ -319,13 +296,19 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
     // Read schema
     let mut fields = Vec::with_capacity(num_fields);
     for _ in 0..num_fields {
-        if pos >= bytes.len() { return Err(read_err()); }
+        if pos >= bytes.len() {
+            return Err(read_err());
+        }
         let dt = ArrowDataType::from_tag(bytes[pos])?;
         pos += 1;
-        if pos + 2 > bytes.len() { return Err(read_err()); }
+        if pos + 2 > bytes.len() {
+            return Err(read_err());
+        }
         let name_len = u16::from_le_bytes(bytes[pos..pos + 2].try_into().unwrap()) as usize;
         pos += 2;
-        if pos + name_len > bytes.len() { return Err(read_err()); }
+        if pos + name_len > bytes.len() {
+            return Err(read_err());
+        }
         let name = String::from_utf8_lossy(&bytes[pos..pos + name_len]).into_owned();
         pos += name_len;
         fields.push(ArrowField { name, data_type: dt });
@@ -336,14 +319,18 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
     let mut columns = Vec::with_capacity(num_fields);
     for field in &fields {
         // Validity bitmap
-        if pos + validity_bytes > bytes.len() { return Err(read_err()); }
+        if pos + validity_bytes > bytes.len() {
+            return Err(read_err());
+        }
         let validity = read_validity_bitmap(&bytes[pos..pos + validity_bytes], num_rows);
         pos += validity_bytes;
 
         let col = match field.data_type {
             ArrowDataType::Int64 => {
                 let data_len = num_rows * 8;
-                if pos + data_len > bytes.len() { return Err(read_err()); }
+                if pos + data_len > bytes.len() {
+                    return Err(read_err());
+                }
                 let mut values = Vec::with_capacity(num_rows);
                 for i in 0..num_rows {
                     let start = pos + i * 8;
@@ -354,7 +341,9 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
             }
             ArrowDataType::Float64 => {
                 let data_len = num_rows * 8;
-                if pos + data_len > bytes.len() { return Err(read_err()); }
+                if pos + data_len > bytes.len() {
+                    return Err(read_err());
+                }
                 let mut values = Vec::with_capacity(num_rows);
                 for i in 0..num_rows {
                     let start = pos + i * 8;
@@ -365,17 +354,23 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
             }
             ArrowDataType::Boolean => {
                 let packed_len = (num_rows + 7) / 8;
-                if pos + packed_len > bytes.len() { return Err(read_err()); }
+                if pos + packed_len > bytes.len() {
+                    return Err(read_err());
+                }
                 let values = read_bool_packed(&bytes[pos..pos + packed_len], num_rows);
                 pos += packed_len;
                 ArrowColumn::Boolean { validity, values }
             }
             ArrowDataType::Utf8 => {
-                if pos + 4 > bytes.len() { return Err(read_err()); }
+                if pos + 4 > bytes.len() {
+                    return Err(read_err());
+                }
                 let offset_count = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
                 pos += 4;
                 let offsets_len = offset_count * 4;
-                if pos + offsets_len > bytes.len() { return Err(read_err()); }
+                if pos + offsets_len > bytes.len() {
+                    return Err(read_err());
+                }
                 let mut offsets = Vec::with_capacity(offset_count);
                 for i in 0..offset_count {
                     let start = pos + i * 4;
@@ -383,7 +378,9 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
                 }
                 pos += offsets_len;
                 let total_str_bytes = offsets.last().copied().unwrap_or(0);
-                if pos + total_str_bytes > bytes.len() { return Err(read_err()); }
+                if pos + total_str_bytes > bytes.len() {
+                    return Err(read_err());
+                }
                 let mut values = Vec::with_capacity(num_rows);
                 for i in 0..num_rows {
                     let s = offsets[i];
@@ -397,11 +394,7 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
         columns.push(col);
     }
 
-    Ok(ArrowBatch {
-        schema: ArrowSchema { fields },
-        num_rows,
-        columns,
-    })
+    Ok(ArrowBatch { schema: ArrowSchema { fields }, num_rows, columns })
 }
 
 // ─── Bitmap helpers ──────────────────────────────────────────────────────────
@@ -513,9 +506,7 @@ pub struct KoreFlightService {
 impl KoreFlightService {
     /// Create a new service. Tables from the provided map are pre-registered.
     pub fn new(initial_tables: HashMap<String, DataBlock>) -> Self {
-        Self {
-            tables: Arc::new(RwLock::new(initial_tables)),
-        }
+        Self { tables: Arc::new(RwLock::new(initial_tables)) }
     }
 
     /// Create an empty service with no initial tables.
@@ -549,9 +540,7 @@ impl KoreFlightService {
                 ColumnData::Float64(v) => v.len() * 9,
                 ColumnData::Bool(v) => v.len() * 2,
                 ColumnData::Str(v) => v.iter().map(|s| s.as_ref().map_or(1, |s| s.len() + 1)).sum(),
-                ColumnData::StrDict { codes, dict } => {
-                    codes.len() + dict.iter().map(|s| s.len()).sum::<usize>()
-                }
+                ColumnData::StrDict { codes, dict } => codes.len() + dict.iter().map(|s| s.len()).sum::<usize>(),
             };
         }
         total
@@ -560,25 +549,23 @@ impl KoreFlightService {
 
 impl FlightService for KoreFlightService {
     fn get_flight_info(&self, descriptor: &FlightDescriptor) -> Result<FlightInfo, KoreError> {
-        let table_name = descriptor.path.first()
-            .ok_or_else(|| KoreError::InvalidArgument("empty flight descriptor path".into()))?;
+        let table_name =
+            descriptor.path.first().ok_or_else(|| KoreError::InvalidArgument("empty flight descriptor path".into()))?;
 
         let guard = self.tables.read().unwrap();
-        let block = guard.get(table_name)
+        let block = guard
+            .get(table_name)
             .ok_or_else(|| KoreError::InvalidArgument(format!("table not found: {table_name}")))?;
 
         let schema = ArrowSchema {
-            fields: block.columns.iter().map(|c| ArrowField {
-                name: c.name.clone(),
-                data_type: ArrowDataType::from(c.data.dtype()),
-            }).collect(),
+            fields: block
+                .columns
+                .iter()
+                .map(|c| ArrowField { name: c.name.clone(), data_type: ArrowDataType::from(c.data.dtype()) })
+                .collect(),
         };
 
-        Ok(FlightInfo {
-            schema,
-            total_records: block.num_rows,
-            total_bytes: Self::estimate_bytes(block),
-        })
+        Ok(FlightInfo { schema, total_records: block.num_rows, total_bytes: Self::estimate_bytes(block) })
     }
 
     fn do_get(&self, ticket: &[u8]) -> Result<Vec<ArrowBatch>, KoreError> {
@@ -591,8 +578,8 @@ impl FlightService for KoreFlightService {
 
         if is_plain_name {
             let guard = self.tables.read().unwrap();
-            let block = guard.get(trimmed)
-                .ok_or_else(|| KoreError::InvalidArgument(format!("table not found: {trimmed}")))?;
+            let block =
+                guard.get(trimmed).ok_or_else(|| KoreError::InvalidArgument(format!("table not found: {trimmed}")))?;
             return Ok(vec![datablock_to_arrow(block)]);
         }
 
@@ -606,33 +593,24 @@ impl FlightService for KoreFlightService {
                 let table_name = after_from.split_whitespace().next().unwrap_or("");
                 let table_name = table_name.trim_end_matches(';');
                 let guard = self.tables.read().unwrap();
-                let block = guard.get(table_name)
-                    .ok_or_else(|| KoreError::InvalidArgument(
-                        format!("table not found: {table_name}")
-                    ))?;
+                let block = guard
+                    .get(table_name)
+                    .ok_or_else(|| KoreError::InvalidArgument(format!("table not found: {table_name}")))?;
                 return Ok(vec![datablock_to_arrow(block)]);
             }
         }
 
-        Err(KoreError::InvalidArgument(format!(
-            "unsupported query in ticket: {trimmed}"
-        )))
+        Err(KoreError::InvalidArgument(format!("unsupported query in ticket: {trimmed}")))
     }
 
     fn do_put(&self, descriptor: &FlightDescriptor, batches: Vec<ArrowBatch>) -> Result<(), KoreError> {
-        let table_name = descriptor.path.first()
-            .ok_or_else(|| KoreError::InvalidArgument("empty flight descriptor path".into()))?;
+        let table_name =
+            descriptor.path.first().ok_or_else(|| KoreError::InvalidArgument("empty flight descriptor path".into()))?;
 
         // Convert all batches to DataBlocks and concatenate
-        let blocks: Vec<DataBlock> = batches.iter()
-            .map(|b| arrow_to_datablock(b))
-            .collect::<Result<Vec<_>, _>>()?;
+        let blocks: Vec<DataBlock> = batches.iter().map(|b| arrow_to_datablock(b)).collect::<Result<Vec<_>, _>>()?;
 
-        let combined = if blocks.is_empty() {
-            DataBlock::empty()
-        } else {
-            DataBlock::concat(blocks)?
-        };
+        let combined = if blocks.is_empty() { DataBlock::empty() } else { DataBlock::concat(blocks)? };
 
         self.tables.write().unwrap().insert(table_name.clone(), combined);
         Ok(())
@@ -643,16 +621,13 @@ impl FlightService for KoreFlightService {
         let mut infos = Vec::with_capacity(guard.len());
         for (_, block) in guard.iter() {
             let schema = ArrowSchema {
-                fields: block.columns.iter().map(|c| ArrowField {
-                    name: c.name.clone(),
-                    data_type: ArrowDataType::from(c.data.dtype()),
-                }).collect(),
+                fields: block
+                    .columns
+                    .iter()
+                    .map(|c| ArrowField { name: c.name.clone(), data_type: ArrowDataType::from(c.data.dtype()) })
+                    .collect(),
             };
-            infos.push(FlightInfo {
-                schema,
-                total_records: block.num_rows,
-                total_bytes: Self::estimate_bytes(block),
-            });
+            infos.push(FlightInfo { schema, total_records: block.num_rows, total_bytes: Self::estimate_bytes(block) });
         }
         Ok(infos)
     }
@@ -669,22 +644,14 @@ mod tests {
         DataBlock {
             num_rows: 4,
             columns: vec![
-                Column {
-                    name: "id".into(),
-                    data: ColumnData::Int64(vec![Some(1), Some(2), None, Some(4)]),
-                },
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(2), None, Some(4)]) },
                 Column {
                     name: "score".into(),
                     data: ColumnData::Float64(vec![Some(3.14), None, Some(2.71), Some(1.0)]),
                 },
                 Column {
                     name: "name".into(),
-                    data: ColumnData::Str(vec![
-                        Some("alice".into()),
-                        Some("bob".into()),
-                        None,
-                        Some("dave".into()),
-                    ]),
+                    data: ColumnData::Str(vec![Some("alice".into()), Some("bob".into()), None, Some("dave".into())]),
                 },
                 Column {
                     name: "active".into(),
@@ -725,12 +692,7 @@ mod tests {
 
         // Check Str column with nulls
         if let ColumnData::Str(v) = &restored.columns[2].data {
-            assert_eq!(v, &vec![
-                Some("alice".into()),
-                Some("bob".into()),
-                None,
-                Some("dave".into()),
-            ]);
+            assert_eq!(v, &vec![Some("alice".into()), Some("bob".into()), None, Some("dave".into()),]);
         } else {
             panic!("expected Str column");
         }
@@ -769,9 +731,7 @@ mod tests {
     #[test]
     fn test_ipc_empty_batch() {
         let batch = ArrowBatch {
-            schema: ArrowSchema {
-                fields: vec![ArrowField { name: "x".into(), data_type: ArrowDataType::Int64 }],
-            },
+            schema: ArrowSchema { fields: vec![ArrowField { name: "x".into(), data_type: ArrowDataType::Int64 }] },
             num_rows: 0,
             columns: vec![ArrowColumn::Int64 { validity: vec![], values: vec![] }],
         };
@@ -800,10 +760,7 @@ mod tests {
             num_rows: 3,
             columns: vec![Column {
                 name: "city".into(),
-                data: ColumnData::StrDict {
-                    codes: vec![0, 1, u32::MAX],
-                    dict: vec!["NYC".into(), "LA".into()],
-                },
+                data: ColumnData::StrDict { codes: vec![0, 1, u32::MAX], dict: vec!["NYC".into(), "LA".into()] },
             }],
         };
         let batch = datablock_to_arrow(&block);
@@ -828,15 +785,12 @@ mod tests {
         let block = DataBlock {
             num_rows: n,
             columns: vec![
-                Column {
-                    name: "idx".into(),
-                    data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()),
-                },
+                Column { name: "idx".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
                 Column {
                     name: "val".into(),
-                    data: ColumnData::Float64((0..n).map(|i| {
-                        if i % 7 == 0 { None } else { Some(i as f64 * 0.1) }
-                    }).collect()),
+                    data: ColumnData::Float64(
+                        (0..n).map(|i| if i % 7 == 0 { None } else { Some(i as f64 * 0.1) }).collect(),
+                    ),
                 },
             ],
         };
@@ -847,7 +801,7 @@ mod tests {
 
         let db = arrow_to_datablock(&restored).unwrap();
         if let ColumnData::Float64(v) = &db.columns[1].data {
-            assert_eq!(v[0], None);    // 0 % 7 == 0 → null
+            assert_eq!(v[0], None); // 0 % 7 == 0 → null
             assert_eq!(v[1], Some(0.1));
             assert_eq!(v[7], None);
         } else {
@@ -934,17 +888,11 @@ mod tests {
 
         let block1 = DataBlock {
             num_rows: 2,
-            columns: vec![Column {
-                name: "x".into(),
-                data: ColumnData::Int64(vec![Some(1), Some(2)]),
-            }],
+            columns: vec![Column { name: "x".into(), data: ColumnData::Int64(vec![Some(1), Some(2)]) }],
         };
         let block2 = DataBlock {
             num_rows: 3,
-            columns: vec![Column {
-                name: "x".into(),
-                data: ColumnData::Int64(vec![Some(3), Some(4), Some(5)]),
-            }],
+            columns: vec![Column { name: "x".into(), data: ColumnData::Int64(vec![Some(3), Some(4), Some(5)]) }],
         };
 
         let batch1 = datablock_to_arrow(&block1);

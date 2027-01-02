@@ -9,9 +9,9 @@
 //! - **Token rotation** — issue/revoke tokens without restart
 //! - **IP allowlisting** — restrict worker registration to trusted IPs
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use serde::{Deserialize, Serialize};
 
 // ─── Roles ────────────────────────────────────────────────────────────────────
 
@@ -33,10 +33,10 @@ impl Role {
     /// Returns all permissions granted by this role.
     pub fn permissions(&self) -> Vec<Permission> {
         match self {
-            Role::Reader       => vec![Permission::Select],
-            Role::Writer       => vec![Permission::Select, Permission::Insert, Permission::Update, Permission::Delete],
-            Role::Admin        => Permission::all(),
-            Role::Worker       => vec![Permission::RegisterWorker, Permission::ExecuteTask],
+            Role::Reader => vec![Permission::Select],
+            Role::Writer => vec![Permission::Select, Permission::Insert, Permission::Update, Permission::Delete],
+            Role::Admin => Permission::all(),
+            Role::Worker => vec![Permission::RegisterWorker, Permission::ExecuteTask],
             Role::JobSubmitter => vec![Permission::Select, Permission::SubmitJob],
         }
     }
@@ -44,9 +44,14 @@ impl Role {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Permission {
-    Select, Insert, Update, Delete,
-    CreateTable, DropTable,
-    RegisterWorker, ExecuteTask,
+    Select,
+    Insert,
+    Update,
+    Delete,
+    CreateTable,
+    DropTable,
+    RegisterWorker,
+    ExecuteTask,
     SubmitJob,
     Admin,
 }
@@ -54,9 +59,16 @@ pub enum Permission {
 impl Permission {
     pub fn all() -> Vec<Self> {
         vec![
-            Self::Select, Self::Insert, Self::Update, Self::Delete,
-            Self::CreateTable, Self::DropTable, Self::RegisterWorker,
-            Self::ExecuteTask, Self::SubmitJob, Self::Admin,
+            Self::Select,
+            Self::Insert,
+            Self::Update,
+            Self::Delete,
+            Self::CreateTable,
+            Self::DropTable,
+            Self::RegisterWorker,
+            Self::ExecuteTask,
+            Self::SubmitJob,
+            Self::Admin,
         ]
     }
 }
@@ -65,27 +77,33 @@ impl Permission {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Token {
-    pub id:          String,
-    pub secret:      String,         // The actual token string (bcrypt-hashed in production)
-    pub owner:       String,
-    pub roles:       Vec<Role>,
-    pub created_at:  u64,
-    pub expires_at:  Option<u64>,    // None = never expires
-    pub revoked:     bool,
-    pub allowed_ips: Vec<String>,    // empty = all IPs allowed
+    pub id: String,
+    pub secret: String, // The actual token string (bcrypt-hashed in production)
+    pub owner: String,
+    pub roles: Vec<Role>,
+    pub created_at: u64,
+    pub expires_at: Option<u64>, // None = never expires
+    pub revoked: bool,
+    pub allowed_ips: Vec<String>, // empty = all IPs allowed
 }
 
 impl Token {
     pub fn is_valid(&self) -> bool {
-        if self.revoked { return false; }
+        if self.revoked {
+            return false;
+        }
         if let Some(exp) = self.expires_at {
-            if now_ms() > exp { return false; }
+            if now_ms() > exp {
+                return false;
+            }
         }
         true
     }
 
     pub fn has_permission(&self, perm: &Permission) -> bool {
-        if self.revoked { return false; }
+        if self.revoked {
+            return false;
+        }
         self.roles.iter().any(|r| r.permissions().contains(perm))
     }
 
@@ -103,39 +121,41 @@ impl Token {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthResult {
     Allowed { owner: String, roles: Vec<Role> },
-    Denied  { reason: String },
+    Denied { reason: String },
 }
 
 impl AuthResult {
-    pub fn is_allowed(&self) -> bool { matches!(self, Self::Allowed { .. }) }
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allowed { .. })
+    }
 }
 
 // ─── Audit log ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
-    pub timestamp:  u64,
-    pub token_id:   String,
-    pub owner:      String,
-    pub action:     String,
-    pub resource:   String,
-    pub allowed:    bool,
-    pub source_ip:  String,
+    pub timestamp: u64,
+    pub token_id: String,
+    pub owner: String,
+    pub action: String,
+    pub resource: String,
+    pub allowed: bool,
+    pub source_ip: String,
 }
 
 // ─── Security Manager ─────────────────────────────────────────────────────────
 
 pub struct SecurityManager {
-    tokens:     Mutex<HashMap<String, Token>>,   // secret → Token
-    audit_log:  Mutex<Vec<AuditEntry>>,
+    tokens: Mutex<HashMap<String, Token>>, // secret → Token
+    audit_log: Mutex<Vec<AuditEntry>>,
     tls_config: Mutex<Option<TlsConfig>>,
 }
 
 impl SecurityManager {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            tokens:     Mutex::new(HashMap::new()),
-            audit_log:  Mutex::new(Vec::new()),
+            tokens: Mutex::new(HashMap::new()),
+            audit_log: Mutex::new(Vec::new()),
             tls_config: Mutex::new(None),
         })
     }
@@ -145,21 +165,21 @@ impl SecurityManager {
     /// Issue a new API token.
     pub fn issue_token(
         &self,
-        owner:       &str,
-        roles:       Vec<Role>,
-        ttl_hours:   Option<u64>,
+        owner: &str,
+        roles: Vec<Role>,
+        ttl_hours: Option<u64>,
         allowed_ips: Vec<String>,
     ) -> Token {
-        let secret     = generate_token();
+        let secret = generate_token();
         let expires_at = ttl_hours.map(|h| now_ms() + h * 3_600_000);
-        let token      = Token {
-            id:          format!("kore_{}", &secret[..8]),
-            secret:      secret.clone(),
-            owner:       owner.to_string(),
+        let token = Token {
+            id: format!("kore_{}", &secret[..8]),
+            secret: secret.clone(),
+            owner: owner.to_string(),
             roles,
-            created_at:  now_ms(),
+            created_at: now_ms(),
             expires_at,
-            revoked:     false,
+            revoked: false,
             allowed_ips,
         };
         self.tokens.lock().unwrap().insert(secret, token.clone());
@@ -172,45 +192,48 @@ impl SecurityManager {
         if let Some(t) = tokens.get_mut(secret) {
             t.revoked = true;
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     /// List all active tokens.
     pub fn list_tokens(&self) -> Vec<Token> {
-        self.tokens.lock().unwrap().values()
-            .filter(|t| t.is_valid())
-            .cloned()
-            .collect()
+        self.tokens.lock().unwrap().values().filter(|t| t.is_valid()).cloned().collect()
     }
 
     // ── Authentication ────────────────────────────────────────────────────────
 
     /// Authenticate a request by token secret + required permission.
-    pub fn authenticate(
-        &self,
-        secret:     &str,
-        permission: &Permission,
-        source_ip:  &str,
-        resource:   &str,
-    ) -> AuthResult {
-        let tokens  = self.tokens.lock().unwrap();
+    pub fn authenticate(&self, secret: &str, permission: &Permission, source_ip: &str, resource: &str) -> AuthResult {
+        let tokens = self.tokens.lock().unwrap();
         let result = match tokens.get(secret) {
             None => AuthResult::Denied { reason: "unknown token".into() },
-            Some(t) if !t.is_valid() => AuthResult::Denied { reason: if t.revoked { "token revoked".into() } else { "token expired".into() } },
-            Some(t) if !t.can_access_from(source_ip) => AuthResult::Denied { reason: format!("IP {source_ip} not allowed") },
-            Some(t) if !t.has_permission(permission) => AuthResult::Denied { reason: format!("missing permission: {permission:?}") },
+            Some(t) if !t.is_valid() => {
+                AuthResult::Denied { reason: if t.revoked { "token revoked".into() } else { "token expired".into() } }
+            }
+            Some(t) if !t.can_access_from(source_ip) => {
+                AuthResult::Denied { reason: format!("IP {source_ip} not allowed") }
+            }
+            Some(t) if !t.has_permission(permission) => {
+                AuthResult::Denied { reason: format!("missing permission: {permission:?}") }
+            }
             Some(t) => AuthResult::Allowed { owner: t.owner.clone(), roles: t.roles.clone() },
         };
 
         // Audit log
         let (owner, allowed) = match &result {
             AuthResult::Allowed { owner, .. } => (owner.clone(), true),
-            AuthResult::Denied  { .. }        => ("anonymous".into(), false),
+            AuthResult::Denied { .. } => ("anonymous".into(), false),
         };
         self.audit_log.lock().unwrap().push(AuditEntry {
-            timestamp: now_ms(), token_id: secret[..8.min(secret.len())].to_string(),
-            owner, action: format!("{permission:?}"), resource: resource.to_string(),
-            allowed, source_ip: source_ip.to_string(),
+            timestamp: now_ms(),
+            token_id: secret[..8.min(secret.len())].to_string(),
+            owner,
+            action: format!("{permission:?}"),
+            resource: resource.to_string(),
+            allowed,
+            source_ip: source_ip.to_string(),
         });
 
         result
@@ -243,16 +266,14 @@ impl SecurityManager {
         self.tls_config.lock().unwrap().clone()
     }
 
-    pub fn tls_enabled(&self) -> bool { self.tls_config.lock().unwrap().is_some() }
+    pub fn tls_enabled(&self) -> bool {
+        self.tls_config.lock().unwrap().is_some()
+    }
 }
 
 impl Default for SecurityManager {
     fn default() -> Self {
-        Self {
-            tokens:     Mutex::new(HashMap::new()),
-            audit_log:  Mutex::new(Vec::new()),
-            tls_config: Mutex::new(None),
-        }
+        Self { tokens: Mutex::new(HashMap::new()), audit_log: Mutex::new(Vec::new()), tls_config: Mutex::new(None) }
     }
 }
 
@@ -260,20 +281,32 @@ impl Default for SecurityManager {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsConfig {
-    pub cert_path:    String,   // Path to PEM certificate
-    pub key_path:     String,   // Path to PEM private key
-    pub ca_cert_path: Option<String>,  // CA cert for mTLS (mutual TLS)
-    pub verify_client: bool,    // Require client certificate (mTLS)
-    pub min_tls_version: String,  // "1.2" or "1.3"
+    pub cert_path: String,            // Path to PEM certificate
+    pub key_path: String,             // Path to PEM private key
+    pub ca_cert_path: Option<String>, // CA cert for mTLS (mutual TLS)
+    pub verify_client: bool,          // Require client certificate (mTLS)
+    pub min_tls_version: String,      // "1.2" or "1.3"
 }
 
 impl TlsConfig {
     pub fn server_tls(cert: &str, key: &str) -> Self {
-        Self { cert_path: cert.into(), key_path: key.into(), ca_cert_path: None, verify_client: false, min_tls_version: "1.3".into() }
+        Self {
+            cert_path: cert.into(),
+            key_path: key.into(),
+            ca_cert_path: None,
+            verify_client: false,
+            min_tls_version: "1.3".into(),
+        }
     }
 
     pub fn mutual_tls(cert: &str, key: &str, ca: &str) -> Self {
-        Self { cert_path: cert.into(), key_path: key.into(), ca_cert_path: Some(ca.into()), verify_client: true, min_tls_version: "1.3".into() }
+        Self {
+            cert_path: cert.into(),
+            key_path: key.into(),
+            ca_cert_path: Some(ca.into()),
+            verify_client: true,
+            min_tls_version: "1.3".into(),
+        }
     }
 }
 
@@ -287,10 +320,7 @@ fn generate_token() -> String {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -321,10 +351,10 @@ mod tests {
     #[test]
     fn test_rbac_permissions() {
         let mgr = SecurityManager::new();
-        let admin  = mgr.issue_token("admin", vec![Role::Admin],  None, vec![]);
-        let reader = mgr.issue_token("r",     vec![Role::Reader], None, vec![]);
+        let admin = mgr.issue_token("admin", vec![Role::Admin], None, vec![]);
+        let reader = mgr.issue_token("r", vec![Role::Reader], None, vec![]);
 
-        assert!(mgr.authenticate(&admin.secret,  &Permission::Admin,  "127.0.0.1", "table1").is_allowed());
+        assert!(mgr.authenticate(&admin.secret, &Permission::Admin, "127.0.0.1", "table1").is_allowed());
         assert!(mgr.authenticate(&reader.secret, &Permission::Select, "127.0.0.1", "table1").is_allowed());
         assert!(!mgr.authenticate(&reader.secret, &Permission::Delete, "127.0.0.1", "table1").is_allowed());
     }

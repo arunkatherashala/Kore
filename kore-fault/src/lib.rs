@@ -7,9 +7,9 @@
 //! - **Checkpoint** — periodic disk snapshots to truncate lineage chains.
 //! - **SpeculativeExec** — launch backup tasks for stragglers.
 
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use kore_core::{DataBlock, KoreError};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ─── Operation kinds ──────────────────────────────────────────────────────────
 
@@ -33,12 +33,12 @@ pub enum OpKind {
 
 #[derive(Debug, Clone)]
 pub struct LineageNode {
-    pub id:      String,
-    pub op:      OpKind,
+    pub id: String,
+    pub op: OpKind,
     /// IDs of parent nodes (inputs to this operation).
     pub parents: Vec<String>,
     /// Materialised result (None if evicted or not yet computed).
-    pub result:  Option<DataBlock>,
+    pub result: Option<DataBlock>,
 }
 
 // ─── Lineage DAG ──────────────────────────────────────────────────────────────
@@ -50,7 +50,9 @@ pub struct LineageDAG {
 }
 
 impl LineageDAG {
-    pub fn new() -> Self { Self { nodes: HashMap::new(), next_id: 0 } }
+    pub fn new() -> Self {
+        Self { nodes: HashMap::new(), next_id: 0 }
+    }
 
     /// Register a new computation stage.  Returns the assigned node id.
     pub fn add_node(&mut self, op: OpKind, parents: Vec<String>) -> String {
@@ -62,12 +64,16 @@ impl LineageDAG {
 
     /// Store a materialised result for node `id`.
     pub fn set_result(&mut self, id: &str, data: DataBlock) {
-        if let Some(n) = self.nodes.get_mut(id) { n.result = Some(data); }
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.result = Some(data);
+        }
     }
 
     /// Evict the cached result for node `id` to free memory.
     pub fn evict(&mut self, id: &str) {
-        if let Some(n) = self.nodes.get_mut(id) { n.result = None; }
+        if let Some(n) = self.nodes.get_mut(id) {
+            n.result = None;
+        }
     }
 
     /// Get the cached result for node `id`, if present.
@@ -85,18 +91,23 @@ impl LineageDAG {
     {
         // Already cached?
         if let Some(n) = self.nodes.get(id) {
-            if let Some(r) = &n.result { return Ok(r.clone()); }
+            if let Some(r) = &n.result {
+                return Ok(r.clone());
+            }
         }
 
-        let node = self.nodes.get(id)
+        let node = self
+            .nodes
+            .get(id)
             .ok_or_else(|| KoreError::InvalidArgument(format!("unknown lineage node: {id}")))?
             .clone();
 
         // Sources must be cached
         if matches!(&node.op, OpKind::Source { .. }) {
-            return Err(KoreError::InvalidArgument(
-                format!("source node '{}' was evicted and cannot be recomputed", id)
-            ));
+            return Err(KoreError::InvalidArgument(format!(
+                "source node '{}' was evicted and cannot be recomputed",
+                id
+            )));
         }
 
         // Recursively ensure all parents are available
@@ -115,7 +126,7 @@ impl LineageDAG {
     /// Return the topological order (leaves → roots).
     pub fn topo_order(&self) -> Vec<String> {
         let mut visited = std::collections::HashSet::new();
-        let mut order   = Vec::new();
+        let mut order = Vec::new();
         for id in self.nodes.keys() {
             self.dfs(id, &mut visited, &mut order);
         }
@@ -123,25 +134,33 @@ impl LineageDAG {
     }
 
     fn dfs(&self, id: &str, visited: &mut std::collections::HashSet<String>, order: &mut Vec<String>) {
-        if visited.contains(id) { return; }
+        if visited.contains(id) {
+            return;
+        }
         visited.insert(id.to_string());
         if let Some(node) = self.nodes.get(id) {
-            for p in &node.parents { self.dfs(p, visited, order); }
+            for p in &node.parents {
+                self.dfs(p, visited, order);
+            }
         }
         order.push(id.to_string());
     }
 }
 
-impl Default for LineageDAG { fn default() -> Self { Self::new() } }
+impl Default for LineageDAG {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 // ─── Retry scheduler ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct RetryConfig {
-    pub max_attempts:   usize,
-    pub base_delay_ms:  u64,
-    pub max_delay_ms:   u64,
-    pub jitter:         bool,
+    pub max_attempts: usize,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+    pub jitter: bool,
 }
 
 impl Default for RetryConfig {
@@ -161,7 +180,9 @@ impl Clone for RetryScheduler {
 }
 
 impl RetryScheduler {
-    pub fn new(config: RetryConfig) -> Self { Self { config } }
+    pub fn new(config: RetryConfig) -> Self {
+        Self { config }
+    }
 
     /// Delay (ms) before the n-th retry (1-based).
     pub fn delay_ms(&self, attempt: usize) -> u64 {
@@ -170,7 +191,11 @@ impl RetryScheduler {
         if self.config.jitter {
             // Simple jitter: ±25%
             let spread = delay / 4;
-            if spread == 0 { delay } else { delay - spread + (kore_hash(attempt as u64) % (spread * 2)) }
+            if spread == 0 {
+                delay
+            } else {
+                delay - spread + (kore_hash(attempt as u64) % (spread * 2))
+            }
         } else {
             delay
         }
@@ -219,18 +244,14 @@ impl Checkpoint {
 
     pub fn save(&self, stage_id: &str, block: &DataBlock) -> Result<(), KoreError> {
         let path = self.dir.join(format!("{stage_id}.json"));
-        let json = serde_json::to_string(block)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
-        std::fs::write(&path, json)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        let json = serde_json::to_string(block).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        std::fs::write(&path, json).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     pub fn load(&self, stage_id: &str) -> Result<DataBlock, KoreError> {
         let path = self.dir.join(format!("{stage_id}.json"));
-        let json = std::fs::read_to_string(&path)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
-        serde_json::from_str(&json)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        let json = std::fs::read_to_string(&path).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        serde_json::from_str(&json).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 }
 
@@ -264,12 +285,12 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone)]
 pub struct PartitionRecord {
     pub partition_idx: usize,
-    pub task_id:       String,
-    pub worker_id:     String,
-    pub stage_id:      String,
-    pub sql:           String,
-    pub table_name:    String,
-    pub state:         PartitionState,
+    pub task_id: String,
+    pub worker_id: String,
+    pub stage_id: String,
+    pub sql: String,
+    pub table_name: String,
+    pub state: PartitionState,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
 }
@@ -299,16 +320,15 @@ struct TaskLineageInner {
 }
 
 impl TaskLineage {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Record a new partition dispatch. Panics if `task_id` already exists —
     /// task IDs must be unique across a query.
     pub fn record(&self, rec: PartitionRecord) {
         let mut inner = self.inner.lock().unwrap();
-        assert!(
-            !inner.records.contains_key(&rec.task_id),
-            "duplicate task_id in lineage: {}", rec.task_id,
-        );
+        assert!(!inner.records.contains_key(&rec.task_id), "duplicate task_id in lineage: {}", rec.task_id,);
         inner.records.insert(rec.task_id.clone(), rec);
     }
 
@@ -341,8 +361,8 @@ impl TaskLineage {
     pub fn reassign(&self, task_id: &str, new_worker_id: &str) {
         let mut inner = self.inner.lock().unwrap();
         if let Some(r) = inner.records.get_mut(task_id) {
-            r.worker_id     = new_worker_id.to_string();
-            r.state         = PartitionState::Pending;
+            r.worker_id = new_worker_id.to_string();
+            r.state = PartitionState::Pending;
             r.started_at_ms = now_ms_local();
             r.finished_at_ms = None;
         }
@@ -356,50 +376,48 @@ impl TaskLineage {
 
     /// Snapshot only the pending partitions.
     pub fn pending(&self) -> Vec<PartitionRecord> {
-        self.snapshot().into_iter()
-            .filter(|r| r.state == PartitionState::Pending)
-            .collect()
+        self.snapshot().into_iter().filter(|r| r.state == PartitionState::Pending).collect()
     }
 
     /// Snapshot only the completed partitions.
     pub fn completed(&self) -> Vec<PartitionRecord> {
-        self.snapshot().into_iter()
-            .filter(|r| r.state == PartitionState::Completed)
-            .collect()
+        self.snapshot().into_iter().filter(|r| r.state == PartitionState::Completed).collect()
     }
 
     /// How many partitions are currently pending?  Useful for the coord's
     /// "wait for stage barrier" logic.
     pub fn pending_count(&self) -> usize {
-        self.inner.lock().unwrap().records.values()
-            .filter(|r| r.state == PartitionState::Pending).count()
+        self.inner.lock().unwrap().records.values().filter(|r| r.state == PartitionState::Pending).count()
     }
 }
 
 /// Best-effort millisecond clock — shared between coord dispatch and lineage
 /// tracking so timings correlate.
 fn now_ms_local() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 // ─── Speculative execution ────────────────────────────────────────────────────
 
 /// Tracks task durations and identifies stragglers.
 pub struct SpeculativeTracker {
-    durations: Vec<u64>,   // elapsed ms per completed task
-    threshold: f64,        // launch backup if task exceeds median × threshold
+    durations: Vec<u64>, // elapsed ms per completed task
+    threshold: f64,      // launch backup if task exceeds median × threshold
 }
 
 impl SpeculativeTracker {
-    pub fn new(threshold: f64) -> Self { Self { durations: Vec::new(), threshold } }
+    pub fn new(threshold: f64) -> Self {
+        Self { durations: Vec::new(), threshold }
+    }
 
-    pub fn record(&mut self, elapsed_ms: u64) { self.durations.push(elapsed_ms); }
+    pub fn record(&mut self, elapsed_ms: u64) {
+        self.durations.push(elapsed_ms);
+    }
 
     pub fn median_ms(&self) -> Option<u64> {
-        if self.durations.is_empty() { return None; }
+        if self.durations.is_empty() {
+            return None;
+        }
         let mut sorted = self.durations.clone();
         sorted.sort_unstable();
         Some(sorted[sorted.len() / 2])
@@ -408,9 +426,7 @@ impl SpeculativeTracker {
     /// Returns `true` if a task running for `elapsed_ms` should trigger
     /// speculative execution.
     pub fn is_straggler(&self, elapsed_ms: u64) -> bool {
-        self.median_ms()
-            .map(|m| elapsed_ms as f64 > m as f64 * self.threshold)
-            .unwrap_or(false)
+        self.median_ms().map(|m| elapsed_ms as f64 > m as f64 * self.threshold).unwrap_or(false)
     }
 }
 
@@ -429,7 +445,7 @@ impl SpeculativeTracker {
 /// doesn't block both attempts.
 pub async fn run_with_speculation<T, E, F1, F2, Fut1, Fut2>(
     primary: F1,
-    backup:  F2,
+    backup: F2,
     backup_after_ms: u64,
 ) -> Result<T, E>
 where
@@ -517,18 +533,18 @@ mod tests {
     fn make_block(n: usize) -> DataBlock {
         DataBlock {
             num_rows: n,
-            columns: vec![
-                Column { name: "v".into(),
-                    data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
-            ],
+            columns: vec![Column {
+                name: "v".into(),
+                data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()),
+            }],
         }
     }
 
     #[test]
     fn test_lineage_dag_build_and_evict() {
         let mut dag = LineageDAG::new();
-        let src_id  = dag.add_node(OpKind::Source { table_name: "raw".into() }, vec![]);
-        let flt_id  = dag.add_node(
+        let src_id = dag.add_node(OpKind::Source { table_name: "raw".into() }, vec![]);
+        let flt_id = dag.add_node(
             OpKind::Filter { sql: "SELECT * FROM raw WHERE v > 2".into(), table_name: "raw".into() },
             vec![src_id.clone()],
         );
@@ -545,8 +561,8 @@ mod tests {
     #[test]
     fn test_lineage_recompute() {
         let mut dag = LineageDAG::new();
-        let src_id  = dag.add_node(OpKind::Source { table_name: "data".into() }, vec![]);
-        let flt_id  = dag.add_node(
+        let src_id = dag.add_node(OpKind::Source { table_name: "data".into() }, vec![]);
+        let flt_id = dag.add_node(
             OpKind::Filter { sql: "SELECT * FROM data WHERE v > 1".into(), table_name: "data".into() },
             vec![src_id.clone()],
         );
@@ -571,9 +587,8 @@ mod tests {
 
     #[test]
     fn test_retry_delays() {
-        let sched = RetryScheduler::new(RetryConfig {
-            max_attempts: 5, base_delay_ms: 100, max_delay_ms: 5000, jitter: false,
-        });
+        let sched =
+            RetryScheduler::new(RetryConfig { max_attempts: 5, base_delay_ms: 100, max_delay_ms: 5000, jitter: false });
         assert_eq!(sched.delay_ms(1), 100);
         assert_eq!(sched.delay_ms(2), 200);
         assert_eq!(sched.delay_ms(3), 400);
@@ -585,17 +600,22 @@ mod tests {
     async fn test_retry_succeeds_on_third_attempt() {
         use std::sync::{Arc, Mutex};
         let attempts = Arc::new(Mutex::new(0usize));
-        let sched = RetryScheduler::new(RetryConfig {
-            max_attempts: 3, base_delay_ms: 1, max_delay_ms: 10, jitter: false,
-        });
+        let sched =
+            RetryScheduler::new(RetryConfig { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 10, jitter: false });
         let a = attempts.clone();
-        let result: Result<i32, String> = sched.run_with_retry(|n| {
-            let a2 = a.clone();
-            async move {
-                *a2.lock().unwrap() = n;
-                if n < 3 { Err(format!("fail attempt {n}")) } else { Ok(42) }
-            }
-        }).await;
+        let result: Result<i32, String> = sched
+            .run_with_retry(|n| {
+                let a2 = a.clone();
+                async move {
+                    *a2.lock().unwrap() = n;
+                    if n < 3 {
+                        Err(format!("fail attempt {n}"))
+                    } else {
+                        Ok(42)
+                    }
+                }
+            })
+            .await;
         assert_eq!(result.unwrap(), 42);
         assert_eq!(*attempts.lock().unwrap(), 3);
     }
@@ -604,7 +624,9 @@ mod tests {
     fn test_speculative_execution() {
         let mut tracker = SpeculativeTracker::new(2.0);
         // Record fast tasks
-        for _ in 0..8 { tracker.record(100); }
+        for _ in 0..8 {
+            tracker.record(100);
+        }
         tracker.record(101); // noise
 
         // A task taking 250ms > 100 * 2.0 = 200ms → straggler
@@ -626,7 +648,8 @@ mod tests {
                 Ok::<i32, String>(2)
             },
             100, // start backup after 100ms; primary should beat it
-        ).await;
+        )
+        .await;
         assert_eq!(r.unwrap(), 1);
     }
 
@@ -644,7 +667,8 @@ mod tests {
                 Ok::<i32, String>(2)
             },
             50,
-        ).await;
+        )
+        .await;
         assert_eq!(r.unwrap(), 2);
     }
 
@@ -660,7 +684,8 @@ mod tests {
                 Err::<i32, String>("backup bad".into())
             },
             50,
-        ).await;
+        )
+        .await;
         assert!(r.is_err());
     }
 
@@ -668,14 +693,14 @@ mod tests {
 
     fn make_partition_rec(idx: usize, worker: &str) -> PartitionRecord {
         PartitionRecord {
-            partition_idx:  idx,
-            task_id:        format!("task-{worker}-{idx}"),
-            worker_id:      worker.to_string(),
-            stage_id:       "stage-0".into(),
-            sql:            "SELECT * FROM t".into(),
-            table_name:     "t".into(),
-            state:          PartitionState::Pending,
-            started_at_ms:  0,
+            partition_idx: idx,
+            task_id: format!("task-{worker}-{idx}"),
+            worker_id: worker.to_string(),
+            stage_id: "stage-0".into(),
+            sql: "SELECT * FROM t".into(),
+            table_name: "t".into(),
+            state: PartitionState::Pending,
+            started_at_ms: 0,
             finished_at_ms: None,
         }
     }
@@ -750,8 +775,8 @@ mod tests {
     #[test]
     fn test_checkpoint_roundtrip() {
         let dir = std::env::temp_dir().join("kore_checkpoint_test");
-        let cp  = Checkpoint::new(&dir);
-        let b   = make_block(3);
+        let cp = Checkpoint::new(&dir);
+        let b = make_block(3);
         cp.save("stage-0", &b).unwrap();
         let b2 = cp.load("stage-0").unwrap();
         assert_eq!(b2.num_rows, 3);

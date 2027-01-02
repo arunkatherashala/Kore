@@ -11,15 +11,17 @@ use kore_core::{DataBlock, Estimator, KoreError};
 
 #[derive(Debug, Clone)]
 pub struct LinearSVM {
-    pub lambda:     f64,        // regularisation strength (default 0.01)
-    pub epochs:     usize,      // SGD passes (default 50)
-    pub tol:        f64,        // convergence tolerance
-    weights:        Vec<f64>,   // w (no bias term — prepend 1 to x for bias)
-    feature_cols:   Vec<String>,
+    pub lambda: f64,   // regularisation strength (default 0.01)
+    pub epochs: usize, // SGD passes (default 50)
+    pub tol: f64,      // convergence tolerance
+    weights: Vec<f64>, // w (no bias term — prepend 1 to x for bias)
+    feature_cols: Vec<String>,
 }
 
 impl Default for LinearSVM {
-    fn default() -> Self { Self::new(0.01, 100) }
+    fn default() -> Self {
+        Self::new(0.01, 100)
+    }
 }
 
 impl LinearSVM {
@@ -41,7 +43,9 @@ impl LinearSVM {
                 let margin = dot(&w, &xi) * labels[i];
                 let eta = 1.0 / (self.lambda * t as f64);
                 // decay
-                for wj in &mut w { *wj *= 1.0 - eta * self.lambda; }
+                for wj in &mut w {
+                    *wj *= 1.0 - eta * self.lambda;
+                }
                 // hinge gradient
                 if margin < 1.0 {
                     for (j, &xj) in xi.iter().enumerate() {
@@ -53,7 +57,9 @@ impl LinearSVM {
                 let max_norm = 1.0 / self.lambda.sqrt();
                 if norm2.sqrt() > max_norm {
                     let scale = max_norm / norm2.sqrt();
-                    for wj in &mut w { *wj *= scale; }
+                    for wj in &mut w {
+                        *wj *= scale;
+                    }
                 }
                 t += 1;
             }
@@ -64,7 +70,11 @@ impl LinearSVM {
     pub fn predict_single(&self, x: &[f64]) -> f64 {
         let xi: Vec<f64> = std::iter::once(1.0).chain(x.iter().copied()).collect();
         let score = dot(&self.weights, &xi);
-        if score >= 0.0 { 1.0 } else { 0.0 }
+        if score >= 0.0 {
+            1.0
+        } else {
+            0.0
+        }
     }
 
     pub fn predict_raw(&self, x: &[Vec<f64>]) -> Vec<f64> {
@@ -82,11 +92,12 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 impl Estimator for LinearSVM {
-    fn name(&self) -> &str { "LinearSVM" }
+    fn name(&self) -> &str {
+        "LinearSVM"
+    }
 
     fn fit(&mut self, data: &DataBlock, target_col: &str) -> Result<(), KoreError> {
-        self.feature_cols = data.columns.iter()
-            .filter(|c| c.name != target_col).map(|c| c.name.clone()).collect();
+        self.feature_cols = data.columns.iter().filter(|c| c.name != target_col).map(|c| c.name.clone()).collect();
         let feat: Vec<&str> = self.feature_cols.iter().map(|s| s.as_str()).collect();
         self.fit_raw(&data.to_feature_matrix(&feat)?, &data.to_target_vector(target_col)?);
         Ok(())
@@ -107,12 +118,11 @@ mod tests {
     #[test]
     fn svm_linearly_separable() {
         // x < 0 → class 0,  x > 0 → class 1
-        let x: Vec<Vec<f64>> = (-20i32..=20).filter(|&i| i != 0)
-            .map(|i| vec![i as f64]).collect();
-        let y: Vec<f64>      = x.iter().map(|r| if r[0] < 0.0 { 0.0 } else { 1.0 }).collect();
+        let x: Vec<Vec<f64>> = (-20i32..=20).filter(|&i| i != 0).map(|i| vec![i as f64]).collect();
+        let y: Vec<f64> = x.iter().map(|r| if r[0] < 0.0 { 0.0 } else { 1.0 }).collect();
         let mut svm = LinearSVM::new(0.001, 200);
         svm.fit_raw(&x, &y);
         assert_eq!(svm.predict_single(&[-5.0]) as i32, 0);
-        assert_eq!(svm.predict_single(&[ 5.0]) as i32, 1);
+        assert_eq!(svm.predict_single(&[5.0]) as i32, 1);
     }
 }

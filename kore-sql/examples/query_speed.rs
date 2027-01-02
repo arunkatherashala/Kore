@@ -47,7 +47,11 @@ fn cell(c: &ColumnData, i: usize) -> String {
         ColumnData::Bool(v) => v[i].map(|x| x.to_string()),
         ColumnData::Str(v) => v[i].clone(),
         ColumnData::StrDict { codes, dict } => {
-            if codes[i] == u32::MAX { None } else { Some(dict[codes[i] as usize].clone()) }
+            if codes[i] == u32::MAX {
+                None
+            } else {
+                Some(dict[codes[i] as usize].clone())
+            }
         }
     }
     .unwrap_or_else(|| "\\N".to_string())
@@ -79,19 +83,59 @@ fn dump(b: &DataBlock, path: &std::path::Path) {
 #[cfg(windows)]
 fn proc_stats() -> (f64, u64, f64, f64) {
     #[repr(C)]
-    struct Pmc { cb: u32, faults: u32, peak_ws: usize, ws: usize, qpp: usize, qp: usize,
-                 qpnp: usize, qnp: usize, pagefile: usize, peak_pagefile: usize }
+    struct Pmc {
+        cb: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        qpp: usize,
+        qp: usize,
+        qpnp: usize,
+        qnp: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
     #[repr(C)]
-    struct Mem { len: u32, load: u32, total: u64, avail: u64, tpage: u64, apage: u64, tvirt: u64, avirt: u64, aext: u64 }
+    struct Mem {
+        len: u32,
+        load: u32,
+        total: u64,
+        avail: u64,
+        tpage: u64,
+        apage: u64,
+        tvirt: u64,
+        avirt: u64,
+        aext: u64,
+    }
     extern "system" {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(h: isize, p: *mut Pmc, cb: u32) -> i32;
         fn GetProcessTimes(h: isize, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
         fn GlobalMemoryStatusEx(m: *mut Mem) -> i32;
     }
-    let mut p = Pmc { cb: std::mem::size_of::<Pmc>() as u32, faults: 0, peak_ws: 0, ws: 0, qpp: 0,
-                      qp: 0, qpnp: 0, qnp: 0, pagefile: 0, peak_pagefile: 0 };
-    let mut m = Mem { len: std::mem::size_of::<Mem>() as u32, load: 0, total: 0, avail: 0, tpage: 0, apage: 0, tvirt: 0, avirt: 0, aext: 0 };
+    let mut p = Pmc {
+        cb: std::mem::size_of::<Pmc>() as u32,
+        faults: 0,
+        peak_ws: 0,
+        ws: 0,
+        qpp: 0,
+        qp: 0,
+        qpnp: 0,
+        qnp: 0,
+        pagefile: 0,
+        peak_pagefile: 0,
+    };
+    let mut m = Mem {
+        len: std::mem::size_of::<Mem>() as u32,
+        load: 0,
+        total: 0,
+        avail: 0,
+        tpage: 0,
+        apage: 0,
+        tvirt: 0,
+        avirt: 0,
+        aext: 0,
+    };
     let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
     unsafe {
         K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb);
@@ -101,25 +145,51 @@ fn proc_stats() -> (f64, u64, f64, f64) {
     ((k + u) as f64 / 1e4, p.faults as u64, p.ws as f64 / 1048576.0, m.avail as f64 / 1048576.0)
 }
 #[cfg(not(windows))]
-fn proc_stats() -> (f64, u64, f64, f64) { (0.0, 0, 0.0, 0.0) }
+fn proc_stats() -> (f64, u64, f64, f64) {
+    (0.0, 0, 0.0, 0.0)
+}
 
 /// Process peak commit in MB (Windows `PeakPagefileUsage`); 0 elsewhere.
 #[cfg(windows)]
 fn peak_commit_mb() -> f64 {
     #[repr(C)]
-    struct Pmc { cb: u32, faults: u32, peak_ws: usize, ws: usize, qpp: usize, qp: usize,
-                 qpnp: usize, qnp: usize, pagefile: usize, peak_pagefile: usize }
+    struct Pmc {
+        cb: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        qpp: usize,
+        qp: usize,
+        qpnp: usize,
+        qnp: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
     extern "system" {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(h: isize, p: *mut Pmc, cb: u32) -> i32;
     }
-    let mut p = Pmc { cb: std::mem::size_of::<Pmc>() as u32, faults: 0, peak_ws: 0, ws: 0, qpp: 0,
-                      qp: 0, qpnp: 0, qnp: 0, pagefile: 0, peak_pagefile: 0 };
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb); }
+    let mut p = Pmc {
+        cb: std::mem::size_of::<Pmc>() as u32,
+        faults: 0,
+        peak_ws: 0,
+        ws: 0,
+        qpp: 0,
+        qp: 0,
+        qpnp: 0,
+        qnp: 0,
+        pagefile: 0,
+        peak_pagefile: 0,
+    };
+    unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb);
+    }
     p.peak_pagefile as f64 / 1048576.0
 }
 #[cfg(not(windows))]
-fn peak_commit_mb() -> f64 { 0.0 }
+fn peak_commit_mb() -> f64 {
+    0.0
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -134,9 +204,27 @@ fn main() {
     let load_ms = t0.elapsed().as_secs_f64() * 1e3;
     drop(bytes);
     let peak_load_mb = peak_commit_mb();
-    println!("file={path} rows={} load_ms={load_ms:.1} runs={runs} threads={} (set RAYON_NUM_THREADS to change)", block.num_rows, rayon::current_num_threads());
-    println!("types: {}", block.columns.iter().map(|c| format!("{}:{}", c.name, match &c.data {
-        ColumnData::StrDict { .. } => "dict", d => tag(d) })).collect::<Vec<_>>().join(" "));
+    println!(
+        "file={path} rows={} load_ms={load_ms:.1} runs={runs} threads={} (set RAYON_NUM_THREADS to change)",
+        block.num_rows,
+        rayon::current_num_threads()
+    );
+    println!(
+        "types: {}",
+        block
+            .columns
+            .iter()
+            .map(|c| format!(
+                "{}:{}",
+                c.name,
+                match &c.data {
+                    ColumnData::StrDict { .. } => "dict",
+                    d => tag(d),
+                }
+            ))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let mut ctx = kore_sql::KqlContext::new();
     ctx.register("t", block);
     for (name, sql) in DIMS {
@@ -144,38 +232,53 @@ fn main() {
         // A GROUP BY result names its columns `t.category` (qualified). Registered as a table, such names
         // do not resolve as `c.category`: a join on them silently returns 0 rows (see docs/QUERY_SPEED.md,
         // findings). The harness strips the qualifier so the dimension tables have plain names.
-        for c in &mut d.columns { if let Some(p) = c.name.rfind('.') { c.name = c.name[p + 1..].to_string(); } }
+        for c in &mut d.columns {
+            if let Some(p) = c.name.rfind('.') {
+                c.name = c.name[p + 1..].to_string();
+            }
+        }
         println!("{name}: {} rows", d.num_rows);
-        if let Some(dir) = &dump_dir { std::fs::create_dir_all(dir).unwrap(); dump(&d, &dir.join(format!("{name}.tsv"))); }
+        if let Some(dir) = &dump_dir {
+            std::fs::create_dir_all(dir).unwrap();
+            dump(&d, &dir.join(format!("{name}.tsv")));
+        }
         ctx.register(name, d);
     }
     for (name, sql) in QUERIES {
-        if let Some(o) = &only { if !o.iter().any(|x| x == name) { continue; } }
+        if let Some(o) = &only {
+            if !o.iter().any(|x| x == name) {
+                continue;
+            }
+        }
         // first run (warm-up) timed separately: it is the first time this query shape meets the data
         let t = Instant::now();
         let r = ctx.query(sql).unwrap_or_else(|e| panic!("{name}: {e}"));
         let first_ms = t.elapsed().as_secs_f64() * 1e3;
-        if let Some(dir) = &dump_dir { dump(&r, &dir.join(format!("{name}.tsv"))); }
+        if let Some(dir) = &dump_dir {
+            dump(&r, &dir.join(format!("{name}.tsv")));
+        }
         let mut v = Vec::with_capacity(runs);
         let mut diag: Vec<(f64, f64, u64, f64, f64)> = Vec::with_capacity(runs); // wall, cpu, faults, ws, avail
-        // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
-        // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
-        // QS_AB_AGG=1 (docs/AGG_SPEED.md): the same, with the aggregation-speed paths switched off instead.
-        // QS_AB_SYNTH=1 (docs/SYNTH_SPEED.md): the same, with the synthetic-speed paths switched off.
+                                                                                 // QS_AB=1 (docs/JOIN_SPEED.md): every timed run is preceded by one run with the join-speed paths switched off
+                                                                                 // (join chain and typed key kernels), so old and new path see the same machine load; printed as `old`.
+                                                                                 // QS_AB_AGG=1 (docs/AGG_SPEED.md): the same, with the aggregation-speed paths switched off instead.
+                                                                                 // QS_AB_SYNTH=1 (docs/SYNTH_SPEED.md): the same, with the synthetic-speed paths switched off.
         let ab_agg = std::env::var_os("QS_AB_AGG").is_some();
         let ab_synth = std::env::var_os("QS_AB_SYNTH").is_some();
         let ab = ab_agg || ab_synth || std::env::var_os("QS_AB").is_some();
-        let switch = |off: bool| if ab_synth {
-            kore_sql::testing::set_no_fast_ts(off);
-            kore_sql::testing::set_no_order_key_shadow(off);
-        } else if ab_agg {
-            kore_sql::testing::set_no_typed_agg(off);
-            kore_sql::testing::set_no_case_col(off);
-            kore_sql::testing::set_no_window_order(off);
-            kore_sql::testing::set_no_agg_shadow(off);
-        } else {
-            kore_sql::testing::set_no_join_chain(off);
-            kore_sql::testing::set_no_typed_keys(off);
+        let switch = |off: bool| {
+            if ab_synth {
+                kore_sql::testing::set_no_fast_ts(off);
+                kore_sql::testing::set_no_order_key_shadow(off);
+            } else if ab_agg {
+                kore_sql::testing::set_no_typed_agg(off);
+                kore_sql::testing::set_no_case_col(off);
+                kore_sql::testing::set_no_window_order(off);
+                kore_sql::testing::set_no_agg_shadow(off);
+            } else {
+                kore_sql::testing::set_no_join_chain(off);
+                kore_sql::testing::set_no_typed_keys(off);
+            }
         };
         let mut old_v: Vec<f64> = Vec::new();
         for _ in 0..runs {
@@ -210,11 +313,24 @@ fn main() {
         println!("  {name} process cpu per run (all threads, 15.6 ms ticks): p50={:.1}ms max={:.1}ms; wall p50 {:.1}ms; page faults p50={}", cpu[cpu.len() / 2], cpu[cpu.len() - 1], med, flt[flt.len() / 2]);
         let v = sorted;
         let p = |q: f64| v[((v.len() as f64 - 1.0) * q).round() as usize];
-        println!("{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={} min={:.1}ms", p(0.5), p(0.95), v[v.len() - 1], r.num_rows, v[0]);
+        println!(
+            "{name} first={first_ms:9.1}ms p50={:9.1}ms p95={:9.1}ms max={:9.1}ms rows={} min={:.1}ms",
+            p(0.5),
+            p(0.95),
+            v[v.len() - 1],
+            r.num_rows,
+            v[0]
+        );
         if ab {
             old_v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let o = |q: f64| old_v[((old_v.len() as f64 - 1.0) * q).round() as usize];
-            println!("{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms min={:.1}ms", o(0.5), o(0.95), old_v[old_v.len() - 1], old_v[0]);
+            println!(
+                "{name} old (switched off, interleaved) p50={:9.1}ms p95={:9.1}ms max={:9.1}ms min={:.1}ms",
+                o(0.5),
+                o(0.95),
+                old_v[old_v.len() - 1],
+                old_v[0]
+            );
         }
     }
     println!("peak_commit_mb after_load={peak_load_mb:.0} end={:.0}", peak_commit_mb());

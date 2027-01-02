@@ -6,13 +6,13 @@
 //!   • Gaussian Naive Bayes                       — log-space Gaussian likelihood
 
 pub mod decision_tree;
-pub mod random_forest;
 pub mod gradient_boost;
 pub mod naive_bayes;
+pub mod random_forest;
 pub mod rng;
 
 pub use decision_tree::DecisionTree;
-pub use random_forest::{RandomForestClassifier, RandomForestRegressor};
 pub use gradient_boost::GradientBoostingRegressor;
 pub use naive_bayes::GaussianNaiveBayes;
+pub use random_forest::{RandomForestClassifier, RandomForestRegressor};
 pub use rng::Rng;

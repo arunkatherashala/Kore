@@ -13,7 +13,8 @@ fn base(n: usize) -> DataBlock {
         Column::int64("v", (0..n).map(|i| Some((i * 3 % 101) as i64)).collect()),
         Column::float64("f", (0..n).map(|i| if i % 13 == 0 { None } else { Some(i as f64 * 0.25) }).collect()),
         Column::str_col("s", (0..n).map(|i| if i % 5 == 0 { None } else { Some(format!("s{}", i % 4)) }).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn render(r: Result<DataBlock, kore_core::KoreError>) -> String {
@@ -78,7 +79,10 @@ fn run_script() -> Vec<String> {
         match kind {
             "Q:" => out.push(render(ctx.query(body))),
             "D:" => out.push(format!("{:?}", ctx.execute_dml(body).map_err(|e| e.to_string()))),
-            _ => { ctx.register("t", base(body.parse().unwrap())); out.push("reg".into()); }
+            _ => {
+                ctx.register("t", base(body.parse().unwrap()));
+                out.push("reg".into());
+            }
         }
     }
     out

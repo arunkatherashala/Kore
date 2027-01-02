@@ -14,15 +14,19 @@ const BIG: usize = 150_000;
 fn table(n: usize, bad: usize) -> KqlContext {
     let col = |f: &dyn Fn(usize) -> i64| -> Vec<Option<i64>> { (0..n).map(|i| Some(f(i))).collect() };
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("a", col(&|i| if i == bad { i64::MAX } else { (i % 7) as i64 })),
-        Column::int64("x", col(&|i| if i == bad { i64::MIN } else { (i % 7) as i64 })),
-        Column::int64("b", col(&|_| 1)),
-        Column::int64("two", col(&|_| 2)),
-        Column::int64("m1", col(&|_| -1)),
-        Column::int64("g", col(&|i| if i == bad { 99 } else { (i % 5) as i64 })),
-        Column::int64("nb", (0..n).map(|i| if i == bad { None } else { Some(1) }).collect()),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("a", col(&|i| if i == bad { i64::MAX } else { (i % 7) as i64 })),
+            Column::int64("x", col(&|i| if i == bad { i64::MIN } else { (i % 7) as i64 })),
+            Column::int64("b", col(&|_| 1)),
+            Column::int64("two", col(&|_| 2)),
+            Column::int64("m1", col(&|_| -1)),
+            Column::int64("g", col(&|i| if i == bad { 99 } else { (i % 5) as i64 })),
+            Column::int64("nb", (0..n).map(|i| if i == bad { None } else { Some(1) }).collect()),
+        ])
+        .unwrap(),
+    );
     c.register("u", DataBlock::new(vec![Column::int64("k", (0..9).map(Some).collect())]).unwrap());
     c
 }
@@ -118,21 +122,31 @@ const CLEAN: &[&str] = &[
 
 fn run(c: &KqlContext, q: &str) -> Result<String, String> {
     // values only: column names and BIGINT / DOUBLE result types already differ between the paths
-    let values = |r: DataBlock| r.columns.iter().map(|col| match &col.data {
-        ColumnData::Int64(v) => format!("{:?}", v.iter().map(|x| x.map(|i| i as f64)).collect::<Vec<_>>()),
-        ColumnData::Float64(v) => format!("{v:?}"),
-        other => format!("{other:?}"),
-    }).collect::<Vec<_>>().join(";");
+    let values = |r: DataBlock| {
+        r.columns
+            .iter()
+            .map(|col| match &col.data {
+                ColumnData::Int64(v) => format!("{:?}", v.iter().map(|x| x.map(|i| i as f64)).collect::<Vec<_>>()),
+                ColumnData::Float64(v) => format!("{v:?}"),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.query(q).map(values).map_err(|e| e.to_string())))
         .unwrap_or_else(|_| Err("PANIC".into()))
 }
 
-fn short(r: &Result<String, String>) -> String { format!("{r:?}").chars().take(100).collect() }
+fn short(r: &Result<String, String>) -> String {
+    format!("{r:?}").chars().take(100).collect()
+}
 
 #[test]
 fn int_overflow() {
     let tables: Vec<(usize, usize, KqlContext)> = [(SMALL, SMALL - 1), (BIG, BIG - 1), (BIG, 0), (BIG, BIG / 2)]
-        .into_iter().map(|(n, at)| (n, at, table(n, at))).collect();
+        .into_iter()
+        .map(|(n, at)| (n, at, table(n, at)))
+        .collect();
     let mut fails: Vec<String> = Vec::new();
     for (overflow, qs) in [(true, OVERFLOW), (false, CLEAN)] {
         for q in qs {
@@ -149,7 +163,11 @@ fn int_overflow() {
                     };
                     let same = first.as_ref().map_or(true, |f| *f == r);
                     if !good || !same {
-                        fails.push(format!("{q} | n={n} at={at} general={fg} novec={nv} | {}{}", short(&r), if same { "" } else { " (differs)" }));
+                        fails.push(format!(
+                            "{q} | n={n} at={at} general={fg} novec={nv} | {}{}",
+                            short(&r),
+                            if same { "" } else { " (differs)" }
+                        ));
                         break;
                     }
                     first.get_or_insert(r);

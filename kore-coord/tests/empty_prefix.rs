@@ -19,20 +19,34 @@ fn dir_with(tag: &str, files: &[&str]) -> std::path::PathBuf {
 }
 
 fn kinds(b: &DataBlock) -> Vec<(String, &'static str)> {
-    b.columns.iter().map(|c| (c.name.clone(), match c.data {
-        ColumnData::Int64(_) => "int", ColumnData::Float64(_) => "float", ColumnData::Bool(_) => "bool",
-        ColumnData::Str(_) | ColumnData::StrDict { .. } => "text",
-    })).collect()
+    b.columns
+        .iter()
+        .map(|c| {
+            (
+                c.name.clone(),
+                match c.data {
+                    ColumnData::Int64(_) => "int",
+                    ColumnData::Float64(_) => "float",
+                    ColumnData::Bool(_) => "bool",
+                    ColumnData::Str(_) | ColumnData::StrDict { .. } => "text",
+                },
+            )
+        })
+        .collect()
 }
 
 fn want() -> Vec<(String, &'static str)> {
     [("id", "int"), ("f", "float"), ("s", "text"), ("d", "text"), ("ts", "text"), ("b", "bool"), ("dec", "text")]
-        .iter().map(|(n, k)| (n.to_string(), *k)).collect()
+        .iter()
+        .map(|(n, k)| (n.to_string(), *k))
+        .collect()
 }
 
 #[test]
 fn prefix_of_empty_files_keeps_schema() {
-    for (tag, files) in [("one_rg", &["empty"][..]), ("no_rg", &["empty_norg"][..]), ("both", &["empty_norg", "empty"][..])] {
+    for (tag, files) in
+        [("one_rg", &["empty"][..]), ("no_rg", &["empty_norg"][..]), ("both", &["empty_norg", "empty"][..])]
+    {
         let dir = dir_with(tag, files);
         for filter in [None, Some("id > 1".to_string())] {
             let o = PrefixScan { filter: filter.clone(), threads: 2, ..Default::default() };
@@ -48,7 +62,9 @@ fn prefix_of_empty_files_keeps_schema() {
 #[test]
 fn prefix_with_empty_and_full_files() {
     let dir = dir_with("mixed", &["empty_norg", "small", "empty"]);
-    let (b, _) = scan_parquet_prefix(Arc::new(LocalStore::new(&dir)), "", &PrefixScan { threads: 2, ..Default::default() }).unwrap();
+    let (b, _) =
+        scan_parquet_prefix(Arc::new(LocalStore::new(&dir)), "", &PrefixScan { threads: 2, ..Default::default() })
+            .unwrap();
     assert_eq!(b.num_rows, 3);
     assert_eq!(kinds(&b), want());
     std::fs::remove_dir_all(&dir).ok();

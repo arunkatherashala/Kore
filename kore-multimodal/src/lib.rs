@@ -38,9 +38,7 @@ pub struct TextEncoder {
 
 impl TextEncoder {
     pub fn encode(&self, text: &str) -> Vec<f32> {
-        (0..384)
-            .map(|i| (text.len() as f32 * i as f32 / 384.0).sin())
-            .collect()
+        (0..384).map(|i| (text.len() as f32 * i as f32 / 384.0).sin()).collect()
     }
 }
 
@@ -71,10 +69,7 @@ impl MultimodalEncoder {
     pub fn new() -> Self {
         MultimodalEncoder {
             text_encoder: TextEncoder { vocab_size: 50000 },
-            image_encoder: ImageEncoder {
-                width: 224,
-                height: 224,
-            },
+            image_encoder: ImageEncoder { width: 224, height: 224 },
             audio_encoder: AudioEncoder { sample_rate: 16000 },
         }
     }
@@ -109,9 +104,7 @@ pub struct MultimodalAligner {
 
 impl MultimodalAligner {
     pub fn new() -> Self {
-        MultimodalAligner {
-            embeddings: HashMap::new(),
-        }
+        MultimodalAligner { embeddings: HashMap::new() }
     }
 
     pub fn add_embedding(&mut self, emb: MultimodalEmbedding) {

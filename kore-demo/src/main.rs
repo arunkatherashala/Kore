@@ -60,14 +60,10 @@ fn main() {
 
     let parquet_path = std::env::temp_dir().join("kore_demo_orders.parquet");
     let t0 = Instant::now();
-    kore_parquet::ParquetWriter::write_file(
-        &ctx.get("orders").unwrap(),
-        &parquet_path,
-    ).expect("write parquet");
+    kore_parquet::ParquetWriter::write_file(&ctx.get("orders").unwrap(), &parquet_path).expect("write parquet");
     let write_ms = t0.elapsed().as_millis();
     let file_size = std::fs::metadata(&parquet_path).map(|m| m.len()).unwrap_or(0);
-    println!("  Wrote {} orders to Parquet: {} bytes in {}ms",
-        n, file_size, write_ms);
+    println!("  Wrote {} orders to Parquet: {} bytes in {}ms", n, file_size, write_ms);
 
     let t0 = Instant::now();
     let loaded = kore_parquet::ParquetReader::new(&parquet_path).read().expect("read parquet");
@@ -100,7 +96,9 @@ fn main() {
 
         // Wait for workers
         for _ in 0..100 {
-            if coord.worker_count() >= 3 { break; }
+            if coord.worker_count() >= 3 {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         println!("  {} workers registered", coord.worker_count());
@@ -108,12 +106,15 @@ fn main() {
         // Distributed queries
         let data = generate_orders(50_000);
         let t0 = Instant::now();
-        let result = coord.execute_distributed(
-            "SELECT region, SUM(amount) AS total, COUNT(*) AS cnt FROM sales GROUP BY region",
-            "sales",
-            data.clone(),
-            Some("SELECT region, SUM(total) AS total, SUM(cnt) AS cnt FROM merged GROUP BY region"),
-        ).await.expect("distributed GROUP BY");
+        let result = coord
+            .execute_distributed(
+                "SELECT region, SUM(amount) AS total, COUNT(*) AS cnt FROM sales GROUP BY region",
+                "sales",
+                data.clone(),
+                Some("SELECT region, SUM(total) AS total, SUM(cnt) AS cnt FROM merged GROUP BY region"),
+            )
+            .await
+            .expect("distributed GROUP BY");
         println!("  Distributed GROUP BY (50K rows, 3 workers): {:?}", t0.elapsed());
         print_block("Distributed Revenue by Region", &result);
 
@@ -121,22 +122,40 @@ fn main() {
         let dim = DataBlock {
             num_rows: 5,
             columns: vec![
-                Column { name: "region".into(), data: ColumnData::Str(vec![
-                    Some("US".into()), Some("EU".into()), Some("AP".into()),
-                    Some("SA".into()), Some("AF".into()),
-                ])},
-                Column { name: "manager".into(), data: ColumnData::Str(vec![
-                    Some("Alice".into()), Some("Bob".into()), Some("Chen".into()),
-                    Some("Diana".into()), Some("Emeka".into()),
-                ])},
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str(vec![
+                        Some("US".into()),
+                        Some("EU".into()),
+                        Some("AP".into()),
+                        Some("SA".into()),
+                        Some("AF".into()),
+                    ]),
+                },
+                Column {
+                    name: "manager".into(),
+                    data: ColumnData::Str(vec![
+                        Some("Alice".into()),
+                        Some("Bob".into()),
+                        Some("Chen".into()),
+                        Some("Diana".into()),
+                        Some("Emeka".into()),
+                    ]),
+                },
             ],
         };
 
         let t0 = Instant::now();
-        let join_result = coord.execute_broadcast_join(
-            "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region",
-            "fact", data, "dim", dim,
-        ).await.expect("broadcast join");
+        let join_result = coord
+            .execute_broadcast_join(
+                "SELECT * FROM fact INNER JOIN dim ON fact.region = dim.region",
+                "fact",
+                data,
+                "dim",
+                dim,
+            )
+            .await
+            .expect("broadcast join");
         println!("  Broadcast JOIN (50K x 5): {:?} → {} rows", t0.elapsed(), join_result.num_rows);
     });
 
@@ -170,16 +189,33 @@ fn generate_orders(n: usize) -> DataBlock {
     let regions = ["US", "EU", "AP", "SA", "AF"];
     let products = ["Widget", "Gadget", "Doohickey", "Gizmo", "Thingamajig"];
     let mut seed: u64 = 42;
-    let mut next = || -> u64 { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1); seed >> 33 };
+    let mut next = || -> u64 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 33
+    };
 
     DataBlock {
         num_rows: n,
         columns: vec![
             Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64 + 1)).collect()) },
-            Column { name: "region".into(), data: ColumnData::Str((0..n).map(|_| Some(regions[next() as usize % 5].into())).collect()) },
-            Column { name: "product".into(), data: ColumnData::Str((0..n).map(|_| Some(products[next() as usize % 5].into())).collect()) },
-            Column { name: "amount".into(), data: ColumnData::Float64((0..n).map(|_| Some((next() % 1000) as f64 + (next() % 100) as f64 / 100.0)).collect()) },
-            Column { name: "quantity".into(), data: ColumnData::Int64((0..n).map(|_| Some((next() % 50 + 1) as i64)).collect()) },
+            Column {
+                name: "region".into(),
+                data: ColumnData::Str((0..n).map(|_| Some(regions[next() as usize % 5].into())).collect()),
+            },
+            Column {
+                name: "product".into(),
+                data: ColumnData::Str((0..n).map(|_| Some(products[next() as usize % 5].into())).collect()),
+            },
+            Column {
+                name: "amount".into(),
+                data: ColumnData::Float64(
+                    (0..n).map(|_| Some((next() % 1000) as f64 + (next() % 100) as f64 / 100.0)).collect(),
+                ),
+            },
+            Column {
+                name: "quantity".into(),
+                data: ColumnData::Int64((0..n).map(|_| Some((next() % 50 + 1) as i64)).collect()),
+            },
         ],
     }
 }
@@ -208,22 +244,31 @@ fn print_block(_label: &str, block: &DataBlock) {
 
     let mut rows: Vec<Vec<String>> = Vec::new();
     for r in 0..show_rows {
-        let row: Vec<String> = block.columns.iter().enumerate().map(|(ci, col)| {
-            let val = format_value(&col.data, r);
-            if val.len() > widths[ci] { widths[ci] = val.len(); }
-            val
-        }).collect();
+        let row: Vec<String> = block
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(ci, col)| {
+                let val = format_value(&col.data, r);
+                if val.len() > widths[ci] {
+                    widths[ci] = val.len();
+                }
+                val
+            })
+            .collect();
         rows.push(row);
     }
 
     let sep: String = widths.iter().map(|w| "─".repeat(w + 2)).collect::<Vec<_>>().join("┼");
-    let header: String = headers.iter().zip(&widths).map(|(h, w)| format!(" {:>width$} ", h, width = w)).collect::<Vec<_>>().join("│");
+    let header: String =
+        headers.iter().zip(&widths).map(|(h, w)| format!(" {:>width$} ", h, width = w)).collect::<Vec<_>>().join("│");
 
     println!("    ┌{sep}┐");
     println!("    │{header}│");
     println!("    ├{sep}┤");
     for row in &rows {
-        let line: String = row.iter().zip(&widths).map(|(v, w)| format!(" {:>width$} ", v, width = w)).collect::<Vec<_>>().join("│");
+        let line: String =
+            row.iter().zip(&widths).map(|(v, w)| format!(" {:>width$} ", v, width = w)).collect::<Vec<_>>().join("│");
         println!("    │{line}│");
     }
     println!("    └{sep}┘");
@@ -238,6 +283,8 @@ fn format_value(data: &ColumnData, idx: usize) -> String {
         ColumnData::Float64(v) => v.get(idx).and_then(|x| *x).map(|v| format!("{:.2}", v)).unwrap_or("NULL".into()),
         ColumnData::Str(v) => v.get(idx).and_then(|x| x.clone()).unwrap_or("NULL".into()),
         ColumnData::Bool(v) => v.get(idx).and_then(|x| *x).map(|v| v.to_string()).unwrap_or("NULL".into()),
-        ColumnData::StrDict { codes, dict } => codes.get(idx).map(|&c| dict[c as usize].clone()).unwrap_or("NULL".into()),
+        ColumnData::StrDict { codes, dict } => {
+            codes.get(idx).map(|&c| dict[c as usize].clone()).unwrap_or("NULL".into())
+        }
     }
 }

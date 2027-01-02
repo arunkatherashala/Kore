@@ -59,11 +59,19 @@ pub struct FileIndexReport {
 }
 
 /// Counts requests and bytes on the way to the real store.
-struct Counted { inner: Arc<dyn ObjectStore>, requests: AtomicUsize, bytes: AtomicUsize }
+struct Counted {
+    inner: Arc<dyn ObjectStore>,
+    requests: AtomicUsize,
+    bytes: AtomicUsize,
+}
 
 impl ObjectStore for Counted {
-    fn store_name(&self) -> &str { self.inner.store_name() }
-    fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.inner.put(p, d) }
+    fn store_name(&self) -> &str {
+        self.inner.store_name()
+    }
+    fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> {
+        self.inner.put(p, d)
+    }
     fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> {
         let v = self.inner.get(p)?;
         self.requests.fetch_add(1, Ordering::Relaxed);
@@ -76,18 +84,31 @@ impl ObjectStore for Counted {
         self.bytes.fetch_add(v.len(), Ordering::Relaxed);
         Ok(v)
     }
-    fn object_size(&self, p: &str) -> Result<u64, KoreError> { self.inner.object_size(p) }
-    fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
-    fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> { self.inner.list(p) }
+    fn object_size(&self, p: &str) -> Result<u64, KoreError> {
+        self.inner.object_size(p)
+    }
+    fn delete(&self, p: &str) -> Result<(), KoreError> {
+        self.inner.delete(p)
+    }
+    fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> {
+        self.inner.list(p)
+    }
 }
 
 /// Distinct keys of `key_col` per row group of one object.
-fn object_keys(store: &Arc<dyn ObjectStore>, path: &str, size: u64, key_col: &str, tail_guess: u64)
-    -> Result<(Vec<(i64, u32)>, usize, String), KoreError>
-{
+fn object_keys(
+    store: &Arc<dyn ObjectStore>,
+    path: &str,
+    size: u64,
+    key_col: &str,
+    tail_guess: u64,
+) -> Result<(Vec<(i64, u32)>, usize, String), KoreError> {
     use arrow_schema::DataType as A;
     let mut t = LazyParquetTable::open_sized(store.clone(), path, size, tail_guess)?;
-    let ci = t.columns().iter().position(|c| c.eq_ignore_ascii_case(key_col))
+    let ci = t
+        .columns()
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case(key_col))
         .ok_or_else(|| KoreError::InvalidArgument(format!("{path}: no column {key_col}")))?;
     let name = t.columns()[ci].clone();
     if let Some(ty) = t.arrow_types().and_then(|v| v.get(ci)) {
@@ -115,11 +136,16 @@ fn object_keys(store: &Arc<dyn ObjectStore>, path: &str, size: u64, key_col: &st
 
 /// Read `key_col` of every `.parquet` object under `prefixes` and index which objects / row groups hold each key.
 pub fn build_file_index(
-    store: Arc<dyn ObjectStore>, prefixes: &[String], key_col: &str, threads: usize, tail_guess: u64,
+    store: Arc<dyn ObjectStore>,
+    prefixes: &[String],
+    key_col: &str,
+    threads: usize,
+    tail_guess: u64,
 ) -> Result<(FileIndex, FileIndexReport), KoreError> {
     let t0 = Instant::now();
     let listed = list_prefixes(&store, prefixes)?;
-    let mut rep = FileIndexReport { objects: listed.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
+    let mut rep =
+        FileIndexReport { objects: listed.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
     let counted = Arc::new(Counted { inner: store, requests: AtomicUsize::new(0), bytes: AtomicUsize::new(0) });
     let cstore: Arc<dyn ObjectStore> = counted.clone();
     let t1 = Instant::now();
@@ -133,17 +159,31 @@ pub fn build_file_index(
         std::thread::scope(|s| {
             for _ in 0..workers.clamp(1, 1024).min(todo.len().max(1)) {
                 s.spawn(|| loop {
-                    if first_err.lock().map(|e| e.is_some()).unwrap_or(true) { return; }
+                    if first_err.lock().map(|e| e.is_some()).unwrap_or(true) {
+                        return;
+                    }
                     let j = next.fetch_add(1, Ordering::Relaxed);
-                    if j >= todo.len() { return; }
+                    if j >= todo.len() {
+                        return;
+                    }
                     let i = todo[j];
                     let o = &listed[i];
                     match object_keys(&cstore, &o.path, o.size_bytes as u64, key_col, tail_guess) {
                         Ok((ks, rows, name)) => parts.lock().unwrap().push((i as u32, ks, rows, name)),
-                        Err(e) if !last && !format!("{e}").contains("not an integer") && !format!("{e}").contains("no column") => {
+                        Err(e)
+                            if !last
+                                && !format!("{e}").contains("not an integer")
+                                && !format!("{e}").contains("no column") =>
+                        {
                             failed.lock().unwrap().push(i);
                         }
-                        Err(e) => { first_err.lock().unwrap().get_or_insert(KoreError::InvalidArgument(format!("{}: {e}", o.path))); return; }
+                        Err(e) => {
+                            first_err
+                                .lock()
+                                .unwrap()
+                                .get_or_insert(KoreError::InvalidArgument(format!("{}: {e}", o.path)));
+                            return;
+                        }
                     }
                 });
             }
@@ -153,12 +193,16 @@ pub fn build_file_index(
     run(&all, threads, false);
     for workers in [16usize, 4] {
         let todo = std::mem::take(&mut *failed.lock().unwrap());
-        if todo.is_empty() || first_err.lock().unwrap().is_some() { break; }
+        if todo.is_empty() || first_err.lock().unwrap().is_some() {
+            break;
+        }
         rep.retried += todo.len();
         std::thread::sleep(std::time::Duration::from_secs(2));
         run(&todo, workers, workers == 4);
     }
-    if let Some(e) = first_err.into_inner().unwrap() { return Err(e); }
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
     let mut postings = Vec::new();
     let mut col_name: Option<String> = None;
     for (oi, ks, rows, name) in parts.into_inner().unwrap() {
@@ -171,14 +215,31 @@ pub fn build_file_index(
     rep.distinct_keys = {
         let mut n = 0usize;
         let mut last = None;
-        for p in &postings { if last != Some(p.0) { n += 1; last = Some(p.0); } }
+        for p in &postings {
+            if last != Some(p.0) {
+                n += 1;
+                last = Some(p.0);
+            }
+        }
         n
     };
     rep.requests = counted.requests.load(Ordering::Relaxed);
     rep.bytes_fetched = counted.bytes.load(Ordering::Relaxed) as u64;
     rep.build_ms = t1.elapsed().as_secs_f64() * 1e3;
-    let objects = listed.into_iter().map(|o| IndexedObject { path: o.path, size: o.size_bytes as u64, modified: o.modified }).collect();
-    Ok((FileIndex { source: String::new(), key_col: col_name.unwrap_or_else(|| key_col.to_string()), prefixes: prefixes.to_vec(), objects, postings }, rep))
+    let objects = listed
+        .into_iter()
+        .map(|o| IndexedObject { path: o.path, size: o.size_bytes as u64, modified: o.modified })
+        .collect();
+    Ok((
+        FileIndex {
+            source: String::new(),
+            key_col: col_name.unwrap_or_else(|| key_col.to_string()),
+            prefixes: prefixes.to_vec(),
+            objects,
+            postings,
+        },
+        rep,
+    ))
 }
 
 impl FileIndex {
@@ -189,10 +250,14 @@ impl FileIndex {
             let lo = self.postings.partition_point(|p| p.0 < k);
             for p in self.postings[lo..].iter().take_while(|p| p.0 == k) {
                 let v = out.entry(p.1).or_default();
-                if !v.contains(&(p.2 as usize)) { v.push(p.2 as usize); }
+                if !v.contains(&(p.2 as usize)) {
+                    v.push(p.2 as usize);
+                }
             }
         }
-        for v in out.values_mut() { v.sort_unstable(); }
+        for v in out.values_mut() {
+            v.sort_unstable();
+        }
         out
     }
 
@@ -204,9 +269,8 @@ impl FileIndex {
     /// Written to `<path>.tmp` and renamed, so a reader never sees half a file.
     pub fn save(&self, path: &Path) -> Result<(), KoreError> {
         let io = |e: std::io::Error| KoreError::InvalidArgument(format!("file index {}: {e}", path.display()));
-        let mut meta = vec![
-            format!("format={FORMAT}"), format!("source={}", self.source), format!("key_col={}", self.key_col),
-        ];
+        let mut meta =
+            vec![format!("format={FORMAT}"), format!("source={}", self.source), format!("key_col={}", self.key_col)];
         meta.extend(self.prefixes.iter().map(|p| format!("prefix={p}")));
         let (m, o, p) = (meta.len(), self.objects.len(), self.postings.len());
         let n = m + o + p;
@@ -217,18 +281,36 @@ impl FileIndex {
         let mut size = Vec::with_capacity(n);
         let mut modified = Vec::with_capacity(n);
         for t in meta {
-            key.push(None); obj.push(None); rg.push(None); text.push(Some(t)); size.push(None); modified.push(None);
+            key.push(None);
+            obj.push(None);
+            rg.push(None);
+            text.push(Some(t));
+            size.push(None);
+            modified.push(None);
         }
         for (i, x) in self.objects.iter().enumerate() {
-            key.push(None); obj.push(Some(i as i64)); rg.push(None); text.push(Some(x.path.clone()));
-            size.push(Some(x.size as i64)); modified.push(x.modified.map(|v| v as i64));
+            key.push(None);
+            obj.push(Some(i as i64));
+            rg.push(None);
+            text.push(Some(x.path.clone()));
+            size.push(Some(x.size as i64));
+            modified.push(x.modified.map(|v| v as i64));
         }
         for &(k, ob, g) in &self.postings {
-            key.push(Some(k)); obj.push(Some(ob as i64)); rg.push(Some(g as i64)); text.push(None); size.push(None); modified.push(None);
+            key.push(Some(k));
+            obj.push(Some(ob as i64));
+            rg.push(Some(g as i64));
+            text.push(None);
+            size.push(None);
+            modified.push(None);
         }
         let block = DataBlock::new(vec![
-            Column::int64("key", key), Column::int64("obj", obj), Column::int64("rg", rg),
-            Column::str_col("text", text), Column::int64("size", size), Column::int64("modified", modified),
+            Column::int64("key", key),
+            Column::int64("obj", obj),
+            Column::int64("rg", rg),
+            Column::str_col("text", text),
+            Column::int64("size", size),
+            Column::int64("modified", modified),
         ])?;
         let tmp = path.with_extension("tmp");
         kore_store::KoreWriter::write_file(&tmp, &block).map_err(io)?;
@@ -238,14 +320,22 @@ impl FileIndex {
     pub fn load(path: &Path) -> Result<Self, KoreError> {
         let bad = |m: String| KoreError::InvalidArgument(format!("file index {}: {m}", path.display()));
         let b = kore_store::KoreReader::read_file(path).map_err(|e| bad(e.to_string()))?;
-        let col = |name: &str| b.column(name).map(|c| &c.data).ok_or_else(|| bad(format!("not a KORE file index: no column {name}")));
+        let col = |name: &str| {
+            b.column(name).map(|c| &c.data).ok_or_else(|| bad(format!("not a KORE file index: no column {name}")))
+        };
         let int = |name: &str| match col(name)? {
             ColumnData::Int64(v) => Ok(v),
             _ => Err(bad(format!("column {name} is not an integer column"))),
         };
         let (key, obj, rg, size, modified) = (int("key")?, int("obj")?, int("rg")?, int("size")?, int("modified")?);
         let text = col("text")?;
-        let mut ix = FileIndex { source: String::new(), key_col: String::new(), prefixes: vec![], objects: vec![], postings: vec![] };
+        let mut ix = FileIndex {
+            source: String::new(),
+            key_col: String::new(),
+            prefixes: vec![],
+            objects: vec![],
+            postings: vec![],
+        };
         let mut format = None;
         for r in 0..b.num_rows {
             match (key[r], obj[r]) {
@@ -260,20 +350,32 @@ impl FileIndex {
                     }
                 }
                 (None, Some(o)) => {
-                    if o as usize != ix.objects.len() { return Err(bad(format!("object row {r} has number {o}, expected {}", ix.objects.len()))); }
+                    if o as usize != ix.objects.len() {
+                        return Err(bad(format!("object row {r} has number {o}, expected {}", ix.objects.len())));
+                    }
                     let path = text.get_str(r).ok_or_else(|| bad(format!("object {o} has no path")))?.to_string();
-                    ix.objects.push(IndexedObject { path, size: size[r].unwrap_or(0) as u64, modified: modified[r].map(|v| v as u64) });
+                    ix.objects.push(IndexedObject {
+                        path,
+                        size: size[r].unwrap_or(0) as u64,
+                        modified: modified[r].map(|v| v as u64),
+                    });
                 }
                 (Some(k), Some(o)) => {
-                    if o < 0 || o as usize >= ix.objects.len() { return Err(bad(format!("posting row {r} points at object {o} of {}", ix.objects.len()))); }
+                    if o < 0 || o as usize >= ix.objects.len() {
+                        return Err(bad(format!("posting row {r} points at object {o} of {}", ix.objects.len())));
+                    }
                     let g = rg[r].ok_or_else(|| bad(format!("posting row {r} has no row group")))?;
                     ix.postings.push((k, o as u32, g as u32));
                 }
                 (Some(_), None) => return Err(bad(format!("row {r} has a key but no object"))),
             }
         }
-        if format.as_deref() != Some(FORMAT) { return Err(bad(format!("not a KORE file index (format {format:?}, expected {FORMAT})"))); }
-        if !ix.postings.windows(2).all(|w| w[0] <= w[1]) { return Err(bad("postings are not sorted".into())); }
+        if format.as_deref() != Some(FORMAT) {
+            return Err(bad(format!("not a KORE file index (format {format:?}, expected {FORMAT})")));
+        }
+        if !ix.postings.windows(2).all(|w| w[0] <= w[1]) {
+            return Err(bad("postings are not sorted".into()));
+        }
         Ok(ix)
     }
 }
@@ -292,7 +394,11 @@ pub struct IndexedScanReport {
 /// Rows with `key_col IN (keys)` (and `opts.filter`, if any) from the objects the index points at. With `verify`,
 /// objects that are new or changed since the index was built are scanned too, so the result is exact.
 pub fn scan_with_file_index(
-    store: Arc<dyn ObjectStore>, idx: &FileIndex, keys: &[i64], opts: &PrefixScan, verify: bool,
+    store: Arc<dyn ObjectStore>,
+    idx: &FileIndex,
+    keys: &[i64],
+    opts: &PrefixScan,
+    verify: bool,
 ) -> Result<(DataBlock, IndexedScanReport), KoreError> {
     let t0 = Instant::now();
     let mut out = IndexedScanReport { verified: verify, ..Default::default() };
@@ -317,7 +423,10 @@ pub fn scan_with_file_index(
                         out.objects_changed += 1;
                     }
                 }
-                None => { work.push((o.path.clone(), o.size_bytes as u64, None)); out.objects_changed += 1; }
+                None => {
+                    work.push((o.path.clone(), o.size_bytes as u64, None));
+                    out.objects_changed += 1;
+                }
             }
         }
         out.objects_gone = idx.objects.iter().filter(|o| !now.contains_key(o.path.as_str())).count();
@@ -329,19 +438,29 @@ pub fn scan_with_file_index(
         }
         out.objects_from_index = work.len();
     }
-    let in_list = if keys.is_empty() { "NULL".to_string() } else { keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ") };
+    let in_list = if keys.is_empty() {
+        "NULL".to_string()
+    } else {
+        keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")
+    };
     let key_pred = format!("{} IN ({in_list})", idx.key_col);
     let filter = match &opts.filter {
         Some(f) if !f.trim().is_empty() => format!("({key_pred}) AND ({f})"),
         _ => key_pred,
     };
     let o2 = PrefixScan { filter: Some(filter), ..opts.clone() };
-    let rep = PrefixScanReport { prefixes: idx.prefixes.len(), list_ms: t0.elapsed().as_secs_f64() * 1e3, ..Default::default() };
+    let rep = PrefixScanReport {
+        prefixes: idx.prefixes.len(),
+        list_ms: t0.elapsed().as_secs_f64() * 1e3,
+        ..Default::default()
+    };
     if work.is_empty() {
         // no object holds a key: read one object's first row group so the empty result has the right columns
         let o = idx.objects.first().ok_or_else(|| KoreError::InvalidArgument("file index has no objects".into()))?;
         work.push((o.path.clone(), o.size, Some(vec![0])));
-        if listed.is_empty() { listed.push(ObjectMeta { path: o.path.clone(), size_bytes: o.size as usize, modified: o.modified }); }
+        if listed.is_empty() {
+            listed.push(ObjectMeta { path: o.path.clone(), size_bytes: o.size as usize, modified: o.modified });
+        }
     }
     let (block, scan) = scan_objects(store, &listed, work, &o2, rep)?;
     out.scan = scan;
@@ -362,12 +481,16 @@ mod tests {
         for k in 0..6i32 {
             let d = base.join(if k < 3 { "LoadDate=2026-01-02" } else { "LoadDate=2026-01-05" });
             std::fs::create_dir_all(&d).unwrap();
-            let ids: Int32Array = (0..300).map(|i| if i % 37 == 5 { None } else { Some((k * 7 + i) % 50 + if k == 5 { 1000 } else { 0 }) }).collect();
+            let ids: Int32Array = (0..300)
+                .map(|i| if i % 37 == 5 { None } else { Some((k * 7 + i) % 50 + if k == 5 { 1000 } else { 0 }) })
+                .collect();
             let q: Float64Array = (0..300).map(|i| Some((k * 1000 + i) as f64 / 4.0)).collect();
             let t: StringArray = (0..300).map(|i| Some(format!("T{k}_{i}"))).collect();
-            let cols: Vec<(&str, ArrayRef)> = vec![("ItemId", Arc::new(ids)), ("Quantity", Arc::new(q)), ("Tag", Arc::new(t))];
+            let cols: Vec<(&str, ArrayRef)> =
+                vec![("ItemId", Arc::new(ids)), ("Quantity", Arc::new(q)), ("Tag", Arc::new(t))];
             let b = RecordBatch::try_from_iter(cols).unwrap();
-            let props = parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(100)).build();
+            let props =
+                parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(100)).build();
             let f = std::fs::File::create(d.join(format!("part-{k:05}.parquet"))).unwrap();
             let mut w = parquet::arrow::ArrowWriter::try_new(f, b.schema(), Some(props)).unwrap();
             w.write(&b).unwrap();
@@ -376,12 +499,14 @@ mod tests {
         base
     }
 
-    fn prefixes() -> Vec<String> { vec!["LoadDate=2026-01-02".into(), "LoadDate=2026-01-05".into()] }
+    fn prefixes() -> Vec<String> {
+        vec!["LoadDate=2026-01-02".into(), "LoadDate=2026-01-05".into()]
+    }
 
     fn rows(b: &DataBlock) -> Vec<String> {
-        let mut v: Vec<String> = (0..b.num_rows).map(|r| {
-            b.select_rows(&[r]).columns.iter().map(|c| format!("{:?}", c.data)).collect::<Vec<_>>().join("|")
-        }).collect();
+        let mut v: Vec<String> = (0..b.num_rows)
+            .map(|r| b.select_rows(&[r]).columns.iter().map(|c| format!("{:?}", c.data)).collect::<Vec<_>>().join("|"))
+            .collect();
         v.sort();
         v
     }
@@ -401,9 +526,21 @@ mod tests {
         idx.save(&file).unwrap();
         let idx2 = FileIndex::load(&file).unwrap();
         assert_eq!(idx, idx2);
-        for (keys, extra) in [(vec![3i64], None), (vec![1003, 7, 49, 77777], None), (vec![12, 13], Some("Quantity > 1000")), (vec![], None)] {
-            let in_list = if keys.is_empty() { "NULL".into() } else { keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ") };
-            let f = match extra { Some(e) => format!("ItemId IN ({in_list}) AND {e}"), None => format!("ItemId IN ({in_list})") };
+        for (keys, extra) in [
+            (vec![3i64], None),
+            (vec![1003, 7, 49, 77777], None),
+            (vec![12, 13], Some("Quantity > 1000")),
+            (vec![], None),
+        ] {
+            let in_list = if keys.is_empty() {
+                "NULL".into()
+            } else {
+                keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")
+            };
+            let f = match extra {
+                Some(e) => format!("ItemId IN ({in_list}) AND {e}"),
+                None => format!("ItemId IN ({in_list})"),
+            };
             let want = full(&base, &f);
             for verify in [false, true] {
                 let o = PrefixScan { filter: extra.map(String::from), ..Default::default() };
@@ -421,17 +558,40 @@ mod tests {
     fn test_f2_verify_scans_new_and_changed_objects() {
         let base = fixture("f2");
         /// LocalStore with a settable modified time per key (LocalStore lists none).
-        struct Timed { inner: LocalStore, stamp: Mutex<HashMap<String, u64>> }
+        struct Timed {
+            inner: LocalStore,
+            stamp: Mutex<HashMap<String, u64>>,
+        }
         impl ObjectStore for Timed {
-            fn store_name(&self) -> &str { "timed" }
-            fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> { self.inner.put(p, d) }
-            fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> { self.inner.get(p) }
-            fn get_range(&self, p: &str, s: u64, l: usize) -> Result<Vec<u8>, KoreError> { self.inner.get_range(p, s, l) }
-            fn object_size(&self, p: &str) -> Result<u64, KoreError> { self.inner.object_size(p) }
-            fn delete(&self, p: &str) -> Result<(), KoreError> { self.inner.delete(p) }
+            fn store_name(&self) -> &str {
+                "timed"
+            }
+            fn put(&self, p: &str, d: &[u8]) -> Result<(), KoreError> {
+                self.inner.put(p, d)
+            }
+            fn get(&self, p: &str) -> Result<Vec<u8>, KoreError> {
+                self.inner.get(p)
+            }
+            fn get_range(&self, p: &str, s: u64, l: usize) -> Result<Vec<u8>, KoreError> {
+                self.inner.get_range(p, s, l)
+            }
+            fn object_size(&self, p: &str) -> Result<u64, KoreError> {
+                self.inner.object_size(p)
+            }
+            fn delete(&self, p: &str) -> Result<(), KoreError> {
+                self.inner.delete(p)
+            }
             fn list(&self, p: &str) -> Result<Vec<ObjectMeta>, KoreError> {
                 let st = self.stamp.lock().unwrap();
-                Ok(self.inner.list(p)?.into_iter().map(|mut o| { o.modified = Some(*st.get(&o.path).unwrap_or(&1)); o }).collect())
+                Ok(self
+                    .inner
+                    .list(p)?
+                    .into_iter()
+                    .map(|mut o| {
+                        o.modified = Some(*st.get(&o.path).unwrap_or(&1));
+                        o
+                    })
+                    .collect())
             }
         }
         let timed = Arc::new(Timed { inner: LocalStore::new(&base), stamp: Mutex::new(HashMap::new()) });
@@ -476,7 +636,8 @@ mod tests {
         std::fs::write(&bad, b"nope").unwrap();
         assert!(FileIndex::load(&bad).is_err());
         // a valid .kore table that is not an index
-        let other = DataBlock::new(vec![Column::int64("key", vec![Some(1)]), Column::int64("obj", vec![None])]).unwrap();
+        let other =
+            DataBlock::new(vec![Column::int64("key", vec![Some(1)]), Column::int64("obj", vec![None])]).unwrap();
         kore_store::KoreWriter::write_file(&bad, &other).unwrap();
         let e = FileIndex::load(&bad).unwrap_err();
         assert!(format!("{e}").contains("not a KORE file index"), "{e}");

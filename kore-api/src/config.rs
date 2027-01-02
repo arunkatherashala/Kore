@@ -42,10 +42,7 @@ fn long_enough(name: &str, value: &str, min: usize) -> Result<(), String> {
 
 impl Config {
     /// `args` excludes the program name; `env` looks up an environment variable.
-    pub fn from_sources(
-        args: &[String],
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, String> {
+    pub fn from_sources(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let var = |k: &str| env(k).filter(|v| !v.is_empty());
         let mut bind = var("KORE_BIND");
         let mut no_auth = false;
@@ -95,12 +92,8 @@ impl Config {
         };
 
         match (configured, no_auth) {
-            (true, true) => {
-                return Err("--insecure-no-auth conflicts with configured credentials".into())
-            }
-            (false, false) => {
-                return Err(format!("no authentication configured for {addr}; {HELP}"))
-            }
+            (true, true) => return Err("--insecure-no-auth conflicts with configured credentials".into()),
+            (false, false) => return Err(format!("no authentication configured for {addr}; {HELP}")),
             (false, true) if !ip.is_loopback() => {
                 return Err(format!("--insecure-no-auth is loopback only, refusing {addr}; {HELP}"))
             }
@@ -114,12 +107,9 @@ impl Config {
                 continue;
             }
             if o.contains('*') || !o.contains("://") {
-                return Err(format!(
-                    "bad KORE_CORS_ORIGINS entry {o:?}: list exact origins, no wildcard"
-                ));
+                return Err(format!("bad KORE_CORS_ORIGINS entry {o:?}: list exact origins, no wildcard"));
             }
-            cors_origins
-                .push(HeaderValue::from_str(o).map_err(|_| format!("bad CORS origin {o:?}"))?);
+            cors_origins.push(HeaderValue::from_str(o).map_err(|_| format!("bad CORS origin {o:?}"))?);
         }
 
         Ok(Self { addr, cors_origins, token, login })
@@ -135,9 +125,7 @@ impl Config {
     }
 
     pub(crate) fn password_matches(&self, user: &str, password: &str) -> bool {
-        self.login.as_ref().is_some_and(|l| {
-            (digest(user).ct_eq(&l.user) & digest(password).ct_eq(&l.password)).into()
-        })
+        self.login.as_ref().is_some_and(|l| (digest(user).ct_eq(&l.user) & digest(password).ct_eq(&l.password)).into())
     }
 
     pub(crate) fn jwt_secret(&self) -> Option<&str> {

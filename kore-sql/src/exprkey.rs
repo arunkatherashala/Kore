@@ -11,10 +11,17 @@ use kore_core::{ColumnData, DataBlock};
 fn lookup<'a>(block: &'a DataBlock, e: &Expr) -> Option<&'a ColumnData> {
     let name = crate::rewrite::col_ref(e)?;
     let found = if name.contains('.') {
-        block.columns.iter().find(|c| c.name == name).or_else(|| block.columns.iter().find(|c| c.name.eq_ignore_ascii_case(&name)))
+        block
+            .columns
+            .iter()
+            .find(|c| c.name == name)
+            .or_else(|| block.columns.iter().find(|c| c.name.eq_ignore_ascii_case(&name)))
     } else {
         let suffix = format!(".{name}");
-        block.columns.iter().find(|c| c.name == name)
+        block
+            .columns
+            .iter()
+            .find(|c| c.name == name)
             .or_else(|| block.columns.iter().find(|c| c.name.ends_with(&suffix)))
             .or_else(|| block.columns.iter().find(|c| c.name.eq_ignore_ascii_case(&name)))
     };
@@ -22,7 +29,13 @@ fn lookup<'a>(block: &'a DataBlock, e: &Expr) -> Option<&'a ColumnData> {
     found.filter(|c| c.data.len() == block.num_rows).map(|c| &c.data)
 }
 
-enum V<'a> { I(std::borrow::Cow<'a, [Option<i64>]>), F(std::borrow::Cow<'a, [Option<f64>]>), S(ColumnData), IC(i64), FC(f64) }
+enum V<'a> {
+    I(std::borrow::Cow<'a, [Option<i64>]>),
+    F(std::borrow::Cow<'a, [Option<f64>]>),
+    S(ColumnData),
+    IC(i64),
+    FC(f64),
+}
 
 fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
     use std::borrow::Cow;
@@ -37,11 +50,19 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
         Expr::BinOp { op: op @ (BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul), left, right } => {
             let (l, r) = (eval(left, block)?, eval(right, block)?);
             let n = block.num_rows;
-            let fop = |a: f64, b: f64| match op { BinOpKind::Add => a + b, BinOpKind::Sub => a - b, _ => a * b };
+            let fop = |a: f64, b: f64| match op {
+                BinOpKind::Add => a + b,
+                BinOpKind::Sub => a - b,
+                _ => a * b,
+            };
             // overflow: not covered, so the row interpreter raises the error (no early exit, the loops stay tight)
             let bad = std::cell::Cell::new(false);
             let iop = |a: i64, b: i64| {
-                let (v, o) = match op { BinOpKind::Add => a.overflowing_add(b), BinOpKind::Sub => a.overflowing_sub(b), _ => a.overflowing_mul(b) };
+                let (v, o) = match op {
+                    BinOpKind::Add => a.overflowing_add(b),
+                    BinOpKind::Sub => a.overflowing_sub(b),
+                    _ => a.overflowing_mul(b),
+                };
                 bad.set(bad.get() | o);
                 v
             };
@@ -58,20 +79,49 @@ fn eval<'a>(e: &Expr, block: &'a DataBlock) -> Option<V<'a>> {
                 (V::IC(a), V::IC(b)) => Some(V::IC(iop(*a, *b))),
                 (V::I(a), V::IC(b)) => Some(V::I(Cow::Owned(a.iter().map(|x| x.map(|x| iop(x, *b))).collect()))),
                 (V::IC(a), V::I(b)) => Some(V::I(Cow::Owned(b.iter().map(|x| x.map(|x| iop(*a, x))).collect()))),
-                (V::I(a), V::I(b)) => Some(V::I(Cow::Owned(a.iter().zip(b.iter()).map(|(x, y)| match (x, y) { (Some(x), Some(y)) => Some(iop(*x, *y)), _ => None }).collect()))),
+                (V::I(a), V::I(b)) => Some(V::I(Cow::Owned(
+                    a.iter()
+                        .zip(b.iter())
+                        .map(|(x, y)| match (x, y) {
+                            (Some(x), Some(y)) => Some(iop(*x, *y)),
+                            _ => None,
+                        })
+                        .collect(),
+                ))),
                 (V::S(_), _) | (_, V::S(_)) => None,
                 _ => {
                     let (a, b) = (as_f(&l)?, as_f(&r)?);
-                    Some(V::F(Cow::Owned(a.iter().zip(b.iter()).map(|(x, y)| match (x, y) { (Some(x), Some(y)) => Some(fop(*x, *y)), _ => None }).collect())))
+                    Some(V::F(Cow::Owned(
+                        a.iter()
+                            .zip(b.iter())
+                            .map(|(x, y)| match (x, y) {
+                                (Some(x), Some(y)) => Some(fop(*x, *y)),
+                                _ => None,
+                            })
+                            .collect(),
+                    )))
                 }
             };
-            if bad.get() { None } else { out }
+            if bad.get() {
+                None
+            } else {
+                out
+            }
         }
-        Expr::FuncCall { name, args } if (name.eq_ignore_ascii_case("SUBSTR") || name.eq_ignore_ascii_case("SUBSTRING")) && (args.len() == 2 || args.len() == 3) => {
+        Expr::FuncCall { name, args }
+            if (name.eq_ignore_ascii_case("SUBSTR") || name.eq_ignore_ascii_case("SUBSTRING"))
+                && (args.len() == 2 || args.len() == 3) =>
+        {
             let Expr::Int(start) = &args[1] else { return None };
-            if *start < 1 { return None; }
+            if *start < 1 {
+                return None;
+            }
             let start = (*start - 1) as usize;
-            let len = match args.get(2) { None => None, Some(Expr::Int(l)) => Some((*l).max(0) as usize), _ => return None };
+            let len = match args.get(2) {
+                None => None,
+                Some(Expr::Int(l)) => Some((*l).max(0) as usize),
+                _ => return None,
+            };
             let sub = |s: &str| crate::vecexpr::sub_slice(s, start, len).to_string();
             match lookup(block, &args[0])? {
                 ColumnData::Str(v) => Some(V::S(ColumnData::Str(v.iter().map(|s| s.as_deref().map(sub)).collect()))),

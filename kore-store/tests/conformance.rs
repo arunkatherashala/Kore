@@ -16,27 +16,45 @@ use std::path::PathBuf;
 const ROWS: usize = 3000;
 const PASSWORD: &[u8] = b"kore-conformance";
 
-fn dir() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("conformance") }
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("conformance")
+}
 
 fn dataset() -> DataBlock {
-    let ints = (0..ROWS).map(|k| match k {
-        0 => Some(i64::MIN),
-        1 => Some(i64::MAX),
-        _ if k % 10 == 3 => None,
-        _ => Some(k as i64 * 7919 - 10_000_000),
-    }).collect();
-    let floats = (0..ROWS).map(|k| {
-        if k == 7 { Some(-0.0) }
-        else if k % 13 == 2 { None }
-        else if k % 97 == 5 { Some(f64::NAN) }
-        else { Some(((k * 7919) % 100_003) as f64 / 8.0) }
-    }).collect();
-    let strs = (0..ROWS).map(|k| {
-        if k % 11 == 0 { None }
-        else if k % 17 == 1 { Some(String::new()) }
-        else if k % 19 == 4 { Some(format!("caf\u{e9}\u{1f600}-{k}")) }
-        else { Some(format!("{}-{:02}-{:02}", 1990 + k % 10, (k / 10) % 12 + 1, (k / 120) % 28 + 1)) }
-    }).collect();
+    let ints = (0..ROWS)
+        .map(|k| match k {
+            0 => Some(i64::MIN),
+            1 => Some(i64::MAX),
+            _ if k % 10 == 3 => None,
+            _ => Some(k as i64 * 7919 - 10_000_000),
+        })
+        .collect();
+    let floats = (0..ROWS)
+        .map(|k| {
+            if k == 7 {
+                Some(-0.0)
+            } else if k % 13 == 2 {
+                None
+            } else if k % 97 == 5 {
+                Some(f64::NAN)
+            } else {
+                Some(((k * 7919) % 100_003) as f64 / 8.0)
+            }
+        })
+        .collect();
+    let strs = (0..ROWS)
+        .map(|k| {
+            if k % 11 == 0 {
+                None
+            } else if k % 17 == 1 {
+                Some(String::new())
+            } else if k % 19 == 4 {
+                Some(format!("caf\u{e9}\u{1f600}-{k}"))
+            } else {
+                Some(format!("{}-{:02}-{:02}", 1990 + k % 10, (k / 10) % 12 + 1, (k / 120) % 28 + 1))
+            }
+        })
+        .collect();
     let bools = (0..ROWS).map(|k| if k % 7 == 0 { None } else { Some(k % 3 == 0) }).collect();
     let qty = (0..ROWS).map(|k| Some(((k as u64 * 2_654_435_761) % 10_007) as i64)).collect();
     DataBlock::new(vec![
@@ -45,48 +63,82 @@ fn dataset() -> DataBlock {
         Column::str_col("s", strs),
         Column { name: "b".into(), data: ColumnData::Bool(bools) },
         Column::int64("q", qty),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn fnv(h: &mut u64, bytes: &[u8]) {
-    for &b in bytes { *h ^= b as u64; *h = h.wrapping_mul(0x100000001b3); }
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    }
 }
 
 /// (name, type, null count, fnv64) per column
 fn digest(b: &DataBlock) -> Vec<(String, &'static str, usize, u64)> {
-    b.columns.iter().map(|c| {
-        let mut h = 0xcbf29ce484222325u64;
-        let mut nulls = 0;
-        let mut put = |h: &mut u64, v: Option<Vec<u8>>| match v {
-            None => { nulls += 1; fnv(h, &[0]); }
-            Some(bytes) => { fnv(h, &[1]); fnv(h, &bytes); }
-        };
-        let ty = match &c.data {
-            ColumnData::Int64(v) => { for x in v { put(&mut h, x.map(|x| x.to_le_bytes().to_vec())); } "i64" }
-            ColumnData::Float64(v) => {
-                for x in v { put(&mut h, x.map(|x| (if x.is_nan() { 0x7FF8_0000_0000_0001u64 } else { x.to_bits() }).to_le_bytes().to_vec())); }
-                "f64"
-            }
-            ColumnData::Bool(v) => { for x in v { put(&mut h, x.map(|x| vec![x as u8])); } "bool" }
-            ColumnData::Str(v) => {
-                for x in v { put(&mut h, x.as_ref().map(|s| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat())); }
-                "str"
-            }
-            ColumnData::StrDict { codes, dict } => {
-                for &code in codes {
-                    let s = if code == kore_core::DICT_NULL { None } else { Some(&dict[code as usize]) };
-                    put(&mut h, s.map(|s| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()));
+    b.columns
+        .iter()
+        .map(|c| {
+            let mut h = 0xcbf29ce484222325u64;
+            let mut nulls = 0;
+            let mut put = |h: &mut u64, v: Option<Vec<u8>>| match v {
+                None => {
+                    nulls += 1;
+                    fnv(h, &[0]);
                 }
-                "str"
-            }
-        };
-        (c.name.clone(), ty, nulls, h)
-    }).collect()
+                Some(bytes) => {
+                    fnv(h, &[1]);
+                    fnv(h, &bytes);
+                }
+            };
+            let ty = match &c.data {
+                ColumnData::Int64(v) => {
+                    for x in v {
+                        put(&mut h, x.map(|x| x.to_le_bytes().to_vec()));
+                    }
+                    "i64"
+                }
+                ColumnData::Float64(v) => {
+                    for x in v {
+                        put(
+                            &mut h,
+                            x.map(|x| {
+                                (if x.is_nan() { 0x7FF8_0000_0000_0001u64 } else { x.to_bits() }).to_le_bytes().to_vec()
+                            }),
+                        );
+                    }
+                    "f64"
+                }
+                ColumnData::Bool(v) => {
+                    for x in v {
+                        put(&mut h, x.map(|x| vec![x as u8]));
+                    }
+                    "bool"
+                }
+                ColumnData::Str(v) => {
+                    for x in v {
+                        put(&mut h, x.as_ref().map(|s| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()));
+                    }
+                    "str"
+                }
+                ColumnData::StrDict { codes, dict } => {
+                    for &code in codes {
+                        let s = if code == kore_core::DICT_NULL { None } else { Some(&dict[code as usize]) };
+                        put(&mut h, s.map(|s| [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat()));
+                    }
+                    "str"
+                }
+            };
+            (c.name.clone(), ty, nulls, h)
+        })
+        .collect()
 }
 
 fn expected_text(b: &DataBlock) -> String {
     let mut out = format!("rows {}\n", b.num_rows);
-    for (name, ty, nulls, h) in digest(b) { out += &format!("{name} {ty} {nulls} {h:016x}\n"); }
+    for (name, ty, nulls, h) in digest(b) {
+        out += &format!("{name} {ty} {nulls} {h:016x}\n");
+    }
     out
 }
 
@@ -96,7 +148,9 @@ fn write_all() {
     std::fs::create_dir_all(&d).unwrap();
     let b = dataset();
     let put = |name: &str, bytes: Vec<u8>| std::fs::write(d.join(name), bytes).unwrap();
-    for v in ["KORE_SHUFFLE", "KORE_STR_LENGTHS"] { std::env::remove_var(v); }
+    for v in ["KORE_SHUFFLE", "KORE_STR_LENGTHS"] {
+        std::env::remove_var(v);
+    }
     put("default.kore", KoreWriter::to_bytes(&b));
     std::env::set_var("KORE_SHUFFLE", "1");
     put("shuffle.kore", KoreWriter::to_bytes(&b));
@@ -105,7 +159,9 @@ fn write_all() {
     put("strlen.kore", KoreWriter::to_bytes(&b));
     std::env::set_var("KORE_SHUFFLE", "1");
     put("shuffle_strlen.kore", KoreWriter::to_bytes(&b));
-    for v in ["KORE_SHUFFLE", "KORE_STR_LENGTHS"] { std::env::remove_var(v); }
+    for v in ["KORE_SHUFFLE", "KORE_STR_LENGTHS"] {
+        std::env::remove_var(v);
+    }
     put("encrypted.kore", KoreWriter::to_bytes_encrypted(&b, PASSWORD).unwrap());
     put("row_groups.kore", kore_store::rowgroups::write(&b, 700).unwrap());
     // a log whose first version is a different, tiny block (timestamp 100) and whose latest is the dataset (200)
@@ -117,10 +173,13 @@ fn write_all() {
 
 #[test]
 fn every_fixture_decodes_to_the_expected_data() {
-    if std::env::var("KORE_REGEN_FIXTURES").map(|v| v == "1").unwrap_or(false) { write_all(); }
+    if std::env::var("KORE_REGEN_FIXTURES").map(|v| v == "1").unwrap_or(false) {
+        write_all();
+    }
     let d = dir();
     // git on Windows may check text files out with CRLF
-    let expected = std::fs::read_to_string(d.join("expected.txt")).expect("run with KORE_REGEN_FIXTURES=1 first")
+    let expected = std::fs::read_to_string(d.join("expected.txt"))
+        .expect("run with KORE_REGEN_FIXTURES=1 first")
         .replace("\r\n", "\n");
     assert_eq!(expected_text(&dataset()), expected, "generator and expected.txt disagree");
 

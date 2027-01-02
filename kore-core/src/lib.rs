@@ -1,11 +1,11 @@
-pub mod error;
-pub mod types;
-pub mod traits;
 pub mod dict;
+pub mod error;
+pub mod traits;
+pub mod types;
 
 pub use error::KoreError;
-pub use types::*;
 pub use traits::{Estimator, Transformer};
+pub use types::*;
 
 #[cfg(test)]
 mod tests {
@@ -26,10 +26,7 @@ mod tests {
 
     #[test]
     fn datablock_new_mismatched_lengths_fails() {
-        let cols = vec![
-            Column::int64("id", vec![Some(1), Some(2)]),
-            Column::float64("score", vec![Some(1.0)]),
-        ];
+        let cols = vec![Column::int64("id", vec![Some(1), Some(2)]), Column::float64("score", vec![Some(1.0)])];
         let result = DataBlock::new(cols);
         assert!(result.is_err());
         let err = result.unwrap_err();
@@ -56,9 +53,7 @@ mod tests {
 
     #[test]
     fn datablock_num_rows_single_row() {
-        let block = DataBlock::new(vec![
-            Column::int64("x", vec![Some(42)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("x", vec![Some(42)])]).unwrap();
         assert_eq!(block.num_rows, 1);
     }
 
@@ -73,12 +68,8 @@ mod tests {
 
     #[test]
     fn datablock_concat_two_blocks() {
-        let b1 = DataBlock::new(vec![
-            Column::int64("id", vec![Some(1), Some(2)]),
-        ]).unwrap();
-        let b2 = DataBlock::new(vec![
-            Column::int64("id", vec![Some(3), Some(4), Some(5)]),
-        ]).unwrap();
+        let b1 = DataBlock::new(vec![Column::int64("id", vec![Some(1), Some(2)])]).unwrap();
+        let b2 = DataBlock::new(vec![Column::int64("id", vec![Some(3), Some(4), Some(5)])]).unwrap();
         let combined = DataBlock::concat(vec![b1, b2]).unwrap();
         assert_eq!(combined.num_rows, 5);
         let col = combined.column("id").unwrap();
@@ -95,13 +86,9 @@ mod tests {
 
     #[test]
     fn datablock_concat_schema_mismatch_fails() {
-        let b1 = DataBlock::new(vec![
-            Column::int64("id", vec![Some(1)]),
-        ]).unwrap();
-        let b2 = DataBlock::new(vec![
-            Column::int64("id", vec![Some(2)]),
-            Column::float64("extra", vec![Some(1.0)]),
-        ]).unwrap();
+        let b1 = DataBlock::new(vec![Column::int64("id", vec![Some(1)])]).unwrap();
+        let b2 = DataBlock::new(vec![Column::int64("id", vec![Some(2)]), Column::float64("extra", vec![Some(1.0)])])
+            .unwrap();
         let result = DataBlock::concat(vec![b1, b2]);
         assert!(result.is_err());
     }
@@ -112,10 +99,9 @@ mod tests {
     fn datablock_select_rows_subset() {
         let block = DataBlock::new(vec![
             Column::int64("id", vec![Some(10), Some(20), Some(30), Some(40)]),
-            Column::str_col("name", vec![
-                Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into()),
-            ]),
-        ]).unwrap();
+            Column::str_col("name", vec![Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into())]),
+        ])
+        .unwrap();
         let selected = block.select_rows(&[1, 3]);
         assert_eq!(selected.num_rows, 2);
         assert_eq!(selected.column("id").unwrap().data.get_value(0), Value::Int(20));
@@ -125,9 +111,7 @@ mod tests {
 
     #[test]
     fn datablock_select_rows_empty_indices() {
-        let block = DataBlock::new(vec![
-            Column::int64("x", vec![Some(1), Some(2)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("x", vec![Some(1), Some(2)])]).unwrap();
         let selected = block.select_rows(&[]);
         assert_eq!(selected.num_rows, 0);
     }
@@ -256,10 +240,7 @@ mod tests {
 
     #[test]
     fn error_display_type_mismatch() {
-        let e = KoreError::TypeMismatch {
-            expected: "Int64".into(),
-            got: "Str".into(),
-        };
+        let e = KoreError::TypeMismatch { expected: "Int64".into(), got: "Str".into() };
         assert_eq!(e.to_string(), "type mismatch: expected Int64, got Str");
     }
 
@@ -364,7 +345,8 @@ mod tests {
             Column::float64("f", vec![Some(1.1), Some(2.2)]),
             Column::str_col("s", vec![Some("a".into()), Some("b".into())]),
             Column::bool_col("b", vec![Some(true), Some(false)]),
-        ]).unwrap();
+        ])
+        .unwrap();
         assert_eq!(block.num_rows, 2);
         assert_eq!(block.columns.len(), 4);
     }
@@ -392,9 +374,7 @@ mod tests {
 
     #[test]
     fn datablock_sort_by_int_ascending() {
-        let block = DataBlock::new(vec![
-            Column::int64("x", vec![Some(3), Some(1), Some(2)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("x", vec![Some(3), Some(1), Some(2)])]).unwrap();
         let sorted = block.sort_by("x", true).unwrap();
         assert_eq!(sorted.columns[0].data.get_value(0), Value::Int(1));
         assert_eq!(sorted.columns[0].data.get_value(1), Value::Int(2));
@@ -403,9 +383,7 @@ mod tests {
 
     #[test]
     fn datablock_sort_by_nonexistent_column_fails() {
-        let block = DataBlock::new(vec![
-            Column::int64("x", vec![Some(1)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("x", vec![Some(1)])]).unwrap();
         let result = block.sort_by("missing", true);
         assert!(matches!(result.unwrap_err(), KoreError::ColumnNotFound(_)));
     }
@@ -414,11 +392,7 @@ mod tests {
 
     #[test]
     fn str_dict_column_get_value() {
-        let col = Column::str_dict(
-            "category",
-            vec![0, 1, DICT_NULL, 0],
-            vec!["cat".into(), "dog".into()],
-        );
+        let col = Column::str_dict("category", vec![0, 1, DICT_NULL, 0], vec!["cat".into(), "dog".into()]);
         assert_eq!(col.data.get_value(0), Value::Str("cat".into()));
         assert_eq!(col.data.get_value(1), Value::Str("dog".into()));
         assert_eq!(col.data.get_value(2), Value::Null);
@@ -427,11 +401,7 @@ mod tests {
 
     #[test]
     fn str_dict_column_get_str() {
-        let col = Column::str_dict(
-            "cat",
-            vec![0, 1, DICT_NULL],
-            vec!["alpha".into(), "beta".into()],
-        );
+        let col = Column::str_dict("cat", vec![0, 1, DICT_NULL], vec!["alpha".into(), "beta".into()]);
         assert_eq!(col.data.get_str(0), Some("alpha"));
         assert_eq!(col.data.get_str(1), Some("beta"));
         assert_eq!(col.data.get_str(2), None);
@@ -447,11 +417,17 @@ mod tests {
         let b1 = DataBlock::new(vec![Column::str_dict("k", c1.clone(), d1.clone())]).unwrap();
         let b2 = DataBlock::new(vec![Column::str_dict("k", c2.clone(), d2.clone())]).unwrap();
         let m = DataBlock::concat(vec![b1, b2]).unwrap();
-        let ColumnData::StrDict { dict, .. } = &m.columns[0].data else { panic!("merged dictionaries stay a dictionary") };
+        let ColumnData::StrDict { dict, .. } = &m.columns[0].data else {
+            panic!("merged dictionaries stay a dictionary")
+        };
         assert_eq!(dict.len(), 9000);
         let want = |c: u32, d: &[String]| if c == DICT_NULL { None } else { Some(d[c as usize].clone()) };
-        for (i, &c) in c1.iter().enumerate() { assert_eq!(m.columns[0].data.get_str(i).map(|s| s.to_string()), want(c, &d1)); }
-        for (i, &c) in c2.iter().enumerate() { assert_eq!(m.columns[0].data.get_str(20_000 + i).map(|s| s.to_string()), want(c, &d2)); }
+        for (i, &c) in c1.iter().enumerate() {
+            assert_eq!(m.columns[0].data.get_str(i).map(|s| s.to_string()), want(c, &d1));
+        }
+        for (i, &c) in c2.iter().enumerate() {
+            assert_eq!(m.columns[0].data.get_str(20_000 + i).map(|s| s.to_string()), want(c, &d2));
+        }
         // sort by a wide dictionary column orders by text
         let s = m.sort_by("k", true).unwrap();
         let v: Vec<&str> = (0..s.num_rows).map(|i| s.columns[0].data.get_str(i).unwrap_or("")).collect();
@@ -477,18 +453,14 @@ mod tests {
 
     #[test]
     fn datablock_join_key_lookup() {
-        let block = DataBlock::new(vec![
-            Column::int64("id", vec![Some(10), Some(20)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("id", vec![Some(10), Some(20)])]).unwrap();
         assert_eq!(block.join_key(0, "id").unwrap(), JoinKey::Int(10));
         assert_eq!(block.join_key(1, "id").unwrap(), JoinKey::Int(20));
     }
 
     #[test]
     fn datablock_join_key_missing_column() {
-        let block = DataBlock::new(vec![
-            Column::int64("id", vec![Some(1)]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::int64("id", vec![Some(1)])]).unwrap();
         let result = block.join_key(0, "nope");
         assert!(matches!(result.unwrap_err(), KoreError::ColumnNotFound(_)));
     }

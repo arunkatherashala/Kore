@@ -8,23 +8,31 @@ use kore_sql::KqlContext;
 /// The optimisation switches are process-wide: tests that flip one must not overlap other tests in this file.
 static SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn s(v: &[Option<&str>]) -> Vec<Option<String>> { v.iter().map(|x| x.map(|y| y.to_string())).collect() }
+fn s(v: &[Option<&str>]) -> Vec<Option<String>> {
+    v.iter().map(|x| x.map(|y| y.to_string())).collect()
+}
 
 fn base() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (1..=6).map(Some).collect()),
-        Column::str_col("g", s(&[Some("x"), Some("x"), Some("y"), Some("y"), Some("z"), None])),
-        Column::int64("v", vec![Some(10), Some(20), Some(30), None, Some(50), Some(60)]),
-        Column::float64("f", vec![Some(1.5), Some(2.5), Some(-3.5), None, Some(4.0), Some(0.0)]),
-    ]).unwrap());
-    c.register("u", DataBlock::new(vec![
-        Column::int64("uid", vec![Some(1), Some(2), Some(7)]),
-        Column::str_col("un", s(&[Some("a"), Some("b"), Some("c")])),
-    ]).unwrap());
-    c.register("w", DataBlock::new(vec![
-        Column::int64("wid", vec![Some(1), Some(2)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (1..=6).map(Some).collect()),
+            Column::str_col("g", s(&[Some("x"), Some("x"), Some("y"), Some("y"), Some("z"), None])),
+            Column::int64("v", vec![Some(10), Some(20), Some(30), None, Some(50), Some(60)]),
+            Column::float64("f", vec![Some(1.5), Some(2.5), Some(-3.5), None, Some(4.0), Some(0.0)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "u",
+        DataBlock::new(vec![
+            Column::int64("uid", vec![Some(1), Some(2), Some(7)]),
+            Column::str_col("un", s(&[Some("a"), Some("b"), Some("c")])),
+        ])
+        .unwrap(),
+    );
+    c.register("w", DataBlock::new(vec![Column::int64("wid", vec![Some(1), Some(2)])]).unwrap());
     c
 }
 
@@ -32,17 +40,33 @@ fn render(b: &DataBlock) -> String {
     let n = b.columns.first().map(|c| c.data.len()).unwrap_or(0);
     let mut rows = vec![];
     for r in 0..n {
-        let cells: Vec<String> = b.columns.iter().map(|c| match &c.data {
-            ColumnData::Int64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
-            ColumnData::Float64(v) => v[r].map(|x| {
-                let t = format!("{:.6}", x);
-                let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
-                if t.is_empty() || t == "-0" { "0".into() } else { t }
-            }).unwrap_or("NULL".into()),
-            ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
-            ColumnData::Str(v) => v[r].clone().map(|x| format!("'{x}'")).unwrap_or("NULL".into()),
-            ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { format!("'{}'", dict[codes[r] as usize]) },
-        }).collect();
+        let cells: Vec<String> = b
+            .columns
+            .iter()
+            .map(|c| match &c.data {
+                ColumnData::Int64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
+                ColumnData::Float64(v) => v[r]
+                    .map(|x| {
+                        let t = format!("{:.6}", x);
+                        let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
+                        if t.is_empty() || t == "-0" {
+                            "0".into()
+                        } else {
+                            t
+                        }
+                    })
+                    .unwrap_or("NULL".into()),
+                ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
+                ColumnData::Str(v) => v[r].clone().map(|x| format!("'{x}'")).unwrap_or("NULL".into()),
+                ColumnData::StrDict { codes, dict } => {
+                    if codes[r] == u32::MAX {
+                        "NULL".into()
+                    } else {
+                        format!("'{}'", dict[codes[r] as usize])
+                    }
+                }
+            })
+            .collect();
         rows.push(cells.join(","));
     }
     rows.join("|")
@@ -57,10 +81,23 @@ fn check(cases: &[(&str, &str)]) {
             Ok(Err(e)) => format!("ERR({e})"),
             Err(_) => "PANIC".to_string(),
         };
-        let (sorted, exp) = match exp.strip_prefix('~') { Some(e) => (true, e), None => (false, *exp) };
-        let norm = |x: &str| if sorted { let mut v: Vec<&str> = x.split('|').collect(); v.sort(); v.join("|") } else { x.to_string() };
+        let (sorted, exp) = match exp.strip_prefix('~') {
+            Some(e) => (true, e),
+            None => (false, *exp),
+        };
+        let norm = |x: &str| {
+            if sorted {
+                let mut v: Vec<&str> = x.split('|').collect();
+                v.sort();
+                v.join("|")
+            } else {
+                x.to_string()
+            }
+        };
         let ok = if exp == "ERR" { act.starts_with("ERR") } else { norm(&act) == norm(exp) };
-        if !ok { failures.push(format!("{sql}\n    expected {exp}\n    actual   {act}")); }
+        if !ok {
+            failures.push(format!("{sql}\n    expected {exp}\n    actual   {act}"));
+        }
     }
     assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
 }
@@ -95,10 +132,11 @@ fn constant_select_item_with_group_by_keeps_type() {
 fn comma_join_after_explicit_join() {
     let _lock = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
     check(&[
-        ("select uid, un, wid, id from u left join w on uid = wid, t where t.id = u.uid order by uid",
-         "1,'a',1,1|2,'b',2,2"),
-        ("select uid, wid, id from u left join w on uid = wid, t where t.id = u.uid + 3 order by uid",
-         "1,1,4|2,2,5"),
+        (
+            "select uid, un, wid, id from u left join w on uid = wid, t where t.id = u.uid order by uid",
+            "1,'a',1,1|2,'b',2,2",
+        ),
+        ("select uid, wid, id from u left join w on uid = wid, t where t.id = u.uid + 3 order by uid", "1,1,4|2,2,5"),
         // the LEFT JOIN keeps the unmatched u row 7 (no t row with id 7+0 though: filtered by the WHERE equality)
         ("select count(*) from u left join w on uid = wid, t where t.id = 6 and w.wid is null", "1"),
         ("select uid, wid from u left join w on uid = wid, t where t.id = 1 order by uid", "1,1|2,2|7,NULL"),

@@ -1,0 +1,3 @@
+# The code is written wide; these keep the one-time format commit and later diffs small.
+max_width = 120
+use_small_heuristics = "Max"

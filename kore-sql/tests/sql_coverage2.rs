@@ -5,16 +5,22 @@
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::KqlContext;
 
-fn s(v: &[Option<&str>]) -> Vec<Option<String>> { v.iter().map(|x| x.map(|y| y.to_string())).collect() }
+fn s(v: &[Option<&str>]) -> Vec<Option<String>> {
+    v.iter().map(|x| x.map(|y| y.to_string())).collect()
+}
 
 fn base() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (1..=6).map(Some).collect()),
-        Column::str_col("g", s(&[Some("x"), Some("x"), Some("y"), Some("y"), Some("z"), None])),
-        Column::int64("v", vec![Some(10), Some(20), Some(30), None, Some(50), Some(60)]),
-        Column::float64("f", vec![Some(1.5), Some(2.5), Some(-3.5), None, Some(4.0), Some(0.0)]),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (1..=6).map(Some).collect()),
+            Column::str_col("g", s(&[Some("x"), Some("x"), Some("y"), Some("y"), Some("z"), None])),
+            Column::int64("v", vec![Some(10), Some(20), Some(30), None, Some(50), Some(60)]),
+            Column::float64("f", vec![Some(1.5), Some(2.5), Some(-3.5), None, Some(4.0), Some(0.0)]),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -22,17 +28,33 @@ fn render(b: &DataBlock) -> String {
     let n = b.columns.first().map(|c| c.data.len()).unwrap_or(0);
     let mut rows = vec![];
     for r in 0..n {
-        let cells: Vec<String> = b.columns.iter().map(|c| match &c.data {
-            ColumnData::Int64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
-            ColumnData::Float64(v) => v[r].map(|x| {
-                let t = format!("{:.6}", x);
-                let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
-                if t.is_empty() || t == "-0" { "0".into() } else { t }
-            }).unwrap_or("NULL".into()),
-            ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
-            ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
-            ColumnData::StrDict { codes, dict } => if codes[r] == u32::MAX { "NULL".into() } else { dict[codes[r] as usize].clone() },
-        }).collect();
+        let cells: Vec<String> = b
+            .columns
+            .iter()
+            .map(|c| match &c.data {
+                ColumnData::Int64(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
+                ColumnData::Float64(v) => v[r]
+                    .map(|x| {
+                        let t = format!("{:.6}", x);
+                        let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
+                        if t.is_empty() || t == "-0" {
+                            "0".into()
+                        } else {
+                            t
+                        }
+                    })
+                    .unwrap_or("NULL".into()),
+                ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("NULL".into()),
+                ColumnData::Str(v) => v[r].clone().unwrap_or("NULL".into()),
+                ColumnData::StrDict { codes, dict } => {
+                    if codes[r] == u32::MAX {
+                        "NULL".into()
+                    } else {
+                        dict[codes[r] as usize].clone()
+                    }
+                }
+            })
+            .collect();
         rows.push(cells.join(","));
     }
     rows.join("|")
@@ -46,15 +68,30 @@ fn check_in(c: &KqlContext, cases: &[(&str, &str)]) {
             Ok(Err(e)) => format!("ERR({e})"),
             Err(_) => "PANIC".to_string(),
         };
-        let (sorted, exp) = match exp.strip_prefix('~') { Some(e) => (true, e), None => (false, *exp) };
-        let norm = |x: &str| if sorted { let mut v: Vec<&str> = x.split('|').collect(); v.sort(); v.join("|") } else { x.to_string() };
+        let (sorted, exp) = match exp.strip_prefix('~') {
+            Some(e) => (true, e),
+            None => (false, *exp),
+        };
+        let norm = |x: &str| {
+            if sorted {
+                let mut v: Vec<&str> = x.split('|').collect();
+                v.sort();
+                v.join("|")
+            } else {
+                x.to_string()
+            }
+        };
         let ok = if exp == "ERR" { act.starts_with("ERR") } else { norm(&act) == norm(exp) };
-        if !ok { failures.push(format!("{sql}\n    expected {exp}\n    actual   {act}")); }
+        if !ok {
+            failures.push(format!("{sql}\n    expected {exp}\n    actual   {act}"));
+        }
     }
     assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
 }
 
-fn check(cases: &[(&str, &str)]) { check_in(&base(), cases) }
+fn check(cases: &[(&str, &str)]) {
+    check_in(&base(), cases)
+}
 
 #[test]
 fn higher_order_functions() {
@@ -115,7 +152,10 @@ fn generators() {
         ("select id, e from t lateral view explode(array()) q as e where id < 3", ""),
         ("select kk, vv from t lateral view explode(map('a', 1, 'b', 2)) q as kk, vv where id = 1", "a,1|b,2"),
         ("select regexp_extract_all('a1b22c333', '([0-9]+)', 1)", "[1, 22, 333]"),
-        ("select regexp_extract_all('a1b22c333', '([a-z])([0-9]+)', 2), regexp_extract_all('xyz', '[0-9]+')", "[1, 22, 333],[]"),
+        (
+            "select regexp_extract_all('a1b22c333', '([a-z])([0-9]+)', 2), regexp_extract_all('xyz', '[0-9]+')",
+            "[1, 22, 333],[]",
+        ),
     ]);
 }
 
@@ -154,7 +194,9 @@ fn ranking_types_window_order_and_misc_semantics() {
     ]);
 }
 
-fn dml(c: &mut KqlContext, sql: &str) -> (String, usize) { c.execute_dml(sql).unwrap_or_else(|e| panic!("{sql}: {e}")) }
+fn dml(c: &mut KqlContext, sql: &str) -> (String, usize) {
+    c.execute_dml(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
 
 #[test]
 fn dml_and_ddl() {

@@ -18,25 +18,25 @@ use kore_core::types::{Column, ColumnData, DataBlock};
 
 // ─── GPU matrix operations (GEMM, batch norm, activations) ─────────────────────
 pub mod gpu_matops;
-pub use gpu_matops::{GpuMatrix, gemm, batch_norm, relu, sigmoid, softmax, transpose};
+pub use gpu_matops::{batch_norm, gemm, relu, sigmoid, softmax, transpose, GpuMatrix};
 
 // ─── GPU-accelerated database kernels (GROUP BY, Hash Join, Radix Sort) ────────
 pub mod kernels;
-pub use kernels::{GPUGroupBy, GPUHashJoin, GPURadixSort, MultiGPUSharding, KernelMetrics};
+pub use kernels::{GPUGroupBy, GPUHashJoin, GPURadixSort, KernelMetrics, MultiGPUSharding};
 
 // ─── GPU device detection ─────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GpuBackend {
-    CpuSimd,     // Always available, uses Rayon + SIMD
-    Wgpu,        // WebGPU (requires wgpu feature)
-    Cuda,        // NVIDIA CUDA (requires cuda feature)
+    CpuSimd, // Always available, uses Rayon + SIMD
+    Wgpu,    // WebGPU (requires wgpu feature)
+    Cuda,    // NVIDIA CUDA (requires cuda feature)
 }
 
 #[derive(Debug, Clone)]
 pub struct GpuDevice {
     pub backend: GpuBackend,
-    pub name:    String,
+    pub name: String,
     pub vram_mb: u64,
 }
 
@@ -66,38 +66,29 @@ pub fn detect_gpu() -> GpuDevice {
 
     // CPU SIMD fallback
     let ncpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    GpuDevice {
-        backend: GpuBackend::CpuSimd,
-        name:    format!("CPU SIMD ({ncpus} cores)"),
-        vram_mb: 0,
-    }
+    GpuDevice { backend: GpuBackend::CpuSimd, name: format!("CPU SIMD ({ncpus} cores)"), vram_mb: 0 }
 }
 
 // ─── GPU-accelerated operations ───────────────────────────────────────────────
 
 /// GPU-accelerated GROUP BY aggregation.
 /// Uses parallel hash table on GPU (or Rayon parallel HashMap on CPU).
-pub fn gpu_group_by(
-    block: &DataBlock,
-    group_cols: &[String],
-    agg_col: &str,
-    device: &GpuDevice,
-) -> DataBlock {
+pub fn gpu_group_by(block: &DataBlock, group_cols: &[String], agg_col: &str, device: &GpuDevice) -> DataBlock {
     match device.backend {
         GpuBackend::CpuSimd => cpu_group_by_simd(block, group_cols, agg_col),
-        GpuBackend::Wgpu    => { eprintln!("[kore-gpu] wgpu GROUP BY — falling back to CPU"); cpu_group_by_simd(block, group_cols, agg_col) }
-        GpuBackend::Cuda    => { eprintln!("[kore-gpu] CUDA GROUP BY — falling back to CPU"); cpu_group_by_simd(block, group_cols, agg_col) }
+        GpuBackend::Wgpu => {
+            eprintln!("[kore-gpu] wgpu GROUP BY — falling back to CPU");
+            cpu_group_by_simd(block, group_cols, agg_col)
+        }
+        GpuBackend::Cuda => {
+            eprintln!("[kore-gpu] CUDA GROUP BY — falling back to CPU");
+            cpu_group_by_simd(block, group_cols, agg_col)
+        }
     }
 }
 
 /// GPU-accelerated column scan + filter + SUM (the Q6 pattern).
-pub fn gpu_filter_sum(
-    block: &DataBlock,
-    filter_col: &str,
-    threshold: f64,
-    agg_col: &str,
-    device: &GpuDevice,
-) -> f64 {
+pub fn gpu_filter_sum(block: &DataBlock, filter_col: &str, threshold: f64, agg_col: &str, device: &GpuDevice) -> f64 {
     match device.backend {
         GpuBackend::Wgpu => {
             #[cfg(feature = "wgpu")]
@@ -106,26 +97,18 @@ pub fn gpu_filter_sum(
             }
             cpu_filter_sum_simd(block, filter_col, threshold, agg_col)
         }
-        GpuBackend::CpuSimd | GpuBackend::Cuda => {
-            cpu_filter_sum_simd(block, filter_col, threshold, agg_col)
-        }
+        GpuBackend::CpuSimd | GpuBackend::Cuda => cpu_filter_sum_simd(block, filter_col, threshold, agg_col),
     }
 }
 
 #[cfg(feature = "wgpu")]
-fn wgpu_filter_sum(
-    block: &DataBlock,
-    filter_col: &str,
-    threshold: f64,
-    agg_col: &str,
-) -> Option<f64> {
+fn wgpu_filter_sum(block: &DataBlock, filter_col: &str, threshold: f64, agg_col: &str) -> Option<f64> {
     use bytemuck::{Pod, Zeroable};
     use wgpu::util::DeviceExt;
 
     let filter = block.columns.iter().find(|c| c.name == filter_col)?;
     let aggregate = block.columns.iter().find(|c| c.name == agg_col)?;
-    let (ColumnData::Float64(filter), ColumnData::Float64(aggregate)) =
-        (&filter.data, &aggregate.data) else {
+    let (ColumnData::Float64(filter), ColumnData::Float64(aggregate)) = (&filter.data, &aggregate.data) else {
         return None;
     };
     let count = block.num_rows.min(filter.len()).min(aggregate.len());
@@ -133,14 +116,8 @@ fn wgpu_filter_sum(
         return Some(0.0);
     }
 
-    let filters: Vec<f32> = filter.iter()
-        .take(count)
-        .map(|value| value.unwrap_or(f64::NAN) as f32)
-        .collect();
-    let values: Vec<f32> = aggregate.iter()
-        .take(count)
-        .map(|value| value.unwrap_or(0.0) as f32)
-        .collect();
+    let filters: Vec<f32> = filter.iter().take(count).map(|value| value.unwrap_or(f64::NAN) as f32).collect();
+    let values: Vec<f32> = aggregate.iter().take(count).map(|value| value.unwrap_or(0.0) as f32).collect();
 
     #[repr(C)]
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -162,7 +139,8 @@ fn wgpu_filter_sum(
             required_limits: wgpu::Limits::downlevel_defaults(),
         },
         None,
-    )).ok()?;
+    ))
+    .ok()?;
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("kore-filter-sum-shader"),
@@ -181,7 +159,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         output[index] = select(0.0, values[index], filters[index] < params.threshold);
     }
 }
-"#.into(),
+"#
+            .into(),
         ),
     });
 
@@ -210,18 +189,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     });
     let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("kore-filter-params"),
-        contents: bytemuck::bytes_of(&Params {
-            threshold: threshold as f32,
-            count: count as u32,
-        }),
+        contents: bytemuck::bytes_of(&Params { threshold: threshold as f32, count: count as u32 }),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
 
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("kore-filter-bind-layout"),
         entries: &[
-            storage_entry(0, wgpu::ShaderStages::COMPUTE, true),  // filter input: read-only
-            storage_entry(1, wgpu::ShaderStages::COMPUTE, true),  // value input: read-only
+            storage_entry(0, wgpu::ShaderStages::COMPUTE, true), // filter input: read-only
+            storage_entry(1, wgpu::ShaderStages::COMPUTE, true), // value input: read-only
             storage_entry(2, wgpu::ShaderStages::COMPUTE, false), // output: read-write
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
@@ -257,9 +233,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         entry_point: "main",
         compilation_options: Default::default(),
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("kore-filter-encoder"),
-    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kore-filter-encoder") });
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("kore-filter-pass"),
@@ -269,13 +244,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups(((count as u32) + 63) / 64, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(
-        &output_buffer,
-        0,
-        &staging_buffer,
-        0,
-        (count * std::mem::size_of::<f32>()) as u64,
-    );
+    encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, (count * std::mem::size_of::<f32>()) as u64);
     queue.submit(std::iter::once(encoder.finish()));
 
     let slice = staging_buffer.slice(..);
@@ -286,10 +255,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let _ = device.poll(wgpu::Maintain::Wait);
     receiver.recv().ok()?.ok()?;
     let mapped = slice.get_mapped_range();
-    let result = bytemuck::cast_slice::<u8, f32>(&mapped)
-        .iter()
-        .map(|value| *value as f64)
-        .sum();
+    let result = bytemuck::cast_slice::<u8, f32>(&mapped).iter().map(|value| *value as f64).sum();
     drop(mapped);
     staging_buffer.unmap();
     Some(result)
@@ -311,10 +277,7 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages, read_only: bool) 
 
 #[cfg(feature = "wgpu")]
 fn buffer_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
-        binding,
-        resource: buffer.as_entire_binding(),
-    }
+    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
 }
 
 /// GPU-accelerated sort.
@@ -333,71 +296,87 @@ fn cpu_group_by_simd(block: &DataBlock, group_cols: &[String], agg_col: &str) ->
     #[inline(always)]
     fn fnv64(bytes: &[u8]) -> u64 {
         let mut h: u64 = 14695981039346656037;
-        for &b in bytes { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
         h
     }
 
     // Pre-locate columns
-    let gcols: Vec<&Column> = group_cols.iter()
-        .filter_map(|n| block.columns.iter().find(|c| c.name == *n))
-        .collect();
+    let gcols: Vec<&Column> = group_cols.iter().filter_map(|n| block.columns.iter().find(|c| c.name == *n)).collect();
     let agg_col_ref = block.columns.iter().find(|c| c.name == agg_col);
     let n = block.num_rows;
 
     // Parallel chunk → local hashmap
     let nthreads = rayon::current_num_threads();
-    let nchunks  = if n >= 500_000 { nthreads * 2 } else { 1 };
+    let nchunks = if n >= 500_000 { nthreads * 2 } else { 1 };
     let chunk_sz = ((n + nchunks - 1) / nchunks).max(1);
 
     type LocalResult = Vec<(u128, f64, usize, usize)>; // (key, sum, count, first_row)
-    let locals: Vec<LocalResult> = (0..nchunks).into_par_iter().map(|c| {
-        let start = c * chunk_sz;
-        let end   = (start + chunk_sz).min(n);
-        let mut local: HashMap<u128, (f64, usize, usize)> = HashMap::new();
-        let mut order: Vec<u128> = Vec::new();
+    let locals: Vec<LocalResult> = (0..nchunks)
+        .into_par_iter()
+        .map(|c| {
+            let start = c * chunk_sz;
+            let end = (start + chunk_sz).min(n);
+            let mut local: HashMap<u128, (f64, usize, usize)> = HashMap::new();
+            let mut order: Vec<u128> = Vec::new();
 
-        for row in start..end {
-            let mut k: u128 = 0xcbf29ce484222325_cbf29ce484222325u128;
-            for (i, col) in gcols.iter().enumerate() {
-                let v: u64 = match &col.data {
-                    ColumnData::Str(v)     => fnv64(v.get(row).and_then(|x| x.as_deref()).unwrap_or("").as_bytes()),
-                    ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(row).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { 0 } else { fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b"")) }
-                    }
-                    ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).unwrap_or(0) as u64,
-                    ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| f.to_bits()).unwrap_or(0),
-                    ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).unwrap_or(false) as u64,
+            for row in start..end {
+                let mut k: u128 = 0xcbf29ce484222325_cbf29ce484222325u128;
+                for (i, col) in gcols.iter().enumerate() {
+                    let v: u64 = match &col.data {
+                        ColumnData::Str(v) => fnv64(v.get(row).and_then(|x| x.as_deref()).unwrap_or("").as_bytes()),
+                        ColumnData::StrDict { codes, dict } => {
+                            let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                0
+                            } else {
+                                fnv64(dict.get(c as usize).map(|s| s.as_bytes()).unwrap_or(b""))
+                            }
+                        }
+                        ColumnData::Int64(v) => v.get(row).and_then(|x| *x).unwrap_or(0) as u64,
+                        ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| f.to_bits()).unwrap_or(0),
+                        ColumnData::Bool(v) => v.get(row).and_then(|x| *x).unwrap_or(false) as u64,
+                    };
+                    k = k
+                        .wrapping_add(v as u128)
+                        .wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835u128)
+                        .rotate_left((i as u32 * 11 + 7) % 127);
+                }
+                let agg_val = match agg_col_ref {
+                    Some(c) => match &c.data {
+                        ColumnData::Float64(v) => v.get(row).and_then(|x| *x).unwrap_or(0.0),
+                        ColumnData::Int64(v) => v.get(row).and_then(|x| *x).unwrap_or(0) as f64,
+                        _ => 0.0,
+                    },
+                    None => 0.0,
                 };
-                k = k.wrapping_add(v as u128)
-                     .wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835u128)
-                     .rotate_left((i as u32 * 11 + 7) % 127);
+                let e = local.entry(k).or_insert((0.0, 0, row));
+                if e.1 == 0 {
+                    order.push(k);
+                }
+                e.0 += agg_val;
+                e.1 += 1;
             }
-            let agg_val = match agg_col_ref {
-                Some(c) => match &c.data {
-                    ColumnData::Float64(v) => v.get(row).and_then(|x| *x).unwrap_or(0.0),
-                    ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).unwrap_or(0) as f64,
-                    _ => 0.0,
-                },
-                None => 0.0,
-            };
-            let e = local.entry(k).or_insert((0.0, 0, row));
-            if e.1 == 0 {
-                order.push(k);
-            }
-            e.0 += agg_val; e.1 += 1;
-        }
-        order.into_iter().map(|k| local.remove(&k).map(|(s, c, r)| (k, s, c, r)).unwrap_or((k, 0.0, 0, 0))).collect()
-    }).collect();
+            order
+                .into_iter()
+                .map(|k| local.remove(&k).map(|(s, c, r)| (k, s, c, r)).unwrap_or((k, 0.0, 0, 0)))
+                .collect()
+        })
+        .collect();
 
     // Merge
     let mut merged: HashMap<u128, (f64, usize, usize)> = HashMap::new();
     let mut order: Vec<u128> = Vec::new();
     for local in locals {
         for (k, s, c, r) in local {
-            if !merged.contains_key(&k) { order.push(k); }
+            if !merged.contains_key(&k) {
+                order.push(k);
+            }
             let e = merged.entry(k).or_insert((0.0, 0, r));
-            e.0 += s; e.1 += c;
+            e.0 += s;
+            e.1 += c;
         }
     }
 
@@ -410,7 +389,7 @@ fn cpu_group_by_simd(block: &DataBlock, group_cols: &[String], agg_col: &str) ->
         num_rows: ngroups,
         columns: vec![
             Column { name: format!("sum_{agg_col}"), data: ColumnData::Float64(sums) },
-            Column { name: "count".into(),            data: ColumnData::Int64(counts) },
+            Column { name: "count".into(), data: ColumnData::Int64(counts) },
         ],
     }
 }
@@ -423,10 +402,9 @@ fn cpu_filter_sum_simd(block: &DataBlock, filter_col: &str, threshold: f64, agg_
             match (&fc.data, &ac.data) {
                 (ColumnData::Float64(fv), ColumnData::Float64(av)) => {
                     // Tight loop — LLVM AVX-vectorizes this
-                    fv.iter().zip(av.iter())
-                        .filter_map(|(f, a)| {
-                            if f.unwrap_or(f64::NAN) < threshold { *a } else { None }
-                        })
+                    fv.iter()
+                        .zip(av.iter())
+                        .filter_map(|(f, a)| if f.unwrap_or(f64::NAN) < threshold { *a } else { None })
                         .sum()
                 }
                 _ => 0.0,
@@ -447,11 +425,15 @@ impl GpuPipeline {
     /// Initialize with the best available GPU backend.
     pub fn new() -> Self {
         let device = detect_gpu();
-        eprintln!("[kore-gpu] Using backend: {} ({})", device.name, match device.backend {
-            GpuBackend::CpuSimd => "CPU SIMD",
-            GpuBackend::Wgpu    => "WebGPU",
-            GpuBackend::Cuda    => "NVIDIA CUDA",
-        });
+        eprintln!(
+            "[kore-gpu] Using backend: {} ({})",
+            device.name,
+            match device.backend {
+                GpuBackend::CpuSimd => "CPU SIMD",
+                GpuBackend::Wgpu => "WebGPU",
+                GpuBackend::Cuda => "NVIDIA CUDA",
+            }
+        );
         Self { device }
     }
 
@@ -473,7 +455,9 @@ impl GpuPipeline {
 }
 
 impl Default for GpuPipeline {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -495,12 +479,11 @@ mod tests {
         let block = DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "discount".into(), data: ColumnData::Float64(
-                    (0..n).map(|i| Some((i % 10) as f64 * 0.01)).collect()
-                )},
-                Column { name: "revenue".into(), data: ColumnData::Float64(
-                    (0..n).map(|_| Some(100.0)).collect()
-                )},
+                Column {
+                    name: "discount".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some((i % 10) as f64 * 0.01)).collect()),
+                },
+                Column { name: "revenue".into(), data: ColumnData::Float64((0..n).map(|_| Some(100.0)).collect()) },
             ],
         };
         let pipeline = GpuPipeline::new();
@@ -517,24 +500,15 @@ mod tests {
             columns: vec![
                 Column {
                     name: "category".into(),
-                    data: ColumnData::Str(vec![
-                        Some("a".into()), Some("b".into()),
-                        Some("a".into()), Some("b".into()),
-                    ]),
+                    data: ColumnData::Str(vec![Some("a".into()), Some("b".into()), Some("a".into()), Some("b".into())]),
                 },
                 Column {
                     name: "value".into(),
-                    data: ColumnData::Float64(vec![
-                        Some(1.0), Some(2.0), Some(3.0), Some(4.0),
-                    ]),
+                    data: ColumnData::Float64(vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]),
                 },
             ],
         };
-        let result = GpuPipeline::new().group_by_sum(
-            &block,
-            &["category".into()],
-            "value",
-        );
+        let result = GpuPipeline::new().group_by_sum(&block, &["category".into()], "value");
 
         assert_eq!(result.num_rows, 2);
         assert_eq!(result.columns[0].data.get_value(0), kore_core::Value::Float(4.0));

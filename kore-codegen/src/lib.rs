@@ -24,39 +24,96 @@ pub enum CompiledPred {
     True,
     False,
     /// `col > threshold`
-    F64Gt { col_idx: usize, threshold: f64 },
+    F64Gt {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col >= threshold`
-    F64Ge { col_idx: usize, threshold: f64 },
+    F64Ge {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col < threshold`
-    F64Lt { col_idx: usize, threshold: f64 },
+    F64Lt {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col <= threshold`
-    F64Le { col_idx: usize, threshold: f64 },
+    F64Le {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col = threshold` (within 1e-10)
-    F64Eq { col_idx: usize, threshold: f64 },
+    F64Eq {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col != threshold`
-    F64Ne { col_idx: usize, threshold: f64 },
+    F64Ne {
+        col_idx: usize,
+        threshold: f64,
+    },
     /// `col BETWEEN lo AND hi`
-    F64Between { col_idx: usize, lo: f64, hi: f64 },
+    F64Between {
+        col_idx: usize,
+        lo: f64,
+        hi: f64,
+    },
     /// `int_col > threshold`
-    I64Gt { col_idx: usize, threshold: i64 },
-    I64Ge { col_idx: usize, threshold: i64 },
-    I64Lt { col_idx: usize, threshold: i64 },
-    I64Le { col_idx: usize, threshold: i64 },
-    I64Eq { col_idx: usize, threshold: i64 },
-    I64Ne { col_idx: usize, threshold: i64 },
-    I64Between { col_idx: usize, lo: i64, hi: i64 },
+    I64Gt {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Ge {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Lt {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Le {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Eq {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Ne {
+        col_idx: usize,
+        threshold: i64,
+    },
+    I64Between {
+        col_idx: usize,
+        lo: i64,
+        hi: i64,
+    },
     /// `str_col = value`
-    StrEq { col_idx: usize, value: String },
-    StrNe { col_idx: usize, value: String },
+    StrEq {
+        col_idx: usize,
+        value: String,
+    },
+    StrNe {
+        col_idx: usize,
+        value: String,
+    },
     /// `str_col IN ('a', 'b', ...)`
-    StrIn { col_idx: usize, set: Vec<String> },
+    StrIn {
+        col_idx: usize,
+        set: Vec<String>,
+    },
     /// `col IS NULL`
-    IsNull    { col_idx: usize },
+    IsNull {
+        col_idx: usize,
+    },
     /// `col IS NOT NULL`
-    IsNotNull { col_idx: usize },
+    IsNotNull {
+        col_idx: usize,
+    },
     Not(Box<CompiledPred>),
     And(Box<CompiledPred>, Box<CompiledPred>),
-    Or (Box<CompiledPred>, Box<CompiledPred>),
+    Or(Box<CompiledPred>, Box<CompiledPred>),
 }
 
 impl CompiledPred {
@@ -65,7 +122,7 @@ impl CompiledPred {
     pub fn eval_batch(&self, block: &DataBlock) -> Vec<bool> {
         let n = block.num_rows;
         match self {
-            Self::True  => vec![true;  n],
+            Self::True => vec![true; n],
             Self::False => vec![false; n],
 
             Self::F64Gt { col_idx, threshold } => batch_f64(block, *col_idx, |v| v > *threshold),
@@ -86,12 +143,12 @@ impl CompiledPred {
 
             Self::StrEq { col_idx, value } => batch_str(block, *col_idx, |s| s == value.as_str()),
             Self::StrNe { col_idx, value } => batch_str(block, *col_idx, |s| s != value.as_str()),
-            Self::StrIn { col_idx, set }   => {
+            Self::StrIn { col_idx, set } => {
                 let hset: std::collections::HashSet<&str> = set.iter().map(|s| s.as_str()).collect();
                 batch_str(block, *col_idx, |s| hset.contains(s))
             }
 
-            Self::IsNull    { col_idx } => batch_null(block, *col_idx, true),
+            Self::IsNull { col_idx } => batch_null(block, *col_idx, true),
             Self::IsNotNull { col_idx } => batch_null(block, *col_idx, false),
 
             Self::Not(inner) => {
@@ -115,9 +172,7 @@ impl CompiledPred {
     /// Apply the predicate as a filter, returning a new block.
     pub fn filter(&self, block: &DataBlock) -> DataBlock {
         let mask = self.eval_batch(block);
-        let keep: Vec<usize> = mask.iter().enumerate()
-            .filter_map(|(i, &b)| if b { Some(i) } else { None })
-            .collect();
+        let keep: Vec<usize> = mask.iter().enumerate().filter_map(|(i, &b)| if b { Some(i) } else { None }).collect();
         block.select_rows(&keep)
     }
 
@@ -133,7 +188,7 @@ impl CompiledPred {
 fn batch_f64<F: Fn(f64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<bool> {
     match block.columns.get(idx).map(|c| &c.data) {
         Some(ColumnData::Float64(v)) => v.iter().map(|x| x.map(|f| pred(f)).unwrap_or(false)).collect(),
-        Some(ColumnData::Int64(v))   => v.iter().map(|x| x.map(|i| pred(i as f64)).unwrap_or(false)).collect(),
+        Some(ColumnData::Int64(v)) => v.iter().map(|x| x.map(|i| pred(i as f64)).unwrap_or(false)).collect(),
         _ => vec![false; block.num_rows],
     }
 }
@@ -141,7 +196,7 @@ fn batch_f64<F: Fn(f64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<
 #[inline]
 fn batch_i64<F: Fn(i64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<bool> {
     match block.columns.get(idx).map(|c| &c.data) {
-        Some(ColumnData::Int64(v))   => v.iter().map(|x| x.map(|i| pred(i)).unwrap_or(false)).collect(),
+        Some(ColumnData::Int64(v)) => v.iter().map(|x| x.map(|i| pred(i)).unwrap_or(false)).collect(),
         Some(ColumnData::Float64(v)) => v.iter().map(|x| x.map(|f| pred(f as i64)).unwrap_or(false)).collect(),
         _ => vec![false; block.num_rows],
     }
@@ -158,16 +213,20 @@ fn batch_str<F: Fn(&str) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec
 #[inline]
 fn batch_null(block: &DataBlock, idx: usize, want_null: bool) -> Vec<bool> {
     let col = block.columns.get(idx);
-    (0..block.num_rows).map(|r| {
-        let is_null = col.map(|c| match (&c.data, r) {
-            (ColumnData::Int64(v),   r) => v.get(r).copied().flatten().is_none(),
-            (ColumnData::Float64(v), r) => v.get(r).copied().flatten().is_none(),
-            (ColumnData::Bool(v),    r) => v.get(r).copied().flatten().is_none(),
-            (ColumnData::Str(v),     r) => v.get(r).and_then(|x| x.as_ref()).is_none(),
-            (ColumnData::StrDict { codes, .. }, r) => codes.get(r).copied().unwrap_or(u32::MAX) == u32::MAX,
-        }).unwrap_or(true);
-        is_null == want_null
-    }).collect()
+    (0..block.num_rows)
+        .map(|r| {
+            let is_null = col
+                .map(|c| match (&c.data, r) {
+                    (ColumnData::Int64(v), r) => v.get(r).copied().flatten().is_none(),
+                    (ColumnData::Float64(v), r) => v.get(r).copied().flatten().is_none(),
+                    (ColumnData::Bool(v), r) => v.get(r).copied().flatten().is_none(),
+                    (ColumnData::Str(v), r) => v.get(r).and_then(|x| x.as_ref()).is_none(),
+                    (ColumnData::StrDict { codes, .. }, r) => codes.get(r).copied().unwrap_or(u32::MAX) == u32::MAX,
+                })
+                .unwrap_or(true);
+            is_null == want_null
+        })
+        .collect()
 }
 
 // ─── Fused pipeline ───────────────────────────────────────────────────────────
@@ -177,32 +236,36 @@ fn batch_null(block: &DataBlock, idx: usize, want_null: bool) -> Vec<bool> {
 /// Instead of materialising filtered rows and then projecting, we do both
 /// in one column scan — reducing memory allocations and cache pressure.
 pub struct FusedPipeline {
-    pred:        Option<CompiledPred>,
-    project_idx: Vec<usize>,   // column indices to keep; empty = keep all
+    pred: Option<CompiledPred>,
+    project_idx: Vec<usize>, // column indices to keep; empty = keep all
 }
 
 impl FusedPipeline {
-    pub fn new() -> Self { Self { pred: None, project_idx: vec![] } }
+    pub fn new() -> Self {
+        Self { pred: None, project_idx: vec![] }
+    }
 
-    pub fn with_filter(mut self, pred: CompiledPred) -> Self { self.pred = Some(pred); self }
+    pub fn with_filter(mut self, pred: CompiledPred) -> Self {
+        self.pred = Some(pred);
+        self
+    }
 
     pub fn with_projection(mut self, indices: Vec<usize>) -> Self {
-        self.project_idx = indices; self
+        self.project_idx = indices;
+        self
     }
 
     pub fn execute(&self, block: &DataBlock) -> DataBlock {
         // 1. Filter (or keep all rows)
         let filtered = match &self.pred {
             Some(p) => p.filter(block),
-            None    => block.clone(),
+            None => block.clone(),
         };
         // 2. Project
         if self.project_idx.is_empty() {
             filtered
         } else {
-            let cols: Vec<Column> = self.project_idx.iter()
-                .filter_map(|&i| filtered.columns.get(i).cloned())
-                .collect();
+            let cols: Vec<Column> = self.project_idx.iter().filter_map(|&i| filtered.columns.get(i).cloned()).collect();
             let num_rows = cols.first().map(|c| c.data.len()).unwrap_or(0);
             DataBlock { columns: cols, num_rows }
         }
@@ -210,7 +273,9 @@ impl FusedPipeline {
 }
 
 impl Default for FusedPipeline {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ─── SQL predicate compiler ───────────────────────────────────────────────────
@@ -221,17 +286,13 @@ impl Default for FusedPipeline {
 /// given `schema` (list of (col_name, data_type_hint) pairs).
 pub fn compile_where(sql_where: &str, schema: &[(String, String)]) -> Result<CompiledPred, KoreError> {
     // Build col_name → index map
-    let col_map: std::collections::HashMap<&str, usize> = schema.iter()
-        .enumerate()
-        .map(|(i, (n, _))| (n.as_str(), i))
-        .collect();
-    let type_map: std::collections::HashMap<&str, &str> = schema.iter()
-        .map(|(n, t)| (n.as_str(), t.as_str()))
-        .collect();
+    let col_map: std::collections::HashMap<&str, usize> =
+        schema.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect();
+    let type_map: std::collections::HashMap<&str, &str> =
+        schema.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
 
     // Delegate to the kore-sql parser → executor AST
     use kore_sql::parser::parse;
-    
 
     // Wrap in a full SELECT to get the AST
     let full_sql = format!("SELECT * FROM __t__ WHERE {}", sql_where);
@@ -243,38 +304,42 @@ pub fn compile_where(sql_where: &str, schema: &[(String, String)]) -> Result<Com
 
 fn compile_expr(
     expr: &kore_sql::ast::Expr,
-    col_map:  &std::collections::HashMap<&str, usize>,
+    col_map: &std::collections::HashMap<&str, usize>,
     type_map: &std::collections::HashMap<&str, &str>,
 ) -> Result<CompiledPred, KoreError> {
-    use kore_sql::ast::{Expr, BinOpKind};
+    use kore_sql::ast::{BinOpKind, Expr};
 
     Ok(match expr {
-        Expr::Bool(true)  => CompiledPred::True,
+        Expr::Bool(true) => CompiledPred::True,
         Expr::Bool(false) => CompiledPred::False,
 
         Expr::IsNull(inner) => {
             if let Some(idx) = col_index(inner, col_map) {
                 CompiledPred::IsNull { col_idx: idx }
-            } else { CompiledPred::True }
+            } else {
+                CompiledPred::True
+            }
         }
         Expr::IsNotNull(inner) => {
             if let Some(idx) = col_index(inner, col_map) {
                 CompiledPred::IsNotNull { col_idx: idx }
-            } else { CompiledPred::True }
+            } else {
+                CompiledPred::True
+            }
         }
 
         Expr::Not(inner) => CompiledPred::Not(Box::new(compile_expr(inner, col_map, type_map)?)),
 
         Expr::BinOp { op, left, right } => {
             let col_idx = col_index(left, col_map).or_else(|| col_index(right, col_map));
-            let lit     = literal_f64(right).or_else(|| literal_f64(left));
+            let lit = literal_f64(right).or_else(|| literal_f64(left));
             let lit_i64 = literal_i64(right).or_else(|| literal_i64(left));
             let lit_str = literal_str(right).or_else(|| literal_str(left));
 
             let col_name = col_name(left, col_map).or_else(|| col_name(right, col_map));
-            let is_float = col_name.map(|n| {
-                type_map.get(n).map(|t| t.contains("FLOAT") || t.contains("DOUBLE")).unwrap_or(false)
-            }).unwrap_or(false);
+            let is_float = col_name
+                .map(|n| type_map.get(n).map(|t| t.contains("FLOAT") || t.contains("DOUBLE")).unwrap_or(false))
+                .unwrap_or(false);
 
             match (op, col_idx, lit_i64, lit_str) {
                 // String comparisons
@@ -295,11 +360,11 @@ fn compile_expr(
                 (BinOpKind::Ne, Some(i), _, _) => CompiledPred::F64Ne { col_idx: i, threshold: lit.unwrap_or(0.0) },
                 // Boolean combinators
                 (BinOpKind::And, _, _, _) => CompiledPred::And(
-                    Box::new(compile_expr(left,  col_map, type_map)?),
+                    Box::new(compile_expr(left, col_map, type_map)?),
                     Box::new(compile_expr(right, col_map, type_map)?),
                 ),
                 (BinOpKind::Or, _, _, _) => CompiledPred::Or(
-                    Box::new(compile_expr(left,  col_map, type_map)?),
+                    Box::new(compile_expr(left, col_map, type_map)?),
                     Box::new(compile_expr(right, col_map, type_map)?),
                 ),
                 _ => CompiledPred::True,
@@ -310,11 +375,21 @@ fn compile_expr(
             let idx = col_index(expr, col_map).unwrap_or(0);
             if let (Some(lo), Some(hi)) = (literal_f64(low), literal_f64(high)) {
                 let p = CompiledPred::F64Between { col_idx: idx, lo, hi };
-                if *negated { CompiledPred::Not(Box::new(p)) } else { p }
+                if *negated {
+                    CompiledPred::Not(Box::new(p))
+                } else {
+                    p
+                }
             } else if let (Some(lo), Some(hi)) = (literal_i64(low), literal_i64(high)) {
                 let p = CompiledPred::I64Between { col_idx: idx, lo, hi };
-                if *negated { CompiledPred::Not(Box::new(p)) } else { p }
-            } else { CompiledPred::True }
+                if *negated {
+                    CompiledPred::Not(Box::new(p))
+                } else {
+                    p
+                }
+            } else {
+                CompiledPred::True
+            }
         }
 
         Expr::In { expr, values, negated } => {
@@ -322,8 +397,14 @@ fn compile_expr(
             let strs: Vec<String> = values.iter().filter_map(literal_str).collect();
             if strs.len() == values.len() {
                 let p = CompiledPred::StrIn { col_idx: idx, set: strs };
-                if *negated { CompiledPred::Not(Box::new(p)) } else { p }
-            } else { CompiledPred::True }
+                if *negated {
+                    CompiledPred::Not(Box::new(p))
+                } else {
+                    p
+                }
+            } else {
+                CompiledPred::True
+            }
         }
 
         _ => CompiledPred::True,
@@ -332,7 +413,7 @@ fn compile_expr(
 
 fn col_index(expr: &kore_sql::ast::Expr, col_map: &std::collections::HashMap<&str, usize>) -> Option<usize> {
     match expr {
-        kore_sql::ast::Expr::Col(n)        => col_map.get(n.as_str()).copied(),
+        kore_sql::ast::Expr::Col(n) => col_map.get(n.as_str()).copied(),
         kore_sql::ast::Expr::QualCol(_, n) => col_map.get(n.as_str()).copied(),
         _ => None,
     }
@@ -340,7 +421,7 @@ fn col_index(expr: &kore_sql::ast::Expr, col_map: &std::collections::HashMap<&st
 
 fn col_name<'a>(expr: &kore_sql::ast::Expr, col_map: &'a std::collections::HashMap<&str, usize>) -> Option<&'a str> {
     match expr {
-        kore_sql::ast::Expr::Col(n)        => col_map.get_key_value(n.as_str()).map(|(k, _)| *k),
+        kore_sql::ast::Expr::Col(n) => col_map.get_key_value(n.as_str()).map(|(k, _)| *k),
         kore_sql::ast::Expr::QualCol(_, n) => col_map.get_key_value(n.as_str()).map(|(k, _)| *k),
         _ => None,
     }
@@ -349,17 +430,23 @@ fn col_name<'a>(expr: &kore_sql::ast::Expr, col_map: &'a std::collections::HashM
 fn literal_f64(expr: &kore_sql::ast::Expr) -> Option<f64> {
     match expr {
         kore_sql::ast::Expr::Float(f) => Some(*f),
-        kore_sql::ast::Expr::Int(i)   => Some(*i as f64),
+        kore_sql::ast::Expr::Int(i) => Some(*i as f64),
         _ => None,
     }
 }
 
 fn literal_i64(expr: &kore_sql::ast::Expr) -> Option<i64> {
-    match expr { kore_sql::ast::Expr::Int(i) => Some(*i), _ => None }
+    match expr {
+        kore_sql::ast::Expr::Int(i) => Some(*i),
+        _ => None,
+    }
 }
 
 fn literal_str(expr: &kore_sql::ast::Expr) -> Option<String> {
-    match expr { kore_sql::ast::Expr::Str(s) => Some(s.clone()), _ => None }
+    match expr {
+        kore_sql::ast::Expr::Str(s) => Some(s.clone()),
+        _ => None,
+    }
 }
 
 // ─── Compiled aggregation ─────────────────────────────────────────────────────
@@ -384,23 +471,21 @@ impl CompiledAgg {
     pub fn eval(&self, block: &DataBlock) -> Option<f64> {
         match self {
             Self::Count => Some(block.num_rows as f64),
-            Self::Sum { col } => agg_f64_col(block, *col, |vals| {
-                vals.iter().filter_map(|v| *v).sum()
-            }),
-            Self::Min { col } => agg_f64_col(block, *col, |vals| {
-                vals.iter().filter_map(|v| *v).fold(f64::INFINITY, f64::min)
-            }),
-            Self::Max { col } => agg_f64_col(block, *col, |vals| {
-                vals.iter().filter_map(|v| *v).fold(f64::NEG_INFINITY, f64::max)
-            }),
+            Self::Sum { col } => agg_f64_col(block, *col, |vals| vals.iter().filter_map(|v| *v).sum()),
+            Self::Min { col } => {
+                agg_f64_col(block, *col, |vals| vals.iter().filter_map(|v| *v).fold(f64::INFINITY, f64::min))
+            }
+            Self::Max { col } => {
+                agg_f64_col(block, *col, |vals| vals.iter().filter_map(|v| *v).fold(f64::NEG_INFINITY, f64::max))
+            }
             Self::Avg { col } => agg_f64_col(block, *col, |vals| {
-                let (sum, count) = vals.iter().fold((0.0, 0usize), |(s, c), v| {
-                    match v {
-                        Some(f) => (s + f, c + 1),
-                        None => (s, c),
-                    }
+                let (sum, count) = vals.iter().fold((0.0, 0usize), |(s, c), v| match v {
+                    Some(f) => (s + f, c + 1),
+                    None => (s, c),
                 });
-                if count == 0 { return f64::NAN; }
+                if count == 0 {
+                    return f64::NAN;
+                }
                 sum / count as f64
             }),
         }
@@ -410,32 +495,30 @@ impl CompiledAgg {
     ///
     /// `group_indices[g]` contains the row indices belonging to group `g`.
     pub fn eval_group(&self, block: &DataBlock, group_indices: &[Vec<usize>]) -> Vec<Option<f64>> {
-        group_indices.iter().map(|rows| {
-            if rows.is_empty() {
-                return None;
-            }
-            match self {
-                Self::Count => Some(rows.len() as f64),
-                Self::Sum { col } => {
-                    extract_f64_rows(block, *col, rows).map(|vals| vals.into_iter().sum())
+        group_indices
+            .iter()
+            .map(|rows| {
+                if rows.is_empty() {
+                    return None;
                 }
-                Self::Min { col } => {
-                    extract_f64_rows(block, *col, rows)
-                        .map(|vals| vals.into_iter().fold(f64::INFINITY, f64::min))
-                }
-                Self::Max { col } => {
-                    extract_f64_rows(block, *col, rows)
-                        .map(|vals| vals.into_iter().fold(f64::NEG_INFINITY, f64::max))
-                }
-                Self::Avg { col } => {
-                    extract_f64_rows(block, *col, rows).map(|vals| {
+                match self {
+                    Self::Count => Some(rows.len() as f64),
+                    Self::Sum { col } => extract_f64_rows(block, *col, rows).map(|vals| vals.into_iter().sum()),
+                    Self::Min { col } => {
+                        extract_f64_rows(block, *col, rows).map(|vals| vals.into_iter().fold(f64::INFINITY, f64::min))
+                    }
+                    Self::Max { col } => extract_f64_rows(block, *col, rows)
+                        .map(|vals| vals.into_iter().fold(f64::NEG_INFINITY, f64::max)),
+                    Self::Avg { col } => extract_f64_rows(block, *col, rows).map(|vals| {
                         let n = vals.len();
-                        if n == 0 { return f64::NAN; }
+                        if n == 0 {
+                            return f64::NAN;
+                        }
                         vals.into_iter().sum::<f64>() / n as f64
-                    })
+                    }),
                 }
-            }
-        }).collect()
+            })
+            .collect()
     }
 }
 
@@ -523,19 +606,15 @@ impl CompiledJoin {
         let matched_pairs = self.probe(probe_block, &hash_table);
 
         match self.join_type {
-            CompiledJoinType::Inner => {
-                materialize_join(probe_block, build_block, &matched_pairs)
-            }
+            CompiledJoinType::Inner => materialize_join(probe_block, build_block, &matched_pairs),
             CompiledJoinType::LeftOuter => {
                 let mut matched_probe_rows: Vec<bool> = vec![false; probe_block.num_rows];
                 for &(pr, _) in &matched_pairs {
                     matched_probe_rows[pr] = true;
                 }
 
-                let mut all_pairs: Vec<(usize, Option<usize>)> = matched_pairs
-                    .iter()
-                    .map(|&(pr, br)| (pr, Some(br)))
-                    .collect();
+                let mut all_pairs: Vec<(usize, Option<usize>)> =
+                    matched_pairs.iter().map(|&(pr, br)| (pr, Some(br))).collect();
 
                 for (pr, matched) in matched_probe_rows.iter().enumerate() {
                     if !matched {
@@ -589,11 +668,7 @@ fn materialize_join(probe: &DataBlock, build: &DataBlock, pairs: &[(usize, usize
 }
 
 /// Materialize a left-outer join result (unmatched probe rows get NULLs for build side).
-fn materialize_left_join(
-    probe: &DataBlock,
-    build: &DataBlock,
-    pairs: &[(usize, Option<usize>)],
-) -> DataBlock {
+fn materialize_left_join(probe: &DataBlock, build: &DataBlock, pairs: &[(usize, Option<usize>)]) -> DataBlock {
     let mut columns = Vec::new();
     let probe_rows: Vec<usize> = pairs.iter().map(|&(pr, _)| pr).collect();
 
@@ -614,18 +689,18 @@ fn materialize_left_join(
 /// Take rows from column data, inserting NULLs where the index is `None`.
 fn take_rows_nullable(data: &ColumnData, indices: impl Iterator<Item = Option<usize>>) -> ColumnData {
     match data {
-        ColumnData::Int64(v) => ColumnData::Int64(
-            indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect()
-        ),
-        ColumnData::Float64(v) => ColumnData::Float64(
-            indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect()
-        ),
-        ColumnData::Bool(v) => ColumnData::Bool(
-            indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect()
-        ),
-        ColumnData::Str(v) => ColumnData::Str(
-            indices.map(|opt| opt.and_then(|i| v.get(i).and_then(|x| x.clone()))).collect()
-        ),
+        ColumnData::Int64(v) => {
+            ColumnData::Int64(indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect())
+        }
+        ColumnData::Float64(v) => {
+            ColumnData::Float64(indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect())
+        }
+        ColumnData::Bool(v) => {
+            ColumnData::Bool(indices.map(|opt| opt.and_then(|i| v.get(i).copied().flatten())).collect())
+        }
+        ColumnData::Str(v) => {
+            ColumnData::Str(indices.map(|opt| opt.and_then(|i| v.get(i).and_then(|x| x.clone()))).collect())
+        }
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
             codes: indices.map(|opt| opt.and_then(|i| codes.get(i).copied()).unwrap_or(u32::MAX)).collect(),
             dict: dict.clone(),
@@ -694,25 +769,17 @@ impl WholeStageCodegen {
         for stage in &self.stages {
             block = match stage {
                 CodegenStage::Scan { col_indices } => {
-                    let cols: Vec<Column> = col_indices.iter()
-                        .filter_map(|&i| block.columns.get(i).cloned())
-                        .collect();
+                    let cols: Vec<Column> = col_indices.iter().filter_map(|&i| block.columns.get(i).cloned()).collect();
                     let num_rows = cols.first().map(|c| c.data.len()).unwrap_or(0);
                     DataBlock { columns: cols, num_rows }
                 }
-                CodegenStage::Filter { pred } => {
-                    pred.filter(&block)
-                }
+                CodegenStage::Filter { pred } => pred.filter(&block),
                 CodegenStage::Project { col_indices } => {
-                    let cols: Vec<Column> = col_indices.iter()
-                        .filter_map(|&i| block.columns.get(i).cloned())
-                        .collect();
+                    let cols: Vec<Column> = col_indices.iter().filter_map(|&i| block.columns.get(i).cloned()).collect();
                     let num_rows = cols.first().map(|c| c.data.len()).unwrap_or(0);
                     DataBlock { columns: cols, num_rows }
                 }
-                CodegenStage::PartialAgg { keys, aggs } => {
-                    execute_partial_agg(&block, keys, aggs)?
-                }
+                CodegenStage::PartialAgg { keys, aggs } => execute_partial_agg(&block, keys, aggs)?,
                 CodegenStage::HashProbe { join } => {
                     // In a hash-probe stage the current block is the probe side.
                     // The build side must already be materialized in the join's
@@ -729,16 +796,14 @@ impl WholeStageCodegen {
 }
 
 impl Default for WholeStageCodegen {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Execute a partial aggregation: group rows by key columns, then compute
 /// each aggregation per group.
-fn execute_partial_agg(
-    block: &DataBlock,
-    keys: &[usize],
-    aggs: &[CompiledAgg],
-) -> Result<DataBlock, KoreError> {
+fn execute_partial_agg(block: &DataBlock, keys: &[usize], aggs: &[CompiledAgg]) -> Result<DataBlock, KoreError> {
     // Build groups: hash key columns → group index
     let mut group_map: HashMap<u64, usize> = HashMap::new();
     let mut group_indices: Vec<Vec<usize>> = Vec::new();
@@ -773,10 +838,7 @@ fn execute_partial_agg(
 
     for (i, agg) in aggs.iter().enumerate() {
         let results = agg.eval_group(block, &group_indices);
-        out_cols.push(Column {
-            name: format!("__agg_{}", i),
-            data: ColumnData::Float64(results),
-        });
+        out_cols.push(Column { name: format!("__agg_{}", i), data: ColumnData::Float64(results) });
     }
 
     let num_rows = group_key_rows.len();
@@ -860,15 +922,12 @@ impl CodegenAnalyzer {
             PhysicalPlan::HashAggregate { keys, aggs, input, .. } => {
                 Self::collect_stages(input, out)?;
                 let key_indices: Vec<usize> = (0..keys.len()).collect();
-                let compiled_aggs: Vec<CompiledAgg> = aggs.iter().enumerate()
-                    .map(|(i, _)| CompiledAgg::Sum { col: i })
-                    .collect();
+                let compiled_aggs: Vec<CompiledAgg> =
+                    aggs.iter().enumerate().map(|(i, _)| CompiledAgg::Sum { col: i }).collect();
                 out.push(CodegenStage::PartialAgg { keys: key_indices, aggs: compiled_aggs });
                 Some(())
             }
-            PhysicalPlan::Limit { input, .. } => {
-                Self::collect_stages(input, out)
-            }
+            PhysicalPlan::Limit { input, .. } => Self::collect_stages(input, out),
             _ => None,
         }
     }
@@ -876,19 +935,17 @@ impl CodegenAnalyzer {
 
 /// Best-effort conversion from an AST `Expr` to a `CompiledPred`.
 fn expr_to_compiled_pred(expr: &kore_sql::ast::Expr) -> CompiledPred {
-    use kore_sql::ast::{Expr, BinOpKind};
+    use kore_sql::ast::{BinOpKind, Expr};
     match expr {
         Expr::Bool(true) => CompiledPred::True,
         Expr::Bool(false) => CompiledPred::False,
         Expr::Not(inner) => CompiledPred::Not(Box::new(expr_to_compiled_pred(inner))),
-        Expr::BinOp { op: BinOpKind::And, left, right } => CompiledPred::And(
-            Box::new(expr_to_compiled_pred(left)),
-            Box::new(expr_to_compiled_pred(right)),
-        ),
-        Expr::BinOp { op: BinOpKind::Or, left, right } => CompiledPred::Or(
-            Box::new(expr_to_compiled_pred(left)),
-            Box::new(expr_to_compiled_pred(right)),
-        ),
+        Expr::BinOp { op: BinOpKind::And, left, right } => {
+            CompiledPred::And(Box::new(expr_to_compiled_pred(left)), Box::new(expr_to_compiled_pred(right)))
+        }
+        Expr::BinOp { op: BinOpKind::Or, left, right } => {
+            CompiledPred::Or(Box::new(expr_to_compiled_pred(left)), Box::new(expr_to_compiled_pred(right)))
+        }
         Expr::BinOp { op, left, right } => {
             let col_idx = match left.as_ref() {
                 Expr::Col(_) | Expr::QualCol(_, _) => Some(0usize),
@@ -928,13 +985,32 @@ mod tests {
         DataBlock {
             num_rows: 6,
             columns: vec![
-                Column { name: "score".into(), data: ColumnData::Float64(vec![
-                    Some(10.0),Some(50.0),Some(30.0),Some(80.0),Some(20.0),Some(90.0)])},
-                Column { name: "rank".into(), data: ColumnData::Int64(vec![
-                    Some(1),Some(3),Some(2),Some(5),Some(1),Some(6)])},
-                Column { name: "tag".into(), data: ColumnData::Str(vec![
-                    Some("A".into()),Some("B".into()),Some("A".into()),
-                    Some("C".into()),Some("B".into()),Some("A".into())])},
+                Column {
+                    name: "score".into(),
+                    data: ColumnData::Float64(vec![
+                        Some(10.0),
+                        Some(50.0),
+                        Some(30.0),
+                        Some(80.0),
+                        Some(20.0),
+                        Some(90.0),
+                    ]),
+                },
+                Column {
+                    name: "rank".into(),
+                    data: ColumnData::Int64(vec![Some(1), Some(3), Some(2), Some(5), Some(1), Some(6)]),
+                },
+                Column {
+                    name: "tag".into(),
+                    data: ColumnData::Str(vec![
+                        Some("A".into()),
+                        Some("B".into()),
+                        Some("A".into()),
+                        Some("C".into()),
+                        Some("B".into()),
+                        Some("A".into()),
+                    ]),
+                },
             ],
         }
     }
@@ -981,11 +1057,8 @@ mod tests {
     #[test]
     fn test_compile_where() {
         let b = make_block();
-        let schema = vec![
-            ("score".into(), "FLOAT64".into()),
-            ("rank".into(),  "INT64".into()),
-            ("tag".into(),   "STRING".into()),
-        ];
+        let schema =
+            vec![("score".into(), "FLOAT64".into()), ("rank".into(), "INT64".into()), ("tag".into(), "STRING".into())];
         let p = compile_where("score > 40 AND tag = 'A'", &schema).unwrap();
         let r = p.filter(&b);
         // score>40: 50(B),80(C),90(A) → AND tag='A' → only 90(A) → 1 row
@@ -997,7 +1070,7 @@ mod tests {
         let b = make_block();
         let result = FusedPipeline::new()
             .with_filter(CompiledPred::F64Gt { col_idx: 0, threshold: 25.0 })
-            .with_projection(vec![0, 2])   // keep score, tag
+            .with_projection(vec![0, 2]) // keep score, tag
             .execute(&b);
         assert_eq!(result.num_rows, 4);
         assert_eq!(result.columns.len(), 2);
@@ -1074,8 +1147,8 @@ mod tests {
         let sum_agg = CompiledAgg::Sum { col: 0 };
         let sums = sum_agg.eval_group(&b, &groups);
         assert!((sums[0].unwrap() - 130.0).abs() < 1e-10); // 10+30+90
-        assert!((sums[1].unwrap() - 70.0).abs() < 1e-10);  // 50+20
-        assert!((sums[2].unwrap() - 80.0).abs() < 1e-10);  // 80
+        assert!((sums[1].unwrap() - 70.0).abs() < 1e-10); // 50+20
+        assert!((sums[2].unwrap() - 80.0).abs() < 1e-10); // 80
 
         let count_agg = CompiledAgg::Count;
         let counts = count_agg.eval_group(&b, &groups);
@@ -1105,10 +1178,11 @@ mod tests {
         DataBlock {
             num_rows: 3,
             columns: vec![
-                Column { name: "id".into(), data: ColumnData::Int64(vec![
-                    Some(1), Some(2), Some(3)])},
-                Column { name: "val".into(), data: ColumnData::Str(vec![
-                    Some("x".into()), Some("y".into()), Some("z".into())])},
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) },
+                Column {
+                    name: "val".into(),
+                    data: ColumnData::Str(vec![Some("x".into()), Some("y".into()), Some("z".into())]),
+                },
             ],
         }
     }
@@ -1117,10 +1191,11 @@ mod tests {
         DataBlock {
             num_rows: 4,
             columns: vec![
-                Column { name: "fk".into(), data: ColumnData::Int64(vec![
-                    Some(2), Some(1), Some(4), Some(1)])},
-                Column { name: "data".into(), data: ColumnData::Float64(vec![
-                    Some(10.0), Some(20.0), Some(30.0), Some(40.0)])},
+                Column { name: "fk".into(), data: ColumnData::Int64(vec![Some(2), Some(1), Some(4), Some(1)]) },
+                Column {
+                    name: "data".into(),
+                    data: ColumnData::Float64(vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0)]),
+                },
             ],
         }
     }
@@ -1177,15 +1252,11 @@ mod tests {
     fn test_join_no_matches() {
         let build = DataBlock {
             num_rows: 2,
-            columns: vec![
-                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(100), Some(200)])},
-            ],
+            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![Some(100), Some(200)]) }],
         };
         let probe = DataBlock {
             num_rows: 2,
-            columns: vec![
-                Column { name: "fk".into(), data: ColumnData::Int64(vec![Some(1), Some(2)])},
-            ],
+            columns: vec![Column { name: "fk".into(), data: ColumnData::Int64(vec![Some(1), Some(2)]) }],
         };
         let join = CompiledJoin::new(0, 0, CompiledJoinType::Inner);
         let result = join.execute(&build, &probe);
@@ -1197,17 +1268,16 @@ mod tests {
         let build = DataBlock {
             num_rows: 2,
             columns: vec![
-                Column { name: "key".into(), data: ColumnData::Str(vec![
-                    Some("alpha".into()), Some("beta".into())])},
-                Column { name: "val".into(), data: ColumnData::Int64(vec![Some(1), Some(2)])},
+                Column { name: "key".into(), data: ColumnData::Str(vec![Some("alpha".into()), Some("beta".into())]) },
+                Column { name: "val".into(), data: ColumnData::Int64(vec![Some(1), Some(2)]) },
             ],
         };
         let probe = DataBlock {
             num_rows: 3,
-            columns: vec![
-                Column { name: "key".into(), data: ColumnData::Str(vec![
-                    Some("beta".into()), Some("gamma".into()), Some("alpha".into())])},
-            ],
+            columns: vec![Column {
+                name: "key".into(),
+                data: ColumnData::Str(vec![Some("beta".into()), Some("gamma".into()), Some("alpha".into())]),
+            }],
         };
         let join = CompiledJoin::new(0, 0, CompiledJoinType::Inner);
         let result = join.execute(&build, &probe);
@@ -1235,8 +1305,7 @@ mod tests {
     #[test]
     fn test_wsc_scan_only() {
         let b = make_block();
-        let wsc = WholeStageCodegen::new()
-            .add_scan(vec![0, 2]); // score, tag
+        let wsc = WholeStageCodegen::new().add_scan(vec![0, 2]); // score, tag
         let result = wsc.execute(&b).unwrap();
         assert_eq!(result.columns.len(), 2);
         assert_eq!(result.num_rows, 6);
@@ -1268,8 +1337,7 @@ mod tests {
     fn test_wsc_partial_agg() {
         let b = make_block();
         // group by tag (col 2), sum score (col 0)
-        let wsc = WholeStageCodegen::new()
-            .add_partial_agg(vec![2], vec![CompiledAgg::Sum { col: 0 }]);
+        let wsc = WholeStageCodegen::new().add_partial_agg(vec![2], vec![CompiledAgg::Sum { col: 0 }]);
         let result = wsc.execute(&b).unwrap();
         // 3 distinct tags: A, B, C
         assert_eq!(result.num_rows, 3);
@@ -1339,7 +1407,7 @@ mod tests {
 
     #[test]
     fn test_analyzer_filter_chain() {
-        use kore_sql::ast::{Expr, BinOpKind};
+        use kore_sql::ast::{BinOpKind, Expr};
         let plan = PhysicalPlan::Filter {
             predicate: Expr::BinOp {
                 op: BinOpKind::Gt,

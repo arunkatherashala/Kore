@@ -9,64 +9,147 @@ use std::sync::Mutex;
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn rows(b: &DataBlock) -> Vec<String> {
-    (0..b.num_rows).map(|i| b.columns.iter().map(|c| match &c.data {
-        ColumnData::Int64(v) => format!("{:?}", v[i]),
-        ColumnData::Float64(v) => format!("f{:?}", v[i].map(f64::to_bits)),
-        ColumnData::Bool(v) => format!("{:?}", v[i]),
-        ColumnData::Str(v) => format!("{:?}", v[i]),
-        ColumnData::StrDict { codes, dict } => format!("{:?}", if codes[i] == kore_core::DICT_NULL { None } else { Some(dict[codes[i] as usize].clone()) }),
-    }).collect::<Vec<_>>().join("|")).collect()
+    (0..b.num_rows)
+        .map(|i| {
+            b.columns
+                .iter()
+                .map(|c| match &c.data {
+                    ColumnData::Int64(v) => format!("{:?}", v[i]),
+                    ColumnData::Float64(v) => format!("f{:?}", v[i].map(f64::to_bits)),
+                    ColumnData::Bool(v) => format!("{:?}", v[i]),
+                    ColumnData::Str(v) => format!("{:?}", v[i]),
+                    ColumnData::StrDict { codes, dict } => format!(
+                        "{:?}",
+                        if codes[i] == kore_core::DICT_NULL { None } else { Some(dict[codes[i] as usize].clone()) }
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
 }
 
-fn names(b: &DataBlock) -> Vec<String> { b.columns.iter().map(|c| c.name.clone()).collect() }
+fn names(b: &DataBlock) -> Vec<String> {
+    b.columns.iter().map(|c| c.name.clone()).collect()
+}
 
 fn dict_of(v: &[Option<String>]) -> ColumnData {
     let mut dict: Vec<String> = Vec::new();
-    let codes = v.iter().map(|x| match x {
-        None => kore_core::DICT_NULL,
-        Some(s) => match dict.iter().position(|d| d == s) { Some(p) => p as u32, None => { dict.push(s.clone()); (dict.len() - 1) as u32 } },
-    }).collect();
+    let codes = v
+        .iter()
+        .map(|x| match x {
+            None => kore_core::DICT_NULL,
+            Some(s) => match dict.iter().position(|d| d == s) {
+                Some(p) => p as u32,
+                None => {
+                    dict.push(s.clone());
+                    (dict.len() - 1) as u32
+                }
+            },
+        })
+        .collect();
     ColumnData::StrDict { codes, dict }
 }
 
 struct Lcg(u64);
-impl Lcg { fn next(&mut self, n: u64) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (self.0 >> 33) % n } }
+impl Lcg {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % n
+    }
+}
 
 /// Fact table `f` (n rows) and dimensions with duplicate keys, NULL keys, keys missing on either side, plain and
 /// dictionary text keys, and a second fact table `g` sharing names with `f` (name clashes in a self-join shape).
 fn ctx(n: usize) -> KqlContext {
     let mut r = Lcg(20261209);
-    let txt = |r: &mut Lcg, card: u64, nulls: u64| -> Option<String> { let x = r.next(card + nulls); if x >= card { None } else { Some(format!("k{x:03}")) } };
+    let txt = |r: &mut Lcg, card: u64, nulls: u64| -> Option<String> {
+        let x = r.next(card + nulls);
+        if x >= card {
+            None
+        } else {
+            Some(format!("k{x:03}"))
+        }
+    };
     let id: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 97 == 5 { None } else { Some(i) }).collect();
-    let k: Vec<Option<i64>> = (0..n).map(|_| { let x = r.next(60); if x >= 55 { None } else { Some(x as i64) } }).collect();
+    let k: Vec<Option<i64>> = (0..n)
+        .map(|_| {
+            let x = r.next(60);
+            if x >= 55 {
+                None
+            } else {
+                Some(x as i64)
+            }
+        })
+        .collect();
     let s: Vec<Option<String>> = (0..n).map(|_| txt(&mut r, 300, 10)).collect();
     let d: Vec<Option<String>> = (0..n).map(|_| txt(&mut r, 40, 3)).collect();
     let v: Vec<Option<f64>> = (0..n).map(|i| if i % 13 == 0 { None } else { Some((i % 1000) as f64 * 0.25) }).collect();
     let q: Vec<Option<i64>> = (0..n).map(|i| Some((i % 7) as i64)).collect();
     let mut c = KqlContext::new();
-    c.register("f", DataBlock::new(vec![
-        Column::int64("id", id.clone()), Column::int64("k", k), Column { name: "s".into(), data: ColumnData::Str(s.clone()) },
-        Column { name: "d".into(), data: dict_of(&d) }, Column { name: "v".into(), data: ColumnData::Float64(v) },
-        Column::int64("q", q.clone()), Column { name: "sd".into(), data: dict_of(&s) },
-    ]).unwrap());
+    c.register(
+        "f",
+        DataBlock::new(vec![
+            Column::int64("id", id.clone()),
+            Column::int64("k", k),
+            Column { name: "s".into(), data: ColumnData::Str(s.clone()) },
+            Column { name: "d".into(), data: dict_of(&d) },
+            Column { name: "v".into(), data: ColumnData::Float64(v) },
+            Column::int64("q", q.clone()),
+            Column { name: "sd".into(), data: dict_of(&s) },
+        ])
+        .unwrap(),
+    );
     // g: every third id, its own s / q
     let gid: Vec<Option<i64>> = (0..n as i64).filter(|i| i % 3 == 0).map(Some).collect();
     let gs: Vec<Option<String>> = (0..gid.len()).map(|_| txt(&mut r, 300, 5)).collect();
     let gq: Vec<Option<i64>> = (0..gid.len()).map(|i| Some((i % 11) as i64)).collect();
-    c.register("g", DataBlock::new(vec![Column::int64("id", gid), Column { name: "s".into(), data: ColumnData::Str(gs) }, Column::int64("q", gq)]).unwrap());
+    c.register(
+        "g",
+        DataBlock::new(vec![
+            Column::int64("id", gid),
+            Column { name: "s".into(), data: ColumnData::Str(gs) },
+            Column::int64("q", gq),
+        ])
+        .unwrap(),
+    );
     // dk: int key dimension with a duplicate key (7 twice), a NULL key and keys 50..70 (55.. never in f)
-    let mut dk: Vec<Option<i64>> = (0..70).map(Some).collect(); dk.push(Some(7)); dk.push(None);
+    let mut dk: Vec<Option<i64>> = (0..70).map(Some).collect();
+    dk.push(Some(7));
+    dk.push(None);
     let dkn: Vec<Option<String>> = (0..dk.len()).map(|i| Some(format!("grp{}", i % 4))).collect();
-    c.register("dk", DataBlock::new(vec![Column::int64("k", dk), Column { name: "grp".into(), data: ColumnData::Str(dkn) }]).unwrap());
+    c.register(
+        "dk",
+        DataBlock::new(vec![Column::int64("k", dk), Column { name: "grp".into(), data: ColumnData::Str(dkn) }])
+            .unwrap(),
+    );
     // ds: plain text dimension on s (k000..k249 plus a duplicate and keys not in f), band = dictionary text
     let mut dss: Vec<Option<String>> = (0..250).map(|i| Some(format!("k{i:03}"))).collect();
-    dss.push(Some("k010".into())); dss.push(Some("zzz".into())); dss.push(None);
-    let band: Vec<Option<String>> = (0..dss.len()).map(|i| if i % 17 == 3 { None } else { Some(format!("b{}", i % 9)) }).collect();
-    c.register("ds", DataBlock::new(vec![Column { name: "s".into(), data: ColumnData::Str(dss.clone()) }, Column { name: "band".into(), data: dict_of(&band) }]).unwrap());
+    dss.push(Some("k010".into()));
+    dss.push(Some("zzz".into()));
+    dss.push(None);
+    let band: Vec<Option<String>> =
+        (0..dss.len()).map(|i| if i % 17 == 3 { None } else { Some(format!("b{}", i % 9)) }).collect();
+    c.register(
+        "ds",
+        DataBlock::new(vec![
+            Column { name: "s".into(), data: ColumnData::Str(dss.clone()) },
+            Column { name: "band".into(), data: dict_of(&band) },
+        ])
+        .unwrap(),
+    );
     // dd: dictionary text dimension on d (k000..k029, k005 twice)
-    let mut ddd: Vec<Option<String>> = (0..30).map(|i| Some(format!("k{i:03}"))).collect(); ddd.push(Some("k005".into()));
+    let mut ddd: Vec<Option<String>> = (0..30).map(|i| Some(format!("k{i:03}"))).collect();
+    ddd.push(Some("k005".into()));
     let lab: Vec<Option<String>> = (0..ddd.len()).map(|i| Some(format!("L{}", i % 5))).collect();
-    c.register("dd", DataBlock::new(vec![Column { name: "d".into(), data: dict_of(&ddd) }, Column { name: "lab".into(), data: ColumnData::Str(lab) }]).unwrap());
+    c.register(
+        "dd",
+        DataBlock::new(vec![
+            Column { name: "d".into(), data: dict_of(&ddd) },
+            Column { name: "lab".into(), data: ColumnData::Str(lab) },
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -150,21 +233,39 @@ fn js_other_text_join_sites_match() {
 fn small() -> KqlContext {
     let s = |v: &[Option<&str>]| -> Vec<Option<String>> { v.iter().map(|x| x.map(|y| y.to_string())).collect() };
     let mut c = KqlContext::new();
-    c.register("a", DataBlock::new(vec![
-        Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(7)]),
-        Column { name: "c".into(), data: dict_of(&s(&[Some("x"), Some("y"), None, Some("x"), Some("z"), Some("y"), Some("w")])) },
-        Column { name: "t".into(), data: ColumnData::Str(s(&[Some("p"), Some("q"), Some("p"), None, Some("r"), Some("q"), Some("p")])) },
-        Column::int64("v", vec![Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70)]),
-    ]).unwrap());
-    c.register("b", DataBlock::new(vec![
-        Column { name: "c".into(), data: ColumnData::Str(s(&[Some("x"), Some("y"), Some("y"), Some("v"), None])) },
-        Column::int64("w", vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
-    ]).unwrap());
-    c.register("e", DataBlock::new(vec![
-        Column { name: "t".into(), data: dict_of(&s(&[Some("p"), Some("r"), Some("s")])) },
-        Column { name: "m".into(), data: ColumnData::Str(s(&[Some("P"), Some("R"), Some("S")])) },
-        Column::int64("id", vec![Some(1), Some(5), Some(9)]),
-    ]).unwrap());
+    c.register(
+        "a",
+        DataBlock::new(vec![
+            Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5), None, Some(7)]),
+            Column {
+                name: "c".into(),
+                data: dict_of(&s(&[Some("x"), Some("y"), None, Some("x"), Some("z"), Some("y"), Some("w")])),
+            },
+            Column {
+                name: "t".into(),
+                data: ColumnData::Str(s(&[Some("p"), Some("q"), Some("p"), None, Some("r"), Some("q"), Some("p")])),
+            },
+            Column::int64("v", vec![Some(10), Some(20), Some(30), Some(40), Some(50), Some(60), Some(70)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "b",
+        DataBlock::new(vec![
+            Column { name: "c".into(), data: ColumnData::Str(s(&[Some("x"), Some("y"), Some("y"), Some("v"), None])) },
+            Column::int64("w", vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "e",
+        DataBlock::new(vec![
+            Column { name: "t".into(), data: dict_of(&s(&[Some("p"), Some("r"), Some("s")])) },
+            Column { name: "m".into(), data: ColumnData::Str(s(&[Some("P"), Some("R"), Some("S")])) },
+            Column::int64("id", vec![Some(1), Some(5), Some(9)]),
+        ])
+        .unwrap(),
+    );
     c
 }
 

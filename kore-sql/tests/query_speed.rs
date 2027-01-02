@@ -8,28 +8,63 @@ use std::sync::Mutex;
 /// The switches in `kore_sql::testing` are process-wide: tests that flip them run one at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn s(v: &[Option<&str>]) -> Vec<Option<String>> { v.iter().map(|x| x.map(|y| y.to_string())).collect() }
+fn s(v: &[Option<&str>]) -> Vec<Option<String>> {
+    v.iter().map(|x| x.map(|y| y.to_string())).collect()
+}
 
 /// Render a result block as rows of strings (type tag + value) so two results compare exactly.
 fn rows(b: &DataBlock) -> Vec<String> {
-    (0..b.num_rows).map(|i| b.columns.iter().map(|c| match &c.data {
-        ColumnData::Int64(v) => format!("i:{:?}", v[i]),
-        ColumnData::Float64(v) => format!("f:{:?}", v[i].map(f64::to_bits)),
-        ColumnData::Bool(v) => format!("b:{:?}", v[i]),
-        ColumnData::Str(v) => format!("s:{:?}", v[i]),
-        ColumnData::StrDict { codes, dict } => format!("s:{:?}", if codes[i] == u32::MAX { None } else { Some(dict[codes[i] as usize].clone()) }),
-    }).collect::<Vec<_>>().join("|")).collect()
+    (0..b.num_rows)
+        .map(|i| {
+            b.columns
+                .iter()
+                .map(|c| match &c.data {
+                    ColumnData::Int64(v) => format!("i:{:?}", v[i]),
+                    ColumnData::Float64(v) => format!("f:{:?}", v[i].map(f64::to_bits)),
+                    ColumnData::Bool(v) => format!("b:{:?}", v[i]),
+                    ColumnData::Str(v) => format!("s:{:?}", v[i]),
+                    ColumnData::StrDict { codes, dict } => format!(
+                        "s:{:?}",
+                        if codes[i] == u32::MAX { None } else { Some(dict[codes[i] as usize].clone()) }
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
 }
 
 /// Mixed text codes, repeated to `n` rows; as plain text (`t`) and as dictionary text (`td`).
 fn codes_ctx(n: usize) -> KqlContext {
-    let base = [Some("100"), Some("0100"), Some("100.0"), Some("XO"), None, Some(" 7"), Some("7"), Some("1e2"), Some("2.5"), Some(""), Some("abc"), Some("-3")];
+    let base = [
+        Some("100"),
+        Some("0100"),
+        Some("100.0"),
+        Some("XO"),
+        None,
+        Some(" 7"),
+        Some("7"),
+        Some("1e2"),
+        Some("2.5"),
+        Some(""),
+        Some("abc"),
+        Some("-3"),
+    ];
     let vals: Vec<Option<&str>> = (0..n).map(|i| base[i % base.len()]).collect();
     let mut dict: Vec<String> = Vec::new();
-    let codes: Vec<u32> = vals.iter().map(|v| match v {
-        None => u32::MAX,
-        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u32, None => { dict.push(x.to_string()); (dict.len() - 1) as u32 } },
-    }).collect();
+    let codes: Vec<u32> = vals
+        .iter()
+        .map(|v| match v {
+            None => u32::MAX,
+            Some(x) => match dict.iter().position(|d| d == x) {
+                Some(p) => p as u32,
+                None => {
+                    dict.push(x.to_string());
+                    (dict.len() - 1) as u32
+                }
+            },
+        })
+        .collect();
     let mut c = KqlContext::new();
     let ids: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
     c.register("t", DataBlock::new(vec![Column::int64("id", ids.clone()), Column::str_col("code", s(&vals))]).unwrap());
@@ -58,7 +93,9 @@ fn qs_in_numbers_against_text_matches_row_path() {
                     let q = format!("SELECT COUNT(*), MIN(id), MAX(id) FROM {tab} WHERE code {neg}IN {list}");
                     let (f, o) = both(&c, &q, kore_sql::testing::set_no_vecexpr);
                     assert_eq!(f, o, "{q} n={n}");
-                    let q = format!("SELECT code, COUNT(*) FROM {tab} WHERE code {neg}IN {list} GROUP BY code ORDER BY code");
+                    let q = format!(
+                        "SELECT code, COUNT(*) FROM {tab} WHERE code {neg}IN {list} GROUP BY code ORDER BY code"
+                    );
                     let (f, o) = both(&c, &q, kore_sql::testing::set_no_vecexpr);
                     assert_eq!(f, o, "{q} n={n}");
                 }
@@ -77,23 +114,44 @@ fn qs_in_numbers_against_text_matches_row_path() {
 /// with duplicate keys and NULL keys.
 fn join_ctx(n: usize) -> KqlContext {
     let keys = ["a", "b", "c", "d", "e", "zz"];
-    let fk: Vec<Option<&str>> = (0..n).map(|i| if i % 7 == 3 { None } else { Some(keys[(i * 5 + i / 3) % keys.len()]) }).collect();
+    let fk: Vec<Option<&str>> =
+        (0..n).map(|i| if i % 7 == 3 { None } else { Some(keys[(i * 5 + i / 3) % keys.len()]) }).collect();
     let mut dict: Vec<String> = Vec::new();
-    let codes: Vec<u32> = fk.iter().map(|v| match v {
-        None => u32::MAX,
-        Some(x) => match dict.iter().position(|d| d == x) { Some(p) => p as u32, None => { dict.push(x.to_string()); (dict.len() - 1) as u32 } },
-    }).collect();
+    let codes: Vec<u32> = fk
+        .iter()
+        .map(|v| match v {
+            None => u32::MAX,
+            Some(x) => match dict.iter().position(|d| d == x) {
+                Some(p) => p as u32,
+                None => {
+                    dict.push(x.to_string());
+                    (dict.len() - 1) as u32
+                }
+            },
+        })
+        .collect();
     let mut c = KqlContext::new();
-    c.register("f", DataBlock::new(vec![
-        Column::int64("id", (0..n as i64).map(Some).collect()),
-        Column::str_col("k", s(&fk)),
-        Column::str_dict("kd", codes, dict),
-        Column::int64("v", (0..n as i64).map(|i| Some(i % 11)).collect()),
-    ]).unwrap());
-    c.register("dm", DataBlock::new(vec![
-        Column::str_col("k", s(&[Some("a"), Some("b"), Some("b"), None, Some("c"), Some("q"), Some("a")])),
-        Column::str_col("lab", s(&[Some("A1"), Some("B1"), Some("B2"), Some("N"), Some("C1"), Some("Q1"), Some("A2")])),
-    ]).unwrap());
+    c.register(
+        "f",
+        DataBlock::new(vec![
+            Column::int64("id", (0..n as i64).map(Some).collect()),
+            Column::str_col("k", s(&fk)),
+            Column::str_dict("kd", codes, dict),
+            Column::int64("v", (0..n as i64).map(|i| Some(i % 11)).collect()),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "dm",
+        DataBlock::new(vec![
+            Column::str_col("k", s(&[Some("a"), Some("b"), Some("b"), None, Some("c"), Some("q"), Some("a")])),
+            Column::str_col(
+                "lab",
+                s(&[Some("A1"), Some("B1"), Some("B2"), Some("N"), Some("C1"), Some("Q1"), Some("A2")]),
+            ),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -124,22 +182,51 @@ fn qs_text_key_joins_match_generic_path() {
     // hand-checked on 40 rows: every fact row with key 'b' appears twice (B1, B2), NULL keys never match
     let c = join_ctx(40);
     let r = c.query("SELECT COUNT(*) FROM f JOIN dm d ON f.k = d.k").unwrap();
-    let fk: Vec<Option<&str>> = (0..40usize).map(|i| if i % 7 == 3 { None } else { Some(["a", "b", "c", "d", "e", "zz"][(i * 5 + i / 3) % 6]) }).collect();
-    let expect: i64 = fk.iter().map(|k| match k { Some("a") | Some("b") => 2, Some("c") => 1, _ => 0 }).sum();
+    let fk: Vec<Option<&str>> = (0..40usize)
+        .map(|i| if i % 7 == 3 { None } else { Some(["a", "b", "c", "d", "e", "zz"][(i * 5 + i / 3) % 6]) })
+        .collect();
+    let expect: i64 = fk
+        .iter()
+        .map(|k| match k {
+            Some("a") | Some("b") => 2,
+            Some("c") => 1,
+            _ => 0,
+        })
+        .sum();
     assert_eq!(rows(&r), vec![format!("i:Some({expect})")]);
 }
 
 /// Text sort keys with ties, NULLs, dates of different lengths (compared as instants) and mixed types.
 fn sort_ctx(n: usize) -> KqlContext {
-    let ds = [Some("2024-03-15"), Some("2024-03-15 00:00:00"), Some("2024-03-14 23:59:59"), None, Some("2023-01-01"), Some("abc"), Some("2024-03-15 00:00:01"), Some("Zed"), Some("")];
+    let ds = [
+        Some("2024-03-15"),
+        Some("2024-03-15 00:00:00"),
+        Some("2024-03-14 23:59:59"),
+        None,
+        Some("2023-01-01"),
+        Some("abc"),
+        Some("2024-03-15 00:00:01"),
+        Some("Zed"),
+        Some(""),
+    ];
     let mut c = KqlContext::new();
-    c.register("w", DataBlock::new(vec![
-        Column::int64("id", (0..n as i64).map(Some).collect()),
-        Column::str_col("g", s(&(0..n).map(|i| [Some("x"), Some("y"), None, Some("z")][(i * 7 / 5) % 4]).collect::<Vec<_>>())),
-        Column::str_col("d", s(&(0..n).map(|i| ds[(i * 3 + i / 4) % ds.len()]).collect::<Vec<_>>())),
-        Column::int64("v", (0..n as i64).map(|i| if i % 13 == 5 { None } else { Some((i * 37) % 101) }).collect()),
-        Column::float64("f", (0..n).map(|i| if i % 9 == 2 { None } else { Some(((i * 17) % 23) as f64 / 4.0) }).collect()),
-    ]).unwrap());
+    c.register(
+        "w",
+        DataBlock::new(vec![
+            Column::int64("id", (0..n as i64).map(Some).collect()),
+            Column::str_col(
+                "g",
+                s(&(0..n).map(|i| [Some("x"), Some("y"), None, Some("z")][(i * 7 / 5) % 4]).collect::<Vec<_>>()),
+            ),
+            Column::str_col("d", s(&(0..n).map(|i| ds[(i * 3 + i / 4) % ds.len()]).collect::<Vec<_>>())),
+            Column::int64("v", (0..n as i64).map(|i| if i % 13 == 5 { None } else { Some((i * 37) % 101) }).collect()),
+            Column::float64(
+                "f",
+                (0..n).map(|i| if i % 9 == 2 { None } else { Some(((i * 17) % 23) as f64 / 4.0) }).collect(),
+            ),
+        ])
+        .unwrap(),
+    );
     c
 }
 
@@ -178,15 +265,24 @@ fn qs_expression_group_keys_match_row_path() {
     let n = 70_000usize;
     let txt = ["2024-03-15 10:00:00", "2023-12-01", "é2024-x", "ab", "", "Ωmega long text", "2025"];
     let mut c = KqlContext::new();
-    c.register("g", DataBlock::new(vec![
-        Column::int64("id", (0..n as i64).map(Some).collect()),
-        Column::str_col("d", (0..n).map(|i| if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].to_string()) }).collect()),
-        // many distinct values: SUBSTR stays plain text (no dictionary)
-        Column::str_col("u", (0..n).map(|i| Some(format!("u{:06}-{}", (i * 7919) % 50_000, i % 3))).collect()),
-        Column::str_col("k", (0..n).map(|i| Some(["a", "b", "c"][i % 3].to_string())).collect()),
-        Column::float64("f", (0..n).map(|i| if i % 11 == 1 { None } else { Some((i % 9) as f64 * 0.5) }).collect()),
-        Column::int64("v", (0..n as i64).map(|i| Some(i % 5)).collect()),
-    ]).unwrap());
+    c.register(
+        "g",
+        DataBlock::new(vec![
+            Column::int64("id", (0..n as i64).map(Some).collect()),
+            Column::str_col(
+                "d",
+                (0..n)
+                    .map(|i| if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].to_string()) })
+                    .collect(),
+            ),
+            // many distinct values: SUBSTR stays plain text (no dictionary)
+            Column::str_col("u", (0..n).map(|i| Some(format!("u{:06}-{}", (i * 7919) % 50_000, i % 3))).collect()),
+            Column::str_col("k", (0..n).map(|i| Some(["a", "b", "c"][i % 3].to_string())).collect()),
+            Column::float64("f", (0..n).map(|i| if i % 11 == 1 { None } else { Some((i % 9) as f64 * 0.5) }).collect()),
+            Column::int64("v", (0..n as i64).map(|i| Some(i % 5)).collect()),
+        ])
+        .unwrap(),
+    );
     let qs = [
         "SELECT SUBSTR(d, 1, 4) AS y, k, SUM(v), COUNT(*) FROM g GROUP BY SUBSTR(d, 1, 4), k ORDER BY y, k",
         // no ORDER BY: groups come out in the same order as before
@@ -206,7 +302,8 @@ fn qs_expression_group_keys_match_row_path() {
     let r = c.query("SELECT SUBSTR(d, 1, 4) AS y, COUNT(*) FROM g GROUP BY SUBSTR(d, 1, 4) ORDER BY y").unwrap();
     let mut want: std::collections::BTreeMap<Option<String>, i64> = Default::default();
     for i in 0..n {
-        let k = if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].chars().take(4).collect::<String>()) };
+        let k =
+            if i % 17 == 4 { None } else { Some(txt[(i * 5 + i / 7) % txt.len()].chars().take(4).collect::<String>()) };
         *want.entry(k).or_default() += 1;
     }
     let want: Vec<String> = want.into_iter().map(|(k, v)| format!("s:{k:?}|i:Some({v})")).collect();
@@ -248,7 +345,15 @@ fn test_star_one_table_plan_equals_copy_first() {
     let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 97 == 5 { None } else { Some(i % 1_000) }).collect();
     let amt: Vec<Option<f64>> = (0..n).map(|i| if i % 11 == 3 { None } else { Some(i as f64 * 1.5) }).collect();
     let d: Vec<Option<String>> = (0..n).map(|i| Some(format!("2025-12-{:02}", 1 + i % 28))).collect();
-    c.register("items", DataBlock::new(vec![Column::int64("ItemId", ids), Column::float64("Amount", amt), Column::str_col("EventDate", d)]).unwrap());
+    c.register(
+        "items",
+        DataBlock::new(vec![
+            Column::int64("ItemId", ids),
+            Column::float64("Amount", amt),
+            Column::str_col("EventDate", d),
+        ])
+        .unwrap(),
+    );
     for q in [
         "SELECT * FROM items WHERE ItemId = 42",
         "SELECT * FROM items WHERE ItemId IN (1, 2, 999) ORDER BY EventDate, Amount",
@@ -278,15 +383,30 @@ fn test_key_index_equals_scan() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let n = 50_000usize;
     let mk = |shift: i64| {
-        let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 53 == 7 { None } else { Some((i * 7919) % 5_000 - 40 + shift) }).collect();
+        let ids: Vec<Option<i64>> =
+            (0..n as i64).map(|i| if i % 53 == 7 { None } else { Some((i * 7919) % 5_000 - 40 + shift) }).collect();
         let amt: Vec<Option<f64>> = (0..n).map(|i| if i % 13 == 2 { None } else { Some(i as f64 * 0.25) }).collect();
-        let d: Vec<Option<String>> = (0..n).map(|i| Some(format!("2025-{:02}-{:02}", 1 + i % 12, 1 + i % 28))).collect();
+        let d: Vec<Option<String>> =
+            (0..n).map(|i| Some(format!("2025-{:02}-{:02}", 1 + i % 12, 1 + i % 28))).collect();
         let g: Vec<Option<i64>> = (0..n as i64).map(|i| Some(i % 3)).collect();
-        DataBlock::new(vec![Column::int64("ItemId", ids), Column::float64("amt", amt), Column::str_col("d", d), Column::int64("g", g)]).unwrap()
+        DataBlock::new(vec![
+            Column::int64("ItemId", ids),
+            Column::float64("amt", amt),
+            Column::str_col("d", d),
+            Column::int64("g", g),
+        ])
+        .unwrap()
     };
     let mut c = KqlContext::new();
     c.register("items", mk(0));
-    c.register("dim", DataBlock::new(vec![Column::int64("ItemId", vec![Some(17), Some(4_900), Some(-3)]), Column::str_col("nm", s(&[Some("a"), Some("b"), Some("c")]))]).unwrap());
+    c.register(
+        "dim",
+        DataBlock::new(vec![
+            Column::int64("ItemId", vec![Some(17), Some(4_900), Some(-3)]),
+            Column::str_col("nm", s(&[Some("a"), Some("b"), Some("c")])),
+        ])
+        .unwrap(),
+    );
     let qs = [
         "SELECT * FROM items WHERE ItemId = 17",
         "SELECT ItemId, amt FROM items WHERE 17 = ItemId ORDER BY amt",
@@ -324,7 +444,11 @@ fn test_key_index_equals_scan() {
                         assert_eq!(rows(fast), rows(slow), "{q} round {round}");
                     }
                     (Err(a), Err(b)) => assert_eq!(format!("{a}"), format!("{b}"), "{q} round {round}"),
-                    _ => panic!("{q} round {round}: scan {:?} vs index {:?}", slow.as_ref().map(|b| b.num_rows), fast.as_ref().map(|b| b.num_rows)),
+                    _ => panic!(
+                        "{q} round {round}: scan {:?} vs index {:?}",
+                        slow.as_ref().map(|b| b.num_rows),
+                        fast.as_ref().map(|b| b.num_rows)
+                    ),
                 }
             }
         }
@@ -339,20 +463,29 @@ fn test_key_index_equals_scan() {
     let mut d = c.clone();
     d.execute_dml("INSERT INTO items VALUES (17, 1.5, '2025-01-01', 2)").unwrap();
     check(&d);
-    assert_eq!(d.query("SELECT COUNT(*) FROM items WHERE ItemId = 17 AND d = '2025-01-01' AND g = 2").unwrap().num_rows, 1);
+    assert_eq!(
+        d.query("SELECT COUNT(*) FROM items WHERE ItemId = 17 AND d = '2025-01-01' AND g = 2").unwrap().num_rows,
+        1
+    );
 }
 
 /// Mixed table for the direct lookups: BIGINT key with NULLs and duplicates, plain text key, dictionary text key.
 fn lookup_block(n: usize, shift: i64) -> DataBlock {
-    let ids: Vec<Option<i64>> = (0..n as i64).map(|i| if i % 41 == 9 { None } else { Some((i * 31) % 997 - 5 + shift) }).collect();
-    let txt: Vec<Option<String>> = (0..n).map(|i| if i % 17 == 1 { None } else { Some(format!("t{}", (i as i64 + shift) % 50)) }).collect();
+    let ids: Vec<Option<i64>> =
+        (0..n as i64).map(|i| if i % 41 == 9 { None } else { Some((i * 31) % 997 - 5 + shift) }).collect();
+    let txt: Vec<Option<String>> =
+        (0..n).map(|i| if i % 17 == 1 { None } else { Some(format!("t{}", (i as i64 + shift) % 50)) }).collect();
     let words = ["red", "Red", "", "blue", "green"];
-    let codes: Vec<u32> = (0..n).map(|i| if i % 23 == 4 { u32::MAX } else { ((i + shift as usize) % words.len()) as u32 }).collect();
+    let codes: Vec<u32> =
+        (0..n).map(|i| if i % 23 == 4 { u32::MAX } else { ((i + shift as usize) % words.len()) as u32 }).collect();
     let amt: Vec<Option<f64>> = (0..n).map(|i| Some(i as f64 / 3.0)).collect();
     DataBlock::new(vec![
-        Column::int64("ItemId", ids), Column::str_col("txt", txt),
-        Column::str_dict("color", codes, words.iter().map(|w| w.to_string()).collect()), Column::float64("amt", amt),
-    ]).unwrap()
+        Column::int64("ItemId", ids),
+        Column::str_col("txt", txt),
+        Column::str_dict("color", codes, words.iter().map(|w| w.to_string()).collect()),
+        Column::float64("amt", amt),
+    ])
+    .unwrap()
 }
 
 /// `KqlContext::lookup` / `lookup_text` return exactly `SELECT <cols> FROM t WHERE k IN (keys)` (scan path), for
@@ -363,15 +496,23 @@ fn lookup_block(n: usize, shift: i64) -> DataBlock {
 fn test_direct_lookup_equals_sql() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = KqlContext::new();
-    for (name, n) in [("big", 30_000usize), ("small", 100)] { c.register(name, lookup_block(n, 0)); }
-    let bare = |b: &DataBlock| b.columns.iter().map(|c| c.name.rsplit('.').next().unwrap().to_string()).collect::<Vec<_>>();
-    let col_sets: [Option<Vec<&str>>; 4] = [None, Some(vec!["amt", "ItemId"]), Some(vec!["txt"]), Some(vec!["color", "txt"])];
+    for (name, n) in [("big", 30_000usize), ("small", 100)] {
+        c.register(name, lookup_block(n, 0));
+    }
+    let bare =
+        |b: &DataBlock| b.columns.iter().map(|c| c.name.rsplit('.').next().unwrap().to_string()).collect::<Vec<_>>();
+    let col_sets: [Option<Vec<&str>>; 4] =
+        [None, Some(vec!["amt", "ItemId"]), Some(vec!["txt"]), Some(vec!["color", "txt"])];
     let check = |c: &KqlContext| {
         let h0 = kore_sql::keyindex::hits();
         for t in ["big", "small"] {
             for keys in [vec![17i64], vec![-5, 17, 17, 990, 123_456], vec![], vec![424_242], vec![-6]] {
                 for cols in &col_sets {
-                    let list = if keys.is_empty() { "NULL".to_string() } else { keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ") };
+                    let list = if keys.is_empty() {
+                        "NULL".to_string()
+                    } else {
+                        keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")
+                    };
                     let sel = cols.as_ref().map(|v| v.join(", ")).unwrap_or_else(|| "*".into());
                     let sql = format!("SELECT {sel} FROM {t} WHERE ItemId IN ({list})");
                     kore_sql::testing::set_no_key_index(true);
@@ -385,18 +526,28 @@ fn test_direct_lookup_equals_sql() {
                 }
             }
             for (col, keys) in [
-                ("txt", vec!["t17"]), ("txt", vec!["t3", "t17", "t3", "nope"]), ("txt", vec![]), ("txt", vec!["T17"]),
-                ("color", vec!["red"]), ("color", vec!["Red", "", "blue", "red"]), ("color", vec!["purple"]),
+                ("txt", vec!["t17"]),
+                ("txt", vec!["t3", "t17", "t3", "nope"]),
+                ("txt", vec![]),
+                ("txt", vec!["T17"]),
+                ("color", vec!["red"]),
+                ("color", vec!["Red", "", "blue", "red"]),
+                ("color", vec!["purple"]),
             ] {
                 for cols in &col_sets {
-                    let list = if keys.is_empty() { "NULL".to_string() } else { keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ") };
+                    let list = if keys.is_empty() {
+                        "NULL".to_string()
+                    } else {
+                        keys.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ")
+                    };
                     let sel = cols.as_ref().map(|v| v.join(", ")).unwrap_or_else(|| "*".into());
                     let sql = format!("SELECT {sel} FROM {t} WHERE {col} IN ({list})");
                     kore_sql::testing::set_no_key_index(true);
                     let want = c.query(&sql).unwrap();
                     // a NULL in the SQL list matches nothing: same rows as without it
                     if !keys.is_empty() {
-                        let with_null = c.query(&format!("SELECT {sel} FROM {t} WHERE {col} IN ({list}, NULL)")).unwrap();
+                        let with_null =
+                            c.query(&format!("SELECT {sel} FROM {t} WHERE {col} IN ({list}, NULL)")).unwrap();
                         assert_eq!(rows(&with_null), rows(&want), "{sql} + NULL");
                     }
                     for off in [true, false, false] {
@@ -414,7 +565,9 @@ fn test_direct_lookup_equals_sql() {
     check(&c);
     // re-register `big` with other values: the old index must not answer for it
     let before = c.lookup("big", "ItemId", &[17], None).unwrap().num_rows;
-    for (name, n) in [("big", 30_000usize), ("small", 100)] { c.register(name, lookup_block(n, 3)); }
+    for (name, n) in [("big", 30_000usize), ("small", 100)] {
+        c.register(name, lookup_block(n, 3));
+    }
     check(&c);
     let after = c.lookup("big", "ItemId", &[17], None).unwrap().num_rows;
     let scan_after = c.query("SELECT COUNT(*) AS n FROM big WHERE ItemId = 17").unwrap();

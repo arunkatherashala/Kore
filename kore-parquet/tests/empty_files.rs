@@ -56,7 +56,8 @@ fn empty_file_ranged_read_keeps_schema() {
         let (b, _) = read_ranged(len, |s, l| Ok(bytes[s as usize..s as usize + l].to_vec()), None, None).unwrap();
         assert_eq!(b.num_rows, 0, "{name}");
         assert_eq!(shape(&b), want, "{name}");
-        let (p, _) = read_ranged(len, |s, l| Ok(bytes[s as usize..s as usize + l].to_vec()), Some(&["ts", "id"]), None).unwrap();
+        let (p, _) =
+            read_ranged(len, |s, l| Ok(bytes[s as usize..s as usize + l].to_vec()), Some(&["ts", "id"]), None).unwrap();
         assert_eq!(shape(&p), vec![("id".to_string(), "int", 0), ("ts".to_string(), "text", 0)], "{name} projected");
     }
 }

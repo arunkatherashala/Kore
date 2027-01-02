@@ -11,7 +11,12 @@ use kore_core::{ColumnData, DataBlock};
 use kore_io::CsvReader;
 
 #[derive(Debug, PartialEq)]
-enum Plain { I(Vec<Option<i64>>), F(Vec<Option<u64>>), B(Vec<Option<bool>>), S(Vec<Option<String>>) }
+enum Plain {
+    I(Vec<Option<i64>>),
+    F(Vec<Option<u64>>),
+    B(Vec<Option<bool>>),
+    S(Vec<Option<String>>),
+}
 
 fn plain(d: &ColumnData) -> Plain {
     match d {
@@ -29,7 +34,12 @@ fn same(tag: &str, old: &DataBlock, new: &DataBlock) {
         assert_eq!(a.name, b.name, "{tag}: name");
         let (pa, pb) = (plain(&a.data), plain(&b.data));
         if pa != pb {
-            let kind = |p: &Plain| match p { Plain::I(_) => "Int64", Plain::F(_) => "Float64", Plain::B(_) => "Bool", Plain::S(_) => "Str" };
+            let kind = |p: &Plain| match p {
+                Plain::I(_) => "Int64",
+                Plain::F(_) => "Float64",
+                Plain::B(_) => "Bool",
+                Plain::S(_) => "Str",
+            };
             panic!("{tag}: column {} differs (old {}, new {})", a.name, kind(&pa), kind(&pb));
         }
     }
@@ -38,7 +48,9 @@ fn same(tag: &str, old: &DataBlock, new: &DataBlock) {
 fn check(tag: &str, csv: &[u8], delim: u8, header: bool) {
     let old = legacy::read_from(csv, delim, header).unwrap();
     let mut r = CsvReader::new("unused").delimiter(delim);
-    if !header { r = r.no_header(); }
+    if !header {
+        r = r.no_header();
+    }
     let new = r.read_bytes(csv).unwrap();
     same(tag, &old, &new);
 }
@@ -46,8 +58,15 @@ fn check(tag: &str, csv: &[u8], delim: u8, header: bool) {
 /// Deterministic generator (xorshift) for the larger cases.
 struct Rng(u64);
 impl Rng {
-    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
 }
 
 fn generated(rows: usize, seed: u64) -> String {
@@ -59,7 +78,13 @@ fn generated(rows: usize, seed: u64) -> String {
         let mut f: Vec<String> = Vec::new();
         f.push(i.to_string());
         f.push(if e(&mut g) { String::new() } else { format!("{:05}", g.below(100000)) });
-        f.push(if i == rows - 3 { "XO".into() } else if e(&mut g) { String::new() } else { g.below(1000).to_string() });
+        f.push(if i == rows - 3 {
+            "XO".into()
+        } else if e(&mut g) {
+            String::new()
+        } else {
+            g.below(1000).to_string()
+        });
         f.push(if e(&mut g) { String::new() } else { format!("{}.{:02}", g.below(10000) as i64 - 5000, g.below(100)) });
         f.push(if e(&mut g) { String::new() } else { (g.below(200) as i64 - 20).to_string() });
         f.push(if e(&mut g) { String::new() } else { ["true", "false", "T", "no"][g.below(4) as usize].into() });
@@ -67,7 +92,11 @@ fn generated(rows: usize, seed: u64) -> String {
         f.push(if e(&mut g) { String::new() } else { format!("c{}", g.below(400)) });
         f.push(if e(&mut g) { String::new() } else { format!(" w{} x ", g.below(1 << 20)) });
         f.push(String::new());
-        f.push(if e(&mut g) { String::new() } else { ["0", "1", "1e3", "-0", "inf", "NaN", "2.5E-3"][g.below(7) as usize].into() });
+        f.push(if e(&mut g) {
+            String::new()
+        } else {
+            ["0", "1", "1e3", "-0", "inf", "NaN", "2.5E-3"][g.below(7) as usize].into()
+        });
         s.push_str(&f.join(","));
         s.push_str(if i % 7 == 0 { "\r\n" } else { "\n" });
     }
@@ -91,7 +120,9 @@ fn csv_p0_c4_identical_to_old_reader_small_inputs() {
         ("unicode", "名前,値\nこんにちは,1\nçà,2\n"),
         ("bom_less_types", "x\n0\n0.5\n"),
     ];
-    for (tag, csv) in cases { check(tag, csv.as_bytes(), if *tag == "semi" { b';' } else { b',' }, true); }
+    for (tag, csv) in cases {
+        check(tag, csv.as_bytes(), if *tag == "semi" { b';' } else { b',' }, true);
+    }
     check("no_header", b"1,a\n2,b\n", b',', false);
     check("tab", b"a\tb\n1\t2.5\n", b'\t', true);
     // Type-fidelity probe (leading zeros, late text past the sample).
@@ -102,12 +133,16 @@ fn csv_p0_c4_identical_to_old_reader_small_inputs() {
     }
     check("probe", probe.as_bytes(), b',', true);
     let mut late = String::from("v,z,w\n");
-    for i in 0..1100 { late.push_str(&format!("{i},{i},\n")); }
+    for i in 0..1100 {
+        late.push_str(&format!("{i},{i},\n"));
+    }
     late.push_str("2.5,007,true\n");
     check("late", late.as_bytes(), b',', true);
     // Repository file.
     let bench = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kore_bench.csv");
-    if let Ok(b) = std::fs::read(&bench) { check("kore_bench.csv", &b, b',', true); }
+    if let Ok(b) = std::fs::read(&bench) {
+        check("kore_bench.csv", &b, b',', true);
+    }
 }
 
 #[test]
@@ -120,9 +155,15 @@ fn csv_p0_c4_identical_to_old_reader_generated() {
     let big = CsvReader::from_bytes(generated(120_000, 11).as_bytes()).unwrap();
     let col = |n: &str| &big.columns.iter().find(|c| c.name == n).unwrap().data;
     assert!(matches!(col("cat"), ColumnData::StrDict { dict, .. } if dict.len() == 5));
-    assert!(matches!(col("city"), ColumnData::StrDict { dict, .. } if dict.len() == 400), "400 distinct values: a dictionary since docs/TEXT_STORAGE.md (above the old u8 limit)");
+    assert!(
+        matches!(col("city"), ColumnData::StrDict { dict, .. } if dict.len() == 400),
+        "400 distinct values: a dictionary since docs/TEXT_STORAGE.md (above the old u8 limit)"
+    );
     assert!(matches!(col("code"), ColumnData::Str(_)));
-    assert!(matches!(col("late"), ColumnData::StrDict { dict, .. } if dict.len() > 254), "about 1,000 distinct values: a dictionary since docs/TEXT_STORAGE.md");
+    assert!(
+        matches!(col("late"), ColumnData::StrDict { dict, .. } if dict.len() > 254),
+        "about 1,000 distinct values: a dictionary since docs/TEXT_STORAGE.md"
+    );
     assert!(matches!(col("empty"), ColumnData::Str(v) if v.iter().all(|x| x.is_none())));
 }
 

@@ -13,20 +13,20 @@
 //! # Spark equivalent
 //! Spark's TaskMemoryManager + ExternalSorter + UnsafeExternalSorter
 
+use kore_core::{DataBlock, KoreError};
+use kore_store::{KoreReader, KoreWriter};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use kore_core::{DataBlock, KoreError};
-use kore_store::{KoreWriter, KoreReader};
 
 // ── SpillManager ──────────────────────────────────────────────────────────────
 
 /// Tracks memory pressure and decides when to spill DataBlocks to disk.
 pub struct SpillManager {
     threshold_bytes: usize,
-    current_bytes:   Arc<AtomicUsize>,
-    pub tmp_dir:     PathBuf,
-    next_id:         AtomicUsize,
+    current_bytes: Arc<AtomicUsize>,
+    pub tmp_dir: PathBuf,
+    next_id: AtomicUsize,
 }
 
 impl SpillManager {
@@ -66,10 +66,9 @@ impl SpillManager {
 
     /// Spill a DataBlock to a temp file; return a handle.
     pub fn spill(&self, block: DataBlock) -> Result<SpilledHandle, KoreError> {
-        let id   = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let path = self.tmp_dir.join(format!("kore_spill_{id}.kore"));
-        KoreWriter::write_file(&path, &block)
-            .map_err(|e| KoreError::Io(e))?;
+        KoreWriter::write_file(&path, &block).map_err(|e| KoreError::Io(e))?;
         let bytes = Self::estimate_bytes(&block);
         self.track_free(bytes);
         Ok(SpilledHandle { path, rows: block.num_rows })
@@ -99,24 +98,25 @@ pub struct SpilledHandle {
 /// Algorithm: replacement-selection + polyphase merge sort.
 /// Practical algorithm: sort-run generation → k-way merge.
 pub struct ExternalSort {
-    pub sort_col:   String,
-    pub ascending:  bool,
-    pub run_rows:   usize,   // rows per sorted run (tune for RAM)
-    pub tmp_dir:    PathBuf,
+    pub sort_col: String,
+    pub ascending: bool,
+    pub run_rows: usize, // rows per sorted run (tune for RAM)
+    pub tmp_dir: PathBuf,
 }
 
 impl ExternalSort {
     pub fn new(sort_col: impl Into<String>, tmp_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            sort_col: sort_col.into(),
-            ascending: true,
-            run_rows: 100_000,
-            tmp_dir: tmp_dir.into(),
-        }
+        Self { sort_col: sort_col.into(), ascending: true, run_rows: 100_000, tmp_dir: tmp_dir.into() }
     }
 
-    pub fn descending(mut self) -> Self { self.ascending = false; self }
-    pub fn run_rows(mut self, n: usize) -> Self { self.run_rows = n; self }
+    pub fn descending(mut self) -> Self {
+        self.ascending = false;
+        self
+    }
+    pub fn run_rows(mut self, n: usize) -> Self {
+        self.run_rows = n;
+        self
+    }
 
     /// Sort a list of DataBlocks (potentially from different spill files).
     ///
@@ -124,16 +124,19 @@ impl ExternalSort {
     /// 2. Write to temp files (sorted runs).
     /// 3. k-way merge all runs.
     pub fn sort(&self, mut blocks: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
-        if blocks.is_empty() { return Ok(DataBlock::empty()); }
+        if blocks.is_empty() {
+            return Ok(DataBlock::empty());
+        }
         std::fs::create_dir_all(&self.tmp_dir).ok();
 
         // Phase 1: sort each block and write as sorted run
-        let run_paths: Vec<PathBuf> = blocks.iter_mut().enumerate()
+        let run_paths: Vec<PathBuf> = blocks
+            .iter_mut()
+            .enumerate()
             .map(|(i, block)| {
                 let sorted = block.sort_by(&self.sort_col, self.ascending)?;
-                let path   = self.tmp_dir.join(format!("kore_run_{i}.kore"));
-                KoreWriter::write_file(&path, &sorted)
-                    .map_err(|e| KoreError::Io(e))?;
+                let path = self.tmp_dir.join(format!("kore_run_{i}.kore"));
+                KoreWriter::write_file(&path, &sorted).map_err(|e| KoreError::Io(e))?;
                 Ok(path)
             })
             .collect::<Result<Vec<_>, KoreError>>()?;
@@ -141,7 +144,8 @@ impl ExternalSort {
         // Phase 2: k-way merge (load all runs, merge, sort final)
         // For simplicity: load all sorted runs, merge in memory.
         // A true external sort would do a streaming k-way heap merge.
-        let all_blocks: Vec<DataBlock> = run_paths.iter()
+        let all_blocks: Vec<DataBlock> = run_paths
+            .iter()
             .map(|p| {
                 let b = KoreReader::read_file(p)?;
                 let _ = std::fs::remove_file(p);
@@ -155,7 +159,7 @@ impl ExternalSort {
 
     /// Sort a single large DataBlock by splitting into runs.
     pub fn sort_block(&self, block: &DataBlock) -> Result<DataBlock, KoreError> {
-        let n        = block.num_rows;
+        let n = block.num_rows;
         let run_size = self.run_rows;
 
         if n <= run_size {
@@ -181,8 +185,8 @@ impl ExternalSort {
 /// Iterate over a large DataBlock in fixed-size chunks without loading all
 /// rows into memory at once.  Use with ExternalSort for true out-of-core.
 pub struct ChunkedReader {
-    block:      DataBlock,
-    pos:        usize,
+    block: DataBlock,
+    pos: usize,
     chunk_size: usize,
 }
 
@@ -196,10 +200,12 @@ impl Iterator for ChunkedReader {
     type Item = DataBlock;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.pos >= self.block.num_rows { return None; }
-        let end     = (self.pos + self.chunk_size).min(self.block.num_rows);
+        if self.pos >= self.block.num_rows {
+            return None;
+        }
+        let end = (self.pos + self.chunk_size).min(self.block.num_rows);
         let indices: Vec<usize> = (self.pos..end).collect();
-        self.pos    = end;
+        self.pos = end;
         Some(self.block.select_rows(&indices))
     }
 }
@@ -210,15 +216,12 @@ impl Iterator for ChunkedReader {
 /// Thread-safe via `AtomicUsize`; shareable via `Arc`.
 pub struct MemoryPool {
     max_bytes: usize,
-    used:      AtomicUsize,
+    used: AtomicUsize,
 }
 
 impl MemoryPool {
     pub fn new(max_bytes: usize) -> Arc<Self> {
-        Arc::new(Self {
-            max_bytes,
-            used: AtomicUsize::new(0),
-        })
+        Arc::new(Self { max_bytes, used: AtomicUsize::new(0) })
     }
 
     /// Try to acquire `bytes` from the pool.
@@ -226,33 +229,24 @@ impl MemoryPool {
     pub fn acquire(self: &Arc<Self>, bytes: usize) -> Result<MemoryGrant, KoreError> {
         loop {
             let current = self.used.load(Ordering::Acquire);
-            let next = current.checked_add(bytes).ok_or_else(|| {
-                KoreError::InvalidArgument("memory request overflows usize".into())
-            })?;
+            let next = current
+                .checked_add(bytes)
+                .ok_or_else(|| KoreError::InvalidArgument("memory request overflows usize".into()))?;
             if next > self.max_bytes {
                 return Err(KoreError::InvalidArgument(format!(
                     "memory pool exhausted: requested {bytes} bytes but only {} available",
                     self.max_bytes.saturating_sub(current)
                 )));
             }
-            if self
-                .used
-                .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Ok(MemoryGrant {
-                    pool:  Arc::clone(self),
-                    bytes,
-                });
+            if self.used.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                return Ok(MemoryGrant { pool: Arc::clone(self), bytes });
             }
         }
     }
 
     /// Release `bytes` back to the pool (saturating subtraction).
     pub fn release(&self, bytes: usize) {
-        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            Some(cur.saturating_sub(bytes))
-        }).ok();
+        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
     }
 
     pub fn usage(&self) -> usize {
@@ -273,7 +267,7 @@ impl MemoryPool {
 
 /// RAII guard — automatically releases its allocation when dropped.
 pub struct MemoryGrant {
-    pool:  Arc<MemoryPool>,
+    pool: Arc<MemoryPool>,
     bytes: usize,
 }
 
@@ -285,9 +279,7 @@ impl MemoryGrant {
 
 impl std::fmt::Debug for MemoryGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MemoryGrant")
-            .field("bytes", &self.bytes)
-            .finish()
+        f.debug_struct("MemoryGrant").field("bytes", &self.bytes).finish()
     }
 }
 
@@ -315,22 +307,16 @@ pub trait MemoryConsumer: Send {
 
 /// Per-query memory budget that sits on top of the global `MemoryPool`.
 pub struct QueryMemoryTracker {
-    pub query_id:  String,
-    budget:        usize,
-    used:          AtomicUsize,
-    pool:          Arc<MemoryPool>,
+    pub query_id: String,
+    budget: usize,
+    used: AtomicUsize,
+    pool: Arc<MemoryPool>,
     pub consumers: Vec<Box<dyn MemoryConsumer>>,
 }
 
 impl QueryMemoryTracker {
     pub fn new(query_id: String, budget: usize, pool: Arc<MemoryPool>) -> Self {
-        Self {
-            query_id,
-            budget,
-            used: AtomicUsize::new(0),
-            pool,
-            consumers: Vec::new(),
-        }
+        Self { query_id, budget, used: AtomicUsize::new(0), pool, consumers: Vec::new() }
     }
 
     /// Acquire memory from both the per-query budget and the global pool.
@@ -351,9 +337,7 @@ impl QueryMemoryTracker {
     }
 
     pub fn release(&self, bytes: usize) {
-        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            Some(cur.saturating_sub(bytes))
-        }).ok();
+        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
         self.pool.release(bytes);
     }
 
@@ -367,9 +351,9 @@ impl QueryMemoryTracker {
 /// Snapshot of memory pool state returned by `MemoryManager::status`.
 #[derive(Debug, Clone)]
 pub struct MemoryStatus {
-    pub usage:     usize,
+    pub usage: usize,
     pub available: usize,
-    pub pressure:  bool,
+    pub pressure: bool,
 }
 
 // ── MemoryManager ─────────────────────────────────────────────────────────────
@@ -393,11 +377,7 @@ impl MemoryManager {
     /// until the global pool drops below the pressure threshold.
     pub fn trigger_spill(&self, tracker: &mut QueryMemoryTracker) -> Result<usize, KoreError> {
         let mut indices: Vec<usize> = (0..tracker.consumers.len()).collect();
-        indices.sort_by(|&a, &b| {
-            tracker.consumers[b]
-                .memory_used()
-                .cmp(&tracker.consumers[a].memory_used())
-        });
+        indices.sort_by(|&a, &b| tracker.consumers[b].memory_used().cmp(&tracker.consumers[a].memory_used()));
 
         let mut total_freed = 0usize;
         for idx in indices {
@@ -412,9 +392,9 @@ impl MemoryManager {
 
     pub fn status(&self) -> MemoryStatus {
         MemoryStatus {
-            usage:     self.pool.usage(),
+            usage: self.pool.usage(),
             available: self.pool.available(),
-            pressure:  self.pool.is_under_pressure(),
+            pressure: self.pool.is_under_pressure(),
         }
     }
 }
@@ -428,17 +408,16 @@ mod tests {
 
     fn big_block(n: usize) -> DataBlock {
         DataBlock::new(vec![
-            Column::float64("val",
-                (0..n).map(|i| Some((n - i) as f64)).collect()),
-            Column::int64("id",
-                (0..n).map(|i| Some(i as i64)).collect()),
-        ]).unwrap()
+            Column::float64("val", (0..n).map(|i| Some((n - i) as f64)).collect()),
+            Column::int64("id", (0..n).map(|i| Some(i as i64)).collect()),
+        ])
+        .unwrap()
     }
 
     #[test]
     fn test_spill_load_roundtrip() {
         let block = big_block(100);
-        let mgr   = SpillManager::new(1024, std::env::temp_dir().join("kore_spill_test"));
+        let mgr = SpillManager::new(1024, std::env::temp_dir().join("kore_spill_test"));
         let handle = mgr.spill(block).unwrap();
         assert_eq!(handle.rows, 100);
         let loaded = mgr.load(handle).unwrap();
@@ -448,9 +427,9 @@ mod tests {
     #[test]
     fn test_external_sort() {
         let block = big_block(500);
-        let tmp   = std::env::temp_dir().join("kore_ext_sort_test");
+        let tmp = std::env::temp_dir().join("kore_ext_sort_test");
         let ext_sort = ExternalSort::new("val", &tmp).run_rows(100);
-        let sorted   = ext_sort.sort_block(&block).unwrap();
+        let sorted = ext_sort.sort_block(&block).unwrap();
 
         // First val should be 1.0 (ascending sort of 500..1)
         if let kore_core::ColumnData::Float64(v) = &sorted.column("val").unwrap().data {
@@ -463,7 +442,7 @@ mod tests {
     fn test_chunked_reader() {
         let block = big_block(250);
         let chunks: Vec<DataBlock> = ChunkedReader::new(block, 100).collect();
-        assert_eq!(chunks.len(), 3);  // 100, 100, 50
+        assert_eq!(chunks.len(), 3); // 100, 100, 50
         assert_eq!(chunks[0].num_rows, 100);
         assert_eq!(chunks[2].num_rows, 50);
     }
@@ -542,7 +521,7 @@ mod tests {
 
     #[test]
     fn query_tracker_enforces_budget() {
-        let pool    = MemoryPool::new(10_000);
+        let pool = MemoryPool::new(10_000);
         let tracker = QueryMemoryTracker::new("q1".into(), 500, pool);
 
         let _g = tracker.acquire(400).unwrap();
@@ -564,7 +543,7 @@ mod tests {
 
     #[test]
     fn query_tracker_release() {
-        let pool    = MemoryPool::new(1000);
+        let pool = MemoryPool::new(1000);
         let tracker = QueryMemoryTracker::new("q3".into(), 500, Arc::clone(&pool));
 
         // Acquire and immediately forget the RAII grant so it won't double-free
@@ -581,9 +560,9 @@ mod tests {
     // ── MemoryConsumer / trigger_spill tests ──────────────────────────────
 
     struct FakeConsumer {
-        tag:       String,
-        mem_used:  usize,
-        spilled:   bool,
+        tag: String,
+        mem_used: usize,
+        spilled: bool,
     }
 
     impl FakeConsumer {
@@ -593,7 +572,9 @@ mod tests {
     }
 
     impl MemoryConsumer for FakeConsumer {
-        fn memory_used(&self) -> usize { self.mem_used }
+        fn memory_used(&self) -> usize {
+            self.mem_used
+        }
 
         fn spill(&mut self) -> Result<usize, KoreError> {
             self.spilled = true;
@@ -602,7 +583,9 @@ mod tests {
             Ok(freed)
         }
 
-        fn name(&self) -> &str { &self.tag }
+        fn name(&self) -> &str {
+            &self.tag
+        }
     }
 
     #[test]
@@ -640,8 +623,8 @@ mod tests {
     #[test]
     fn manager_status() {
         let pool = MemoryPool::new(1000);
-        let _g   = pool.acquire(250).unwrap();
-        let mgr  = MemoryManager::new(Arc::clone(&pool));
+        let _g = pool.acquire(250).unwrap();
+        let mgr = MemoryManager::new(Arc::clone(&pool));
 
         let st = mgr.status();
         assert_eq!(st.usage, 250);
@@ -652,8 +635,8 @@ mod tests {
     #[test]
     fn manager_status_under_pressure() {
         let pool = MemoryPool::new(100);
-        let _g   = pool.acquire(90).unwrap();
-        let mgr  = MemoryManager::new(Arc::clone(&pool));
+        let _g = pool.acquire(90).unwrap();
+        let mgr = MemoryManager::new(Arc::clone(&pool));
 
         let st = mgr.status();
         assert!(st.pressure);

@@ -14,31 +14,31 @@
 //! This is KORE's equivalent of Apache Spark's cluster managers
 //! (YARN, Kubernetes, Mesos, Standalone).
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use serde::{Deserialize, Serialize};
 
 // ─── Worker info ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerCapacity {
-    pub id:           String,
-    pub addr:         String,
-    pub cores:        usize,
-    pub memory_mb:    usize,
+    pub id: String,
+    pub addr: String,
+    pub cores: usize,
+    pub memory_mb: usize,
     pub active_tasks: usize,
-    pub free_mem_mb:  usize,
-    pub registered:   u64,       // ms since epoch
-    pub last_seen:    u64,
+    pub free_mem_mb: usize,
+    pub registered: u64, // ms since epoch
+    pub last_seen: u64,
     pub active_slots: usize,
-    pub max_slots:    usize,
+    pub max_slots: usize,
     pub cached_tables: Vec<String>,
 }
 
 impl WorkerCapacity {
     pub fn load_factor(&self) -> f64 {
-        let cpu_load  = self.active_tasks as f64 / self.cores.max(1) as f64;
-        let mem_load  = 1.0 - (self.free_mem_mb as f64 / self.memory_mb.max(1) as f64);
+        let cpu_load = self.active_tasks as f64 / self.cores.max(1) as f64;
+        let mem_load = 1.0 - (self.free_mem_mb as f64 / self.memory_mb.max(1) as f64);
         (cpu_load + mem_load) / 2.0
     }
 
@@ -84,10 +84,10 @@ pub enum SchedulingPolicy {
 // ─── Resource Manager ─────────────────────────────────────────────────────────
 
 pub struct ResourceManager {
-    workers:         Arc<Mutex<HashMap<String, WorkerCapacity>>>,
-    policy:          SchedulingPolicy,
+    workers: Arc<Mutex<HashMap<String, WorkerCapacity>>>,
+    policy: SchedulingPolicy,
     heartbeat_timeout_ms: u64,
-    rr_counter:      Arc<Mutex<usize>>,
+    rr_counter: Arc<Mutex<usize>>,
 }
 
 impl ResourceManager {
@@ -95,12 +95,15 @@ impl ResourceManager {
         Self {
             workers: Arc::new(Mutex::new(HashMap::new())),
             policy,
-            heartbeat_timeout_ms: 30_000,   // 30 seconds
+            heartbeat_timeout_ms: 30_000, // 30 seconds
             rr_counter: Arc::new(Mutex::new(0)),
         }
     }
 
-    pub fn with_timeout(mut self, ms: u64) -> Self { self.heartbeat_timeout_ms = ms; self }
+    pub fn with_timeout(mut self, ms: u64) -> Self {
+        self.heartbeat_timeout_ms = ms;
+        self
+    }
 
     // ── Worker lifecycle ──────────────────────────────────────────────────────
 
@@ -118,21 +121,20 @@ impl ResourceManager {
     pub fn heartbeat(&self, id: &str, active_tasks: usize, free_mem_mb: usize) {
         let mut ws = self.workers.lock().unwrap();
         if let Some(w) = ws.get_mut(id) {
-            w.last_seen    = now_ms();
+            w.last_seen = now_ms();
             w.active_tasks = active_tasks;
-            w.free_mem_mb  = free_mem_mb;
+            w.free_mem_mb = free_mem_mb;
         }
     }
 
     /// Evict workers that haven't sent a heartbeat within timeout.
     pub fn evict_stale(&self) -> Vec<String> {
         let timeout = self.heartbeat_timeout_ms;
-        let mut ws  = self.workers.lock().unwrap();
-        let dead: Vec<String> = ws.values()
-            .filter(|w| !w.is_healthy(timeout))
-            .map(|w| w.id.clone())
-            .collect();
-        for id in &dead { ws.remove(id); }
+        let mut ws = self.workers.lock().unwrap();
+        let dead: Vec<String> = ws.values().filter(|w| !w.is_healthy(timeout)).map(|w| w.id.clone()).collect();
+        for id in &dead {
+            ws.remove(id);
+        }
         dead
     }
 
@@ -142,27 +144,24 @@ impl ResourceManager {
     /// Returns `None` if no healthy workers are available.
     pub fn schedule(&self) -> Option<WorkerCapacity> {
         let ws: Vec<WorkerCapacity> = self.healthy_workers();
-        if ws.is_empty() { return None; }
+        if ws.is_empty() {
+            return None;
+        }
 
         match self.policy {
-            SchedulingPolicy::LeastLoaded => {
-                ws.into_iter().min_by(|a, b|
-                    a.load_factor().partial_cmp(&b.load_factor()).unwrap_or(std::cmp::Ordering::Equal)
-                )
-            }
+            SchedulingPolicy::LeastLoaded => ws
+                .into_iter()
+                .min_by(|a, b| a.load_factor().partial_cmp(&b.load_factor()).unwrap_or(std::cmp::Ordering::Equal)),
             SchedulingPolicy::RoundRobin => {
                 let mut ctr = self.rr_counter.lock().unwrap();
                 let idx = *ctr % ws.len();
                 *ctr = (*ctr + 1) % ws.len();
                 ws.into_iter().nth(idx)
             }
-            SchedulingPolicy::MostMemory => {
-                ws.into_iter().max_by_key(|w| w.free_mem_mb)
-            }
+            SchedulingPolicy::MostMemory => ws.into_iter().max_by_key(|w| w.free_mem_mb),
             SchedulingPolicy::BinPacking => {
                 // Prefer first non-full worker
-                ws.into_iter().find(|w| w.active_tasks < w.cores)
-                    .or_else(|| self.healthy_workers().into_iter().next())
+                ws.into_iter().find(|w| w.active_tasks < w.cores).or_else(|| self.healthy_workers().into_iter().next())
             }
         }
     }
@@ -176,9 +175,10 @@ impl ResourceManager {
     /// `(worker_id, partition_ids)` assignments.
     pub fn assign_partitions(&self, n_partitions: usize) -> Vec<(String, Vec<usize>)> {
         let ws = self.healthy_workers();
-        if ws.is_empty() { return vec![]; }
-        let mut assignments: HashMap<String, Vec<usize>> = ws.iter()
-            .map(|w| (w.id.clone(), vec![])).collect();
+        if ws.is_empty() {
+            return vec![];
+        }
+        let mut assignments: HashMap<String, Vec<usize>> = ws.iter().map(|w| (w.id.clone(), vec![])).collect();
         for p in 0..n_partitions {
             let w = &ws[p % ws.len()];
             assignments.get_mut(&w.id).unwrap().push(p);
@@ -190,31 +190,38 @@ impl ResourceManager {
 
     pub fn healthy_workers(&self) -> Vec<WorkerCapacity> {
         let timeout = self.heartbeat_timeout_ms;
-        self.workers.lock().unwrap().values()
-            .filter(|w| w.is_healthy(timeout))
-            .cloned()
-            .collect()
+        self.workers.lock().unwrap().values().filter(|w| w.is_healthy(timeout)).cloned().collect()
     }
 
-    pub fn worker_count(&self)  -> usize { self.workers.lock().unwrap().len() }
-    pub fn healthy_count(&self) -> usize { self.healthy_workers().len() }
+    pub fn worker_count(&self) -> usize {
+        self.workers.lock().unwrap().len()
+    }
+    pub fn healthy_count(&self) -> usize {
+        self.healthy_workers().len()
+    }
 
-    pub fn total_cores(&self)  -> usize { self.healthy_workers().iter().map(|w| w.cores).sum() }
-    pub fn total_memory(&self) -> usize { self.healthy_workers().iter().map(|w| w.memory_mb).sum() }
+    pub fn total_cores(&self) -> usize {
+        self.healthy_workers().iter().map(|w| w.cores).sum()
+    }
+    pub fn total_memory(&self) -> usize {
+        self.healthy_workers().iter().map(|w| w.memory_mb).sum()
+    }
 
     // ── Locality-aware scheduling ────────────────────────────────────────────
 
     /// Select a worker that already has `table` cached; fall back to least-loaded.
     pub fn schedule_with_locality(&self, table: &str) -> Option<String> {
         let ws = self.healthy_workers();
-        if ws.is_empty() { return None; }
+        if ws.is_empty() {
+            return None;
+        }
 
         // Prefer workers that have the table cached
-        let with_cache: Vec<&WorkerCapacity> = ws.iter()
-            .filter(|w| w.cached_tables.contains(&table.to_string()))
-            .collect();
+        let with_cache: Vec<&WorkerCapacity> =
+            ws.iter().filter(|w| w.cached_tables.contains(&table.to_string())).collect();
 
-        if let Some(best) = with_cache.iter()
+        if let Some(best) = with_cache
+            .iter()
             .min_by(|a, b| a.load_factor().partial_cmp(&b.load_factor()).unwrap_or(std::cmp::Ordering::Equal))
         {
             return Some(best.id.clone());
@@ -229,61 +236,61 @@ impl ResourceManager {
     /// Cluster-wide load factor (0.0 = idle, 1.0 = fully loaded).
     pub fn cluster_load(&self) -> f64 {
         let ws = self.healthy_workers();
-        if ws.is_empty() { return 0.0; }
+        if ws.is_empty() {
+            return 0.0;
+        }
         ws.iter().map(|w| w.load_factor()).sum::<f64>() / ws.len() as f64
     }
 
     pub fn cluster_status(&self) -> ClusterStatus {
         let ws = self.healthy_workers();
         ClusterStatus {
-            total_workers:  self.worker_count(),
+            total_workers: self.worker_count(),
             healthy_workers: ws.len(),
-            total_cores:    ws.iter().map(|w| w.cores).sum(),
+            total_cores: ws.iter().map(|w| w.cores).sum(),
             total_memory_mb: ws.iter().map(|w| w.memory_mb).sum(),
-            cluster_load:   self.cluster_load(),
-            active_tasks:   ws.iter().map(|w| w.active_tasks).sum(),
+            cluster_load: self.cluster_load(),
+            active_tasks: ws.iter().map(|w| w.active_tasks).sum(),
         }
     }
 }
 
 impl Default for ResourceManager {
-    fn default() -> Self { Self::new(SchedulingPolicy::LeastLoaded) }
+    fn default() -> Self {
+        Self::new(SchedulingPolicy::LeastLoaded)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ClusterStatus {
-    pub total_workers:   usize,
+    pub total_workers: usize,
     pub healthy_workers: usize,
-    pub total_cores:     usize,
+    pub total_cores: usize,
     pub total_memory_mb: usize,
-    pub cluster_load:    f64,
-    pub active_tasks:    usize,
+    pub cluster_load: f64,
+    pub active_tasks: usize,
 }
 
 // ─── Fair Scheduler ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRequest {
-    pub task_id:    String,
-    pub sql:        String,
+    pub task_id: String,
+    pub sql: String,
     pub table_name: String,
-    pub priority:   u8,
+    pub priority: u8,
 }
 
 /// Multi-queue fair scheduler with round-robin dispatch across named queues.
 pub struct FairScheduler {
-    queues:      HashMap<String, VecDeque<TaskRequest>>,
+    queues: HashMap<String, VecDeque<TaskRequest>>,
     queue_order: Vec<String>,
     current_idx: usize,
 }
 
 impl FairScheduler {
     pub fn new() -> Self {
-        Self {
-            queues: HashMap::new(),
-            queue_order: Vec::new(),
-            current_idx: 0,
-        }
+        Self { queues: HashMap::new(), queue_order: Vec::new(), current_idx: 0 }
     }
 
     /// Submit a task into a named queue (creates the queue if it doesn't exist).
@@ -328,7 +335,9 @@ impl FairScheduler {
 }
 
 impl Default for FairScheduler {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ─── Real capacity detection ─────────────────────────────────────────────────
@@ -339,28 +348,27 @@ const DEFAULT_MEMORY_MB: usize = 4096;
 /// Uses `available_parallelism` for cores; memory defaults to DEFAULT_MEMORY_MB
 /// since cross-platform memory detection without external crates is complex.
 pub fn detect_capacity() -> (usize, usize) {
-    let cores = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(1);
+    let cores = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1);
     (cores, DEFAULT_MEMORY_MB)
 }
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 #[allow(dead_code)]
 fn sample_worker(id: &str, addr: &str, cores: usize, mem_mb: usize) -> WorkerCapacity {
     WorkerCapacity {
-        id: id.to_string(), addr: addr.to_string(),
-        cores, memory_mb: mem_mb, free_mem_mb: mem_mb,
+        id: id.to_string(),
+        addr: addr.to_string(),
+        cores,
+        memory_mb: mem_mb,
+        free_mem_mb: mem_mb,
         active_tasks: 0,
-        registered: now_ms(), last_seen: now_ms(),
+        registered: now_ms(),
+        last_seen: now_ms(),
         active_slots: 0,
         max_slots: cores * 2,
         cached_tables: Vec::new(),
@@ -370,10 +378,14 @@ fn sample_worker(id: &str, addr: &str, cores: usize, mem_mb: usize) -> WorkerCap
 #[allow(dead_code)]
 fn sample_worker_with_cache(id: &str, addr: &str, cores: usize, mem_mb: usize, tables: Vec<&str>) -> WorkerCapacity {
     WorkerCapacity {
-        id: id.to_string(), addr: addr.to_string(),
-        cores, memory_mb: mem_mb, free_mem_mb: mem_mb,
+        id: id.to_string(),
+        addr: addr.to_string(),
+        cores,
+        memory_mb: mem_mb,
+        free_mem_mb: mem_mb,
         active_tasks: 0,
-        registered: now_ms(), last_seen: now_ms(),
+        registered: now_ms(),
+        last_seen: now_ms(),
         active_slots: 0,
         max_slots: cores * 2,
         cached_tables: tables.into_iter().map(String::from).collect(),
@@ -386,15 +398,13 @@ fn sample_worker_with_cache(id: &str, addr: &str, cores: usize, mem_mb: usize, t
 mod tests {
     use super::*;
 
-    fn rm() -> ResourceManager { ResourceManager::new(SchedulingPolicy::LeastLoaded).with_timeout(60_000) }
+    fn rm() -> ResourceManager {
+        ResourceManager::new(SchedulingPolicy::LeastLoaded).with_timeout(60_000)
+    }
 
     fn add_workers(rm: &ResourceManager, n: usize) {
         for i in 0..n {
-            rm.register_worker(sample_worker(
-                &format!("w{i}"),
-                &format!("127.0.0.1:{}", 9000 + i),
-                4, 4096,
-            ));
+            rm.register_worker(sample_worker(&format!("w{i}"), &format!("127.0.0.1:{}", 9000 + i), 4, 4096));
         }
     }
 
@@ -411,9 +421,9 @@ mod tests {
         let rm = rm();
         add_workers(&rm, 3);
         // Make w0 busy
-        rm.heartbeat("w0", 4, 512);  // 4 active tasks (core count = 4, load=1.0)
+        rm.heartbeat("w0", 4, 512); // 4 active tasks (core count = 4, load=1.0)
         let selected = rm.schedule().unwrap();
-        assert_ne!(selected.id, "w0");  // should pick a less-loaded worker
+        assert_ne!(selected.id, "w0"); // should pick a less-loaded worker
     }
 
     #[test]
@@ -440,7 +450,7 @@ mod tests {
 
     #[test]
     fn test_evict_stale() {
-        let rm = ResourceManager::new(SchedulingPolicy::LeastLoaded).with_timeout(0);  // timeout=0 = immediate
+        let rm = ResourceManager::new(SchedulingPolicy::LeastLoaded).with_timeout(0); // timeout=0 = immediate
         rm.register_worker(sample_worker("dead", "127.0.0.1:9999", 2, 1024));
         std::thread::sleep(std::time::Duration::from_millis(10));
         let evicted = rm.evict_stale();
@@ -454,9 +464,9 @@ mod tests {
         add_workers(&rm, 3);
         let status = rm.cluster_status();
         assert_eq!(status.total_workers, 3);
-        assert_eq!(status.total_cores, 12);    // 3 workers × 4 cores
+        assert_eq!(status.total_cores, 12); // 3 workers × 4 cores
         assert_eq!(status.total_memory_mb, 12288); // 3 × 4096
-        assert_eq!(status.cluster_load, 0.0);  // no active tasks
+        assert_eq!(status.cluster_load, 0.0); // no active tasks
     }
 
     #[test]
@@ -511,15 +521,9 @@ mod tests {
     #[test]
     fn test_locality_prefers_cached_worker() {
         let rm = rm();
-        rm.register_worker(sample_worker_with_cache(
-            "w0", "127.0.0.1:9000", 4, 4096, vec!["orders", "users"],
-        ));
-        rm.register_worker(sample_worker_with_cache(
-            "w1", "127.0.0.1:9001", 4, 4096, vec!["products"],
-        ));
-        rm.register_worker(sample_worker_with_cache(
-            "w2", "127.0.0.1:9002", 4, 4096, vec!["orders"],
-        ));
+        rm.register_worker(sample_worker_with_cache("w0", "127.0.0.1:9000", 4, 4096, vec!["orders", "users"]));
+        rm.register_worker(sample_worker_with_cache("w1", "127.0.0.1:9001", 4, 4096, vec!["products"]));
+        rm.register_worker(sample_worker_with_cache("w2", "127.0.0.1:9002", 4, 4096, vec!["orders"]));
 
         let chosen = rm.schedule_with_locality("orders").unwrap();
         // Should pick w0 or w2 (both have "orders" cached)
@@ -529,12 +533,8 @@ mod tests {
     #[test]
     fn test_locality_falls_back_to_least_loaded() {
         let rm = rm();
-        rm.register_worker(sample_worker_with_cache(
-            "w0", "127.0.0.1:9000", 4, 4096, vec!["users"],
-        ));
-        rm.register_worker(sample_worker_with_cache(
-            "w1", "127.0.0.1:9001", 4, 4096, vec!["products"],
-        ));
+        rm.register_worker(sample_worker_with_cache("w0", "127.0.0.1:9000", 4, 4096, vec!["users"]));
+        rm.register_worker(sample_worker_with_cache("w1", "127.0.0.1:9001", 4, 4096, vec!["products"]));
 
         // No worker has "orders" cached, should fall back to least-loaded
         let chosen = rm.schedule_with_locality("orders").unwrap();
@@ -555,9 +555,7 @@ mod tests {
         w0.free_mem_mb = 1024;
         rm.register_worker(w0);
 
-        rm.register_worker(sample_worker_with_cache(
-            "w1", "127.0.0.1:9001", 4, 4096, vec!["orders"],
-        )); // idle
+        rm.register_worker(sample_worker_with_cache("w1", "127.0.0.1:9001", 4, 4096, vec!["orders"])); // idle
 
         let chosen = rm.schedule_with_locality("orders").unwrap();
         assert_eq!(chosen, "w1"); // w1 is less loaded
@@ -568,14 +566,14 @@ mod tests {
     #[test]
     fn test_fair_scheduler_submit_and_next() {
         let mut fs = FairScheduler::new();
-        fs.submit("queue_a", TaskRequest {
-            task_id: "t1".into(), sql: "SELECT 1".into(),
-            table_name: "orders".into(), priority: 1,
-        });
-        fs.submit("queue_b", TaskRequest {
-            task_id: "t2".into(), sql: "SELECT 2".into(),
-            table_name: "users".into(), priority: 1,
-        });
+        fs.submit(
+            "queue_a",
+            TaskRequest { task_id: "t1".into(), sql: "SELECT 1".into(), table_name: "orders".into(), priority: 1 },
+        );
+        fs.submit(
+            "queue_b",
+            TaskRequest { task_id: "t2".into(), sql: "SELECT 2".into(), table_name: "users".into(), priority: 1 },
+        );
 
         assert_eq!(fs.queue_count(), 2);
         assert_eq!(fs.pending_tasks(), 2);
@@ -591,18 +589,18 @@ mod tests {
 
         // Submit 2 tasks to each of 3 queues
         for i in 0..2 {
-            fs.submit("alpha", TaskRequest {
-                task_id: format!("a{i}"), sql: "SELECT 1".into(),
-                table_name: "t".into(), priority: 1,
-            });
-            fs.submit("beta", TaskRequest {
-                task_id: format!("b{i}"), sql: "SELECT 2".into(),
-                table_name: "t".into(), priority: 1,
-            });
-            fs.submit("gamma", TaskRequest {
-                task_id: format!("g{i}"), sql: "SELECT 3".into(),
-                table_name: "t".into(), priority: 1,
-            });
+            fs.submit(
+                "alpha",
+                TaskRequest { task_id: format!("a{i}"), sql: "SELECT 1".into(), table_name: "t".into(), priority: 1 },
+            );
+            fs.submit(
+                "beta",
+                TaskRequest { task_id: format!("b{i}"), sql: "SELECT 2".into(), table_name: "t".into(), priority: 1 },
+            );
+            fs.submit(
+                "gamma",
+                TaskRequest { task_id: format!("g{i}"), sql: "SELECT 3".into(), table_name: "t".into(), priority: 1 },
+            );
         }
 
         // Round-robin should alternate between queues
@@ -625,24 +623,24 @@ mod tests {
     #[test]
     fn test_fair_scheduler_skips_empty_queues() {
         let mut fs = FairScheduler::new();
-        fs.submit("alpha", TaskRequest {
-            task_id: "a0".into(), sql: "SELECT 1".into(),
-            table_name: "t".into(), priority: 1,
-        });
-        fs.submit("beta", TaskRequest {
-            task_id: "b0".into(), sql: "SELECT 2".into(),
-            table_name: "t".into(), priority: 1,
-        });
+        fs.submit(
+            "alpha",
+            TaskRequest { task_id: "a0".into(), sql: "SELECT 1".into(), table_name: "t".into(), priority: 1 },
+        );
+        fs.submit(
+            "beta",
+            TaskRequest { task_id: "b0".into(), sql: "SELECT 2".into(), table_name: "t".into(), priority: 1 },
+        );
 
         // Drain alpha
         let _ = fs.next_task(); // a0
         let _ = fs.next_task(); // b0
 
         // Submit only to beta
-        fs.submit("beta", TaskRequest {
-            task_id: "b1".into(), sql: "SELECT 3".into(),
-            table_name: "t".into(), priority: 1,
-        });
+        fs.submit(
+            "beta",
+            TaskRequest { task_id: "b1".into(), sql: "SELECT 3".into(), table_name: "t".into(), priority: 1 },
+        );
 
         let task = fs.next_task().unwrap();
         assert_eq!(task.task_id, "b1"); // skips empty alpha
@@ -653,10 +651,7 @@ mod tests {
         let mut fs = FairScheduler::new();
         assert!(fs.next_task().is_none());
 
-        fs.submit("q", TaskRequest {
-            task_id: "t1".into(), sql: "S".into(),
-            table_name: "t".into(), priority: 0,
-        });
+        fs.submit("q", TaskRequest { task_id: "t1".into(), sql: "S".into(), table_name: "t".into(), priority: 0 });
         let _ = fs.next_task();
         assert!(fs.next_task().is_none()); // all drained
     }
@@ -673,9 +668,7 @@ mod tests {
     #[test]
     fn test_detect_capacity_matches_parallelism() {
         let (cores, _) = detect_capacity();
-        let expected = std::thread::available_parallelism()
-            .map(|p| p.get())
-            .unwrap_or(1);
+        let expected = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1);
         assert_eq!(cores, expected);
     }
 }

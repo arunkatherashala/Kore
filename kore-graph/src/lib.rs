@@ -25,8 +25,8 @@
 //! let paths = graph.shortest_path(source: 1, targets: vec![2,3,4])?;
 //! ```
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 // ─── Vertex and Edge Types ────────────────────────────────────────────────────
 
@@ -57,32 +57,18 @@ pub struct Graph {
 
 impl Graph {
     pub fn new() -> Self {
-        Self {
-            vertices: HashMap::new(),
-            edges: vec![],
-            adjacency: HashMap::new(),
-        }
+        Self { vertices: HashMap::new(), edges: vec![], adjacency: HashMap::new() }
     }
 
     pub fn add_vertex(&mut self, id: VertexId, attrs: HashMap<String, String>) {
-        self.vertices.insert(id.clone(), Vertex {
-            id: id.clone(),
-            attributes: attrs,
-        });
+        self.vertices.insert(id.clone(), Vertex { id: id.clone(), attributes: attrs });
         self.adjacency.entry(id).or_insert_with(Vec::new);
     }
 
     pub fn add_edge(&mut self, src: VertexId, dst: VertexId, weight: f64) {
-        self.edges.push(Edge {
-            src: src.clone(),
-            dst: dst.clone(),
-            weight,
-            attributes: HashMap::new(),
-        });
+        self.edges.push(Edge { src: src.clone(), dst: dst.clone(), weight, attributes: HashMap::new() });
 
-        self.adjacency.entry(src)
-            .or_insert_with(Vec::new)
-            .push(dst);
+        self.adjacency.entry(src).or_insert_with(Vec::new).push(dst);
     }
 
     pub fn num_vertices(&self) -> usize {
@@ -94,9 +80,7 @@ impl Graph {
     }
 
     pub fn neighbors(&self, v: &VertexId) -> Vec<VertexId> {
-        self.adjacency.get(v)
-            .cloned()
-            .unwrap_or_default()
+        self.adjacency.get(v).cloned().unwrap_or_default()
     }
 }
 
@@ -112,15 +96,9 @@ pub struct PageRankResult {
 impl Graph {
     /// PageRank: iterative algorithm for vertex importance
     /// Returns ranks normalized to [0, 1]
-    pub fn pagerank(
-        &self,
-        num_iterations: usize,
-        damping_factor: f64,
-    ) -> PageRankResult {
+    pub fn pagerank(&self, num_iterations: usize, damping_factor: f64) -> PageRankResult {
         let n = self.num_vertices() as f64;
-        let mut ranks: HashMap<VertexId, f64> = self.vertices.keys()
-            .map(|v| (v.clone(), 1.0 / n))
-            .collect();
+        let mut ranks: HashMap<VertexId, f64> = self.vertices.keys().map(|v| (v.clone(), 1.0 / n)).collect();
 
         for _ in 0..num_iterations {
             let mut new_ranks = HashMap::new();
@@ -143,11 +121,7 @@ impl Graph {
             ranks = new_ranks;
         }
 
-        PageRankResult {
-            scores: ranks,
-            iterations: num_iterations,
-            converged: true,
-        }
+        PageRankResult { scores: ranks, iterations: num_iterations, converged: true }
     }
 }
 
@@ -179,14 +153,19 @@ impl Graph {
 
         while !unvisited.is_empty() {
             // Find unvisited vertex with min distance
-            let u = unvisited.iter()
+            let u = unvisited
+                .iter()
                 .min_by(|a, b| distances[a].partial_cmp(&distances[b]).unwrap_or(std::cmp::Ordering::Equal))
                 .cloned();
 
-            if u.is_none() { break; }
+            if u.is_none() {
+                break;
+            }
             let u_id = u.unwrap();
 
-            if distances[&u_id] == f64::INFINITY { break; }
+            if distances[&u_id] == f64::INFINITY {
+                break;
+            }
 
             // Relax edges
             for v_id in &self.neighbors(&u_id) {
@@ -203,10 +182,7 @@ impl Graph {
             unvisited.remove(&u_id);
         }
 
-        Ok(ShortestPathResult {
-            distances,
-            predecessors,
-        })
+        Ok(ShortestPathResult { distances, predecessors })
     }
 }
 
@@ -214,7 +190,7 @@ impl Graph {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConnectedComponentsResult {
-    pub components: HashMap<VertexId, usize>,  // vertex → component_id
+    pub components: HashMap<VertexId, usize>, // vertex → component_id
     pub num_components: usize,
 }
 
@@ -230,7 +206,9 @@ impl Graph {
                 // BFS to mark component
                 let mut queue = vec![v_id.clone()];
                 while let Some(u) = queue.pop() {
-                    if visited.contains(&u) { continue; }
+                    if visited.contains(&u) {
+                        continue;
+                    }
                     visited.insert(u.clone());
                     components.insert(u.clone(), component_id);
 
@@ -244,10 +222,7 @@ impl Graph {
             }
         }
 
-        ConnectedComponentsResult {
-            components,
-            num_components: component_id,
-        }
+        ConnectedComponentsResult { components, num_components: component_id }
     }
 }
 
@@ -279,10 +254,7 @@ impl Graph {
             }
         }
 
-        TriangleCountResult {
-            global_count: triangles,
-            vertex_counts: vertex_triangles,
-        }
+        TriangleCountResult { global_count: triangles, vertex_counts: vertex_triangles }
     }
 }
 
@@ -304,10 +276,9 @@ impl Graph {
 
         // For each source vertex
         for s in self.vertices.keys() {
-            let sp = self.shortest_path(s.clone()).unwrap_or_else(|_| ShortestPathResult {
-                distances: HashMap::new(),
-                predecessors: HashMap::new(),
-            });
+            let sp = self
+                .shortest_path(s.clone())
+                .unwrap_or_else(|_| ShortestPathResult { distances: HashMap::new(), predecessors: HashMap::new() });
 
             // Accumulation phase (simplified: count paths through each vertex)
             for (v, _) in &self.vertices {
@@ -324,9 +295,7 @@ impl Graph {
             }
         }
 
-        BetweennessCentralityResult {
-            scores: centrality,
-        }
+        BetweennessCentralityResult { scores: centrality }
     }
 }
 
@@ -352,7 +321,7 @@ mod tests {
         g.add_vertex(VertexId(1), HashMap::new());
         g.add_vertex(VertexId(2), HashMap::new());
         g.add_edge(VertexId(1), VertexId(2), 1.0);
-        
+
         // Component 2: 3
         g.add_vertex(VertexId(3), HashMap::new());
 

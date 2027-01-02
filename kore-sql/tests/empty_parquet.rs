@@ -12,15 +12,30 @@ fn path(name: &str) -> String {
 fn cell(c: &Column, i: usize) -> String {
     match &c.data {
         ColumnData::Int64(v) => v[i].map_or("NULL".into(), |x| x.to_string()),
-        ColumnData::Float64(v) => v[i].map_or("NULL".into(), |x| if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { x.to_string() }),
+        ColumnData::Float64(v) => v[i].map_or("NULL".into(), |x| {
+            if x.fract() == 0.0 && x.abs() < 1e15 {
+                format!("{}", x as i64)
+            } else {
+                x.to_string()
+            }
+        }),
         ColumnData::Bool(v) => v[i].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Str(v) => v[i].clone().unwrap_or_else(|| "NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[i] == u32::MAX { "NULL".into() } else { dict[codes[i] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[i] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[i] as usize].clone()
+            }
+        }
     }
 }
 
 fn rows(b: &DataBlock) -> String {
-    (0..b.num_rows).map(|i| b.columns.iter().map(|c| cell(c, i)).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join(";")
+    (0..b.num_rows)
+        .map(|i| b.columns.iter().map(|c| cell(c, i)).collect::<Vec<_>>().join(","))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn ctx() -> KqlContext {
@@ -45,7 +60,10 @@ const CASES: &[(&str, &str)] = &[
     ("SELECT s.id, COUNT(e.id) FROM s LEFT JOIN e ON s.id = e.id GROUP BY s.id ORDER BY s.id", "1,0;2,0;3,0"),
     ("SELECT id FROM s UNION ALL SELECT id FROM e ORDER BY id", "1;2;3"),
     ("SELECT COUNT(*) FROM s WHERE id IN (SELECT id FROM e)", "0"),
-    ("SELECT s.id, e.d, e.ts, e.b FROM s LEFT JOIN e ON s.id = e.id WHERE s.id >= 2 ORDER BY s.id", "2,NULL,NULL,NULL;3,NULL,NULL,NULL"),
+    (
+        "SELECT s.id, e.d, e.ts, e.b FROM s LEFT JOIN e ON s.id = e.id WHERE s.id >= 2 ORDER BY s.id",
+        "2,NULL,NULL,NULL;3,NULL,NULL,NULL",
+    ),
     ("SELECT MAX(d), MIN(ts) FROM e", "NULL,NULL"),
     ("SELECT COUNT(*), SUM(s.id) FROM s LEFT JOIN z ON s.id = z.id", "3,6"),
     ("SELECT e.id, z.id FROM e LEFT JOIN z ON e.id = z.id", ""),

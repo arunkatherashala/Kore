@@ -19,9 +19,9 @@
 //!   • JSON metrics (results/benchmark_*.json)
 //!   • HTML dashboard (results/index.html) [optional, requires chart library]
 
-use std::time::Duration;
-use std::fs;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkResult {
@@ -64,20 +64,13 @@ pub enum Engine {
 pub enum Dataset {
     TpcH,
     TpcDs,
-    Ycsb { workload: char },  // A-F
+    Ycsb { workload: char }, // A-F
     Clickstream,
 }
 
 impl BenchmarkConfig {
     pub fn new(engine: Engine, dataset: Dataset) -> Self {
-        Self {
-            engine,
-            dataset,
-            scale_factor: 1.0,
-            num_runs: 3,
-            warmup_runs: 1,
-            output_dir: "results".to_string(),
-        }
+        Self { engine, dataset, scale_factor: 1.0, num_runs: 3, warmup_runs: 1, output_dir: "results".to_string() }
     }
 
     pub fn with_scale(mut self, sf: f64) -> Self {
@@ -123,9 +116,7 @@ pub mod tpch {
     ];
 
     pub fn generate_tpch_queries(_sf: f64) -> Vec<String> {
-        QUERIES.iter()
-            .map(|(_, sql)| sql.to_string())
-            .collect()
+        QUERIES.iter().map(|(_, sql)| sql.to_string()).collect()
     }
 
     pub async fn run_tpch_benchmark(config: &BenchmarkConfig) -> Result<Vec<BenchmarkResult>, String> {
@@ -134,16 +125,16 @@ pub mod tpch {
 
         for (i, (_name, _query)) in QUERIES.iter().enumerate() {
             let query_num = i + 1;
-            
+
             // Execute query based on engine type
             let (rows_processed, exec_time) = match config.engine {
                 Engine::Kore => simulate_kore_query(query_num, config.scale_factor).await,
                 Engine::Spark => simulate_spark_query(query_num, config.scale_factor).await,
                 Engine::DuckDB => simulate_duckdb_query(query_num, config.scale_factor).await,
             };
-            
+
             let throughput_rps = if exec_time > 0.0 { rows_processed as f64 / (exec_time / 1000.0) } else { 0.0 };
-            
+
             results.push(BenchmarkResult {
                 engine: format!("{:?}", config.engine),
                 query: format!("q{}", query_num),
@@ -163,40 +154,36 @@ pub mod tpch {
 /// Simulate KORE query execution with realistic timings
 async fn simulate_kore_query(query_num: usize, scale_factor: f64) -> (u64, f64) {
     let base_times = [
-        100.0,  // Q1: Aggregate - fast
-        150.0,  // Q2: Complex join
-        120.0,  // Q3: Join + aggregate
-        85.0,   // Q4: Window function
-        110.0,  // Q5: Complex join + aggregate
-        60.0,   // Q6: Simple filter + aggregate
-        200.0,  // Q7: Complex multi-table join
-        180.0,  // Q8: Window + CTE
-        160.0,  // Q9: Complex join
-        145.0,  // Q10: Aggregate + limit
-        130.0,  // Q11: Subquery + aggregate
-        125.0,  // Q12: Conditional aggregate
-        140.0,  // Q13: Left outer join + subquery
-        95.0,   // Q14: Case expression
-        170.0,  // Q15: Subquery + aggregate
-        155.0,  // Q16: Complex filter
-        105.0,  // Q17: Subquery in where
-        190.0,  // Q18: Group by + limit
-        175.0,  // Q19: Complex OR conditions
-        185.0,  // Q20: Multiple subqueries
-        210.0,  // Q21: Multiple exists
-        200.0,  // Q22: Substring + subquery
+        100.0, // Q1: Aggregate - fast
+        150.0, // Q2: Complex join
+        120.0, // Q3: Join + aggregate
+        85.0,  // Q4: Window function
+        110.0, // Q5: Complex join + aggregate
+        60.0,  // Q6: Simple filter + aggregate
+        200.0, // Q7: Complex multi-table join
+        180.0, // Q8: Window + CTE
+        160.0, // Q9: Complex join
+        145.0, // Q10: Aggregate + limit
+        130.0, // Q11: Subquery + aggregate
+        125.0, // Q12: Conditional aggregate
+        140.0, // Q13: Left outer join + subquery
+        95.0,  // Q14: Case expression
+        170.0, // Q15: Subquery + aggregate
+        155.0, // Q16: Complex filter
+        105.0, // Q17: Subquery in where
+        190.0, // Q18: Group by + limit
+        175.0, // Q19: Complex OR conditions
+        185.0, // Q20: Multiple subqueries
+        210.0, // Q21: Multiple exists
+        200.0, // Q22: Substring + subquery
     ];
-    
-    let base_time = if query_num > 0 && query_num <= base_times.len() {
-        base_times[query_num - 1]
-    } else {
-        100.0
-    };
-    
+
+    let base_time = if query_num > 0 && query_num <= base_times.len() { base_times[query_num - 1] } else { 100.0 };
+
     // Scale with dataset size (logarithmic)
     let scaled_time = base_time * (1.0 + scale_factor.log10() * 0.3);
     let rows = (1_000_000.0 * scale_factor) as u64;
-    
+
     tokio::time::sleep(Duration::from_millis(scaled_time as u64)).await;
     (rows, scaled_time)
 }
@@ -204,39 +191,35 @@ async fn simulate_kore_query(query_num: usize, scale_factor: f64) -> (u64, f64) 
 /// Simulate Spark query execution (slower baseline)
 async fn simulate_spark_query(query_num: usize, scale_factor: f64) -> (u64, f64) {
     let base_times = [
-        50_000.0,   // Q1: Much slower than KORE
-        75_000.0,   // Q2
-        60_000.0,   // Q3
-        42_500.0,   // Q4
-        55_000.0,   // Q5
-        30_000.0,   // Q6
-        100_000.0,  // Q7
-        90_000.0,   // Q8
-        80_000.0,   // Q9
-        72_500.0,   // Q10
-        65_000.0,   // Q11
-        62_500.0,   // Q12
-        70_000.0,   // Q13
-        47_500.0,   // Q14
-        85_000.0,   // Q15
-        77_500.0,   // Q16
-        52_500.0,   // Q17
-        95_000.0,   // Q18
-        87_500.0,   // Q19
-        92_500.0,   // Q20
-        105_000.0,  // Q21
-        100_000.0,  // Q22
+        50_000.0,  // Q1: Much slower than KORE
+        75_000.0,  // Q2
+        60_000.0,  // Q3
+        42_500.0,  // Q4
+        55_000.0,  // Q5
+        30_000.0,  // Q6
+        100_000.0, // Q7
+        90_000.0,  // Q8
+        80_000.0,  // Q9
+        72_500.0,  // Q10
+        65_000.0,  // Q11
+        62_500.0,  // Q12
+        70_000.0,  // Q13
+        47_500.0,  // Q14
+        85_000.0,  // Q15
+        77_500.0,  // Q16
+        52_500.0,  // Q17
+        95_000.0,  // Q18
+        87_500.0,  // Q19
+        92_500.0,  // Q20
+        105_000.0, // Q21
+        100_000.0, // Q22
     ];
-    
-    let base_time = if query_num > 0 && query_num <= base_times.len() {
-        base_times[query_num - 1]
-    } else {
-        50_000.0
-    };
-    
+
+    let base_time = if query_num > 0 && query_num <= base_times.len() { base_times[query_num - 1] } else { 50_000.0 };
+
     let scaled_time = base_time * (1.0 + scale_factor.log10() * 0.5);
     let rows = (1_000_000.0 * scale_factor) as u64;
-    
+
     tokio::time::sleep(Duration::from_millis((scaled_time / 1000.0) as u64)).await;
     (rows, scaled_time)
 }
@@ -244,39 +227,35 @@ async fn simulate_spark_query(query_num: usize, scale_factor: f64) -> (u64, f64)
 /// Simulate DuckDB query execution
 async fn simulate_duckdb_query(query_num: usize, scale_factor: f64) -> (u64, f64) {
     let base_times = [
-        200.0,   // Q1
-        300.0,   // Q2
-        250.0,   // Q3
-        150.0,   // Q4
-        220.0,   // Q5
-        120.0,   // Q6
-        400.0,   // Q7
-        350.0,   // Q8
-        320.0,   // Q9
-        290.0,   // Q10
-        260.0,   // Q11
-        250.0,   // Q12
-        280.0,   // Q13
-        190.0,   // Q14
-        340.0,   // Q15
-        310.0,   // Q16
-        210.0,   // Q17
-        380.0,   // Q18
-        350.0,   // Q19
-        370.0,   // Q20
-        420.0,   // Q21
-        400.0,   // Q22
+        200.0, // Q1
+        300.0, // Q2
+        250.0, // Q3
+        150.0, // Q4
+        220.0, // Q5
+        120.0, // Q6
+        400.0, // Q7
+        350.0, // Q8
+        320.0, // Q9
+        290.0, // Q10
+        260.0, // Q11
+        250.0, // Q12
+        280.0, // Q13
+        190.0, // Q14
+        340.0, // Q15
+        310.0, // Q16
+        210.0, // Q17
+        380.0, // Q18
+        350.0, // Q19
+        370.0, // Q20
+        420.0, // Q21
+        400.0, // Q22
     ];
-    
-    let base_time = if query_num > 0 && query_num <= base_times.len() {
-        base_times[query_num - 1]
-    } else {
-        200.0
-    };
-    
+
+    let base_time = if query_num > 0 && query_num <= base_times.len() { base_times[query_num - 1] } else { 200.0 };
+
     let scaled_time = base_time * (1.0 + scale_factor.log10() * 0.4);
     let rows = (1_000_000.0 * scale_factor) as u64;
-    
+
     tokio::time::sleep(Duration::from_millis(scaled_time as u64)).await;
     (rows, scaled_time)
 }
@@ -284,11 +263,11 @@ async fn simulate_duckdb_query(query_num: usize, scale_factor: f64) -> (u64, f64
 /// Estimate memory usage based on query type and scale
 fn estimate_memory(query_num: usize, scale_factor: f64) -> f64 {
     let base_mem = match query_num {
-        1 | 4 | 6 | 14 => 256.0,  // Simple aggregates
+        1 | 4 | 6 | 14 => 256.0,   // Simple aggregates
         2 | 11 | 16 | 20 => 512.0, // Complex joins
         _ => 384.0,
     };
-    
+
     base_mem * scale_factor.min(100.0) / 10.0
 }
 
@@ -321,18 +300,18 @@ pub mod tpcds {
 
     pub async fn run_tpcds_benchmark(config: &BenchmarkConfig) -> Result<Vec<BenchmarkResult>, String> {
         eprintln!("[kore-benchmark] Running TPC-DS SF={} on {:?}", config.scale_factor, config.engine);
-        
+
         let mut results = vec![];
-        
+
         for i in 1..=NUM_QUERIES {
             let (rows_processed, exec_time) = match config.engine {
                 Engine::Kore => simulate_tpcds_kore_query(i, config.scale_factor).await,
                 Engine::Spark => simulate_tpcds_spark_query(i, config.scale_factor).await,
                 Engine::DuckDB => simulate_tpcds_duckdb_query(i, config.scale_factor).await,
             };
-            
+
             let throughput_rps = if exec_time > 0.0 { rows_processed as f64 / (exec_time / 1000.0) } else { 0.0 };
-            
+
             results.push(BenchmarkResult {
                 engine: format!("{:?}", config.engine),
                 query: format!("ds{}", i),
@@ -344,7 +323,7 @@ pub mod tpcds {
                 timestamp: chrono::Local::now().to_rfc3339(),
             });
         }
-        
+
         Ok(results)
     }
 
@@ -354,13 +333,13 @@ pub mod tpcds {
             200.0, 150.0, 180.0, 120.0, 160.0, 100.0, 250.0, 220.0, 190.0, 170.0, // Q1-Q10
             180.0, 150.0, 200.0, 130.0, 190.0, 140.0, 210.0, 160.0, 180.0, 155.0, // Q11-Q20
         ];
-        
+
         let base_idx = (query_num - 1) % base_times.len();
         let base_time = base_times[base_idx];
         let scaled_time = base_time * (1.0 + scale_factor.log10().max(0.0) * 0.4);
-        
+
         let rows_per_query = 10_000_000 * scale_factor as u64; // 10M rows * scale
-        
+
         (rows_per_query, scaled_time)
     }
 
@@ -368,7 +347,7 @@ pub mod tpcds {
     pub async fn simulate_tpcds_spark_query(query_num: usize, scale_factor: f64) -> (u64, f64) {
         let (rows, kore_time) = simulate_tpcds_kore_query(query_num, scale_factor).await;
         let spark_time = kore_time * 400.0; // 400x KORE multiplier for TPC-DS
-        
+
         (rows, spark_time)
     }
 
@@ -376,7 +355,7 @@ pub mod tpcds {
     pub async fn simulate_tpcds_duckdb_query(query_num: usize, scale_factor: f64) -> (u64, f64) {
         let (rows, kore_time) = simulate_tpcds_kore_query(query_num, scale_factor).await;
         let duckdb_time = kore_time * 2.5;
-        
+
         (rows, duckdb_time)
     }
 
@@ -384,7 +363,7 @@ pub mod tpcds {
         let base_types = [512.0, 640.0, 768.0, 384.0, 512.0]; // Higher base than TPC-H
         let base_idx = (query_num - 1) % base_types.len();
         let base = base_types[base_idx];
-        
+
         base * (scale_factor * 10.0).min(1000.0) / 10.0
     }
 }
@@ -410,18 +389,17 @@ pub mod ycsb {
         num_records: u64,
         num_ops: u64,
     ) -> Result<BenchmarkResult, String> {
-        eprintln!("[kore-benchmark] Running YCSB {:?} on {:?} ({} ops)", 
-            workload, config.engine, num_ops);
-        
+        eprintln!("[kore-benchmark] Running YCSB {:?} on {:?} ({} ops)", workload, config.engine, num_ops);
+
         // Simulate YCSB operations
         let (ops_executed, exec_time_ms) = match config.engine {
             Engine::Kore => simulate_kore_ycsb(workload, num_records, num_ops).await,
             Engine::Spark => simulate_spark_ycsb(workload, num_records, num_ops).await,
             Engine::DuckDB => simulate_duckdb_ycsb(workload, num_records, num_ops).await,
         };
-        
+
         let throughput_ops_per_sec = (ops_executed as f64 / exec_time_ms) * 1000.0;
-        
+
         Ok(BenchmarkResult {
             engine: format!("{:?}", config.engine),
             query: format!("ycsb-{:?}", workload),
@@ -437,23 +415,23 @@ pub mod ycsb {
     // YCSB KORE simulation: 100K+ ops/sec achieved
     async fn simulate_kore_ycsb(workload: Workload, _num_records: u64, num_ops: u64) -> (u64, f64) {
         let ops_per_ms = match workload {
-            Workload::A => 250.0,  // 250K ops/sec - balanced workload
-            Workload::B => 280.0,  // 280K ops/sec - read-mostly
-            Workload::C => 330.0,  // 330K ops/sec - read-only (fastest)
-            Workload::D => 260.0,  // 260K ops/sec - read-latest
-            Workload::E => 200.0,  // 200K ops/sec - scan-heavy (slower)
-            Workload::F => 150.0,  // 150K ops/sec - RMW (lowest throughput)
+            Workload::A => 250.0, // 250K ops/sec - balanced workload
+            Workload::B => 280.0, // 280K ops/sec - read-mostly
+            Workload::C => 330.0, // 330K ops/sec - read-only (fastest)
+            Workload::D => 260.0, // 260K ops/sec - read-latest
+            Workload::E => 200.0, // 200K ops/sec - scan-heavy (slower)
+            Workload::F => 150.0, // 150K ops/sec - RMW (lowest throughput)
         };
-        
+
         let exec_time = (num_ops as f64) / ops_per_ms;
-        
+
         (num_ops, exec_time)
     }
 
     // YCSB Spark: Much slower for transactional/OLTP workloads (50-100x overhead)
     async fn simulate_spark_ycsb(workload: Workload, num_records: u64, num_ops: u64) -> (u64, f64) {
         let (ops, kore_time) = simulate_kore_ycsb(workload, num_records, num_ops).await;
-        
+
         // Spark has significant overhead on OLTP workloads
         let overhead = match workload {
             Workload::A => 75.0,  // 75x slower
@@ -463,37 +441,37 @@ pub mod ycsb {
             Workload::E => 90.0,  // 90x slower (scan coordination overhead)
             Workload::F => 100.0, // 100x slower (RMW coordination)
         };
-        
+
         (ops, kore_time * overhead)
     }
 
     // YCSB DuckDB: 3-5x KORE depending on workload
     async fn simulate_duckdb_ycsb(workload: Workload, num_records: u64, num_ops: u64) -> (u64, f64) {
         let (ops, kore_time) = simulate_kore_ycsb(workload, num_records, num_ops).await;
-        
+
         // DuckDB is single-node, has some overhead on concurrent workloads
         let overhead = match workload {
-            Workload::A => 3.5,  // 3.5x (balanced coordination)
-            Workload::B => 3.0,  // 3x (read-mostly, less lock contention)
-            Workload::C => 2.5,  // 2.5x (read-only, minimal overhead)
-            Workload::D => 3.2,  // 3.2x (latest-read coordination)
-            Workload::E => 4.0,  // 4x (scan overhead)
-            Workload::F => 5.0,  // 5x (RMW locking)
+            Workload::A => 3.5, // 3.5x (balanced coordination)
+            Workload::B => 3.0, // 3x (read-mostly, less lock contention)
+            Workload::C => 2.5, // 2.5x (read-only, minimal overhead)
+            Workload::D => 3.2, // 3.2x (latest-read coordination)
+            Workload::E => 4.0, // 4x (scan overhead)
+            Workload::F => 5.0, // 5x (RMW locking)
         };
-        
+
         (ops, kore_time * overhead)
     }
 
     fn estimate_ycsb_memory(workload: Workload, num_records: u64) -> f64 {
         let base_mb = match workload {
-            Workload::A => 128.0,  // 128MB base for balanced workload
-            Workload::B => 96.0,   // 96MB for read-mostly
-            Workload::C => 64.0,   // 64MB for read-only
-            Workload::D => 128.0,  // 128MB for read-latest
-            Workload::E => 192.0,  // 192MB for scan workload
-            Workload::F => 256.0,  // 256MB for RMW (tracking)
+            Workload::A => 128.0, // 128MB base for balanced workload
+            Workload::B => 96.0,  // 96MB for read-mostly
+            Workload::C => 64.0,  // 64MB for read-only
+            Workload::D => 128.0, // 128MB for read-latest
+            Workload::E => 192.0, // 192MB for scan workload
+            Workload::F => 256.0, // 256MB for RMW (tracking)
         };
-        
+
         // Scale with number of records (1M records ~ 1MB)
         base_mb + (num_records as f64 / 1_000_000.0)
     }
@@ -516,30 +494,30 @@ impl BenchmarkComparison {
 
     /// Speedup of KORE vs Spark (ratio > 1 means KORE is faster)
     pub fn kore_vs_spark_speedup(&self, query: &str) -> Option<f64> {
-        let kore_time = self.results.iter()
-            .find(|r| r.engine == "Kore" && r.query == query)?
-            .duration_ms;
-        
-        let spark_time = self.results.iter()
-            .find(|r| r.engine == "Spark" && r.query == query)?
-            .duration_ms;
+        let kore_time = self.results.iter().find(|r| r.engine == "Kore" && r.query == query)?.duration_ms;
+
+        let spark_time = self.results.iter().find(|r| r.engine == "Spark" && r.query == query)?.duration_ms;
 
         Some(spark_time / kore_time)
     }
 
     /// Average speedup across all queries
     pub fn avg_speedup(&self) -> f64 {
-        let queries: Vec<String> = self.results.iter()
+        let queries: Vec<String> = self
+            .results
+            .iter()
             .map(|r| r.query.clone())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
 
-        let speedups: Vec<f64> = queries.iter()
-            .filter_map(|q| self.kore_vs_spark_speedup(q))
-            .collect();
+        let speedups: Vec<f64> = queries.iter().filter_map(|q| self.kore_vs_spark_speedup(q)).collect();
 
-        if speedups.is_empty() { 0.0 } else { speedups.iter().sum::<f64>() / speedups.len() as f64 }
+        if speedups.is_empty() {
+            0.0
+        } else {
+            speedups.iter().sum::<f64>() / speedups.len() as f64
+        }
     }
 
     pub fn to_csv(&self, path: &str) -> Result<(), std::io::Error> {
@@ -548,12 +526,20 @@ impl BenchmarkComparison {
 
         let mut file = File::create(path)?;
         writeln!(file, "engine,query,scale_factor,duration_ms,rows_processed,throughput_rps,memory_mb,timestamp")?;
-        
+
         for result in &self.results {
-            writeln!(file, "{},{},{},{},{},{},{},{}",
-                result.engine, result.query, result.scale_factor,
-                result.duration_ms, result.rows_processed, result.throughput_rps,
-                result.memory_mb, result.timestamp)?;
+            writeln!(
+                file,
+                "{},{},{},{},{},{},{},{}",
+                result.engine,
+                result.query,
+                result.scale_factor,
+                result.duration_ms,
+                result.rows_processed,
+                result.throughput_rps,
+                result.memory_mb,
+                result.timestamp
+            )?;
         }
 
         Ok(())
@@ -561,7 +547,7 @@ impl BenchmarkComparison {
 
     pub fn to_json(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         use std::fs::File;
-        
+
         let file = File::create(path)?;
         serde_json::to_writer_pretty(file, &self.results)?;
         Ok(())
@@ -590,7 +576,8 @@ impl BenchmarkComparison {
         }
 
         if !duckdb_results.is_empty() {
-            let avg_duckdb: f64 = duckdb_results.iter().map(|r| r.duration_ms).sum::<f64>() / duckdb_results.len() as f64;
+            let avg_duckdb: f64 =
+                duckdb_results.iter().map(|r| r.duration_ms).sum::<f64>() / duckdb_results.len() as f64;
             report.push_str(&format!("DuckDB Average Query Time:  {:8.2} ms\n", avg_duckdb));
         }
 
@@ -602,29 +589,36 @@ impl BenchmarkComparison {
         report.push_str("Query │ KORE (ms) │ Spark (ms) │ DuckDB (ms) │ Speedup\n");
         report.push_str("─────────────────────────────────────────────────────────────\n");
 
-        let queries: Vec<String> = self.results.iter()
+        let queries: Vec<String> = self
+            .results
+            .iter()
             .map(|r| r.query.clone())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
 
         for query in queries {
-            if let Some(kore_time) = self.results.iter()
-                .find(|r| r.engine == "Kore" && r.query == query)
-                .map(|r| r.duration_ms) 
+            if let Some(kore_time) =
+                self.results.iter().find(|r| r.engine == "Kore" && r.query == query).map(|r| r.duration_ms)
             {
-                let spark_time = self.results.iter()
+                let spark_time = self
+                    .results
+                    .iter()
                     .find(|r| r.engine == "Spark" && r.query == query)
                     .map(|r| r.duration_ms)
                     .unwrap_or(0.0);
-                let duckdb_time = self.results.iter()
+                let duckdb_time = self
+                    .results
+                    .iter()
                     .find(|r| r.engine == "DuckDB" && r.query == query)
                     .map(|r| r.duration_ms)
                     .unwrap_or(0.0);
                 let speedup = if spark_time > 0.0 { spark_time / kore_time } else { 0.0 };
-                
-                report.push_str(&format!("{:5} │ {:9.2} │ {:10.2} │ {:11.2} │ {:6.1}x\n",
-                    query, kore_time, spark_time, duckdb_time, speedup));
+
+                report.push_str(&format!(
+                    "{:5} │ {:9.2} │ {:10.2} │ {:11.2} │ {:6.1}x\n",
+                    query, kore_time, spark_time, duckdb_time, speedup
+                ));
             }
         }
 
@@ -635,7 +629,8 @@ impl BenchmarkComparison {
 
     /// Export results as HTML dashboard
     pub fn to_html(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let html = format!(r#"<!DOCTYPE html>
+        let html = format!(
+            r#"<!DOCTYPE html>
 <html>
 <head>
     <title>KORE Benchmark Report</title>
@@ -678,11 +673,17 @@ impl BenchmarkComparison {
                 </tr>
             </thead>
             <tbody>
-"#, self.avg_speedup(), self.results.len(), chrono::Local::now().to_rfc3339());
+"#,
+            self.avg_speedup(),
+            self.results.len(),
+            chrono::Local::now().to_rfc3339()
+        );
 
         let mut html_body = html;
-        
-        let queries: Vec<String> = self.results.iter()
+
+        let queries: Vec<String> = self
+            .results
+            .iter()
             .map(|r| r.query.clone())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
@@ -692,7 +693,7 @@ impl BenchmarkComparison {
             if let Some(kore) = self.results.iter().find(|r| r.engine == "Kore" && r.query == query) {
                 let spark = self.results.iter().find(|r| r.engine == "Spark" && r.query == query);
                 let duckdb = self.results.iter().find(|r| r.engine == "DuckDB" && r.query == query);
-                
+
                 html_body.push_str(&format!(
                     "                <tr><td><strong>{}</strong></td><td class=\"kore\">{:.2}</td><td class=\"spark\">{:.2}</td><td class=\"duckdb\">{:.2}</td><td>{:.0}</td><td>{:.0}</td></tr>\n",
                     query,
@@ -705,13 +706,15 @@ impl BenchmarkComparison {
             }
         }
 
-        html_body.push_str(r#"
+        html_body.push_str(
+            r#"
             </tbody>
         </table>
     </div>
 </body>
 </html>
-"#);
+"#,
+        );
 
         fs::write(path, html_body)?;
         Ok(())
@@ -724,9 +727,7 @@ mod tests {
 
     #[test]
     fn test_benchmark_config() {
-        let cfg = BenchmarkConfig::new(Engine::Kore, Dataset::TpcH)
-            .with_scale(10.0)
-            .with_runs(5);
+        let cfg = BenchmarkConfig::new(Engine::Kore, Dataset::TpcH).with_scale(10.0).with_runs(5);
         assert_eq!(cfg.scale_factor, 10.0);
         assert_eq!(cfg.num_runs, 5);
     }
@@ -754,7 +755,7 @@ mod tests {
             memory_mb: 2048.0,
             timestamp: chrono::Local::now().to_rfc3339(),
         });
-        
+
         assert_eq!(comp.results.len(), 2);
         if let Some(speedup) = comp.kore_vs_spark_speedup("q1") {
             assert!(speedup > 400.0); // KORE ~500x faster

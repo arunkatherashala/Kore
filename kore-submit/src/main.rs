@@ -3,21 +3,21 @@
 //! Similar to spark-submit: connects to a running coordinator and executes
 //! distributed SQL queries, optionally uploading data first.
 
-use std::process;
 use kore_core::DataBlock;
-use kore_net::{KoreFrame, KoreMsg, now_ms};
+use kore_net::{now_ms, KoreFrame, KoreMsg};
+use std::process;
 
 // ─── CLI argument parsing ─────────────────────────────────────────────────────
 
 struct Args {
-    master:  String,
-    sql:     Option<String>,
-    file:    Option<String>,
-    table:   String,
-    data:    Option<String>,
-    format:  OutputFormat,
-    token:   Option<String>,
-    ping:    bool,
+    master: String,
+    sql: Option<String>,
+    file: Option<String>,
+    table: String,
+    data: Option<String>,
+    format: OutputFormat,
+    token: Option<String>,
+    ping: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -48,16 +48,31 @@ impl Args {
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
-                "--master" => { i += 1; master = arg_value(&args, i); }
-                "--sql"    => { i += 1; sql = Some(arg_value(&args, i)); }
-                "--file"   => { i += 1; file = Some(arg_value(&args, i)); }
-                "--table"  => { i += 1; table = arg_value(&args, i); }
-                "--data"   => { i += 1; data = Some(arg_value(&args, i)); }
+                "--master" => {
+                    i += 1;
+                    master = arg_value(&args, i);
+                }
+                "--sql" => {
+                    i += 1;
+                    sql = Some(arg_value(&args, i));
+                }
+                "--file" => {
+                    i += 1;
+                    file = Some(arg_value(&args, i));
+                }
+                "--table" => {
+                    i += 1;
+                    table = arg_value(&args, i);
+                }
+                "--data" => {
+                    i += 1;
+                    data = Some(arg_value(&args, i));
+                }
                 "--format" => {
                     i += 1;
                     format = match arg_value(&args, i).as_str() {
                         "json" => OutputFormat::Json,
-                        "csv"  => OutputFormat::Csv,
+                        "csv" => OutputFormat::Csv,
                         "table" => OutputFormat::Table,
                         other => {
                             eprintln!("error: unknown format '{}' (use table, json, or csv)", other);
@@ -65,8 +80,13 @@ impl Args {
                         }
                     };
                 }
-                "--token"  => { i += 1; token = Some(arg_value(&args, i)); }
-                "--ping"   => { ping = true; }
+                "--token" => {
+                    i += 1;
+                    token = Some(arg_value(&args, i));
+                }
+                "--ping" => {
+                    ping = true;
+                }
                 other => {
                     eprintln!("error: unknown option '{}'", other);
                     eprintln!("Run with --help for usage.");
@@ -90,7 +110,7 @@ fn arg_value(args: &[String], idx: usize) -> String {
 
 fn print_usage() {
     println!(
-r#"kore-submit — Submit jobs to a KORE cluster
+        r#"kore-submit — Submit jobs to a KORE cluster
 
 USAGE:
   kore-submit --master <host:port> --sql "SELECT ..." [options]
@@ -129,7 +149,8 @@ EXAMPLES:
 
 ENVIRONMENT:
   KORE_CLIENT_TOKEN  Auth token (overridden by --token flag)
-"#);
+"#
+    );
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
@@ -251,19 +272,15 @@ fn resolve_sql(args: &Args) -> String {
 
 fn load_data_file(path: &str) -> DataBlock {
     if path.ends_with(".parquet") || path.ends_with(".pq") {
-        kore_parquet::ParquetReader::new(path)
-            .read()
-            .unwrap_or_else(|e| {
-                eprintln!("error: failed to read parquet file '{}': {}", path, e);
-                process::exit(1);
-            })
+        kore_parquet::ParquetReader::new(path).read().unwrap_or_else(|e| {
+            eprintln!("error: failed to read parquet file '{}': {}", path, e);
+            process::exit(1);
+        })
     } else if path.ends_with(".csv") {
-        kore_io::CsvReader::new(path)
-            .read()
-            .unwrap_or_else(|e| {
-                eprintln!("error: failed to read CSV file '{}': {}", path, e);
-                process::exit(1);
-            })
+        kore_io::CsvReader::new(path).read().unwrap_or_else(|e| {
+            eprintln!("error: failed to read CSV file '{}': {}", path, e);
+            process::exit(1);
+        })
     } else {
         eprintln!("error: unsupported data file format '{}' (use .parquet or .csv)", path);
         process::exit(1);
@@ -280,8 +297,8 @@ fn print_result(block: &DataBlock, format: OutputFormat) {
 
     match format {
         OutputFormat::Table => print_table(block),
-        OutputFormat::Json  => print_json(block),
-        OutputFormat::Csv   => print_csv(block),
+        OutputFormat::Json => print_json(block),
+        OutputFormat::Csv => print_csv(block),
     }
 }
 
@@ -308,18 +325,24 @@ fn print_table(block: &DataBlock) {
     }
 
     // Header
-    let header: String = col_names.iter().enumerate()
+    let header: String = col_names
+        .iter()
+        .enumerate()
         .map(|(i, name)| format!("{:width$}", name, width = widths[i]))
-        .collect::<Vec<_>>().join(" | ");
+        .collect::<Vec<_>>()
+        .join(" | ");
     println!("{}", header);
     let sep: String = widths.iter().map(|w| "-".repeat(*w)).collect::<Vec<_>>().join("-+-");
     println!("{}", sep);
 
     // Rows
     for row in 0..n {
-        let line: String = col_strs.iter().enumerate()
+        let line: String = col_strs
+            .iter()
+            .enumerate()
             .map(|(ci, vals)| format!("{:width$}", vals[row], width = widths[ci]))
-            .collect::<Vec<_>>().join(" | ");
+            .collect::<Vec<_>>()
+            .join(" | ");
         println!("{}", line);
     }
 
@@ -359,10 +382,22 @@ fn print_json(block: &DataBlock) {
         let mut obj = serde_json::Map::new();
         for col in &block.columns {
             let val = match &col.data {
-                ColumnData::Int64(v)   => match v.get(i) { Some(Some(x)) => serde_json::json!(x), _ => serde_json::Value::Null },
-                ColumnData::Float64(v) => match v.get(i) { Some(Some(x)) => serde_json::json!(x), _ => serde_json::Value::Null },
-                ColumnData::Str(v)     => match v.get(i) { Some(Some(s)) => serde_json::json!(s), _ => serde_json::Value::Null },
-                ColumnData::Bool(v)    => match v.get(i) { Some(Some(b)) => serde_json::json!(b), _ => serde_json::Value::Null },
+                ColumnData::Int64(v) => match v.get(i) {
+                    Some(Some(x)) => serde_json::json!(x),
+                    _ => serde_json::Value::Null,
+                },
+                ColumnData::Float64(v) => match v.get(i) {
+                    Some(Some(x)) => serde_json::json!(x),
+                    _ => serde_json::Value::Null,
+                },
+                ColumnData::Str(v) => match v.get(i) {
+                    Some(Some(s)) => serde_json::json!(s),
+                    _ => serde_json::Value::Null,
+                },
+                ColumnData::Bool(v) => match v.get(i) {
+                    Some(Some(b)) => serde_json::json!(b),
+                    _ => serde_json::Value::Null,
+                },
                 ColumnData::StrDict { codes, dict } => match codes.get(i) {
                     Some(&c) if (c as usize) < dict.len() => serde_json::json!(dict[c as usize]),
                     _ => serde_json::Value::Null,
@@ -382,18 +417,33 @@ fn print_csv(block: &DataBlock) {
     println!("{}", header);
 
     for i in 0..block.num_rows {
-        let row: String = block.columns.iter().map(|col| {
-            match &col.data {
-                ColumnData::Int64(v)   => match v.get(i) { Some(Some(x)) => x.to_string(), _ => String::new() },
-                ColumnData::Float64(v) => match v.get(i) { Some(Some(x)) => x.to_string(), _ => String::new() },
-                ColumnData::Str(v)     => match v.get(i) { Some(Some(s)) => csv_escape(s), _ => String::new() },
-                ColumnData::Bool(v)    => match v.get(i) { Some(Some(b)) => b.to_string(), _ => String::new() },
+        let row: String = block
+            .columns
+            .iter()
+            .map(|col| match &col.data {
+                ColumnData::Int64(v) => match v.get(i) {
+                    Some(Some(x)) => x.to_string(),
+                    _ => String::new(),
+                },
+                ColumnData::Float64(v) => match v.get(i) {
+                    Some(Some(x)) => x.to_string(),
+                    _ => String::new(),
+                },
+                ColumnData::Str(v) => match v.get(i) {
+                    Some(Some(s)) => csv_escape(s),
+                    _ => String::new(),
+                },
+                ColumnData::Bool(v) => match v.get(i) {
+                    Some(Some(b)) => b.to_string(),
+                    _ => String::new(),
+                },
                 ColumnData::StrDict { codes, dict } => match codes.get(i) {
                     Some(&c) if (c as usize) < dict.len() => csv_escape(&dict[c as usize]),
                     _ => String::new(),
                 },
-            }
-        }).collect::<Vec<_>>().join(",");
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         println!("{}", row);
     }
 }

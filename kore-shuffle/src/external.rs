@@ -4,8 +4,8 @@
 //! pattern used by Spark's SortShuffleManager, backed by kore-store for
 //! persistence and kore-spill for out-of-core sorting.
 
-use std::collections::BinaryHeap;
 use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -32,10 +32,7 @@ pub struct ThresholdPressureCallback {
 
 impl ThresholdPressureCallback {
     pub fn new(threshold: usize) -> Self {
-        Self {
-            threshold,
-            triggered_count: AtomicUsize::new(0),
-        }
+        Self { threshold, triggered_count: AtomicUsize::new(0) }
     }
 
     pub fn threshold(&self) -> usize {
@@ -89,13 +86,7 @@ impl SortBasedShuffleWriter {
         key_cols: Vec<String>,
         sort_col: impl Into<String>,
     ) -> Self {
-        Self {
-            output_dir: output_dir.into(),
-            n_partitions,
-            key_cols,
-            sort_col: sort_col.into(),
-            ascending: true,
-        }
+        Self { output_dir: output_dir.into(), n_partitions, key_cols, sort_col: sort_col.into(), ascending: true }
     }
 
     pub fn ascending(mut self, asc: bool) -> Self {
@@ -105,8 +96,7 @@ impl SortBasedShuffleWriter {
 
     /// Partition, sort, and write the block. Returns per-partition metadata.
     pub fn write(&self, block: &DataBlock, writer_id: &str) -> Result<Vec<PartitionFileMeta>, KoreError> {
-        std::fs::create_dir_all(&self.output_dir)
-            .map_err(|e| KoreError::Io(e))?;
+        std::fs::create_dir_all(&self.output_dir).map_err(|e| KoreError::Io(e))?;
 
         let partitioner = HashPartitioner::new(self.n_partitions, self.key_cols.clone());
         let partitions = partitioner.partition(block);
@@ -129,12 +119,9 @@ impl SortBasedShuffleWriter {
             let file_name = format!("shuffle_{writer_id}_part{pid}.kore");
             let path = self.output_dir.join(&file_name);
 
-            KoreWriter::write_file(&path, &sorted)
-                .map_err(|e| KoreError::Io(e))?;
+            KoreWriter::write_file(&path, &sorted).map_err(|e| KoreError::Io(e))?;
 
-            let size = std::fs::metadata(&path)
-                .map(|m| m.len() as usize)
-                .unwrap_or(0);
+            let size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
 
             metas.push(PartitionFileMeta {
                 partition_id: pid,
@@ -164,10 +151,7 @@ pub struct MergeBasedShuffleReader {
 
 impl MergeBasedShuffleReader {
     pub fn new(sort_col: impl Into<String>) -> Self {
-        Self {
-            sort_col: sort_col.into(),
-            ascending: true,
-        }
+        Self { sort_col: sort_col.into(), ascending: true }
     }
 
     pub fn ascending(mut self, asc: bool) -> Self {
@@ -177,21 +161,16 @@ impl MergeBasedShuffleReader {
 
     /// Read and k-way merge multiple sorted partition files.
     pub fn merge(&self, paths: &[PathBuf]) -> Result<DataBlock, KoreError> {
-        let valid_paths: Vec<&PathBuf> = paths.iter()
-            .filter(|p| p.as_os_str().len() > 0)
-            .collect();
+        let valid_paths: Vec<&PathBuf> = paths.iter().filter(|p| p.as_os_str().len() > 0).collect();
 
         if valid_paths.is_empty() {
             return Ok(DataBlock::empty());
         }
 
-        let blocks: Vec<DataBlock> = valid_paths.iter()
-            .map(|p| KoreReader::read_file(p))
-            .collect::<Result<Vec<_>, _>>()?;
+        let blocks: Vec<DataBlock> =
+            valid_paths.iter().map(|p| KoreReader::read_file(p)).collect::<Result<Vec<_>, _>>()?;
 
-        let non_empty: Vec<DataBlock> = blocks.into_iter()
-            .filter(|b| b.num_rows > 0)
-            .collect();
+        let non_empty: Vec<DataBlock> = blocks.into_iter().filter(|b| b.num_rows > 0).collect();
 
         if non_empty.is_empty() {
             return Ok(DataBlock::empty());
@@ -214,21 +193,15 @@ impl MergeBasedShuffleReader {
             return Ok(DataBlock::empty());
         }
 
-        let sort_keys: Vec<Vec<SortKey>> = blocks.iter()
-            .map(|b| extract_sort_keys(b, sort_col))
-            .collect::<Result<Vec<_>, _>>()?;
+        let sort_keys: Vec<Vec<SortKey>> =
+            blocks.iter().map(|b| extract_sort_keys(b, sort_col)).collect::<Result<Vec<_>, _>>()?;
 
         let mut cursors: Vec<usize> = vec![0; blocks.len()];
         let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::new();
 
         for (src, keys) in sort_keys.iter().enumerate() {
             if !keys.is_empty() {
-                heap.push(HeapEntry {
-                    key: keys[0].clone(),
-                    source: src,
-                    row: 0,
-                    ascending,
-                });
+                heap.push(HeapEntry { key: keys[0].clone(), source: src, row: 0, ascending });
             }
         }
 
@@ -325,31 +298,22 @@ impl Ord for HeapEntry {
 }
 
 fn extract_sort_keys(block: &DataBlock, col_name: &str) -> Result<Vec<SortKey>, KoreError> {
-    let col = block.column(col_name)
-        .ok_or_else(|| KoreError::ColumnNotFound(col_name.to_string()))?;
+    let col = block.column(col_name).ok_or_else(|| KoreError::ColumnNotFound(col_name.to_string()))?;
 
     let keys = match &col.data {
         ColumnData::Int64(v) => v.iter().map(|x| SortKey::Int(*x)).collect(),
         ColumnData::Float64(v) => v.iter().map(|x| SortKey::Float(*x)).collect(),
         ColumnData::Str(v) => v.iter().map(|x| SortKey::Str(x.clone())).collect(),
         ColumnData::Bool(v) => v.iter().map(|x| SortKey::Int(x.map(|b| b as i64))).collect(),
-        ColumnData::StrDict { codes, dict } => {
-            codes.iter().map(|&c| {
-                if c == u32::MAX {
-                    SortKey::Str(None)
-                } else {
-                    SortKey::Str(dict.get(c as usize).cloned())
-                }
-            }).collect()
-        }
+        ColumnData::StrDict { codes, dict } => codes
+            .iter()
+            .map(|&c| if c == u32::MAX { SortKey::Str(None) } else { SortKey::Str(dict.get(c as usize).cloned()) })
+            .collect(),
     };
     Ok(keys)
 }
 
-fn build_merged_block(
-    sources: &[DataBlock],
-    order: &[(usize, usize)],
-) -> Result<DataBlock, KoreError> {
+fn build_merged_block(sources: &[DataBlock], order: &[(usize, usize)]) -> Result<DataBlock, KoreError> {
     if order.is_empty() {
         return Ok(DataBlock::empty());
     }
@@ -361,42 +325,83 @@ fn build_merged_block(
         let col_name = &col_def.name;
         let data = match &col_def.data {
             ColumnData::Int64(_) => {
-                let vals: Vec<Option<i64>> = order.iter().map(|&(src, row)| {
-                    sources[src].column(col_name)
-                        .and_then(|c| if let ColumnData::Int64(v) = &c.data { v.get(row).copied().flatten() } else { None })
-                }).collect();
+                let vals: Vec<Option<i64>> = order
+                    .iter()
+                    .map(|&(src, row)| {
+                        sources[src].column(col_name).and_then(|c| {
+                            if let ColumnData::Int64(v) = &c.data {
+                                v.get(row).copied().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
                 ColumnData::Int64(vals)
             }
             ColumnData::Float64(_) => {
-                let vals: Vec<Option<f64>> = order.iter().map(|&(src, row)| {
-                    sources[src].column(col_name)
-                        .and_then(|c| if let ColumnData::Float64(v) = &c.data { v.get(row).copied().flatten() } else { None })
-                }).collect();
+                let vals: Vec<Option<f64>> = order
+                    .iter()
+                    .map(|&(src, row)| {
+                        sources[src].column(col_name).and_then(|c| {
+                            if let ColumnData::Float64(v) = &c.data {
+                                v.get(row).copied().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
                 ColumnData::Float64(vals)
             }
             ColumnData::Bool(_) => {
-                let vals: Vec<Option<bool>> = order.iter().map(|&(src, row)| {
-                    sources[src].column(col_name)
-                        .and_then(|c| if let ColumnData::Bool(v) = &c.data { v.get(row).copied().flatten() } else { None })
-                }).collect();
+                let vals: Vec<Option<bool>> = order
+                    .iter()
+                    .map(|&(src, row)| {
+                        sources[src].column(col_name).and_then(|c| {
+                            if let ColumnData::Bool(v) = &c.data {
+                                v.get(row).copied().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
                 ColumnData::Bool(vals)
             }
             ColumnData::Str(_) => {
-                let vals: Vec<Option<String>> = order.iter().map(|&(src, row)| {
-                    sources[src].column(col_name)
-                        .and_then(|c| if let ColumnData::Str(v) = &c.data { v.get(row).cloned().flatten() } else { None })
-                }).collect();
+                let vals: Vec<Option<String>> = order
+                    .iter()
+                    .map(|&(src, row)| {
+                        sources[src].column(col_name).and_then(|c| {
+                            if let ColumnData::Str(v) = &c.data {
+                                v.get(row).cloned().flatten()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .collect();
                 ColumnData::Str(vals)
             }
             ColumnData::StrDict { .. } => {
-                let vals: Vec<Option<String>> = order.iter().map(|&(src, row)| {
-                    sources[src].column(col_name).and_then(|c| {
-                        if let ColumnData::StrDict { codes, dict } = &c.data {
-                            let code = codes.get(row).copied().unwrap_or(u32::MAX);
-                            if code == u32::MAX { None } else { dict.get(code as usize).cloned() }
-                        } else { None }
+                let vals: Vec<Option<String>> = order
+                    .iter()
+                    .map(|&(src, row)| {
+                        sources[src].column(col_name).and_then(|c| {
+                            if let ColumnData::StrDict { codes, dict } = &c.data {
+                                let code = codes.get(row).copied().unwrap_or(u32::MAX);
+                                if code == u32::MAX {
+                                    None
+                                } else {
+                                    dict.get(code as usize).cloned()
+                                }
+                            } else {
+                                None
+                            }
+                        })
                     })
-                }).collect();
+                    .collect();
                 ColumnData::Str(vals)
             }
         };
@@ -488,12 +493,7 @@ impl ShuffleManager {
         let block_bytes = Self::estimate_block_bytes(block);
         self.track_memory(block_bytes);
 
-        let writer = SortBasedShuffleWriter::new(
-            &self.root_dir,
-            n_partitions,
-            key_cols,
-            sort_col,
-        );
+        let writer = SortBasedShuffleWriter::new(&self.root_dir, n_partitions, key_cols, sort_col);
         let metas = writer.write(block, writer_id)?;
 
         // Track written files for cleanup
@@ -511,11 +511,7 @@ impl ShuffleManager {
     }
 
     /// Read and merge sorted partition files for a given reduce partition.
-    pub fn shuffle_read(
-        &self,
-        partition_paths: &[PathBuf],
-        sort_col: &str,
-    ) -> Result<DataBlock, KoreError> {
+    pub fn shuffle_read(&self, partition_paths: &[PathBuf], sort_col: &str) -> Result<DataBlock, KoreError> {
         let reader = MergeBasedShuffleReader::new(sort_col);
         let merged = reader.merge(partition_paths)?;
         Ok(merged)
@@ -559,12 +555,14 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "key".into(), data: ColumnData::Int64(
-                    (0..n).map(|i| Some((i as i64 + id_offset) % 4)).collect()
-                )},
-                Column { name: "val".into(), data: ColumnData::Float64(
-                    (0..n).map(|i| Some((n as f64) - i as f64 + id_offset as f64)).collect()
-                )},
+                Column {
+                    name: "key".into(),
+                    data: ColumnData::Int64((0..n).map(|i| Some((i as i64 + id_offset) % 4)).collect()),
+                },
+                Column {
+                    name: "val".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some((n as f64) - i as f64 + id_offset as f64)).collect()),
+                },
             ],
         }
     }
@@ -574,12 +572,8 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(), data: ColumnData::Int64(
-                    (0..n).map(|i| Some(i as i64)).collect()
-                )},
-                Column { name: "val".into(), data: ColumnData::Float64(
-                    vals.into_iter().map(Some).collect()
-                )},
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column { name: "val".into(), data: ColumnData::Float64(vals.into_iter().map(Some).collect()) },
             ],
         }
     }
@@ -605,7 +599,9 @@ mod tests {
         let metas = writer.write(&block, "map1").unwrap();
 
         for meta in &metas {
-            if meta.num_rows == 0 { continue; }
+            if meta.num_rows == 0 {
+                continue;
+            }
             let read_back = KoreReader::read_file(&meta.path).unwrap();
             let col = read_back.column("val").unwrap();
             if let ColumnData::Float64(vals) = &col.data {
@@ -631,12 +627,13 @@ mod tests {
     fn test_writer_descending() {
         let dir = tmp_dir("writer_desc");
         let block = make_block(50, 0);
-        let writer = SortBasedShuffleWriter::new(&dir, 2, vec!["key".into()], "val")
-            .ascending(false);
+        let writer = SortBasedShuffleWriter::new(&dir, 2, vec!["key".into()], "val").ascending(false);
         let metas = writer.write(&block, "map_desc").unwrap();
 
         for meta in &metas {
-            if meta.num_rows == 0 { continue; }
+            if meta.num_rows == 0 {
+                continue;
+            }
             let read_back = KoreReader::read_file(&meta.path).unwrap();
             let col = read_back.column("val").unwrap();
             if let ColumnData::Float64(vals) = &col.data {
@@ -661,11 +658,15 @@ mod tests {
             make_sorted_block(vec![3.0, 6.0, 9.0, 12.0]),
         ];
 
-        let paths: Vec<PathBuf> = blocks.iter().enumerate().map(|(i, b)| {
-            let p = dir.join(format!("run_{i}.kore"));
-            KoreWriter::write_file(&p, b).unwrap();
-            p
-        }).collect();
+        let paths: Vec<PathBuf> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let p = dir.join(format!("run_{i}.kore"));
+                KoreWriter::write_file(&p, b).unwrap();
+                p
+            })
+            .collect();
 
         let reader = MergeBasedShuffleReader::new("val");
         let merged = reader.merge(&paths).unwrap();
@@ -708,16 +709,17 @@ mod tests {
     fn test_reader_descending_merge() {
         let dir = tmp_dir("reader_desc");
 
-        let blocks = vec![
-            make_sorted_block(vec![10.0, 7.0, 4.0, 1.0]),
-            make_sorted_block(vec![11.0, 8.0, 5.0, 2.0]),
-        ];
+        let blocks = vec![make_sorted_block(vec![10.0, 7.0, 4.0, 1.0]), make_sorted_block(vec![11.0, 8.0, 5.0, 2.0])];
 
-        let paths: Vec<PathBuf> = blocks.iter().enumerate().map(|(i, b)| {
-            let p = dir.join(format!("desc_run_{i}.kore"));
-            KoreWriter::write_file(&p, b).unwrap();
-            p
-        }).collect();
+        let paths: Vec<PathBuf> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let p = dir.join(format!("desc_run_{i}.kore"));
+                KoreWriter::write_file(&p, b).unwrap();
+                p
+            })
+            .collect();
 
         let reader = MergeBasedShuffleReader::new("val").ascending(false);
         let merged = reader.merge(&paths).unwrap();
@@ -766,7 +768,9 @@ mod tests {
 
         // Read back one partition
         for meta in &metas {
-            if meta.num_rows == 0 { continue; }
+            if meta.num_rows == 0 {
+                continue;
+            }
             let result = mgr.shuffle_read(&[meta.path.clone()], "val").unwrap();
             assert_eq!(result.num_rows, meta.num_rows);
         }
@@ -784,7 +788,8 @@ mod tests {
         let metas2 = mgr.shuffle_write(&block2, vec!["key".into()], "val", 4, "w1").unwrap();
 
         // Merge partition 0 from both writers
-        let paths_p0: Vec<PathBuf> = [&metas1, &metas2].iter()
+        let paths_p0: Vec<PathBuf> = [&metas1, &metas2]
+            .iter()
             .flat_map(|ms| ms.iter())
             .filter(|m| m.partition_id == 0 && m.num_rows > 0)
             .map(|m| m.path.clone())
@@ -810,8 +815,7 @@ mod tests {
     fn test_manager_memory_tracking() {
         let dir = tmp_dir("mgr_mem");
         let cb = Arc::new(ThresholdPressureCallback::new(100));
-        let mgr = ShuffleManager::new(&dir, 100)
-            .with_callback(cb.clone());
+        let mgr = ShuffleManager::new(&dir, 100).with_callback(cb.clone());
 
         let block = make_block(50, 0);
         mgr.shuffle_write(&block, vec!["key".into()], "val", 2, "w0").unwrap();
@@ -862,21 +866,24 @@ mod tests {
         // Simulate 3 map tasks each producing data
         let map_blocks: Vec<DataBlock> = (0..3).map(|i| make_block(60, i * 100)).collect();
 
-        let all_metas: Vec<Vec<PartitionFileMeta>> = map_blocks.iter().enumerate()
-            .map(|(i, b)| {
-                mgr.shuffle_write(b, vec!["key".into()], "val", n_partitions, &format!("map{i}")).unwrap()
-            })
+        let all_metas: Vec<Vec<PartitionFileMeta>> = map_blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| mgr.shuffle_write(b, vec!["key".into()], "val", n_partitions, &format!("map{i}")).unwrap())
             .collect();
 
         // For each reduce partition, gather files from all map tasks and merge
         for pid in 0..n_partitions {
-            let paths: Vec<PathBuf> = all_metas.iter()
+            let paths: Vec<PathBuf> = all_metas
+                .iter()
                 .flat_map(|ms| ms.iter())
                 .filter(|m| m.partition_id == pid && m.num_rows > 0)
                 .map(|m| m.path.clone())
                 .collect();
 
-            if paths.is_empty() { continue; }
+            if paths.is_empty() {
+                continue;
+            }
 
             let merged = mgr.shuffle_read(&paths, "val").unwrap();
             assert!(merged.num_rows > 0);
@@ -894,15 +901,20 @@ mod tests {
 
         // Total rows across all reduce partitions should equal input
         let total_input: usize = map_blocks.iter().map(|b| b.num_rows).sum();
-        let total_output: usize = (0..n_partitions).map(|pid| {
-            let paths: Vec<PathBuf> = all_metas.iter()
-                .flat_map(|ms| ms.iter())
-                .filter(|m| m.partition_id == pid && m.num_rows > 0)
-                .map(|m| m.path.clone())
-                .collect();
-            if paths.is_empty() { return 0; }
-            mgr.shuffle_read(&paths, "val").unwrap().num_rows
-        }).sum();
+        let total_output: usize = (0..n_partitions)
+            .map(|pid| {
+                let paths: Vec<PathBuf> = all_metas
+                    .iter()
+                    .flat_map(|ms| ms.iter())
+                    .filter(|m| m.partition_id == pid && m.num_rows > 0)
+                    .map(|m| m.path.clone())
+                    .collect();
+                if paths.is_empty() {
+                    return 0;
+                }
+                mgr.shuffle_read(&paths, "val").unwrap().num_rows
+            })
+            .sum();
         assert_eq!(total_output, total_input);
     }
 }

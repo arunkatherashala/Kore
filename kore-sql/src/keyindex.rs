@@ -45,15 +45,17 @@ pub(crate) struct KeyIndex {
 
 impl KeyIndex {
     fn build(v: &[Option<i64>]) -> Self {
-        let mut pairs: Vec<(i64, u32)> = v.par_iter().enumerate()
-            .filter_map(|(i, x)| x.map(|k| (k, i as u32)))
-            .collect();
+        let mut pairs: Vec<(i64, u32)> =
+            v.par_iter().enumerate().filter_map(|(i, x)| x.map(|k| (k, i as u32))).collect();
         pairs.par_sort_unstable();
         let mut keys = Vec::new();
         let mut starts = Vec::new();
         let mut rows = Vec::with_capacity(pairs.len());
         for (k, r) in pairs {
-            if keys.last() != Some(&k) { keys.push(k); starts.push(rows.len() as u32); }
+            if keys.last() != Some(&k) {
+                keys.push(k);
+                starts.push(rows.len() as u32);
+            }
             rows.push(r);
         }
         starts.push(rows.len() as u32);
@@ -80,10 +82,14 @@ impl TextIndex {
     /// None = not a text column.
     fn build(d: &ColumnData) -> Option<Self> {
         let mut pairs: Vec<(&str, u32)> = match d {
-            ColumnData::Str(v) => v.par_iter().enumerate()
-                .filter_map(|(i, x)| x.as_deref().map(|k| (k, i as u32))).collect(),
-            ColumnData::StrDict { codes, dict } => codes.par_iter().enumerate()
-                .filter_map(|(i, &c)| dict.get(c as usize).map(|k| (k.as_str(), i as u32))).collect(),
+            ColumnData::Str(v) => {
+                v.par_iter().enumerate().filter_map(|(i, x)| x.as_deref().map(|k| (k, i as u32))).collect()
+            }
+            ColumnData::StrDict { codes, dict } => codes
+                .par_iter()
+                .enumerate()
+                .filter_map(|(i, &c)| dict.get(c as usize).map(|k| (k.as_str(), i as u32)))
+                .collect(),
             _ => return None,
         };
         pairs.par_sort_unstable();
@@ -91,7 +97,10 @@ impl TextIndex {
         let mut starts = Vec::new();
         let mut rows = Vec::with_capacity(pairs.len());
         for (k, r) in pairs {
-            if keys.last().map(String::as_str) != Some(k) { keys.push(k.to_string()); starts.push(rows.len() as u32); }
+            if keys.last().map(String::as_str) != Some(k) {
+                keys.push(k.to_string());
+                starts.push(rows.len() as u32);
+            }
             rows.push(r);
         }
         starts.push(rows.len() as u32);
@@ -129,49 +138,83 @@ static BUILDS: AtomicUsize = AtomicUsize::new(0);
 static HITS: AtomicUsize = AtomicUsize::new(0);
 
 /// Indexes built so far (testing aid).
-pub fn builds() -> usize { BUILDS.load(Ordering::Relaxed) }
+pub fn builds() -> usize {
+    BUILDS.load(Ordering::Relaxed)
+}
 /// Lookups answered from an index so far (testing aid).
-pub fn hits() -> usize { HITS.load(Ordering::Relaxed) }
+pub fn hits() -> usize {
+    HITS.load(Ordering::Relaxed)
+}
 
 /// Make the BIGINT and text columns of a freshly registered block eligible for a key index.
 pub(crate) fn register(a: &Arc<DataBlock>) {
     // row numbers are u32: larger blocks are never registered, so they always scan
-    if a.num_rows < MIN_ROWS || a.num_rows > u32::MAX as usize { return; }
-    let eligible = a.columns.iter().any(|c| c.data.len() == a.num_rows
-        && matches!(&c.data, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. }));
-    if !eligible { return; }
+    if a.num_rows < MIN_ROWS || a.num_rows > u32::MAX as usize {
+        return;
+    }
+    let eligible = a.columns.iter().any(|c| {
+        c.data.len() == a.num_rows
+            && matches!(&c.data, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })
+    });
+    if !eligible {
+        return;
+    }
     let mut g = REG.lock().unwrap();
     let reg = g.get_or_insert_with(|| Registry { map: HashMap::new(), sweep_at: 64 });
     if reg.map.len() >= reg.sweep_at {
         reg.map.retain(|_, e| e.weak.strong_count() > 0);
         reg.sweep_at = (reg.map.len() * 2).max(64);
     }
-    let cols = Arc::new((0..a.columns.len()).map(|_| Slot { hits: AtomicU32::new(0), index: OnceLock::new(), text: OnceLock::new() }).collect());
+    let cols = Arc::new(
+        (0..a.columns.len())
+            .map(|_| Slot { hits: AtomicU32::new(0), index: OnceLock::new(), text: OnceLock::new() })
+            .collect(),
+    );
     reg.map.insert(Arc::as_ptr(a) as usize, Entry { weak: Arc::downgrade(a), cols });
 }
 
 /// The index of column `ci` of `block`, building it on the `BUILD_ON`-th request. None = scan this time.
 fn index_of(block: &DataBlock, ci: usize) -> Option<Arc<KeyIndex>> {
     let ColumnData::Int64(v) = &block.columns.get(ci)?.data else { return None };
-    if v.len() < MIN_ROWS || v.len() != block.num_rows { return None; }
+    if v.len() < MIN_ROWS || v.len() != block.num_rows {
+        return None;
+    }
     let cols = {
         let g = REG.lock().unwrap();
         let e = g.as_ref()?.map.get(&(block as *const DataBlock as usize))?;
-        if e.weak.strong_count() == 0 { return None; }
+        if e.weak.strong_count() == 0 {
+            return None;
+        }
         e.cols.clone()
     };
     let slot = cols.get(ci)?;
-    if let Some(ix) = slot.index.get() { return Some(ix.clone()); }
-    if slot.hits.fetch_add(1, Ordering::Relaxed) + 1 < BUILD_ON { return None; }
-    Some(slot.index.get_or_init(|| { BUILDS.fetch_add(1, Ordering::Relaxed); Arc::new(KeyIndex::build(v)) }).clone())
+    if let Some(ix) = slot.index.get() {
+        return Some(ix.clone());
+    }
+    if slot.hits.fetch_add(1, Ordering::Relaxed) + 1 < BUILD_ON {
+        return None;
+    }
+    Some(
+        slot.index
+            .get_or_init(|| {
+                BUILDS.fetch_add(1, Ordering::Relaxed);
+                Arc::new(KeyIndex::build(v))
+            })
+            .clone(),
+    )
 }
 
 /// Column position of `name` in `block`: exact, then `alias.name` suffix, then case-insensitive.
 fn col_pos(block: &DataBlock, name: &str) -> Option<usize> {
     let bare = name.rsplit('.').next().unwrap_or(name);
-    block.columns.iter().position(|c| c.name == name)
+    block
+        .columns
+        .iter()
+        .position(|c| c.name == name)
         .or_else(|| block.columns.iter().position(|c| c.name.rsplit('.').next() == Some(bare)))
-        .or_else(|| block.columns.iter().position(|c| c.name.rsplit('.').next().is_some_and(|n| n.eq_ignore_ascii_case(bare))))
+        .or_else(|| {
+            block.columns.iter().position(|c| c.name.rsplit('.').next().is_some_and(|n| n.eq_ignore_ascii_case(bare)))
+        })
 }
 
 /// `col = int` / `int = col` / `col IN (ints)`: the column name and the literals.
@@ -184,7 +227,10 @@ fn key_lookup(e: &Expr) -> Option<(String, Vec<i64>)> {
         },
         Expr::In { expr, values, negated: false } if !values.is_empty() && values.len() <= MAX_IN => {
             let c = crate::rewrite::col_ref(expr)?;
-            let ks = values.iter().map(|v| if let Expr::Int(k) = v { Some(*k) } else { None }).collect::<Option<Vec<i64>>>()?;
+            let ks = values
+                .iter()
+                .map(|v| if let Expr::Int(k) = v { Some(*k) } else { None })
+                .collect::<Option<Vec<i64>>>()?;
             Some((c, ks))
         }
         _ => None,
@@ -193,7 +239,9 @@ fn key_lookup(e: &Expr) -> Option<(String, Vec<i64>)> {
 
 /// Rows of `block` for which `pred` is TRUE, ascending, when a key index can answer it. None = scan.
 pub(crate) fn filter_idx(pred: &Expr, block: &DataBlock) -> Option<Vec<usize>> {
-    if crate::testing::no_key_index() || block.num_rows < MIN_ROWS { return None; }
+    if crate::testing::no_key_index() || block.num_rows < MIN_ROWS {
+        return None;
+    }
     let mut conj = Vec::new();
     crate::rewrite::split_conjuncts(pred, &mut conj);
     let (at, col, keys) = conj.iter().enumerate().find_map(|(i, c)| {
@@ -205,14 +253,23 @@ pub(crate) fn filter_idx(pred: &Expr, block: &DataBlock) -> Option<Vec<usize>> {
     let limit = block.num_rows >> MAX_FRACTION_SHIFT;
     let parts: Vec<&[u32]> = keys.iter().map(|k| ix.rows_of(*k)).collect();
     let total: usize = parts.iter().map(|p| p.len()).sum();
-    if total > limit { return None; }
+    if total > limit {
+        return None;
+    }
     let mut cand: Vec<usize> = Vec::with_capacity(total);
-    for p in parts { cand.extend(p.iter().map(|&x| x as usize)); }
-    if keys.len() > 1 { cand.sort_unstable(); cand.dedup(); }
+    for p in parts {
+        cand.extend(p.iter().map(|&x| x as usize));
+    }
+    if keys.len() > 1 {
+        cand.sort_unstable();
+        cand.dedup();
+    }
     HITS.fetch_add(1, Ordering::Relaxed);
     conj.remove(at);
     let Some(rest) = crate::rewrite::and_all(conj) else { return Some(cand) };
-    if cand.is_empty() { return Some(cand); }
+    if cand.is_empty() {
+        return Some(cand);
+    }
     let sub = block.select_rows(&cand);
     let keep = crate::vecexpr::filter_idx(&rest, &sub)?;
     Some(keep.into_iter().map(|i| cand[i]).collect())
@@ -222,44 +279,75 @@ pub(crate) fn filter_idx(pred: &Expr, block: &DataBlock) -> Option<Vec<usize>> {
 fn slots(block: &DataBlock) -> Option<Arc<Vec<Slot>>> {
     let g = REG.lock().unwrap();
     let e = g.as_ref()?.map.get(&(block as *const DataBlock as usize))?;
-    if e.weak.strong_count() == 0 { return None; }
+    if e.weak.strong_count() == 0 {
+        return None;
+    }
     Some(e.cols.clone())
 }
 
 /// The index of column `ci` of a registered `block`, built now if needed (no adaptive wait).
 fn index_now(block: &DataBlock, ci: usize) -> Option<Arc<KeyIndex>> {
     let ColumnData::Int64(v) = &block.columns.get(ci)?.data else { return None };
-    if v.len() != block.num_rows { return None; }
+    if v.len() != block.num_rows {
+        return None;
+    }
     let cols = slots(block)?;
-    Some(cols.get(ci)?.index.get_or_init(|| { BUILDS.fetch_add(1, Ordering::Relaxed); Arc::new(KeyIndex::build(v)) }).clone())
+    Some(
+        cols.get(ci)?
+            .index
+            .get_or_init(|| {
+                BUILDS.fetch_add(1, Ordering::Relaxed);
+                Arc::new(KeyIndex::build(v))
+            })
+            .clone(),
+    )
 }
 
 /// The text index of column `ci` of a registered `block`, built now if needed.
 fn text_index_now(block: &DataBlock, ci: usize) -> Option<Arc<TextIndex>> {
     let d = &block.columns.get(ci)?.data;
-    if d.len() != block.num_rows { return None; }
+    if d.len() != block.num_rows {
+        return None;
+    }
     let cols = slots(block)?;
-    cols.get(ci)?.text.get_or_init(|| {
-        let ix = TextIndex::build(d).map(Arc::new);
-        if ix.is_some() { BUILDS.fetch_add(1, Ordering::Relaxed); }
-        ix
-    }).clone()
+    cols.get(ci)?
+        .text
+        .get_or_init(|| {
+            let ix = TextIndex::build(d).map(Arc::new);
+            if ix.is_some() {
+                BUILDS.fetch_add(1, Ordering::Relaxed);
+            }
+            ix
+        })
+        .clone()
 }
 
 /// The rows of `parts` (each ascending) as one ascending list without duplicates.
 fn merge_parts(parts: &[&[u32]]) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
-    for p in parts { out.extend(p.iter().map(|&r| r as usize)); }
-    if parts.len() > 1 { out.sort_unstable(); out.dedup(); }
+    for p in parts {
+        out.extend(p.iter().map(|&r| r as usize));
+    }
+    if parts.len() > 1 {
+        out.sort_unstable();
+        out.dedup();
+    }
     out
 }
 
 /// `columns` of `b` (None = all) at `rows`, with bare column names.
-fn gather(b: &DataBlock, table: &str, rows: &[usize], columns: Option<&[&str]>) -> Result<DataBlock, kore_core::KoreError> {
+fn gather(
+    b: &DataBlock,
+    table: &str,
+    rows: &[usize],
+    columns: Option<&[&str]>,
+) -> Result<DataBlock, kore_core::KoreError> {
     use kore_core::{Column, KoreError};
     let pick: Vec<usize> = match columns {
         None => (0..b.columns.len()).collect(),
-        Some(cs) => cs.iter().map(|c| col_pos(b, c).ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {c} in {table}"))))
+        Some(cs) => cs
+            .iter()
+            .map(|c| col_pos(b, c).ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {c} in {table}"))))
             .collect::<Result<_, _>>()?,
     };
     let one = |i: usize| {
@@ -280,37 +368,55 @@ impl crate::KqlContext {
     /// (ascending table) order, as `SELECT <columns> FROM table WHERE key_col IN (keys)`. `columns` = None keeps
     /// every column. Uses the key index of the column (built on the first call for a registered table of at least
     /// 4,096 rows); smaller or unregistered tables are scanned.
-    pub fn lookup(&self, table: &str, key_col: &str, keys: &[i64], columns: Option<&[&str]>) -> Result<DataBlock, kore_core::KoreError> {
+    pub fn lookup(
+        &self,
+        table: &str,
+        key_col: &str,
+        keys: &[i64],
+        columns: Option<&[&str]>,
+    ) -> Result<DataBlock, kore_core::KoreError> {
         use kore_core::KoreError;
         let b = self.get(table).ok_or_else(|| KoreError::InvalidArgument(format!("unknown table: {table}")))?;
-        let ci = col_pos(b, key_col).ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {key_col} in {table}")))?;
+        let ci = col_pos(b, key_col)
+            .ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {key_col} in {table}")))?;
         let ColumnData::Int64(v) = &b.columns[ci].data else {
             return Err(KoreError::InvalidArgument(format!("lookup column {key_col} of {table} is not BIGINT")));
         };
-        let rows: Vec<usize> = match (b.num_rows >= MIN_ROWS && !crate::testing::no_key_index()).then(|| index_now(b, ci)).flatten() {
-            Some(ix) => {
-                HITS.fetch_add(1, Ordering::Relaxed);
-                merge_parts(&keys.iter().map(|k| ix.rows_of(*k)).collect::<Vec<_>>())
-            }
-            None => {
-                let want: std::collections::HashSet<i64> = keys.iter().copied().collect();
-                v.iter().enumerate().filter(|(_, x)| x.is_some_and(|k| want.contains(&k))).map(|(i, _)| i).collect()
-            }
-        };
+        let rows: Vec<usize> =
+            match (b.num_rows >= MIN_ROWS && !crate::testing::no_key_index()).then(|| index_now(b, ci)).flatten() {
+                Some(ix) => {
+                    HITS.fetch_add(1, Ordering::Relaxed);
+                    merge_parts(&keys.iter().map(|k| ix.rows_of(*k)).collect::<Vec<_>>())
+                }
+                None => {
+                    let want: std::collections::HashSet<i64> = keys.iter().copied().collect();
+                    v.iter().enumerate().filter(|(_, x)| x.is_some_and(|k| want.contains(&k))).map(|(i, _)| i).collect()
+                }
+            };
         gather(b, table, &rows, columns)
     }
 
     /// `lookup` for a text key column (`Str` or `StrDict`): the same rows, in the same order, as
     /// `SELECT <columns> FROM table WHERE key_col IN ('k1', ...)` (exact, case-sensitive match; NULL never matches).
-    pub fn lookup_text(&self, table: &str, key_col: &str, keys: &[&str], columns: Option<&[&str]>) -> Result<DataBlock, kore_core::KoreError> {
+    pub fn lookup_text(
+        &self,
+        table: &str,
+        key_col: &str,
+        keys: &[&str],
+        columns: Option<&[&str]>,
+    ) -> Result<DataBlock, kore_core::KoreError> {
         use kore_core::KoreError;
         let b = self.get(table).ok_or_else(|| KoreError::InvalidArgument(format!("unknown table: {table}")))?;
-        let ci = col_pos(b, key_col).ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {key_col} in {table}")))?;
+        let ci = col_pos(b, key_col)
+            .ok_or_else(|| KoreError::InvalidArgument(format!("unknown column {key_col} in {table}")))?;
         let d = &b.columns[ci].data;
         if !matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. }) {
             return Err(KoreError::InvalidArgument(format!("lookup column {key_col} of {table} is not text")));
         }
-        let rows: Vec<usize> = match (b.num_rows >= MIN_ROWS && !crate::testing::no_key_index()).then(|| text_index_now(b, ci)).flatten() {
+        let rows: Vec<usize> = match (b.num_rows >= MIN_ROWS && !crate::testing::no_key_index())
+            .then(|| text_index_now(b, ci))
+            .flatten()
+        {
             Some(ix) => {
                 HITS.fetch_add(1, Ordering::Relaxed);
                 merge_parts(&keys.iter().map(|k| ix.rows_of(k)).collect::<Vec<_>>())
@@ -318,10 +424,18 @@ impl crate::KqlContext {
             None => {
                 let want: std::collections::HashSet<&str> = keys.iter().copied().collect();
                 match d {
-                    ColumnData::Str(v) => v.iter().enumerate()
-                        .filter(|(_, x)| x.as_deref().is_some_and(|k| want.contains(k))).map(|(i, _)| i).collect(),
-                    ColumnData::StrDict { codes, dict } => codes.iter().enumerate()
-                        .filter(|(_, &c)| dict.get(c as usize).is_some_and(|k| want.contains(k.as_str()))).map(|(i, _)| i).collect(),
+                    ColumnData::Str(v) => v
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, x)| x.as_deref().is_some_and(|k| want.contains(k)))
+                        .map(|(i, _)| i)
+                        .collect(),
+                    ColumnData::StrDict { codes, dict } => codes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, &c)| dict.get(c as usize).is_some_and(|k| want.contains(k.as_str())))
+                        .map(|(i, _)| i)
+                        .collect(),
                     _ => unreachable!(),
                 }
             }
@@ -347,8 +461,18 @@ mod tests {
 
     #[test]
     fn text_index_rows_are_ascending_and_skip_nulls_plain_and_dict() {
-        let plain = ColumnData::Str(vec![Some("b".into()), None, Some("a".into()), Some("b".into()), Some("".into()), Some("B".into())]);
-        let dict = ColumnData::StrDict { codes: vec![1, kore_core::DICT_NULL, 0, 1, 2, 3], dict: vec!["a".into(), "b".into(), "".into(), "B".into()] };
+        let plain = ColumnData::Str(vec![
+            Some("b".into()),
+            None,
+            Some("a".into()),
+            Some("b".into()),
+            Some("".into()),
+            Some("B".into()),
+        ]);
+        let dict = ColumnData::StrDict {
+            codes: vec![1, kore_core::DICT_NULL, 0, 1, 2, 3],
+            dict: vec!["a".into(), "b".into(), "".into(), "B".into()],
+        };
         for d in [plain, dict] {
             let ix = TextIndex::build(&d).unwrap();
             assert_eq!(ix.rows_of("b"), &[0, 3]);

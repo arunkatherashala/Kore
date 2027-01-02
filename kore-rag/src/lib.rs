@@ -60,9 +60,7 @@ impl DocumentChunker {
     /// Chunk document
     pub fn chunk(&self, doc: &Document) -> Vec<Chunk> {
         match &self.strategy {
-            ChunkingStrategy::Fixed { size, overlap } => {
-                self.chunk_fixed(&doc.id, &doc.content, *size, *overlap)
-            }
+            ChunkingStrategy::Fixed { size, overlap } => self.chunk_fixed(&doc.id, &doc.content, *size, *overlap),
             ChunkingStrategy::Semantic { target_sentences } => {
                 self.chunk_semantic(&doc.id, &doc.content, *target_sentences)
             }
@@ -134,9 +132,7 @@ pub struct VectorRetriever {
 
 impl VectorRetriever {
     pub fn new() -> Self {
-        VectorRetriever {
-            results_cache: HashMap::new(),
-        }
+        VectorRetriever { results_cache: HashMap::new() }
     }
 
     pub fn retrieve(&self, _query: &str, _k: usize) -> Vec<RetrievalResult> {
@@ -148,10 +144,7 @@ impl VectorRetriever {
 impl RAGPipeline {
     pub fn new(max_context: usize) -> Self {
         RAGPipeline {
-            chunker: DocumentChunker::new(ChunkingStrategy::Fixed {
-                size: 512,
-                overlap: 50,
-            }),
+            chunker: DocumentChunker::new(ChunkingStrategy::Fixed { size: 512, overlap: 50 }),
             retriever: VectorRetriever::new(),
             context_window: max_context,
             max_results: 5,
@@ -171,20 +164,11 @@ impl RAGPipeline {
     }
 
     /// Build augmented prompt
-    pub fn build_augmented_prompt(
-        &self,
-        query: &str,
-        context: &[RetrievalResult],
-    ) -> String {
+    pub fn build_augmented_prompt(&self, query: &str, context: &[RetrievalResult]) -> String {
         let mut prompt = format!("Question: {}\n\nContext:\n", query);
 
         for (i, result) in context.iter().enumerate() {
-            prompt.push_str(&format!(
-                "[{}] {}\n(Source: {})\n\n",
-                i + 1,
-                result.text,
-                result.source
-            ));
+            prompt.push_str(&format!("[{}] {}\n(Source: {})\n\n", i + 1, result.text, result.source));
         }
 
         prompt.push_str("Answer based on the context above:");
@@ -222,8 +206,7 @@ mod tests {
     fn test_document_chunking() {
         let doc = Document {
             id: "doc1".to_string(),
-            content: "This is sentence one. This is sentence two. This is sentence three."
-                .to_string(),
+            content: "This is sentence one. This is sentence two. This is sentence three.".to_string(),
             source: "test".to_string(),
             metadata: HashMap::new(),
         };

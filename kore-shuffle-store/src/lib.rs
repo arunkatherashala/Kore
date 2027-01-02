@@ -13,27 +13,26 @@
 //! - **Fault tolerance**: if a worker dies, its shuffle files can be read by
 //!   other workers (unlike Spark's in-memory shuffle).
 
+use kore_core::{DataBlock, KoreError};
+use kore_store::{KoreReader, KoreWriter};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use serde::{Deserialize, Serialize};
-use kore_core::{DataBlock, KoreError};
-use kore_store::{KoreReader, KoreWriter};
 
 // ─── Shuffle key ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ShuffleKey {
-    pub job_id:       String,
-    pub stage_id:     usize,
+    pub job_id: String,
+    pub stage_id: usize,
     pub partition_id: usize,
-    pub worker_id:    String,
+    pub worker_id: String,
 }
 
 impl ShuffleKey {
     pub fn file_name(&self) -> String {
-        format!("{}_stage{}_{}_by_{}.kore",
-            self.job_id, self.stage_id, self.partition_id, self.worker_id)
+        format!("{}_stage{}_{}_by_{}.kore", self.job_id, self.stage_id, self.partition_id, self.worker_id)
     }
 }
 
@@ -41,11 +40,11 @@ impl ShuffleKey {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShufflePartitionMeta {
-    pub key:         ShuffleKey,
-    pub path:        PathBuf,
-    pub size_bytes:  usize,
-    pub num_rows:    usize,
-    pub written_at:  u64,
+    pub key: ShuffleKey,
+    pub path: PathBuf,
+    pub size_bytes: usize,
+    pub num_rows: usize,
+    pub written_at: u64,
     pub worker_addr: String,
 }
 
@@ -53,7 +52,7 @@ pub struct ShufflePartitionMeta {
 
 /// Manages shuffle partition files for a distributed job.
 pub struct ShuffleStore {
-    root:       PathBuf,
+    root: PathBuf,
     partitions: Arc<Mutex<HashMap<ShuffleKey, ShufflePartitionMeta>>>,
 }
 
@@ -65,22 +64,26 @@ impl ShuffleStore {
     }
 
     /// Write a shuffle partition to disk.
-    pub fn write(&self, key: ShuffleKey, block: &DataBlock, worker_addr: &str) -> Result<ShufflePartitionMeta, KoreError> {
+    pub fn write(
+        &self,
+        key: ShuffleKey,
+        block: &DataBlock,
+        worker_addr: &str,
+    ) -> Result<ShufflePartitionMeta, KoreError> {
         let file_name = key.file_name();
         let path = self.root.join(&file_name);
 
         // Stream write (zero-copy from DataBlock)
-        KoreWriter::write_file(&path, block)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        KoreWriter::write_file(&path, block).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
 
         let size = path.metadata().map(|m| m.len() as usize).unwrap_or(0);
 
         let meta = ShufflePartitionMeta {
-            key:         key.clone(),
-            path:        path.clone(),
-            size_bytes:  size,
-            num_rows:    block.num_rows,
-            written_at:  now_ms(),
+            key: key.clone(),
+            path: path.clone(),
+            size_bytes: size,
+            num_rows: block.num_rows,
+            written_at: now_ms(),
             worker_addr: worker_addr.to_string(),
         };
 
@@ -90,7 +93,10 @@ impl ShuffleStore {
 
     /// Read a shuffle partition from disk.
     pub fn read(&self, key: &ShuffleKey) -> Result<DataBlock, KoreError> {
-        let meta = self.partitions.lock().unwrap()
+        let meta = self
+            .partitions
+            .lock()
+            .unwrap()
             .get(key)
             .cloned()
             .ok_or_else(|| KoreError::InvalidArgument(format!("shuffle partition not found: {:?}", key)))?;
@@ -99,7 +105,10 @@ impl ShuffleStore {
 
     /// Read and merge all partitions for a given (job, stage) — used by reduce workers.
     pub fn read_stage(&self, job_id: &str, stage_id: usize) -> Result<DataBlock, KoreError> {
-        let keys: Vec<ShuffleKey> = self.partitions.lock().unwrap()
+        let keys: Vec<ShuffleKey> = self
+            .partitions
+            .lock()
+            .unwrap()
             .keys()
             .filter(|k| k.job_id == job_id && k.stage_id == stage_id)
             .cloned()
@@ -109,29 +118,34 @@ impl ShuffleStore {
             return Ok(DataBlock::empty());
         }
 
-        let blocks: Vec<DataBlock> = keys.iter()
-            .map(|k| self.read(k))
-            .collect::<Result<Vec<_>, _>>()?;
+        let blocks: Vec<DataBlock> = keys.iter().map(|k| self.read(k)).collect::<Result<Vec<_>, _>>()?;
 
         DataBlock::concat(blocks)
     }
 
     /// Read partitions assigned to a specific reducer (partition_id).
     pub fn read_partition(&self, job_id: &str, stage_id: usize, partition_id: usize) -> Result<DataBlock, KoreError> {
-        let keys: Vec<ShuffleKey> = self.partitions.lock().unwrap()
+        let keys: Vec<ShuffleKey> = self
+            .partitions
+            .lock()
+            .unwrap()
             .keys()
             .filter(|k| k.job_id == job_id && k.stage_id == stage_id && k.partition_id == partition_id)
             .cloned()
             .collect();
 
-        if keys.is_empty() { return Ok(DataBlock::empty()); }
+        if keys.is_empty() {
+            return Ok(DataBlock::empty());
+        }
         let blocks: Vec<DataBlock> = keys.iter().map(|k| self.read(k)).collect::<Result<Vec<_>, _>>()?;
         DataBlock::concat(blocks)
     }
 
     /// List all partitions for a stage.
     pub fn list_stage(&self, job_id: &str, stage_id: usize) -> Vec<ShufflePartitionMeta> {
-        self.partitions.lock().unwrap()
+        self.partitions
+            .lock()
+            .unwrap()
             .values()
             .filter(|m| m.key.job_id == job_id && m.key.stage_id == stage_id)
             .cloned()
@@ -141,10 +155,7 @@ impl ShuffleStore {
     /// Release all partitions for a completed job (delete files, free disk).
     pub fn release_job(&self, job_id: &str) -> usize {
         let mut parts = self.partitions.lock().unwrap();
-        let to_remove: Vec<ShuffleKey> = parts.keys()
-            .filter(|k| k.job_id == job_id)
-            .cloned()
-            .collect();
+        let to_remove: Vec<ShuffleKey> = parts.keys().filter(|k| k.job_id == job_id).cloned().collect();
         let n = to_remove.len();
         for key in &to_remove {
             if let Some(meta) = parts.remove(key) {
@@ -164,32 +175,30 @@ impl ShuffleStore {
         let index_path = self.root.join("shuffle_index.json");
         let parts = self.partitions.lock().unwrap();
         let list: Vec<(&ShuffleKey, &ShufflePartitionMeta)> = parts.iter().collect();
-        let json = serde_json::to_string_pretty(&list)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
-        std::fs::write(&index_path, json)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))
+        let json = serde_json::to_string_pretty(&list).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        std::fs::write(&index_path, json).map_err(|e| KoreError::InvalidArgument(e.to_string()))
     }
 
     /// Restore the partition index from disk after a crash.
     pub fn restore_index(&self) -> Result<usize, KoreError> {
         let index_path = self.root.join("shuffle_index.json");
-        if !index_path.exists() { return Ok(0); }
-        let json = std::fs::read_to_string(&index_path)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
-        let list: Vec<(ShuffleKey, ShufflePartitionMeta)> = serde_json::from_str(&json)
-            .map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        if !index_path.exists() {
+            return Ok(0);
+        }
+        let json = std::fs::read_to_string(&index_path).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
+        let list: Vec<(ShuffleKey, ShufflePartitionMeta)> =
+            serde_json::from_str(&json).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
         let n = list.len();
         let mut parts = self.partitions.lock().unwrap();
-        for (k, v) in list { parts.insert(k, v); }
+        for (k, v) in list {
+            parts.insert(k, v);
+        }
         Ok(n)
     }
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -209,12 +218,11 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(), data: ColumnData::Int64(
-                    (offset..offset+n as i64).map(Some).collect()
-                )},
-                Column { name: "val".into(), data: ColumnData::Float64(
-                    (offset..offset+n as i64).map(|i| Some(i as f64 * 1.5)).collect()
-                )},
+                Column { name: "id".into(), data: ColumnData::Int64((offset..offset + n as i64).map(Some).collect()) },
+                Column {
+                    name: "val".into(),
+                    data: ColumnData::Float64((offset..offset + n as i64).map(|i| Some(i as f64 * 1.5)).collect()),
+                },
             ],
         }
     }
@@ -239,7 +247,7 @@ mod tests {
         // 3 workers each write 50 rows to stage 0
         for w in 0..3usize {
             let k = ShuffleKey { job_id: "job2".into(), stage_id: 0, partition_id: 0, worker_id: format!("w{w}") };
-            store.write(k, &make_block(50, (w * 50) as i64), &format!("127.0.0.1:{}", 9000+w)).unwrap();
+            store.write(k, &make_block(50, (w * 50) as i64), &format!("127.0.0.1:{}", 9000 + w)).unwrap();
         }
         let merged = store.read_stage("job2", 0).unwrap();
         assert_eq!(merged.num_rows, 150);
@@ -265,7 +273,7 @@ mod tests {
     fn test_release_job() {
         let store = tmp_store("release");
         for p in 0..5usize {
-            store.write(key("job3", 0, p), &make_block(20, (p*20) as i64), "w0").unwrap();
+            store.write(key("job3", 0, p), &make_block(20, (p * 20) as i64), "w0").unwrap();
         }
         assert_eq!(store.total_bytes() > 0, true);
         let released = store.release_job("job3");

@@ -18,10 +18,20 @@ fn table() -> DataBlock {
     for i in 0..N {
         let kk = (i % 3) as i64 + 1;
         k.push(Some(kk));
-        flag.push(match i % 5 { 0 => None, 1 | 2 => Some("A".to_string()), _ => Some("B".to_string()) });
+        flag.push(match i % 5 {
+            0 => None,
+            1 | 2 => Some("A".to_string()),
+            _ => Some("B".to_string()),
+        });
         let a = ((i * 37) % 10_001) as f64 / 100.0;
         amt.push(if i % 97 == 0 { None } else { Some(if kk == 1 { (a / 2.0 * 100.0).floor() / 100.0 } else { a }) });
-        let f = if kk == 2 { 0.0 } else if i % 5 >= 3 { 2.5 } else { 1.5 };
+        let f = if kk == 2 {
+            0.0
+        } else if i % 5 >= 3 {
+            2.5
+        } else {
+            1.5
+        };
         fee.push(if i % 89 == 0 { None } else { Some(f) });
         cnt.push(if i % 13 == 0 { None } else { Some((i % 7) as i64) });
     }
@@ -31,7 +41,8 @@ fn table() -> DataBlock {
         Column::float64("amt", amt),
         Column::float64("fee", fee),
         Column::int64("cnt", cnt),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 const CODES: [&str; 9] = [
@@ -108,7 +119,13 @@ fn law_a_laws_on_equals_laws_off() {
         let b = run(&off, sql);
         assert!(off.last_laws_used().is_empty());
         assert_eq!(a, b, "laws on/off differ: {sql}");
-        let got = if used.is_empty() { '-' } else if used.iter().any(|l| l.contains("contradicts")) { 'c' } else { 'd' };
+        let got = if used.is_empty() {
+            '-'
+        } else if used.iter().any(|l| l.contains("contradicts")) {
+            'c'
+        } else {
+            'd'
+        };
         assert_eq!(got, *want, "{sql}: {used:#?}");
     }
     on.set_laws_enabled(false);
@@ -130,7 +147,10 @@ fn contradiction_answers_and_audit() {
     let e = ctx.explain_laws("SELECT COUNT(*) FROM t WHERE cnt > 6").unwrap();
     assert!(e.iter().any(|l| l.contains("thr|cnt|6")), "{e:#?}");
     let d = ctx.explain_laws("SELECT COUNT(*) FROM t WHERE amt > 20 AND k IS NOT NULL").unwrap();
-    assert!(d.iter().any(|l| l.contains("notnull|k")) && d.iter().any(|l| l.contains("dropped `(k IS NOT NULL)`")), "{d:#?}");
+    assert!(
+        d.iter().any(|l| l.contains("notnull|k")) && d.iter().any(|l| l.contains("dropped `(k IS NOT NULL)`")),
+        "{d:#?}"
+    );
 }
 
 /// LAW-b: one planted violating row per law form: that law (and only laws it breaks) is rejected.
@@ -139,13 +159,19 @@ fn law_b_one_violation_rejects() {
     // (code, column, row, new value): each makes exactly that code inexact
     type Edit = fn(&mut DataBlock, usize);
     fn set_i(b: &mut DataBlock, c: &str, r: usize, v: Option<i64>) {
-        if let kore_core::ColumnData::Int64(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data { x[r] = v; }
+        if let kore_core::ColumnData::Int64(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data {
+            x[r] = v;
+        }
     }
     fn set_f(b: &mut DataBlock, c: &str, r: usize, v: Option<f64>) {
-        if let kore_core::ColumnData::Float64(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data { x[r] = v; }
+        if let kore_core::ColumnData::Float64(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data {
+            x[r] = v;
+        }
     }
     fn set_s(b: &mut DataBlock, c: &str, r: usize, v: Option<&str>) {
-        if let kore_core::ColumnData::Str(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data { x[r] = v.map(str::to_string); }
+        if let kore_core::ColumnData::Str(x) = &mut b.columns.iter_mut().find(|x| x.name == c).unwrap().data {
+            x[r] = v.map(str::to_string);
+        }
     }
     let cases: Vec<(&str, Vec<&str>, Edit)> = vec![
         ("k NULL", vec!["notnull|k"], |b, r| set_i(b, "k", r, None)),
@@ -170,14 +196,21 @@ fn law_b_one_violation_rejects() {
         let reg = ctx.register_law_codes("t", &CODES).unwrap();
         let rejected: Vec<&str> = reg.rejected.iter().map(|(c, _, _)| c.as_str()).collect();
         assert_eq!(rejected, bad, "{what}: {reg:#?}");
-        for (_, n, first) in &reg.rejected { assert_eq!(*n, 1, "{what}"); assert!(first.is_some()); }
+        for (_, n, first) in &reg.rejected {
+            assert_eq!(*n, 1, "{what}");
+            assert!(first.is_some());
+        }
         assert_eq!(reg.accepted.len() + reg.rejected.len(), CODES.len(), "{what}");
         // the rejected law is never used: the query it would answer runs over the data and both modes agree
         let mut off = ctx.clone();
         off.set_laws_enabled(false);
         for (sql, _) in QUERIES {
             let a = run(&ctx, sql);
-            for l in ctx.last_laws_used() { for r in &rejected { assert!(!l.contains(&format!("law {r} ")), "{what}: used {l}"); } }
+            for l in ctx.last_laws_used() {
+                for r in &rejected {
+                    assert!(!l.contains(&format!("law {r} ")), "{what}: used {l}");
+                }
+            }
             assert_eq!(a, run(&off, sql), "{what}: {sql}");
         }
     }
@@ -187,7 +220,9 @@ fn law_b_one_violation_rejects() {
 fn law_b_unsupported_and_mismatched() {
     let mut ctx = KqlContext::new();
     ctx.register("t", table());
-    let reg = ctx.register_law_codes("t", &["dur|a|b|4", "thr|flag|10", "dom|amt|1;2", "dom|k|x", "notnull|nope", "neg|k"]).unwrap();
+    let reg = ctx
+        .register_law_codes("t", &["dur|a|b|4", "thr|flag|10", "dom|amt|1;2", "dom|k|x", "notnull|nope", "neg|k"])
+        .unwrap();
     assert_eq!(reg.accepted, vec!["neg|k".to_string()]);
     assert_eq!(reg.unsupported.len(), 5, "{reg:#?}");
     assert!(ctx.register_laws("missing", vec![Law::NotNull("k".into())]).is_err());
@@ -202,7 +237,9 @@ fn law_c_change_invalidates() {
     run(&ctx, q);
     assert!(!ctx.last_laws_used().is_empty());
     let mut b = table();
-    if let kore_core::ColumnData::Int64(x) = &mut b.columns[0].data { x[7] = Some(4); }
+    if let kore_core::ColumnData::Int64(x) = &mut b.columns[0].data {
+        x[7] = Some(4);
+    }
     ctx.register("t", b);
     assert!(ctx.laws_of("t").is_empty());
     assert!(run(&ctx, q).contains("Some(1)"), "the k = 4 row is found");
@@ -232,7 +269,9 @@ fn law_c_change_invalidates() {
     let mut ctx = ctx_with_laws();
     ctx.drop_table("t");
     let mut b = table();
-    if let kore_core::ColumnData::Float64(x) = &mut b.columns[2].data { x[1] = Some(500.0); }
+    if let kore_core::ColumnData::Float64(x) = &mut b.columns[2].data {
+        x[1] = Some(500.0);
+    }
     ctx.register("t", b);
     assert!(ctx.laws_of("t").is_empty());
     assert!(run(&ctx, "SELECT COUNT(*) FROM t WHERE amt > 100").contains("Some(1)"));

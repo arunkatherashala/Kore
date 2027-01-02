@@ -4,7 +4,9 @@
 pub enum DistributedStrategy {
     Filter,
     GlobalAgg,
-    GroupBy { keys: Vec<String> },
+    GroupBy {
+        keys: Vec<String>,
+    },
     ShuffleJoin,
     /// Broadcast the small side; each worker runs a local hash join.
     BroadcastJoin,
@@ -18,10 +20,7 @@ pub enum DistributedStrategy {
 /// there — we use row count as a first-order proxy).
 #[allow(dead_code)]
 pub fn broadcast_row_threshold() -> usize {
-    std::env::var("KORE_BROADCAST_ROWS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(100_000)
+    std::env::var("KORE_BROADCAST_ROWS").ok().and_then(|s| s.parse().ok()).unwrap_or(100_000)
 }
 
 /// Decide broadcast vs shuffle join given the sizes of both sides.
@@ -65,7 +64,8 @@ pub fn plan(sql: &str, table_name: &str) -> DistributedPlan {
 
     if has_group && has_agg {
         let keys = extract_group_keys(&lower);
-        let reduce = crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
+        let reduce =
+            crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
         return DistributedPlan {
             strategy: DistributedStrategy::GroupBy { keys: keys.clone() },
             map_sql: sql.to_string(),
@@ -76,7 +76,8 @@ pub fn plan(sql: &str, table_name: &str) -> DistributedPlan {
     }
 
     if has_agg {
-        let reduce = crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
+        let reduce =
+            crate::rewrite_table_name(&crate::build_merge_sql(sql).replace("FROM data", "FROM merged"), "merged");
         return DistributedPlan {
             strategy: DistributedStrategy::GlobalAgg,
             map_sql: sql.to_string(),
@@ -113,11 +114,7 @@ fn rewrite_table(sql: &str, table_name: &str) -> String {
     if sql.to_lowercase().contains("from data") {
         return sql.to_string();
     }
-    sql.replace(
-        &format!("FROM {table_name}"),
-        &format!("FROM {table_name}"),
-    )
-    .to_string()
+    sql.replace(&format!("FROM {table_name}"), &format!("FROM {table_name}")).to_string()
 }
 
 #[cfg(test)]
@@ -126,16 +123,8 @@ mod tests {
 
     #[test]
     fn plans_group_by() {
-        let p = plan(
-            "SELECT region, SUM(sales) AS total FROM sales GROUP BY region",
-            "sales",
-        );
-        assert_eq!(
-            p.strategy,
-            DistributedStrategy::GroupBy {
-                keys: vec!["region".into()]
-            }
-        );
+        let p = plan("SELECT region, SUM(sales) AS total FROM sales GROUP BY region", "sales");
+        assert_eq!(p.strategy, DistributedStrategy::GroupBy { keys: vec!["region".into()] });
         assert!(p.reduce_sql.is_some());
         assert!(p.use_local_tables);
     }

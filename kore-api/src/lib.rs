@@ -93,13 +93,13 @@ pub fn app(config: &Config) -> Router {
     };
 
     let data = Router::new()
-        .route("/api/v1/tables",       get(list_tables))
+        .route("/api/v1/tables", get(list_tables))
         .route("/api/v1/tables/{name}", post(register_table))
-        .route("/api/v1/query",        post(run_query))
-        .route("/api/v1/ml/models",          get(list_models))
-        .route("/api/v1/ml/fit",             post(fit_model))
-        .route("/api/v1/ml/predict/{id}",    post(predict_model))
-        .route("/api/v1/ml/models/{id}",     delete(delete_model))
+        .route("/api/v1/query", post(run_query))
+        .route("/api/v1/ml/models", get(list_models))
+        .route("/api/v1/ml/fit", post(fit_model))
+        .route("/api/v1/ml/predict/{id}", post(predict_model))
+        .route("/api/v1/ml/models/{id}", delete(delete_model))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let mut router = Router::new()
@@ -124,11 +124,7 @@ pub fn app(config: &Config) -> Router {
 // ─── Authentication ──────────────────────────────────────────────────────────
 
 /// Authenticate the bearer token, then check its role against the route.
-async fn require_auth(
-    State(state): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
+async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, ApiError> {
     if state.config.auth_disabled() {
         return Ok(next.run(req).await);
     }
@@ -163,10 +159,7 @@ async fn require_auth(
     Ok(next.run(req).await)
 }
 
-async fn login(
-    State(state): State<AppState>,
-    Json(req): Json<LoginRequest>,
-) -> Result<Json<LoginResponse>, ApiError> {
+async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Result<Json<LoginResponse>, ApiError> {
     if !state.login_limiter.check_user_limit("login") {
         return Err(error(StatusCode::TOO_MANY_REQUESTS, "Too many login attempts"));
     }
@@ -179,11 +172,7 @@ async fn login(
         .generate_token(&req.username, Role::Admin, TOKEN_HOURS)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Token generation failed"))?;
 
-    Ok(Json(LoginResponse {
-        token,
-        role: Role::Admin.as_str().to_string(),
-        expires_in: TOKEN_HOURS * 3600,
-    }))
+    Ok(Json(LoginResponse { token, role: Role::Admin.as_str().to_string(), expires_in: TOKEN_HOURS * 3600 }))
 }
 
 async fn ldap_login() -> ApiError {
@@ -229,19 +218,19 @@ struct TableJson {
 
 #[derive(Deserialize)]
 struct ColumnJson {
-    name:   String,
+    name: String,
     #[serde(rename = "type")]
-    dtype:  String,    // "f64" | "i64" | "bool" | "str"
+    dtype: String, // "f64" | "i64" | "bool" | "str"
     values: Value,
 }
 
 async fn register_table(
     State(state): State<AppState>,
-    Path(name):   Path<String>,
-    Json(body):   Json<TableJson>,
+    Path(name): Path<String>,
+    Json(body): Json<TableJson>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let mut cols:     Vec<Column> = Vec::new();
-    let mut num_rows: usize       = 0;
+    let mut cols: Vec<Column> = Vec::new();
+    let mut num_rows: usize = 0;
 
     for cj in body.columns {
         let (data, n) = parse_column_json(&cj)?;
@@ -256,8 +245,7 @@ async fn register_table(
 }
 
 fn parse_column_json(cj: &ColumnJson) -> Result<(ColumnData, usize), (StatusCode, String)> {
-    let arr = cj.values.as_array()
-        .ok_or((StatusCode::BAD_REQUEST, "values must be an array".into()))?;
+    let arr = cj.values.as_array().ok_or((StatusCode::BAD_REQUEST, "values must be an array".into()))?;
     let n = arr.len();
     Ok(match cj.dtype.as_str() {
         "f64" => {
@@ -281,7 +269,7 @@ fn parse_column_json(cj: &ColumnJson) -> Result<(ColumnData, usize), (StatusCode
 }
 
 async fn list_tables(State(state): State<AppState>) -> Json<Value> {
-    let ctx   = state.context.lock().unwrap();
+    let ctx = state.context.lock().unwrap();
     let names: Vec<String> = ctx.table_names();
     Json(json!({ "tables": names }))
 }
@@ -289,28 +277,40 @@ async fn list_tables(State(state): State<AppState>) -> Json<Value> {
 // ─── KQL query ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
-struct QueryRequest { sql: String }
+struct QueryRequest {
+    sql: String,
+}
 
 async fn run_query(
     State(state): State<AppState>,
-    Json(req):    Json<QueryRequest>,
+    Json(req): Json<QueryRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let ctx    = state.context.lock().unwrap();
-    let result = ctx.query(&req.sql)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let ctx = state.context.lock().unwrap();
+    let result = ctx.query(&req.sql).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
-    let cols: Vec<Value> = result.columns.iter().map(|c| {
-        let values: Value = match &c.data {
-            ColumnData::Float64(v) => json!(v.iter().map(|x| x.map(|f| f)).collect::<Vec<_>>()),
-            ColumnData::Int64(v)   => json!(v.iter().map(|x| x.map(|i| i)).collect::<Vec<_>>()),
-            ColumnData::Bool(v)    => json!(v.iter().map(|x| x.map(|b| b)).collect::<Vec<_>>()),
-            ColumnData::Str(v)     => json!(v.iter().map(|x| x.as_deref()).collect::<Vec<_>>()),
-            ColumnData::StrDict { codes, dict } => json!(codes.iter().map(|&c| {
-                if c == u32::MAX { None } else { dict.get(c as usize).map(|s| s.as_str()) }
-            }).collect::<Vec<_>>()),
-        };
-        json!({ "name": c.name, "values": values })
-    }).collect();
+    let cols: Vec<Value> = result
+        .columns
+        .iter()
+        .map(|c| {
+            let values: Value = match &c.data {
+                ColumnData::Float64(v) => json!(v.iter().map(|x| x.map(|f| f)).collect::<Vec<_>>()),
+                ColumnData::Int64(v) => json!(v.iter().map(|x| x.map(|i| i)).collect::<Vec<_>>()),
+                ColumnData::Bool(v) => json!(v.iter().map(|x| x.map(|b| b)).collect::<Vec<_>>()),
+                ColumnData::Str(v) => json!(v.iter().map(|x| x.as_deref()).collect::<Vec<_>>()),
+                ColumnData::StrDict { codes, dict } => json!(codes
+                    .iter()
+                    .map(|&c| {
+                        if c == u32::MAX {
+                            None
+                        } else {
+                            dict.get(c as usize).map(|s| s.as_str())
+                        }
+                    })
+                    .collect::<Vec<_>>()),
+            };
+            json!({ "name": c.name, "values": values })
+        })
+        .collect();
 
     Ok(Json(json!({ "rows": result.num_rows, "columns": cols })))
 }
@@ -319,21 +319,21 @@ async fn run_query(
 
 #[derive(Deserialize)]
 struct FitRequest {
-    model_type: String,   // "rf_reg"|"rf_clf"|"gbm"|"linreg"|"knn_reg"|"knn_clf"|"svm"|"logistic"
-    param1:     Option<usize>,
-    param2:     Option<usize>,
-    x:          Vec<Vec<f64>>,
-    y:          Vec<f64>,
+    model_type: String, // "rf_reg"|"rf_clf"|"gbm"|"linreg"|"knn_reg"|"knn_clf"|"svm"|"logistic"
+    param1: Option<usize>,
+    param2: Option<usize>,
+    x: Vec<Vec<f64>>,
+    y: Vec<f64>,
 }
 
 async fn fit_model(
     State(state): State<AppState>,
-    Json(req):    Json<FitRequest>,
+    Json(req): Json<FitRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let p1 = req.param1.unwrap_or(100);
     let p2 = req.param2.unwrap_or(3);
-    let x  = req.x;
-    let y  = req.y;
+    let x = req.x;
+    let y = req.y;
 
     let entry = match req.model_type.as_str() {
         "rf_reg" => {
@@ -386,16 +386,17 @@ async fn fit_model(
 // ─── ML predict ───────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
-struct PredictRequest { x: Vec<Vec<f64>> }
+struct PredictRequest {
+    x: Vec<Vec<f64>>,
+}
 
 async fn predict_model(
     State(state): State<AppState>,
-    Path(id):     Path<usize>,
-    Json(req):    Json<PredictRequest>,
+    Path(id): Path<usize>,
+    Json(req): Json<PredictRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let models = state.models.lock().unwrap();
-    let preds  = models.predict(id, &req.x)
-        .map_err(|e| (StatusCode::NOT_FOUND, e))?;
+    let preds = models.predict(id, &req.x).map_err(|e| (StatusCode::NOT_FOUND, e))?;
     Ok(Json(json!({ "model_id": id, "predictions": preds })))
 }
 
@@ -406,9 +407,8 @@ async fn list_models(State(state): State<AppState>) -> Json<Value> {
 
 async fn delete_model(
     State(state): State<AppState>,
-    Path(id):     Path<usize>,
+    Path(id): Path<usize>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    state.models.lock().unwrap().remove(id)
-        .map_err(|e| (StatusCode::NOT_FOUND, e))?;
+    state.models.lock().unwrap().remove(id).map_err(|e| (StatusCode::NOT_FOUND, e))?;
     Ok(Json(json!({ "deleted": id })))
 }

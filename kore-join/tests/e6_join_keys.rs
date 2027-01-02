@@ -5,10 +5,18 @@ use kore_join::{BroadcastJoin, HashJoin, JoinConfig, SortMergeJoin};
 
 const P53: i64 = 1 << 53;
 
-fn ints(v: &[Option<i64>]) -> Column { Column::int64("k", v.to_vec()) }
-fn floats(v: &[Option<f64>]) -> Column { Column::float64("k", v.to_vec()) }
-fn strs(v: &[Option<&str>]) -> Column { Column::str_col("k", v.iter().map(|s| s.map(String::from)).collect()) }
-fn bools(v: &[Option<bool>]) -> Column { Column::bool_col("k", v.to_vec()) }
+fn ints(v: &[Option<i64>]) -> Column {
+    Column::int64("k", v.to_vec())
+}
+fn floats(v: &[Option<f64>]) -> Column {
+    Column::float64("k", v.to_vec())
+}
+fn strs(v: &[Option<&str>]) -> Column {
+    Column::str_col("k", v.iter().map(|s| s.map(String::from)).collect())
+}
+fn bools(v: &[Option<bool>]) -> Column {
+    Column::bool_col("k", v.to_vec())
+}
 
 /// A block with the key column `k` and a row number `i` (`j` on the right side).
 fn block(k: Column, id: &str) -> DataBlock {
@@ -21,7 +29,12 @@ type Pairs = Vec<(Option<i64>, Option<i64>)>;
 fn pairs(out: &DataBlock) -> Pairs {
     let get = |name: &str| -> Vec<Option<i64>> {
         let c = out.column(name).unwrap();
-        (0..out.num_rows).map(|r| match c.data.get_value(r) { Value::Int(i) => Some(i), _ => None }).collect()
+        (0..out.num_rows)
+            .map(|r| match c.data.get_value(r) {
+                Value::Int(i) => Some(i),
+                _ => None,
+            })
+            .collect()
     };
     let mut p: Pairs = get("i").into_iter().zip(get("j")).collect();
     p.sort();
@@ -38,7 +51,9 @@ fn both(l: Column, r: Column, jt: JoinType) -> Pairs {
     s
 }
 
-fn inner(l: Column, r: Column) -> usize { both(l, r, JoinType::Inner).len() }
+fn inner(l: Column, r: Column) -> usize {
+    both(l, r, JoinType::Inner).len()
+}
 
 fn smj(l: Column, r: Column) -> usize {
     SortMergeJoin::join(&block(l, "i"), &block(r, "j"), &JoinConfig::inner("k", "k")).unwrap().num_rows
@@ -48,7 +63,10 @@ fn smj(l: Column, r: Column) -> usize {
 fn j1_null_never_matches_null() {
     assert_eq!(smj(ints(&[None, Some(1)]), ints(&[None, Some(1)])), 1);
     assert_eq!(inner(ints(&[None, Some(1)]), ints(&[None, Some(1)])), 1);
-    assert_eq!(both(ints(&[None, Some(1)]), ints(&[None, Some(1)]), JoinType::Left), vec![(Some(0), None), (Some(1), Some(1))]);
+    assert_eq!(
+        both(ints(&[None, Some(1)]), ints(&[None, Some(1)]), JoinType::Left),
+        vec![(Some(0), None), (Some(1), Some(1))]
+    );
 }
 
 #[test]
@@ -142,7 +160,9 @@ fn all_joins_agree_with_a_naive_oracle() {
     let eq = |a: &Value, b: &Value| match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Float(x), Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
-        (Value::Int(x), Value::Float(y)) | (Value::Float(y), Value::Int(x)) => y.fract() == 0.0 && *y as i128 == *x as i128,
+        (Value::Int(x), Value::Float(y)) | (Value::Float(y), Value::Int(x)) => {
+            y.fract() == 0.0 && *y as i128 == *x as i128
+        }
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         _ => false,
@@ -152,12 +172,15 @@ fn all_joins_agree_with_a_naive_oracle() {
             let mut want: Pairs = Vec::new();
             for i in 0..l.data.len() {
                 for j in 0..r.data.len() {
-                    if eq(&l.data.get_value(i), &r.data.get_value(j)) { want.push((Some(i as i64), Some(j as i64))); }
+                    if eq(&l.data.get_value(i), &r.data.get_value(j)) {
+                        want.push((Some(i as i64), Some(j as i64)));
+                    }
                 }
             }
             want.sort();
             assert_eq!(both(l.clone(), r.clone(), JoinType::Inner), want, "{l:?} x {r:?}");
-            let b = BroadcastJoin::join(&block(l.clone(), "i"), &block(r.clone(), "j"), &JoinConfig::inner("k", "k")).unwrap();
+            let b = BroadcastJoin::join(&block(l.clone(), "i"), &block(r.clone(), "j"), &JoinConfig::inner("k", "k"))
+                .unwrap();
             assert_eq!(pairs(&b), want, "broadcast {l:?} x {r:?}");
         }
     }

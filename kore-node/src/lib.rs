@@ -7,8 +7,8 @@
 //! Every message is framed as: `[u32 length (BE)] [JSON bytes]`
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
 use std::io;
+use std::sync::{Arc, RwLock};
 
 use kore_core::{Column, DataBlock, Value};
 use kore_sql::KqlContext;
@@ -21,9 +21,9 @@ use tokio::net::{TcpListener, TcpStream};
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub node_id: String,
-    pub host:    String,
-    pub port:    u16,
-    pub role:    NodeRole,
+    pub host: String,
+    pub port: u16,
+    pub role: NodeRole,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +39,9 @@ impl NodeConfig {
     pub fn coordinator(port: u16) -> Self {
         Self { node_id: "coordinator".into(), host: "127.0.0.1".into(), port, role: NodeRole::Coordinator }
     }
-    pub fn addr(&self) -> String { format!("{}:{}", self.host, self.port) }
+    pub fn addr(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
 }
 
 // ─── Result types ─────────────────────────────────────────────────────────────
@@ -47,15 +49,15 @@ impl NodeConfig {
 #[derive(Debug, Clone)]
 pub struct QueryPlan {
     pub query_id: String,
-    pub sql:      String,
-    pub workers:  Vec<String>,
+    pub sql: String,
+    pub workers: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PartialResult {
     pub worker_id: String,
-    pub query_id:  String,
-    pub data:      DataBlock,
+    pub query_id: String,
+    pub data: DataBlock,
 }
 
 // ─── Cluster node ─────────────────────────────────────────────────────────────
@@ -63,8 +65,8 @@ pub struct PartialResult {
 #[derive(Clone)]
 pub struct ClusterNode {
     pub config: NodeConfig,
-    pub peers:  Vec<NodeConfig>,
-    data:       Arc<RwLock<HashMap<String, DataBlock>>>,
+    pub peers: Vec<NodeConfig>,
+    data: Arc<RwLock<HashMap<String, DataBlock>>>,
 }
 
 impl ClusterNode {
@@ -90,7 +92,7 @@ impl ClusterNode {
 
     async fn send_msg(stream: &mut TcpStream, msg: &JValue) -> io::Result<()> {
         let bytes = serde_json::to_vec(msg).unwrap_or_default();
-        let len   = bytes.len() as u32;
+        let len = bytes.len() as u32;
         stream.write_all(&len.to_be_bytes()).await?;
         stream.write_all(&bytes).await?;
         Ok(())
@@ -111,8 +113,7 @@ impl ClusterNode {
     pub fn start_worker(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let addr = self.config.addr();
-            let listener = TcpListener::bind(&addr).await
-                .expect(&format!("worker bind {addr}"));
+            let listener = TcpListener::bind(&addr).await.expect(&format!("worker bind {addr}"));
 
             loop {
                 let Ok((mut stream, _peer)) = listener.accept().await else { continue };
@@ -139,9 +140,9 @@ impl ClusterNode {
                 Self::send_msg(stream, &reply).await?;
             }
             "run_sql" => {
-                let sql      = msg["sql"].as_str().unwrap_or("");
+                let sql = msg["sql"].as_str().unwrap_or("");
                 let query_id = msg["query_id"].as_str().unwrap_or("q0");
-                let table    = msg["table"].as_str().unwrap_or("shard");
+                let table = msg["table"].as_str().unwrap_or("shard");
 
                 let result = {
                     let mut ctx = KqlContext::new();
@@ -179,18 +180,13 @@ impl ClusterNode {
     // ── Coordinator: distribute query ──────────────────────────────────────────
 
     /// Split `table` into N shards, send each to a worker, run `sql`, merge results.
-    pub async fn distribute_query(
-        &self,
-        sql:   &str,
-        table: &str,
-    ) -> Result<DataBlock, String> {
+    pub async fn distribute_query(&self, sql: &str, table: &str) -> Result<DataBlock, String> {
         let workers = &self.peers;
         if workers.is_empty() {
             return Err("no workers configured".into());
         }
 
-        let block = self.get_table(table)
-            .ok_or_else(|| format!("table '{table}' not found on coordinator"))?;
+        let block = self.get_table(table).ok_or_else(|| format!("table '{table}' not found on coordinator"))?;
 
         let n_workers = workers.len();
         let shard_size = (block.num_rows + n_workers - 1) / n_workers;
@@ -200,16 +196,16 @@ impl ClusterNode {
 
         for (wi, worker) in workers.iter().enumerate() {
             let start = wi * shard_size;
-            let end   = ((wi + 1) * shard_size).min(block.num_rows);
-            if start >= block.num_rows { break; }
+            let end = ((wi + 1) * shard_size).min(block.num_rows);
+            if start >= block.num_rows {
+                break;
+            }
 
-            let shard = block.select_rows(
-                &(start..end).collect::<Vec<_>>()
-            );
+            let shard = block.select_rows(&(start..end).collect::<Vec<_>>());
             let worker_addr = worker.addr();
-            let sql_clone   = sql.to_string();
-            let query_id    = format!("q-{wi}");
-            let table_name  = table.to_string();
+            let sql_clone = sql.to_string();
+            let query_id = format!("q-{wi}");
+            let table_name = table.to_string();
 
             handles.push(tokio::spawn(async move {
                 run_on_worker(&worker_addr, &table_name, shard, &sql_clone, &query_id).await
@@ -219,9 +215,9 @@ impl ClusterNode {
         let mut parts: Vec<DataBlock> = Vec::new();
         for h in handles {
             match h.await {
-                Ok(Ok(b))  => parts.push(b),
+                Ok(Ok(b)) => parts.push(b),
                 Ok(Err(e)) => return Err(format!("worker error: {e}")),
-                Err(e)     => return Err(format!("task join error: {e}")),
+                Err(e) => return Err(format!("task join error: {e}")),
             }
         }
 
@@ -237,7 +233,7 @@ impl ClusterNode {
         let mut handles = Vec::new();
 
         for i in 0..n_workers {
-            let port   = base_port + 1 + i as u16;
+            let port = base_port + 1 + i as u16;
             let config = NodeConfig::worker(&format!("w{i}"), port);
             coordinator.add_peer(config.clone());
             let worker = ClusterNode::new(config);
@@ -263,14 +259,13 @@ impl ClusterNode {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 async fn run_on_worker(
-    addr:      &str,
-    table:     &str,
-    shard:     DataBlock,
-    sql:       &str,
-    query_id:  &str,
+    addr: &str,
+    table: &str,
+    shard: DataBlock,
+    sql: &str,
+    query_id: &str,
 ) -> Result<DataBlock, String> {
-    let mut stream = TcpStream::connect(addr).await
-        .map_err(|e| format!("connect {addr}: {e}"))?;
+    let mut stream = TcpStream::connect(addr).await.map_err(|e| format!("connect {addr}: {e}"))?;
 
     // 1. Load shard
     let load_msg = json!({
@@ -278,15 +273,12 @@ async fn run_on_worker(
         "table":  table,
         "data":   block_to_json_rows(&shard),
     });
-    ClusterNode::send_msg(&mut stream, &load_msg).await
-        .map_err(|e| e.to_string())?;
-    let _ack = ClusterNode::recv_msg(&mut stream).await
-        .map_err(|e| e.to_string())?;
+    ClusterNode::send_msg(&mut stream, &load_msg).await.map_err(|e| e.to_string())?;
+    let _ack = ClusterNode::recv_msg(&mut stream).await.map_err(|e| e.to_string())?;
 
     // 2. Drop and reconnect (single-request-per-connection model)
     drop(stream);
-    let mut stream = TcpStream::connect(addr).await
-        .map_err(|e| format!("connect {addr}: {e}"))?;
+    let mut stream = TcpStream::connect(addr).await.map_err(|e| format!("connect {addr}: {e}"))?;
 
     // 3. Run SQL
     let run_msg = json!({
@@ -295,10 +287,8 @@ async fn run_on_worker(
         "query_id": query_id,
         "table":    table,
     });
-    ClusterNode::send_msg(&mut stream, &run_msg).await
-        .map_err(|e| e.to_string())?;
-    let reply = ClusterNode::recv_msg(&mut stream).await
-        .map_err(|e| e.to_string())?;
+    ClusterNode::send_msg(&mut stream, &run_msg).await.map_err(|e| e.to_string())?;
+    let reply = ClusterNode::recv_msg(&mut stream).await.map_err(|e| e.to_string())?;
 
     if let Some(err) = reply.get("error") {
         return Err(err.to_string());
@@ -310,41 +300,43 @@ async fn run_on_worker(
 async fn ping_worker(addr: &str) -> bool {
     let Ok(mut stream) = TcpStream::connect(addr).await else { return false };
     let msg = json!({"action": "ping"});
-    if ClusterNode::send_msg(&mut stream, &msg).await.is_err() { return false; }
+    if ClusterNode::send_msg(&mut stream, &msg).await.is_err() {
+        return false;
+    }
     matches!(ClusterNode::recv_msg(&mut stream).await, Ok(v) if v["status"] == "pong")
 }
 
 fn block_to_json_rows(block: &DataBlock) -> JValue {
-    let rows: Vec<JValue> = (0..block.num_rows).map(|r| {
-        let mut obj = serde_json::Map::new();
-        for col in &block.columns {
-            let v = match col.data.get_value(r) {
-                Value::Int(i)   => JValue::Number(i.into()),
-                Value::Float(f) => serde_json::Number::from_f64(f)
-                    .map(JValue::Number).unwrap_or(JValue::Null),
-                Value::Bool(b)  => JValue::Bool(b),
-                Value::Str(s)   => JValue::String(s),
-                Value::Array(_) => JValue::Array(vec![]),
-                Value::Map(_)   => JValue::Object(serde_json::Map::new()),
-                Value::Null     => JValue::Null,
-            };
-            obj.insert(col.name.clone(), v);
-        }
-        JValue::Object(obj)
-    }).collect();
+    let rows: Vec<JValue> = (0..block.num_rows)
+        .map(|r| {
+            let mut obj = serde_json::Map::new();
+            for col in &block.columns {
+                let v = match col.data.get_value(r) {
+                    Value::Int(i) => JValue::Number(i.into()),
+                    Value::Float(f) => serde_json::Number::from_f64(f).map(JValue::Number).unwrap_or(JValue::Null),
+                    Value::Bool(b) => JValue::Bool(b),
+                    Value::Str(s) => JValue::String(s),
+                    Value::Array(_) => JValue::Array(vec![]),
+                    Value::Map(_) => JValue::Object(serde_json::Map::new()),
+                    Value::Null => JValue::Null,
+                };
+                obj.insert(col.name.clone(), v);
+            }
+            JValue::Object(obj)
+        })
+        .collect();
     JValue::Array(rows)
 }
 
 fn json_to_block(rows: &JValue) -> io::Result<DataBlock> {
-    let arr = rows.as_array()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected JSON array"))?;
+    let arr = rows.as_array().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected JSON array"))?;
     if arr.is_empty() {
         return Ok(DataBlock::empty());
     }
 
     // Infer schema from first row
-    let first = arr[0].as_object()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected JSON object rows"))?;
+    let first =
+        arr[0].as_object().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected JSON object rows"))?;
 
     let mut col_names: Vec<String> = first.keys().cloned().collect();
     col_names.sort(); // deterministic order
@@ -352,8 +344,7 @@ fn json_to_block(rows: &JValue) -> io::Result<DataBlock> {
     // Collect values per column
     let mut col_data: Vec<Vec<JValue>> = vec![Vec::with_capacity(arr.len()); col_names.len()];
     for row in arr {
-        let obj = row.as_object()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "row not object"))?;
+        let obj = row.as_object().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "row not object"))?;
         for (ci, name) in col_names.iter().enumerate() {
             col_data[ci].push(obj.get(name).cloned().unwrap_or(JValue::Null));
         }
@@ -365,28 +356,21 @@ fn json_to_block(rows: &JValue) -> io::Result<DataBlock> {
         // Infer type: i64 > f64 > str
         let all_int = vals.iter().all(|v| v.is_null() || v.is_i64());
         if all_int {
-            let data: Vec<Option<i64>> = vals.iter()
-                .map(|v| v.as_i64())
-                .collect();
+            let data: Vec<Option<i64>> = vals.iter().map(|v| v.as_i64()).collect();
             columns.push(Column::int64(name, data));
         } else {
             let all_float = vals.iter().all(|v| v.is_null() || v.is_number());
             if all_float {
-                let data: Vec<Option<f64>> = vals.iter()
-                    .map(|v| v.as_f64())
-                    .collect();
+                let data: Vec<Option<f64>> = vals.iter().map(|v| v.as_f64()).collect();
                 columns.push(Column::float64(name, data));
             } else {
-                let data: Vec<Option<String>> = vals.iter()
-                    .map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect();
+                let data: Vec<Option<String>> = vals.iter().map(|v| v.as_str().map(|s| s.to_string())).collect();
                 columns.push(Column::str_col(name, data));
             }
         }
     }
 
-    DataBlock::new(columns)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    DataBlock::new(columns).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -397,14 +381,11 @@ mod tests {
     use std::time::Duration;
 
     fn make_table(n: usize) -> DataBlock {
-        let ids:    Vec<Option<i64>> = (0..n as i64).map(Some).collect();
-        let cats:   Vec<Option<String>> = (0..n).map(|i| Some(format!("cat{}", i % 3))).collect();
-        let vals:   Vec<Option<f64>> = (0..n).map(|i| Some(i as f64)).collect();
-        DataBlock::new(vec![
-            Column::int64("id",       ids),
-            Column::str_col("cat",    cats),
-            Column::float64("amount", vals),
-        ]).unwrap()
+        let ids: Vec<Option<i64>> = (0..n as i64).map(Some).collect();
+        let cats: Vec<Option<String>> = (0..n).map(|i| Some(format!("cat{}", i % 3))).collect();
+        let vals: Vec<Option<f64>> = (0..n).map(|i| Some(i as f64)).collect();
+        DataBlock::new(vec![Column::int64("id", ids), Column::str_col("cat", cats), Column::float64("amount", vals)])
+            .unwrap()
     }
 
     #[tokio::test]
@@ -436,8 +417,7 @@ mod tests {
         coord.store_table("t", table);
 
         // Rewrite SQL to use the worker's local table name "t"
-        let result = coord.distribute_query("SELECT id, amount FROM t", "t").await
-            .expect("distribute_query failed");
+        let result = coord.distribute_query("SELECT id, amount FROM t", "t").await.expect("distribute_query failed");
 
         assert_eq!(result.num_rows, 100);
     }
@@ -445,8 +425,8 @@ mod tests {
     #[tokio::test]
     async fn json_roundtrip() {
         let block = make_table(10);
-        let json  = block_to_json_rows(&block);
-        let back  = json_to_block(&json).unwrap();
+        let json = block_to_json_rows(&block);
+        let back = json_to_block(&json).unwrap();
         assert_eq!(back.num_rows, 10);
     }
 }

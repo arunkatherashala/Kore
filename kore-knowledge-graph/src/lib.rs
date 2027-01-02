@@ -22,10 +22,6 @@ impl KnowledgeGraph {
     }
 
     pub fn query(&self, subject: &str) -> Vec<Triple> {
-        self.triples
-            .iter()
-            .filter(|t| t.subject == subject)
-            .cloned()
-            .collect()
+        self.triples.iter().filter(|t| t.subject == subject).cloned().collect()
     }
 }

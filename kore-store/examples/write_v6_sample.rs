@@ -16,11 +16,17 @@ fn main() {
     let orders = gen::orders(2000, 1);
     let v6 = KoreWriter::to_bytes_rules(&orders, &RuleOptions::default()).unwrap();
     w("orders_v6.kore", &v6);
-    w("orders_v6_level19.kore", &KoreWriter::to_bytes_rules(&orders, &CompactOptions::default().with_zstd_level(19).with_rules()).unwrap());
+    w(
+        "orders_v6_level19.kore",
+        &KoreWriter::to_bytes_rules(&orders, &CompactOptions::default().with_zstd_level(19).with_rules()).unwrap(),
+    );
     w("sensors_v6.kore", &KoreWriter::to_bytes_rules(&gen::sensors(2000, 2), &RuleOptions::default()).unwrap());
     w("logs_v6.kore", &KoreWriter::to_bytes_rules(&gen::logs(2000, 3), &RuleOptions::default()).unwrap());
     w("orders_v4.kore", &KoreWriter::to_bytes_compact(&orders, &CompactOptions::default()).unwrap());
-    w("orders_v5.kore", &KoreWriter::to_bytes_compact(&orders, &CompactOptions::default().with_compact_directory(true)).unwrap());
+    w(
+        "orders_v5.kore",
+        &KoreWriter::to_bytes_compact(&orders, &CompactOptions::default().with_compact_directory(true)).unwrap(),
+    );
     let mut flip = v6.clone();
     let k = flip.len() / 2;
     flip[k] ^= 0x40;

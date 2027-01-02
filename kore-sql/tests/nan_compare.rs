@@ -14,7 +14,9 @@ static MODES: Mutex<()> = Mutex::new(());
 const NAN: f64 = f64::NAN;
 const INF: f64 = f64::INFINITY;
 /// The sign-bit NaN that `inf - inf` produces on x86.
-fn neg_nan() -> f64 { f64::from_bits(0xfff8_0000_0000_0000) }
+fn neg_nan() -> f64 {
+    f64::from_bits(0xfff8_0000_0000_0000)
+}
 
 /// special row k: (a, b, g)
 fn specials() -> Vec<(Option<f64>, Option<f64>, &'static str)> {
@@ -37,16 +39,26 @@ fn ctx(fill: usize) -> KqlContext {
     let n = fill + s.len();
     let a: Vec<Option<f64>> = (0..fill).map(|_| Some(1.0)).chain(s.iter().map(|r| r.0)).collect();
     let b: Vec<Option<f64>> = (0..fill).map(|_| Some(2.0)).chain(s.iter().map(|r| r.1)).collect();
-    let g: Vec<Option<String>> = (0..fill).map(|_| "f").chain(s.iter().map(|r| r.2)).map(|x| Some(x.to_string())).collect();
+    let g: Vec<Option<String>> =
+        (0..fill).map(|_| "f").chain(s.iter().map(|r| r.2)).map(|x| Some(x.to_string())).collect();
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", (0..n as i64).map(Some).collect()),
-        Column::float64("a", a),
-        Column::float64("b", b),
-        Column::str_col("g", g),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", (0..n as i64).map(Some).collect()),
+            Column::float64("a", a),
+            Column::float64("b", b),
+            Column::str_col("g", g),
+        ])
+        .unwrap(),
+    );
     let one = |name: &str, lo: f64, hi: f64| {
-        DataBlock::new(vec![Column::float64("v", vec![Some(lo)]), Column::float64("lo", vec![Some(lo)]), Column::float64(name, vec![Some(hi)])]).unwrap()
+        DataBlock::new(vec![
+            Column::float64("v", vec![Some(lo)]),
+            Column::float64("lo", vec![Some(lo)]),
+            Column::float64(name, vec![Some(hi)]),
+        ])
+        .unwrap()
     };
     c.register("u1", one("hi", 1.0, NAN));
     c.register("un", one("hi", NAN, NAN));
@@ -75,7 +87,12 @@ fn rows(c: &KqlContext, sql: &str) -> Vec<Vec<Value>> {
     (0..out.num_rows).map(|r| out.columns.iter().map(|k| k.data.get_value(r)).collect()).collect()
 }
 
-fn int(v: &Value) -> i64 { match v { Value::Int(i) => *i, v => panic!("not an integer: {v:?}") } }
+fn int(v: &Value) -> i64 {
+    match v {
+        Value::Int(i) => *i,
+        v => panic!("not an integer: {v:?}"),
+    }
+}
 
 /// The first column's ids, split into (number of filler ids, sorted special row numbers).
 fn split(c: &KqlContext, sql: &str, fill: usize) -> (usize, Vec<i64>) {
@@ -83,7 +100,11 @@ fn split(c: &KqlContext, sql: &str, fill: usize) -> (usize, Vec<i64>) {
     let mut special = Vec::new();
     for r in rows(c, sql) {
         let id = int(&r[0]);
-        if (id as usize) < fill { filler += 1 } else { special.push(id - fill as i64) }
+        if (id as usize) < fill {
+            filler += 1
+        } else {
+            special.push(id - fill as i64)
+        }
     }
     special.sort();
     (filler, special)
@@ -169,7 +190,9 @@ fn where_clause() {
             ] {
                 let got = split(c, &sql, fill);
                 let exp = (if f { fill } else { 0 }, want.clone());
-                if got != exp { bad.push(format!("{tag} {cond} (conj={extra}): want {exp:?}, got {got:?}")); }
+                if got != exp {
+                    bad.push(format!("{tag} {cond} (conj={extra}): want {exp:?}, got {got:?}"));
+                }
             }
         }
     });
@@ -186,12 +209,18 @@ fn select_list() {
             for r in rows(c, &format!("SELECT id, {cond} FROM t")) {
                 let id = int(&r[0]) as usize;
                 if r[1] == Value::Bool(true) {
-                    if id < fill { filler += 1 } else { got.push((id - fill) as i64) }
+                    if id < fill {
+                        filler += 1
+                    } else {
+                        got.push((id - fill) as i64)
+                    }
                 }
             }
             got.sort();
             let exp = (if f { fill } else { 0 }, want.clone());
-            if (filler, got.clone()) != exp { bad.push(format!("{tag} SELECT {cond}: want {exp:?}, got {:?}", (filler, got))); }
+            if (filler, got.clone()) != exp {
+                bad.push(format!("{tag} SELECT {cond}: want {exp:?}, got {:?}", (filler, got)));
+            }
         }
     });
     report(bad);
@@ -216,7 +245,9 @@ fn having() {
         ] {
             let got = split(c, &format!("SELECT id FROM t GROUP BY id HAVING {cond}"), fill);
             let exp = (if f { fill } else { 0 }, want);
-            if got != exp { bad.push(format!("{tag} HAVING {cond}: want {exp:?}, got {got:?}")); }
+            if got != exp {
+                bad.push(format!("{tag} HAVING {cond}: want {exp:?}, got {got:?}"));
+            }
         }
     });
     report(bad);
@@ -237,7 +268,9 @@ fn join_on() {
         ] {
             let got = split(c, &format!("SELECT x.id FROM t x JOIN t y ON x.id = y.id AND {cond}"), fill);
             let exp = (if f { fill } else { 0 }, want);
-            if got != exp { bad.push(format!("{tag} ON id AND {cond}: want {exp:?}, got {got:?}")); }
+            if got != exp {
+                bad.push(format!("{tag} ON id AND {cond}: want {exp:?}, got {got:?}"));
+            }
         }
         // pure non-equality ON against a one-row table (u1: v = lo = 1.0, hi = NaN; un: all NaN)
         for (join, f, want) in [
@@ -250,7 +283,9 @@ fn join_on() {
         ] {
             let got = split(c, &format!("SELECT t.id FROM t JOIN {join}"), fill);
             let exp = (if f { fill } else { 0 }, want);
-            if got != exp { bad.push(format!("{tag} JOIN {join}: want {exp:?}, got {got:?}")); }
+            if got != exp {
+                bad.push(format!("{tag} JOIN {join}: want {exp:?}, got {got:?}"));
+            }
         }
     });
     report(bad);
@@ -283,13 +318,24 @@ fn min_max() {
             ("SELECT g, MIN(a), MAX(a) FROM t GROUP BY g ORDER BY g", groups.to_vec()),
             ("SELECT g, MIN(a), MAX(a) FROM t WHERE id >= 0 GROUP BY g ORDER BY g", groups.to_vec()),
             ("SELECT g, MIN(a + 0.0), MAX(a + 0.0) FROM t GROUP BY g ORDER BY g", groups.to_vec()),
-            ("SELECT g, MIN(a), MAX(a) FROM t GROUP BY g HAVING MAX(a) > 5 ORDER BY g", vec!["i|inf|NaN", "m|1|NaN", "n|NaN|NaN"]),
-            ("SELECT DISTINCT g, MIN(a) OVER (PARTITION BY g), MAX(a) OVER (PARTITION BY g) FROM t ORDER BY g", groups.to_vec()),
-            ("SELECT t.g, MIN(t.a), MAX(t.a) FROM t JOIN u1 u ON t.a >= u.v GROUP BY t.g ORDER BY t.g", vec!["f|1|1", "i|inf|NaN", "m|1|NaN", "n|NaN|NaN"]),
+            (
+                "SELECT g, MIN(a), MAX(a) FROM t GROUP BY g HAVING MAX(a) > 5 ORDER BY g",
+                vec!["i|inf|NaN", "m|1|NaN", "n|NaN|NaN"],
+            ),
+            (
+                "SELECT DISTINCT g, MIN(a) OVER (PARTITION BY g), MAX(a) OVER (PARTITION BY g) FROM t ORDER BY g",
+                groups.to_vec(),
+            ),
+            (
+                "SELECT t.g, MIN(t.a), MAX(t.a) FROM t JOIN u1 u ON t.a >= u.v GROUP BY t.g ORDER BY t.g",
+                vec!["f|1|1", "i|inf|NaN", "m|1|NaN", "n|NaN|NaN"],
+            ),
             ("SELECT GREATEST(MAX(a), CAST('Infinity' AS DOUBLE)), LEAST(MAX(a), 5.0) FROM t", vec!["NaN|5"]),
         ] {
             let got = table(c, sql);
-            if got != want { bad.push(format!("{tag} {sql}: want {want:?}, got {got:?}")); }
+            if got != want {
+                bad.push(format!("{tag} {sql}: want {want:?}, got {got:?}"));
+            }
         }
     });
     report(bad);
@@ -307,11 +353,19 @@ fn order_by() {
         asc.extend([f, f + 6, f + 3, f + 1, f + 2, f + 7, f + 8]);
         for sql in ["SELECT id FROM t ORDER BY a, id", "SELECT id FROM t ORDER BY a ASC, id LIMIT 2000000"] {
             let got = ids(sql);
-            if got != asc { bad.push(format!("{tag} {sql}: tail want {:?}, got {:?}", &asc[asc.len() - 8..], &got[got.len() - 8..])); }
+            if got != asc {
+                bad.push(format!(
+                    "{tag} {sql}: tail want {:?}, got {:?}",
+                    &asc[asc.len() - 8..],
+                    &got[got.len() - 8..]
+                ));
+            }
         }
         let want = vec![f + 1, f + 2, f + 7, f + 8, f + 3, 0];
         let got = ids("SELECT id FROM t ORDER BY a DESC, id LIMIT 6");
-        if got != want { bad.push(format!("{tag} DESC LIMIT: want {want:?}, got {got:?}")); }
+        if got != want {
+            bad.push(format!("{tag} DESC LIMIT: want {want:?}, got {got:?}"));
+        }
     });
     report(bad);
 }
@@ -320,14 +374,22 @@ fn order_by() {
 fn asof_inequality() {
     let _g = MODES.lock().unwrap_or_else(|e| e.into_inner());
     let mut c = KqlContext::new();
-    c.register("l", DataBlock::new(vec![
-        Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4)]),
-        Column::float64("ts", vec![Some(5.0), Some(neg_nan()), Some(INF), Some(NAN)]),
-    ]).unwrap());
-    c.register("r", DataBlock::new(vec![
-        Column::float64("ts", vec![Some(1.0), Some(NAN)]),
-        Column::int64("v", vec![Some(10), Some(20)]),
-    ]).unwrap());
+    c.register(
+        "l",
+        DataBlock::new(vec![
+            Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4)]),
+            Column::float64("ts", vec![Some(5.0), Some(neg_nan()), Some(INF), Some(NAN)]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "r",
+        DataBlock::new(vec![
+            Column::float64("ts", vec![Some(1.0), Some(NAN)]),
+            Column::int64("v", vec![Some(10), Some(20)]),
+        ])
+        .unwrap(),
+    );
     let got = table(&c, "SELECT l.id, r.v FROM l ASOF JOIN r ON l.ts >= r.ts ORDER BY l.id");
     assert_eq!(got, ["1|10", "2|20", "3|10", "4|20"]);
 }

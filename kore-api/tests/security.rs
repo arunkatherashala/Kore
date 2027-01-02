@@ -13,16 +13,10 @@ const PASS: &str = "t3st-only-pw-9f2c";
 
 fn cfg(args: &[&str], env: &[(&str, &str)]) -> Result<Config, String> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    Config::from_sources(&args, |k| {
-        env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-    })
+    Config::from_sources(&args, |k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 }
 
-const FULL: [(&str, &str); 3] = [
-    ("KORE_API_TOKEN", TOKEN),
-    ("KORE_API_PASSWORD", PASS),
-    ("KORE_JWT_SECRET", SECRET),
-];
+const FULL: [(&str, &str); 3] = [("KORE_API_TOKEN", TOKEN), ("KORE_API_PASSWORD", PASS), ("KORE_JWT_SECRET", SECRET)];
 
 #[test]
 fn default_bind_is_loopback() {
@@ -119,7 +113,8 @@ fn bearer(t: &str) -> String {
 fn jwt(secret: &str, role: &str) -> String {
     let exp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 600;
     let claims = serde_json::json!({"sub":"x","role":role,"exp":exp,"iat":exp-600,"iss":"kore-api"});
-    jsonwebtoken::encode(&Default::default(), &claims, &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())).unwrap()
+    jsonwebtoken::encode(&Default::default(), &claims, &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()))
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -219,17 +214,23 @@ async fn cors_is_closed_by_default_and_explicit_when_configured() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_auth_loopback_serves_without_token() {
     let a = start(cfg(&["--insecure-no-auth"], &[]).unwrap()).await;
-    tokio::task::spawn_blocking(move || assert_eq!(http(a, "GET", "/api/v1/tables", &[], "").0, 200))
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking(move || assert_eq!(http(a, "GET", "/api/v1/tables", &[], "").0, 200)).await.unwrap();
 }
 
 // ── binary ──────────────────────────────────────────────────────────────────
 
 fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_kore-api"));
-    for k in ["KORE_BIND", "KORE_PORT", "KORE_API_TOKEN", "KORE_API_USER", "KORE_API_PASSWORD",
-              "KORE_JWT_SECRET", "KORE_LDAP_URL", "KORE_CORS_ORIGINS"] {
+    for k in [
+        "KORE_BIND",
+        "KORE_PORT",
+        "KORE_API_TOKEN",
+        "KORE_API_USER",
+        "KORE_API_PASSWORD",
+        "KORE_JWT_SECRET",
+        "KORE_LDAP_URL",
+        "KORE_CORS_ORIGINS",
+    ] {
         c.env_remove(k);
     }
     c.env("KORE_PORT", "0");

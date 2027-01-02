@@ -75,7 +75,9 @@ impl Guard {
             ("ne", 3) if ok(p[1]) && ok(p[2]) => Ok(Guard::Ne(p[1].into(), p[2].into())),
             ("out", 3) if ok(p[1]) && ok(p[2]) => {
                 let v: Vec<String> = p[2].split(';').map(str::to_string).collect();
-                if v.iter().any(|x| x.is_empty()) { return Err(format!("bad guard `{s}`")); }
+                if v.iter().any(|x| x.is_empty()) {
+                    return Err(format!("bad guard `{s}`"));
+                }
                 Ok(Guard::Out(p[1].into(), v))
             }
             ("nn", _) | ("ng", _) => Err(format!("guard `{s}` is not supported (sign guards)")),
@@ -96,7 +98,9 @@ impl Law {
             ("thr", 3) => Ok(Law::Thr(col(p[1])?, int(p[2])?)),
             ("dom", 3) => {
                 let v: Vec<String> = p[2].split(';').map(str::to_string).collect();
-                if v.iter().any(|x| x.is_empty()) { return Err("empty domain value".into()); }
+                if v.iter().any(|x| x.is_empty()) {
+                    return Err("empty domain value".into());
+                }
                 Ok(Law::Dom(col(p[1])?, v))
             }
             ("imp", 5) => Ok(Law::Imp(col(p[1])?, p[2].to_string(), col(p[3])?, int(p[4])?)),
@@ -110,8 +114,9 @@ impl Law {
                 };
                 Ok(Law::Idea(g, Box::new(body)))
             }
-            (k @ ("dur" | "month" | "order" | "speed" | "sum" | "neg-with" | "neg-unless" | "sum-if"), _) =>
-                Err(format!("form `{k}` is not supported in v1 (no exact single-column predicate)")),
+            (k @ ("dur" | "month" | "order" | "speed" | "sum" | "neg-with" | "neg-unless" | "sum-if"), _) => {
+                Err(format!("form `{k}` is not supported in v1 (no exact single-column predicate)"))
+            }
             _ => Err(format!("unknown or malformed code `{code}`")),
         }
     }
@@ -137,7 +142,9 @@ impl Law {
 }
 
 impl fmt::Display for Law {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.code()) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.code())
+    }
 }
 
 /// What `register_laws` did.
@@ -175,14 +182,18 @@ pub struct LawStore {
 }
 
 impl LawStore {
-    pub(crate) fn is_idle(&self) -> bool { self.disabled || self.tables.is_empty() }
+    pub(crate) fn is_idle(&self) -> bool {
+        self.disabled || self.tables.is_empty()
+    }
 }
 
 thread_local! {
     static LAST_USED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn set_last(v: Vec<String>) { LAST_USED.with(|c| *c.borrow_mut() = v); }
+fn set_last(v: Vec<String>) {
+    LAST_USED.with(|c| *c.borrow_mut() = v);
+}
 
 impl KqlContext {
     /// Verify each law on every row of `table` as registered now and keep those that hold exactly (replacing any
@@ -190,7 +201,8 @@ impl KqlContext {
     /// reported and never used.
     pub fn register_laws(&mut self, table: &str, laws: Vec<Law>) -> Result<LawRegistration, KoreError> {
         let t0 = std::time::Instant::now();
-        let (_, key, arc) = self.laws_table_entry(table)
+        let (_, key, arc) = self
+            .laws_table_entry(table)
             .ok_or_else(|| KoreError::InvalidArgument(format!("register_laws: table '{table}' not found")))?;
         let (key, arc) = (key.to_string(), arc.clone());
         let mut reg = LawRegistration { table: key.clone(), rows: arc.num_rows, ..Default::default() };
@@ -202,7 +214,9 @@ impl KqlContext {
                 Ok(bound) => {
                     let (bad, first) = verify::violations(&bound, &arc);
                     if bad == 0 {
-                        if let Some(r) = reason::RLaw::from_bound(&bound, code.clone(), &arc) { kept.push(r); }
+                        if let Some(r) = reason::RLaw::from_bound(&bound, code.clone(), &arc) {
+                            kept.push(r);
+                        }
                         reg.accepted.push(code);
                     } else {
                         reg.rejected.push((code, bad, first));
@@ -235,17 +249,26 @@ impl KqlContext {
 
     /// Codes of the laws usable now on `table` (empty when none were registered or the table changed since).
     pub fn laws_of(&self, table: &str) -> Vec<String> {
-        match valid_laws(self, table) { Some(t) => t.laws.iter().map(|l| l.code.clone()).collect(), None => Vec::new() }
+        match valid_laws(self, table) {
+            Some(t) => t.laws.iter().map(|l| l.code.clone()).collect(),
+            None => Vec::new(),
+        }
     }
 
     /// Forget the laws of `table`.
-    pub fn clear_laws(&mut self, table: &str) { self.laws.tables.remove(&table.to_ascii_lowercase()); }
+    pub fn clear_laws(&mut self, table: &str) {
+        self.laws.tables.remove(&table.to_ascii_lowercase());
+    }
 
     /// Turn the use of laws on or off (registration is unaffected). On by default.
-    pub fn set_laws_enabled(&mut self, on: bool) { self.laws.disabled = !on; }
+    pub fn set_laws_enabled(&mut self, on: bool) {
+        self.laws.disabled = !on;
+    }
 
     /// The laws the last statement on this thread used, one audit line each (empty: none used).
-    pub fn last_laws_used(&self) -> Vec<String> { LAST_USED.with(|c| c.borrow().clone()) }
+    pub fn last_laws_used(&self) -> Vec<String> {
+        LAST_USED.with(|c| c.borrow().clone())
+    }
 
     /// What the laws would do to `sql`, without running it (empty: nothing).
     pub fn explain_laws(&self, sql: &str) -> Result<Vec<String>, KoreError> {
@@ -258,7 +281,8 @@ impl KqlContext {
 fn valid_laws<'a>(ctx: &'a KqlContext, table: &str) -> Option<&'a TableLaws> {
     let t = ctx.laws.tables.get(&table.to_ascii_lowercase())?;
     let (_, _, arc) = ctx.laws_table_entry(table)?;
-    (std::ptr::eq(t.block.as_ptr(), Arc::as_ptr(arc)) && t.block.strong_count() > 0 && t.rows == arc.num_rows).then_some(t)
+    (std::ptr::eq(t.block.as_ptr(), Arc::as_ptr(arc)) && t.block.strong_count() > 0 && t.rows == arc.num_rows)
+        .then_some(t)
 }
 
 struct Plan {
@@ -271,10 +295,17 @@ struct Plan {
 /// context holding an empty copy of the table. Returns the input unchanged when no law applies.
 pub(crate) fn plan(query: Arc<Query>, ctx: &KqlContext) -> (Arc<Query>, Option<KqlContext>) {
     if ctx.laws.is_idle() {
-        LAST_USED.with(|c| if !c.borrow().is_empty() { c.borrow_mut().clear() });
+        LAST_USED.with(|c| {
+            if !c.borrow().is_empty() {
+                c.borrow_mut().clear()
+            }
+        });
         return (query, None);
     }
-    let Some(p) = analyse(&query, ctx) else { set_last(Vec::new()); return (query, None) };
+    let Some(p) = analyse(&query, ctx) else {
+        set_last(Vec::new());
+        return (query, None);
+    };
     set_last(p.report);
     let body = query.body.as_ref().expect("checked by analyse");
     match p.new_where {
@@ -296,26 +327,52 @@ pub(crate) fn plan(query: Arc<Query>, ctx: &KqlContext) -> (Arc<Query>, Option<K
 
 /// Shape checks, then the law reasoning on the WHERE conjuncts.
 fn analyse(query: &Query, ctx: &KqlContext) -> Option<Plan> {
-    if ctx.laws.disabled || !query.ctes.is_empty() || !query.set_ops.is_empty() { return None; }
-    let s = query.body.as_ref()?;
-    let w = s.where_clause.as_ref()?;
-    if s.from.subquery.is_some() || s.from.values.is_some() || s.from.push_filter.is_some() || !s.joins.is_empty()
-        || !s.lateral_views.is_empty() || s.pivot.is_some() || s.unpivot.is_some() || !s.set_ops.is_empty() {
+    if ctx.laws.disabled || !query.ctes.is_empty() || !query.set_ops.is_empty() {
         return None;
     }
-    if ctx.view_sql(&s.from.name).is_some() { return None; }
+    let s = query.body.as_ref()?;
+    let w = s.where_clause.as_ref()?;
+    if s.from.subquery.is_some()
+        || s.from.values.is_some()
+        || s.from.push_filter.is_some()
+        || !s.joins.is_empty()
+        || !s.lateral_views.is_empty()
+        || s.pivot.is_some()
+        || s.unpivot.is_some()
+        || !s.set_ops.is_empty()
+    {
+        return None;
+    }
+    if ctx.view_sql(&s.from.name).is_some() {
+        return None;
+    }
     let mut subq = false;
     crate::ast_walk::walk_query(query, false, &mut |e| {
-        if matches!(e, Expr::ScalarSubquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } | Expr::QuantSubquery { .. }) { subq = true; }
+        if matches!(
+            e,
+            Expr::ScalarSubquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } | Expr::QuantSubquery { .. }
+        ) {
+            subq = true;
+        }
     });
-    if subq { return None; }
+    if subq {
+        return None;
+    }
     let tl = valid_laws(ctx, &s.from.name)?;
-    if tl.laws.is_empty() { return None; }
+    if tl.laws.is_empty() {
+        return None;
+    }
     let (_, key, arc) = ctx.laws_table_entry(&s.from.name)?;
-    let aliases: Vec<String> = s.projections.iter().filter_map(|p| match p {
-        Projection::Expr { expr, alias: Some(a) } if !matches!(expr, Expr::Col(c) if c.eq_ignore_ascii_case(a)) => Some(a.to_ascii_lowercase()),
-        _ => None,
-    }).collect();
+    let aliases: Vec<String> = s
+        .projections
+        .iter()
+        .filter_map(|p| match p {
+            Projection::Expr { expr, alias: Some(a) } if !matches!(expr, Expr::Col(c) if c.eq_ignore_ascii_case(a)) => {
+                Some(a.to_ascii_lowercase())
+            }
+            _ => None,
+        })
+        .collect();
     let mut conj = Vec::new();
     flatten_and(w, &mut conj);
     let qual = s.from.alias.as_deref().unwrap_or(&s.from.name);
@@ -323,7 +380,9 @@ fn analyse(query: &Query, ctx: &KqlContext) -> Option<Plan> {
     for c in &conj {
         // every conjunct must be a simple `column op literal` predicate (no expression that could fail at run time)
         let a = reason::atom(c, arc, qual, &s.from.name)?;
-        if aliases.iter().any(|x| x.eq_ignore_ascii_case(&arc.columns[a.col].name)) { return None; }
+        if aliases.iter().any(|x| x.eq_ignore_ascii_case(&arc.columns[a.col].name)) {
+            return None;
+        }
         atoms.push(a);
     }
     let audit = |code: &str| format!("law {code} (table {key}, {} rows, content {:016x})", tl.rows, tl.hash);
@@ -333,25 +392,36 @@ fn analyse(query: &Query, ctx: &KqlContext) -> Option<Plan> {
         return Some(Plan { new_where: None, report });
     }
     let drops = reason::implied(&tl.laws, &atoms, arc);
-    if drops.is_empty() { return None; }
+    if drops.is_empty() {
+        return None;
+    }
     let mut report = Vec::new();
     let mut keep: Vec<Expr> = Vec::new();
     for (i, c) in conj.iter().enumerate() {
         match drops.iter().find(|(k, _)| *k == i) {
             Some((_, used)) => {
-                for &u in used { report.push(audit(&tl.laws[u].code)); }
-                report.push(format!("laws: dropped `{}`: always true given the laws above and the other conjuncts", crate::ast_walk::expr_sql(c)));
+                for &u in used {
+                    report.push(audit(&tl.laws[u].code));
+                }
+                report.push(format!(
+                    "laws: dropped `{}`: always true given the laws above and the other conjuncts",
+                    crate::ast_walk::expr_sql(c)
+                ));
             }
             None => keep.push((*c).clone()),
         }
     }
-    let new_where = keep.into_iter().reduce(|a, b| Expr::BinOp { op: BinOpKind::And, left: Box::new(a), right: Box::new(b) });
+    let new_where =
+        keep.into_iter().reduce(|a, b| Expr::BinOp { op: BinOpKind::And, left: Box::new(a), right: Box::new(b) });
     Some(Plan { new_where: Some(new_where), report })
 }
 
 fn flatten_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match e {
-        Expr::BinOp { op: BinOpKind::And, left, right } => { flatten_and(left, out); flatten_and(right, out); }
+        Expr::BinOp { op: BinOpKind::And, left, right } => {
+            flatten_and(left, out);
+            flatten_and(right, out);
+        }
         other => out.push(other),
     }
 }
@@ -362,12 +432,30 @@ mod tests {
 
     #[test]
     fn brain_codes_round_trip() {
-        for c in ["notnull|a", "neg|a", "thr|a|200", "dom|a|1;2;99", "imp|a|2|b|0", "idea|eq:a:1|thr~b~2000",
-                  "idea|ne:a:1|thr~b~10", "idea|out:a:264;265|thr~b~20000", "idea|out:a:193|neg~b"] {
+        for c in [
+            "notnull|a",
+            "neg|a",
+            "thr|a|200",
+            "dom|a|1;2;99",
+            "imp|a|2|b|0",
+            "idea|eq:a:1|thr~b~2000",
+            "idea|ne:a:1|thr~b~10",
+            "idea|out:a:264;265|thr~b~20000",
+            "idea|out:a:193|neg~b",
+        ] {
             assert_eq!(Law::parse(c).unwrap().code(), c);
         }
-        for c in ["dur|a|b|4", "month|a|2024|1", "order|a|b", "speed|a|b|c|50", "neg-with|a|b",
-                  "idea|eq:a:1|sum~t~x;y", "idea|nn:a|thr~b~1", "thr|a|x", "bogus"] {
+        for c in [
+            "dur|a|b|4",
+            "month|a|2024|1",
+            "order|a|b",
+            "speed|a|b|c|50",
+            "neg-with|a|b",
+            "idea|eq:a:1|sum~t~x;y",
+            "idea|nn:a|thr~b~1",
+            "thr|a|x",
+            "bogus",
+        ] {
             assert!(Law::parse(c).is_err(), "{c}");
         }
     }

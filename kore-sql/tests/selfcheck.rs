@@ -11,16 +11,27 @@ static SERIAL: Mutex<()> = Mutex::new(());
 fn ctx() -> KqlContext {
     let n = 20_000usize;
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column { name: "id".into(), data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
-        Column { name: "g".into(), data: ColumnData::Int64((0..n as i64).map(|i| Some(i % 7)).collect()) },
-        Column { name: "x".into(), data: ColumnData::Float64((0..n).map(|i| if i % 13 == 0 { None } else { Some((i % 101) as f64 * 0.25) }).collect()) },
-        Column { name: "s".into(), data: ColumnData::Str((0..n).map(|i| Some(format!("k{}", i % 5))).collect()) },
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column { name: "id".into(), data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
+            Column { name: "g".into(), data: ColumnData::Int64((0..n as i64).map(|i| Some(i % 7)).collect()) },
+            Column {
+                name: "x".into(),
+                data: ColumnData::Float64(
+                    (0..n).map(|i| if i % 13 == 0 { None } else { Some((i % 101) as f64 * 0.25) }).collect(),
+                ),
+            },
+            Column { name: "s".into(), data: ColumnData::Str((0..n).map(|i| Some(format!("k{}", i % 5))).collect()) },
+        ])
+        .unwrap(),
+    );
     c
 }
 
-fn cell(b: &DataBlock, col: usize) -> String { format!("{:?}", b.columns[col].data.get_value(0)) }
+fn cell(b: &DataBlock, col: usize) -> String {
+    format!("{:?}", b.columns[col].data.get_value(0))
+}
 
 /// Queries the fused filter + aggregate path serves (no GROUP BY, no joins, >= 4096 rows).
 const QS: [&str; 6] = [
@@ -46,7 +57,9 @@ fn broken_fast_path_is_caught_every_time() {
     c.set_verify(VerifyMode::All);
     for (q, t) in QS.iter().zip(&truth) {
         let b = c.query(q).unwrap();
-        for i in 0..t.columns.len() { assert_eq!(cell(&b, i), cell(t, i), "reference answer not returned: {q}"); }
+        for i in 0..t.columns.len() {
+            assert_eq!(cell(&b, i), cell(t, i), "reference answer not returned: {q}");
+        }
     }
     testing::set_break_fast_path(false);
     let st = c.verify_stats();
@@ -66,7 +79,9 @@ fn broken_fast_path_is_caught_every_time() {
     assert_eq!(b.columns[1].data.get_str(0), Some("mismatch"));
     // fault removed: no new mismatch
     c.clear_verify_log();
-    for q in QS { c.query(q).unwrap(); }
+    for q in QS {
+        c.query(q).unwrap();
+    }
     assert_eq!(c.verify_stats().mismatches, 0);
 }
 
@@ -81,7 +96,9 @@ fn verify_set_statement_and_sampling() {
     let picks = |seed: u64| -> u64 {
         c.query(&format!("SET verify_seed = {seed}")).unwrap();
         c.clear_verify_log();
-        for i in 0..40 { c.query(&format!("SELECT COUNT(*) AS n FROM t WHERE g > {}", i % 7)).unwrap(); }
+        for i in 0..40 {
+            c.query(&format!("SELECT COUNT(*) AS n FROM t WHERE g > {}", i % 7)).unwrap();
+        }
         c.verify_stats().checked
     };
     let (a, b) = (picks(7), picks(7));
@@ -94,10 +111,12 @@ fn verify_set_statement_and_sampling() {
     c.query("SET dquote = 'identifier'").unwrap();
     assert_eq!(c.verify_stats().checked, 0);
     // ORDER BY results are compared in order, others as multisets; all agree on the healthy engine
-    for q in ["SELECT g, COUNT(*) AS n, SUM(x) AS s FROM t GROUP BY g ORDER BY g DESC",
-              "SELECT s, AVG(x) AS a FROM t GROUP BY s",
-              "SELECT id, x FROM t WHERE id < 50 LIMIT 10",
-              "WITH a AS (SELECT g, SUM(x) AS s FROM t GROUP BY g) SELECT * FROM a WHERE s > 0"] {
+    for q in [
+        "SELECT g, COUNT(*) AS n, SUM(x) AS s FROM t GROUP BY g ORDER BY g DESC",
+        "SELECT s, AVG(x) AS a FROM t GROUP BY s",
+        "SELECT id, x FROM t WHERE id < 50 LIMIT 10",
+        "WITH a AS (SELECT g, SUM(x) AS s FROM t GROUP BY g) SELECT * FROM a WHERE s > 0",
+    ] {
         c.query(q).unwrap();
     }
     let st = c.verify_stats();
@@ -120,5 +139,7 @@ fn general_path_cast_of_aggregate() {
     testing::set_force_general(false);
     let gen = gen.unwrap();
     assert_eq!(gen.num_rows, 7);
-    for i in 0..fast.columns.len() { assert_eq!(fast.columns[i].data.get_value(3), gen.columns[i].data.get_value(3)); }
+    for i in 0..fast.columns.len() {
+        assert_eq!(fast.columns[i].data.get_value(3), gen.columns[i].data.get_value(3));
+    }
 }

@@ -64,13 +64,19 @@ impl DeltaError {
 }
 
 impl From<std::io::Error> for DeltaError {
-    fn from(e: std::io::Error) -> Self { Self::Io(e) }
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 impl From<serde_json::Error> for DeltaError {
-    fn from(e: serde_json::Error) -> Self { Self::Json(e) }
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
 }
 impl From<KoreError> for DeltaError {
-    fn from(e: KoreError) -> Self { Self::Core(e) }
+    fn from(e: KoreError) -> Self {
+        Self::Core(e)
+    }
 }
 
 // ─── Schema ──────────────────────────────────────────────────────────────────
@@ -194,29 +200,16 @@ impl DeltaTable {
 
         let entry = LogEntry {
             actions: vec![
-                Action::Protocol(Protocol {
-                    min_reader_version: 1,
-                    min_writer_version: 2,
-                }),
+                Action::Protocol(Protocol { min_reader_version: 1, min_writer_version: 2 }),
                 Action::MetaData { schema: schema.clone() },
-                Action::Commit(CommitInfo {
-                    version: 0,
-                    timestamp: now_ms(),
-                    operation: "CREATE TABLE".into(),
-                }),
+                Action::Commit(CommitInfo { version: 0, timestamp: now_ms(), operation: "CREATE TABLE".into() }),
             ],
         };
 
         let commit_path = log_dir.join(version_filename(0));
         write_commit_exclusive(&commit_path, &entry)?;
 
-        Ok(DeltaTable {
-            path: path.to_path_buf(),
-            version: 0,
-            files: vec![],
-            schema: Some(schema),
-            log: vec![entry],
-        })
+        Ok(DeltaTable { path: path.to_path_buf(), version: 0, files: vec![], schema: Some(schema), log: vec![entry] })
     }
 
     pub fn open(path: &Path) -> Result<Self, DeltaError> {
@@ -243,8 +236,12 @@ impl DeltaTable {
             for action in &entry.actions {
                 match action {
                     Action::Add(add) => files.push(add.clone()),
-                    Action::Remove(rem) => { removed.insert(rem.path.clone()); }
-                    Action::MetaData { schema: s } => { schema = Some(s.clone()); }
+                    Action::Remove(rem) => {
+                        removed.insert(rem.path.clone());
+                    }
+                    Action::MetaData { schema: s } => {
+                        schema = Some(s.clone());
+                    }
                     _ => {}
                 }
             }
@@ -254,13 +251,7 @@ impl DeltaTable {
 
         files.retain(|f| !removed.contains(&f.path));
 
-        Ok(DeltaTable {
-            path: path.to_path_buf(),
-            version,
-            files,
-            schema,
-            log,
-        })
+        Ok(DeltaTable { path: path.to_path_buf(), version, files, schema, log })
     }
 
     pub fn version(&self) -> i64 {
@@ -292,8 +283,7 @@ impl DeltaTable {
         let file_name = format!("data/part-{:020}.parquet", new_version);
         let file_path = self.path.join(&file_name);
 
-        ParquetWriter::write_file(data, &file_path)
-            .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+        ParquetWriter::write_file(data, &file_path).map_err(|e| DeltaError::Parquet(e.to_string()))?;
 
         let metadata = fs::metadata(&file_path)?;
         let add = AddFile {
@@ -306,11 +296,7 @@ impl DeltaTable {
         let entry = LogEntry {
             actions: vec![
                 Action::Add(add.clone()),
-                Action::Commit(CommitInfo {
-                    version: new_version,
-                    timestamp: now_ms(),
-                    operation: "INSERT".into(),
-                }),
+                Action::Commit(CommitInfo { version: new_version, timestamp: now_ms(), operation: "INSERT".into() }),
             ],
         };
 
@@ -328,9 +314,7 @@ impl DeltaTable {
         }
 
         let pred = parse_predicate(predicate)?;
-        let keep: Vec<usize> = (0..current.num_rows)
-            .filter(|&r| !pred.matches(&current, r))
-            .collect();
+        let keep: Vec<usize> = (0..current.num_rows).filter(|&r| !pred.matches(&current, r)).collect();
 
         self.delete_rows(&current, &keep, format!("DELETE ({predicate})"))
     }
@@ -344,13 +328,7 @@ impl DeltaTable {
         self.delete_rows(&current, &[], "DELETE (ALL)".to_string())
     }
 
-    fn delete_rows(
-        &mut self,
-        current: &DataBlock,
-        keep: &[usize],
-        operation: String,
-    ) -> Result<i64, DeltaError> {
-
+    fn delete_rows(&mut self, current: &DataBlock, keep: &[usize], operation: String) -> Result<i64, DeltaError> {
         if keep.len() == current.num_rows {
             return Ok(self.version);
         }
@@ -358,18 +336,16 @@ impl DeltaTable {
         let filtered = current.select_rows(&keep);
         let new_version = self.version + 1;
 
-        let mut actions: Vec<Action> = self.files.iter().map(|f| {
-            Action::Remove(RemoveFile {
-                path: f.path.clone(),
-                timestamp: now_ms(),
-            })
-        }).collect();
+        let mut actions: Vec<Action> = self
+            .files
+            .iter()
+            .map(|f| Action::Remove(RemoveFile { path: f.path.clone(), timestamp: now_ms() }))
+            .collect();
 
         if filtered.num_rows > 0 {
             let file_name = format!("data/part-{:020}.parquet", new_version);
             let file_path = self.path.join(&file_name);
-            ParquetWriter::write_file(&filtered, &file_path)
-                .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+            ParquetWriter::write_file(&filtered, &file_path).map_err(|e| DeltaError::Parquet(e.to_string()))?;
             let metadata = fs::metadata(&file_path)?;
             actions.push(Action::Add(AddFile {
                 path: file_name,
@@ -379,11 +355,7 @@ impl DeltaTable {
             }));
         }
 
-        actions.push(Action::Commit(CommitInfo {
-            version: new_version,
-            timestamp: now_ms(),
-            operation,
-        }));
+        actions.push(Action::Commit(CommitInfo { version: new_version, timestamp: now_ms(), operation }));
 
         let entry = LogEntry { actions: actions.clone() };
         self.try_commit(new_version, &entry)?;
@@ -466,36 +438,26 @@ impl DeltaTable {
 
     pub fn optimize(&mut self) -> Result<OptimizeResult, DeltaError> {
         if self.files.len() <= 1 {
-            return Ok(OptimizeResult {
-                files_compacted: 0,
-                new_files: 0,
-                version: self.version,
-            });
+            return Ok(OptimizeResult { files_compacted: 0, new_files: 0, version: self.version });
         }
 
         let all_data = self.read()?;
         if all_data.num_rows == 0 {
-            return Ok(OptimizeResult {
-                files_compacted: 0,
-                new_files: 0,
-                version: self.version,
-            });
+            return Ok(OptimizeResult { files_compacted: 0, new_files: 0, version: self.version });
         }
 
         let files_compacted = self.files.len();
         let new_version = self.version + 1;
 
-        let mut actions: Vec<Action> = self.files.iter().map(|f| {
-            Action::Remove(RemoveFile {
-                path: f.path.clone(),
-                timestamp: now_ms(),
-            })
-        }).collect();
+        let mut actions: Vec<Action> = self
+            .files
+            .iter()
+            .map(|f| Action::Remove(RemoveFile { path: f.path.clone(), timestamp: now_ms() }))
+            .collect();
 
         let file_name = format!("data/part-{:020}.parquet", new_version);
         let file_path = self.path.join(&file_name);
-        ParquetWriter::write_file(&all_data, &file_path)
-            .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+        ParquetWriter::write_file(&all_data, &file_path).map_err(|e| DeltaError::Parquet(e.to_string()))?;
         let metadata = fs::metadata(&file_path)?;
 
         let add = AddFile {
@@ -519,11 +481,7 @@ impl DeltaTable {
         self.version = new_version;
         self.log.push(entry);
 
-        Ok(OptimizeResult {
-            files_compacted,
-            new_files: 1,
-            version: new_version,
-        })
+        Ok(OptimizeResult { files_compacted, new_files: 1, version: new_version })
     }
 
     pub fn update(&mut self, predicate: &str, column: &str, new_value: &str) -> Result<i64, DeltaError> {
@@ -533,23 +491,24 @@ impl DeltaTable {
         }
 
         let pred = parse_predicate(predicate)?;
-        let col_idx = current.columns.iter().position(|c| c.name == column)
+        let col_idx = current
+            .columns
+            .iter()
+            .position(|c| c.name == column)
             .ok_or_else(|| DeltaError::SchemaMismatch(format!("column '{}' not found", column)))?;
 
         let updated = apply_update(&current, &pred, col_idx, new_value);
         let new_version = self.version + 1;
 
-        let mut actions: Vec<Action> = self.files.iter().map(|f| {
-            Action::Remove(RemoveFile {
-                path: f.path.clone(),
-                timestamp: now_ms(),
-            })
-        }).collect();
+        let mut actions: Vec<Action> = self
+            .files
+            .iter()
+            .map(|f| Action::Remove(RemoveFile { path: f.path.clone(), timestamp: now_ms() }))
+            .collect();
 
         let file_name = format!("data/part-{:020}.parquet", new_version);
         let file_path = self.path.join(&file_name);
-        ParquetWriter::write_file(&updated, &file_path)
-            .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+        ParquetWriter::write_file(&updated, &file_path).map_err(|e| DeltaError::Parquet(e.to_string()))?;
         let metadata = fs::metadata(&file_path)?;
 
         let add = AddFile {
@@ -578,10 +537,10 @@ impl DeltaTable {
         let current = self.read()?;
 
         let key_idx_target = current.columns.iter().position(|c| c.name == key_column);
-        let key_idx_source = source.columns.iter().position(|c| c.name == key_column)
-            .ok_or_else(|| DeltaError::SchemaMismatch(
-                format!("key column '{}' not found in source", key_column),
-            ))?;
+        let key_idx_source =
+            source.columns.iter().position(|c| c.name == key_column).ok_or_else(|| {
+                DeltaError::SchemaMismatch(format!("key column '{}' not found in source", key_column))
+            })?;
 
         let mut source_keys: HashSet<i64> = HashSet::new();
         if let Some(col) = source.columns.get(key_idx_source) {
@@ -599,44 +558,33 @@ impl DeltaTable {
         if let Some(ki) = key_idx_target {
             for r in 0..current.num_rows {
                 let key_val = current.columns[ki].data.get_value(r);
-                let skip = if let kore_core::Value::Int(k) = &key_val {
-                    source_keys.contains(k)
-                } else {
-                    false
-                };
+                let skip = if let kore_core::Value::Int(k) = &key_val { source_keys.contains(k) } else { false };
                 if !skip {
-                    let row: Vec<kore_core::Value> = current.columns.iter()
-                        .map(|c| c.data.get_value(r))
-                        .collect();
+                    let row: Vec<kore_core::Value> = current.columns.iter().map(|c| c.data.get_value(r)).collect();
                     result_rows.push(row);
                 }
             }
         }
 
         for r in 0..source.num_rows {
-            let row: Vec<kore_core::Value> = source.columns.iter()
-                .map(|c| c.data.get_value(r))
-                .collect();
+            let row: Vec<kore_core::Value> = source.columns.iter().map(|c| c.data.get_value(r)).collect();
             result_rows.push(row);
         }
 
-        let schema = self.schema.as_ref()
-            .ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
+        let schema = self.schema.as_ref().ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
         let merged_block = rows_to_block(&result_rows, schema);
 
         let new_version = self.version + 1;
 
-        let mut actions: Vec<Action> = self.files.iter().map(|f| {
-            Action::Remove(RemoveFile {
-                path: f.path.clone(),
-                timestamp: now_ms(),
-            })
-        }).collect();
+        let mut actions: Vec<Action> = self
+            .files
+            .iter()
+            .map(|f| Action::Remove(RemoveFile { path: f.path.clone(), timestamp: now_ms() }))
+            .collect();
 
         let file_name = format!("data/part-{:020}.parquet", new_version);
         let file_path = self.path.join(&file_name);
-        ParquetWriter::write_file(&merged_block, &file_path)
-            .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+        ParquetWriter::write_file(&merged_block, &file_path).map_err(|e| DeltaError::Parquet(e.to_string()))?;
         let metadata = fs::metadata(&file_path)?;
 
         let add = AddFile {
@@ -662,18 +610,13 @@ impl DeltaTable {
     }
 
     pub fn rename_column(&mut self, old_name: &str, new_name: &str) -> Result<i64, DeltaError> {
-        let schema = self.schema.as_ref()
-            .ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
+        let schema = self.schema.as_ref().ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
 
         if schema.field(old_name).is_none() {
-            return Err(DeltaError::SchemaMismatch(
-                format!("column '{}' not found", old_name),
-            ));
+            return Err(DeltaError::SchemaMismatch(format!("column '{}' not found", old_name)));
         }
         if schema.field(new_name).is_some() {
-            return Err(DeltaError::SchemaMismatch(
-                format!("column '{}' already exists", new_name),
-            ));
+            return Err(DeltaError::SchemaMismatch(format!("column '{}' already exists", new_name)));
         }
 
         let mut new_schema = schema.clone();
@@ -687,21 +630,14 @@ impl DeltaTable {
     }
 
     pub fn alter_add_column(&mut self, name: &str, dtype: &str) -> Result<i64, DeltaError> {
-        let schema = self.schema.as_ref()
-            .ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
+        let schema = self.schema.as_ref().ok_or_else(|| DeltaError::SchemaMismatch("no schema".into()))?;
 
         if schema.field(name).is_some() {
-            return Err(DeltaError::SchemaMismatch(
-                format!("column '{}' already exists", name),
-            ));
+            return Err(DeltaError::SchemaMismatch(format!("column '{}' already exists", name)));
         }
 
         let mut new_schema = schema.clone();
-        new_schema.fields.push(SchemaField {
-            name: name.into(),
-            dtype: dtype.into(),
-            nullable: true,
-        });
+        new_schema.fields.push(SchemaField { name: name.into(), dtype: dtype.into(), nullable: true });
 
         self.evolve_schema(new_schema)
     }
@@ -741,9 +677,10 @@ impl DeltaTable {
                         thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
                         continue;
                     }
-                    return Err(DeltaError::ConcurrentWrite(
-                        format!("version {} already committed after {} retries", version, MAX_RETRIES),
-                    ));
+                    return Err(DeltaError::ConcurrentWrite(format!(
+                        "version {} already committed after {} retries",
+                        version, MAX_RETRIES
+                    )));
                 }
                 Err(e) => return Err(e),
             }
@@ -798,7 +735,9 @@ impl DeltaTable {
             for action in &entry.actions {
                 match action {
                     Action::Add(add) => added.push(add.clone()),
-                    Action::Remove(rem) => { removed.insert(rem.path.clone()); }
+                    Action::Remove(rem) => {
+                        removed.insert(rem.path.clone());
+                    }
                     _ => {}
                 }
             }
@@ -815,8 +754,7 @@ impl DeltaTable {
         let mut parts: Vec<DataBlock> = Vec::new();
         for f in files {
             let p = self.path.join(&f.path);
-            let block = ParquetReader::new(&p).read()
-                .map_err(|e| DeltaError::Parquet(e.to_string()))?;
+            let block = ParquetReader::new(&p).read().map_err(|e| DeltaError::Parquet(e.to_string()))?;
             parts.push(block);
         }
 
@@ -836,10 +774,14 @@ impl DeltaTable {
     fn empty_block(&self) -> DataBlock {
         match &self.schema {
             Some(schema) => {
-                let columns = schema.fields.iter().map(|f| {
-                    let data = empty_column_data(&f.dtype);
-                    Column { name: f.name.clone(), data }
-                }).collect();
+                let columns = schema
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let data = empty_column_data(&f.dtype);
+                        Column { name: f.name.clone(), data }
+                    })
+                    .collect();
                 DataBlock { columns, num_rows: 0 }
             }
             None => DataBlock::empty(),
@@ -855,9 +797,20 @@ struct Predicate {
     value: PredValue,
 }
 
-enum PredOp { Eq, Ne, Lt, Le, Gt, Ge }
+enum PredOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
 
-enum PredValue { Int(i64), Float(f64), Str(String) }
+enum PredValue {
+    Int(i64),
+    Float(f64),
+    Str(String),
+}
 
 impl Predicate {
     fn matches(&self, block: &DataBlock, row: usize) -> bool {
@@ -870,7 +823,9 @@ impl Predicate {
             (op, PredValue::Int(pv)) => {
                 if let kore_core::Value::Int(v) = val {
                     cmp_op(*op, v, *pv)
-                } else { false }
+                } else {
+                    false
+                }
             }
             (op, PredValue::Float(pv)) => {
                 let v = match val {
@@ -883,7 +838,9 @@ impl Predicate {
             (op, PredValue::Str(pv)) => {
                 if let kore_core::Value::Str(v) = val {
                     cmp_op_str(*op, &v, pv)
-                } else { false }
+                } else {
+                    false
+                }
             }
         }
     }
@@ -891,7 +848,9 @@ impl Predicate {
 
 impl Copy for PredOp {}
 impl Clone for PredOp {
-    fn clone(&self) -> Self { *self }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 fn cmp_op(op: PredOp, a: i64, b: i64) -> bool {
@@ -967,18 +926,12 @@ fn version_filename(version: i64) -> String {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn write_commit_exclusive(path: &Path, entry: &LogEntry) -> Result<(), DeltaError> {
     let json = serde_json::to_string_pretty(entry)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(json.as_bytes())?;
     file.sync_all()?;
     Ok(())
@@ -994,19 +947,19 @@ pub fn update_commit_version(entry: &mut LogEntry, version: i64) {
 }
 
 fn infer_schema(data: &DataBlock) -> DeltaSchema {
-    let fields = data.columns.iter().map(|col| {
-        let dtype = match &col.data {
-            ColumnData::Int64(_) => "INT64",
-            ColumnData::Float64(_) => "FLOAT64",
-            ColumnData::Bool(_) => "BOOL",
-            ColumnData::Str(_) | ColumnData::StrDict { .. } => "STRING",
-        };
-        SchemaField {
-            name: col.name.clone(),
-            dtype: dtype.into(),
-            nullable: true,
-        }
-    }).collect();
+    let fields = data
+        .columns
+        .iter()
+        .map(|col| {
+            let dtype = match &col.data {
+                ColumnData::Int64(_) => "INT64",
+                ColumnData::Float64(_) => "FLOAT64",
+                ColumnData::Bool(_) => "BOOL",
+                ColumnData::Str(_) | ColumnData::StrDict { .. } => "STRING",
+            };
+            SchemaField { name: col.name.clone(), dtype: dtype.into(), nullable: true }
+        })
+        .collect();
     DeltaSchema { fields }
 }
 
@@ -1034,22 +987,15 @@ fn pad_block_to_schema(block: &DataBlock, schema: &DeltaSchema) -> DataBlock {
         if let Some(col) = block.column(&field.name) {
             columns.push(col.clone());
         } else {
-            columns.push(Column {
-                name: field.name.clone(),
-                data: null_column_data(&field.dtype, block.num_rows),
-            });
+            columns.push(Column { name: field.name.clone(), data: null_column_data(&field.dtype, block.num_rows) });
         }
     }
-    DataBlock {
-        columns,
-        num_rows: block.num_rows,
-    }
+    DataBlock { columns, num_rows: block.num_rows }
 }
 
 fn apply_update(block: &DataBlock, pred: &Predicate, col_idx: usize, new_value: &str) -> DataBlock {
-    let mut columns: Vec<Column> = block.columns.iter().map(|c| {
-        Column { name: c.name.clone(), data: c.data.clone() }
-    }).collect();
+    let mut columns: Vec<Column> =
+        block.columns.iter().map(|c| Column { name: c.name.clone(), data: c.data.clone() }).collect();
 
     for r in 0..block.num_rows {
         if pred.matches(block, r) {
@@ -1080,10 +1026,8 @@ fn apply_update(block: &DataBlock, pred: &Predicate, col_idx: usize, new_value: 
 
 fn rows_to_block(rows: &[Vec<kore_core::Value>], schema: &DeltaSchema) -> DataBlock {
     if rows.is_empty() {
-        let columns = schema.fields.iter().map(|f| Column {
-            name: f.name.clone(),
-            data: empty_column_data(&f.dtype),
-        }).collect();
+        let columns =
+            schema.fields.iter().map(|f| Column { name: f.name.clone(), data: empty_column_data(&f.dtype) }).collect();
         return DataBlock { columns, num_rows: 0 };
     }
 
@@ -1093,48 +1037,68 @@ fn rows_to_block(rows: &[Vec<kore_core::Value>], schema: &DeltaSchema) -> DataBl
     for (ci, field) in schema.fields.iter().enumerate() {
         let data = match field.dtype.to_uppercase().as_str() {
             "INT64" | "INT" | "INTEGER" | "BIGINT" => {
-                let vals: Vec<Option<i64>> = rows.iter().map(|row| {
-                    if ci < row.len() {
-                        match &row[ci] {
-                            kore_core::Value::Int(v) => Some(*v),
-                            _ => None,
+                let vals: Vec<Option<i64>> = rows
+                    .iter()
+                    .map(|row| {
+                        if ci < row.len() {
+                            match &row[ci] {
+                                kore_core::Value::Int(v) => Some(*v),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                    } else { None }
-                }).collect();
+                    })
+                    .collect();
                 ColumnData::Int64(vals)
             }
             "FLOAT64" | "DOUBLE" | "FLOAT" | "REAL" => {
-                let vals: Vec<Option<f64>> = rows.iter().map(|row| {
-                    if ci < row.len() {
-                        match &row[ci] {
-                            kore_core::Value::Float(v) => Some(*v),
-                            kore_core::Value::Int(v) => Some(*v as f64),
-                            _ => None,
+                let vals: Vec<Option<f64>> = rows
+                    .iter()
+                    .map(|row| {
+                        if ci < row.len() {
+                            match &row[ci] {
+                                kore_core::Value::Float(v) => Some(*v),
+                                kore_core::Value::Int(v) => Some(*v as f64),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                    } else { None }
-                }).collect();
+                    })
+                    .collect();
                 ColumnData::Float64(vals)
             }
             "BOOL" | "BOOLEAN" => {
-                let vals: Vec<Option<bool>> = rows.iter().map(|row| {
-                    if ci < row.len() {
-                        match &row[ci] {
-                            kore_core::Value::Bool(v) => Some(*v),
-                            _ => None,
+                let vals: Vec<Option<bool>> = rows
+                    .iter()
+                    .map(|row| {
+                        if ci < row.len() {
+                            match &row[ci] {
+                                kore_core::Value::Bool(v) => Some(*v),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                    } else { None }
-                }).collect();
+                    })
+                    .collect();
                 ColumnData::Bool(vals)
             }
             _ => {
-                let vals: Vec<Option<String>> = rows.iter().map(|row| {
-                    if ci < row.len() {
-                        match &row[ci] {
-                            kore_core::Value::Str(v) => Some(v.clone()),
-                            _ => None,
+                let vals: Vec<Option<String>> = rows
+                    .iter()
+                    .map(|row| {
+                        if ci < row.len() {
+                            match &row[ci] {
+                                kore_core::Value::Str(v) => Some(v.clone()),
+                                _ => None,
+                            }
+                        } else {
+                            None
                         }
-                    } else { None }
-                }).collect();
+                    })
+                    .collect();
                 ColumnData::Str(vals)
             }
         };
@@ -1162,12 +1126,12 @@ mod tests {
         DataBlock::new(vec![
             Column::int64("id", (start..start + n as i64).map(Some).collect()),
             Column::float64("value", (start..start + n as i64).map(|i| Some(i as f64 * 1.5)).collect()),
-        ]).unwrap()
+        ])
+        .unwrap()
     }
 
     fn tmp_dir(suffix: &str) -> PathBuf {
-        let p = std::env::temp_dir()
-            .join(format!("kore_delta_test_{suffix}_{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("kore_delta_test_{suffix}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         p
     }
@@ -1218,8 +1182,8 @@ mod tests {
         let dir = tmp_dir("time_travel");
         let mut table = DeltaTable::create(&dir, test_schema()).unwrap();
 
-        table.insert(&make_block(0, 3)).unwrap();   // version 1, 3 rows
-        table.insert(&make_block(3, 2)).unwrap();   // version 2, 5 rows total
+        table.insert(&make_block(0, 3)).unwrap(); // version 1, 3 rows
+        table.insert(&make_block(3, 2)).unwrap(); // version 2, 5 rows total
 
         let v1 = table.read_version(1).unwrap();
         assert_eq!(v1.num_rows, 3);
@@ -1269,7 +1233,8 @@ mod tests {
             Column::int64("id", vec![Some(10), Some(11)]),
             Column::float64("value", vec![Some(1.0), Some(2.0)]),
             Column::str_col("tag", vec![Some("a".into()), Some("b".into())]),
-        ]).unwrap();
+        ])
+        .unwrap();
         table.insert(&data_with_tag).unwrap();
 
         let all = table.read().unwrap();
@@ -1366,11 +1331,7 @@ mod tests {
                             timestamp: now_ms(),
                             stats: FileStats { num_rows: 10 },
                         }),
-                        Action::Commit(CommitInfo {
-                            version: 0,
-                            timestamp: now_ms(),
-                            operation: "INSERT".into(),
-                        }),
+                        Action::Commit(CommitInfo { version: 0, timestamp: now_ms(), operation: "INSERT".into() }),
                     ],
                 };
                 t.commit_with_retry(entry).unwrap();
@@ -1450,9 +1411,10 @@ mod tests {
         let raw = fs::read_to_string(&log_path).unwrap();
         let entry: LogEntry = serde_json::from_str(&raw).unwrap();
 
-        let has_protocol = entry.actions.iter().any(|a| {
-            matches!(a, Action::Protocol(p) if p.min_reader_version == 1 && p.min_writer_version == 2)
-        });
+        let has_protocol = entry
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Protocol(p) if p.min_reader_version == 1 && p.min_writer_version == 2));
         assert!(has_protocol);
 
         fs::remove_dir_all(&dir).ok();
@@ -1461,15 +1423,14 @@ mod tests {
     #[test]
     fn test_schema_merge_on_insert() {
         let dir = tmp_dir("schema_merge");
-        let schema = DeltaSchema::new(vec![
-            SchemaField { name: "id".into(), dtype: "INT64".into(), nullable: false },
-        ]);
+        let schema = DeltaSchema::new(vec![SchemaField { name: "id".into(), dtype: "INT64".into(), nullable: false }]);
         let mut table = DeltaTable::create(&dir, schema).unwrap();
 
         let block = DataBlock::new(vec![
             Column::int64("id", vec![Some(1), Some(2)]),
             Column::float64("score", vec![Some(9.5), Some(8.0)]),
-        ]).unwrap();
+        ])
+        .unwrap();
         table.insert(&block).unwrap();
 
         let s = table.schema().unwrap();
@@ -1511,7 +1472,8 @@ mod tests {
         let source = DataBlock::new(vec![
             Column::int64("id", vec![Some(3), Some(4), Some(10)]),
             Column::float64("value", vec![Some(100.0), Some(200.0), Some(300.0)]),
-        ]).unwrap();
+        ])
+        .unwrap();
 
         table.merge_into(&source, "id").unwrap();
 
@@ -1548,7 +1510,8 @@ mod tests {
             Column::int64("id", vec![Some(10), Some(11)]),
             Column::float64("value", vec![Some(1.0), Some(2.0)]),
             Column::str_col("tag", vec![Some("x".into()), Some("y".into())]),
-        ]).unwrap();
+        ])
+        .unwrap();
         table.insert(&data_with_tag).unwrap();
 
         let all = table.read().unwrap();
@@ -1597,9 +1560,9 @@ mod tests {
         let dir = tmp_dir("three_ver_tt");
         let mut table = DeltaTable::create(&dir, test_schema()).unwrap();
 
-        table.insert(&make_block(0, 2)).unwrap();   // v1: 2 rows
-        table.insert(&make_block(10, 3)).unwrap();  // v2: 5 rows
-        table.insert(&make_block(20, 4)).unwrap();  // v3: 9 rows
+        table.insert(&make_block(0, 2)).unwrap(); // v1: 2 rows
+        table.insert(&make_block(10, 3)).unwrap(); // v2: 5 rows
+        table.insert(&make_block(20, 4)).unwrap(); // v3: 9 rows
 
         let v1 = table.read_version(1).unwrap();
         assert_eq!(v1.num_rows, 2);

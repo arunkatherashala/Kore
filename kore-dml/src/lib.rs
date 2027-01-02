@@ -10,23 +10,22 @@
 //! All mutations go through the kore-delta transaction log, giving
 //! every DML statement ACID semantics and time-travel for free.
 
-use std::path::Path;
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use kore_delta::{DeltaTable, SchemaField};
 use kore_sql::executor::KqlContext;
+use std::path::Path;
 
 // ─── DML result ───────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct DmlResult {
-    pub operation:     String,
+    pub operation: String,
     pub rows_affected: usize,
-    pub new_version:   u64,
+    pub new_version: u64,
 }
 
 fn version_u64(version: i64) -> Result<u64, KoreError> {
-    u64::try_from(version)
-        .map_err(|_| KoreError::InvalidArgument("delta version is negative".into()))
+    u64::try_from(version).map_err(|_| KoreError::InvalidArgument("delta version is negative".into()))
 }
 
 // ─── INSERT INTO ──────────────────────────────────────────────────────────────
@@ -39,20 +38,16 @@ pub fn insert_into(table: &mut DeltaTable, data: DataBlock) -> Result<DmlResult,
 }
 
 /// INSERT INTO table SELECT ... — evaluate query then append result.
-pub fn insert_select(
-    table: &mut DeltaTable,
-    ctx:   &KqlContext,
-    sql:   &str,
-) -> Result<DmlResult, KoreError> {
+pub fn insert_select(table: &mut DeltaTable, ctx: &KqlContext, sql: &str) -> Result<DmlResult, KoreError> {
     let result = ctx.query(sql)?;
     insert_into(table, result)
 }
 
 /// INSERT INTO table VALUES (v1, v2, ...), (v3, v4, ...) — parse inline values.
 pub fn insert_values(
-    table:   &mut DeltaTable,
-    schema:  &[SchemaField],
-    values:  Vec<Vec<serde_json::Value>>,
+    table: &mut DeltaTable,
+    schema: &[SchemaField],
+    values: Vec<Vec<serde_json::Value>>,
 ) -> Result<DmlResult, KoreError> {
     if values.is_empty() {
         return Ok(DmlResult {
@@ -62,23 +57,27 @@ pub fn insert_values(
         });
     }
     let n = values.len();
-    let columns: Vec<Column> = schema.iter().enumerate().map(|(ci, f)| {
-        let data = match f.dtype.to_uppercase().as_str() {
-            "INT64" | "INT" | "INTEGER" | "BIGINT" => ColumnData::Int64(
-                values.iter().map(|row| row.get(ci).and_then(|v| v.as_i64())).collect()
-            ),
-            "FLOAT64" | "DOUBLE" | "FLOAT" => ColumnData::Float64(
-                values.iter().map(|row| row.get(ci).and_then(|v| v.as_f64())).collect()
-            ),
-            "BOOL" | "BOOLEAN" => ColumnData::Bool(
-                values.iter().map(|row| row.get(ci).and_then(|v| v.as_bool())).collect()
-            ),
-            _ => ColumnData::Str(
-                values.iter().map(|row| row.get(ci).and_then(|v| v.as_str()).map(|s| s.to_string())).collect()
-            ),
-        };
-        Column { name: f.name.clone(), data }
-    }).collect();
+    let columns: Vec<Column> = schema
+        .iter()
+        .enumerate()
+        .map(|(ci, f)| {
+            let data = match f.dtype.to_uppercase().as_str() {
+                "INT64" | "INT" | "INTEGER" | "BIGINT" => {
+                    ColumnData::Int64(values.iter().map(|row| row.get(ci).and_then(|v| v.as_i64())).collect())
+                }
+                "FLOAT64" | "DOUBLE" | "FLOAT" => {
+                    ColumnData::Float64(values.iter().map(|row| row.get(ci).and_then(|v| v.as_f64())).collect())
+                }
+                "BOOL" | "BOOLEAN" => {
+                    ColumnData::Bool(values.iter().map(|row| row.get(ci).and_then(|v| v.as_bool())).collect())
+                }
+                _ => ColumnData::Str(
+                    values.iter().map(|row| row.get(ci).and_then(|v| v.as_str()).map(|s| s.to_string())).collect(),
+                ),
+            };
+            Column { name: f.name.clone(), data }
+        })
+        .collect();
     let block = DataBlock { columns, num_rows: n };
     insert_into(table, block)
 }
@@ -90,11 +89,11 @@ pub fn insert_values(
 /// Each assignment is `(column_name, new_value_expr_str)`.
 /// Predicate is a SQL WHERE clause fragment.
 pub fn update(
-    table:       &mut DeltaTable,
-    ctx:         &KqlContext,
-    table_name:  &str,
-    assignments: &[(String, String)],    // (col, value_sql)
-    where_sql:   Option<&str>,
+    table: &mut DeltaTable,
+    ctx: &KqlContext,
+    table_name: &str,
+    assignments: &[(String, String)], // (col, value_sql)
+    where_sql: Option<&str>,
 ) -> Result<DmlResult, KoreError> {
     // 1. Read current data
     let current = table.read().map_err(|e| e.into_kore())?;
@@ -109,22 +108,32 @@ pub fn update(
         let matched = ctx2.query(&sql)?;
         // Build a set of row indices that match by comparing first column values
         let matched_ids: std::collections::HashSet<String> = if let Some(col) = matched.columns.first() {
-            (0..matched.num_rows).filter_map(|r| {
-                match &col.data {
-                    ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
-                    ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone()),
+            (0..matched.num_rows)
+                .filter_map(|r| match &col.data {
+                    ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| i.to_string()),
+                    ColumnData::Str(v) => v.get(r).and_then(|x| x.clone()),
                     _ => None,
-                }
-            }).collect()
-        } else { std::collections::HashSet::new() };
+                })
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
 
         if let Some(id_col) = current.columns.first() {
-            (0..n).map(|r| match &id_col.data {
-                ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| matched_ids.contains(&i.to_string())).unwrap_or(false),
-                ColumnData::Str(v)   => v.get(r).and_then(|x| x.as_deref()).map(|s| matched_ids.contains(s)).unwrap_or(false),
-                _ => false,
-            }).collect()
-        } else { vec![false; n] }
+            (0..n)
+                .map(|r| match &id_col.data {
+                    ColumnData::Int64(v) => {
+                        v.get(r).and_then(|x| *x).map(|i| matched_ids.contains(&i.to_string())).unwrap_or(false)
+                    }
+                    ColumnData::Str(v) => {
+                        v.get(r).and_then(|x| x.as_deref()).map(|s| matched_ids.contains(s)).unwrap_or(false)
+                    }
+                    _ => false,
+                })
+                .collect()
+        } else {
+            vec![false; n]
+        }
     } else {
         vec![true; n] // no WHERE = update all
     };
@@ -141,28 +150,36 @@ pub fn update(
                 ColumnData::Int64(v) => {
                     if let Some(i) = new_val.as_i64() {
                         for (r, &update) in mask.iter().enumerate() {
-                            if update { v[r] = Some(i); }
+                            if update {
+                                v[r] = Some(i);
+                            }
                         }
                     }
                 }
                 ColumnData::Float64(v) => {
                     if let Some(f) = new_val.as_f64() {
                         for (r, &update) in mask.iter().enumerate() {
-                            if update { v[r] = Some(f); }
+                            if update {
+                                v[r] = Some(f);
+                            }
                         }
                     }
                 }
                 ColumnData::Str(v) => {
                     if let Some(s) = new_val.as_str() {
                         for (r, &update) in mask.iter().enumerate() {
-                            if update { v[r] = Some(s.to_string()); }
+                            if update {
+                                v[r] = Some(s.to_string());
+                            }
                         }
                     }
                 }
                 ColumnData::Bool(v) => {
                     if let Some(b) = new_val.as_bool() {
                         for (r, &update) in mask.iter().enumerate() {
-                            if update { v[r] = Some(b); }
+                            if update {
+                                v[r] = Some(b);
+                            }
                         }
                     }
                 }
@@ -175,17 +192,21 @@ pub fn update(
     let updated = DataBlock { columns: new_cols, num_rows: n };
     table.delete_all().map_err(|e| e.into_kore())?;
     let ver = version_u64(table.insert(&updated).map_err(|e| e.into_kore())?)?;
-    Ok(DmlResult { operation: format!("UPDATE ({updated_count} rows)"), rows_affected: updated_count, new_version: ver })
+    Ok(DmlResult {
+        operation: format!("UPDATE ({updated_count} rows)"),
+        rows_affected: updated_count,
+        new_version: ver,
+    })
 }
 
 // ─── DELETE ───────────────────────────────────────────────────────────────────
 
 /// DELETE FROM table WHERE predicate.
 pub fn delete(
-    table:      &mut DeltaTable,
-    ctx:        &KqlContext,
+    table: &mut DeltaTable,
+    ctx: &KqlContext,
     table_name: &str,
-    where_sql:  &str,
+    where_sql: &str,
 ) -> Result<DmlResult, KoreError> {
     let mut ctx2 = ctx.clone();
     let current = table.read().map_err(|e| e.into_kore())?;
@@ -205,30 +226,34 @@ pub fn delete(
 
 /// CTAS: Create a new DeltaTable from a SQL query result.
 pub fn create_table_as_select(
-    path:       impl AsRef<Path>,
-    ctx:        &KqlContext,
-    sql:        &str,
+    path: impl AsRef<Path>,
+    ctx: &KqlContext,
+    sql: &str,
 ) -> Result<(DeltaTable, DmlResult), KoreError> {
     let result = ctx.query(sql)?;
-    let rows   = result.num_rows;
+    let rows = result.num_rows;
 
     // Infer schema from result
-    let schema: Vec<SchemaField> = result.columns.iter().map(|c| SchemaField {
-        name:     c.name.clone(),
-        dtype:    match &c.data {
-            ColumnData::Int64(_)   => "INT64".into(),
-            ColumnData::Float64(_) => "FLOAT64".into(),
-            ColumnData::Bool(_)    => "BOOL".into(),
-            ColumnData::Str(_)      => "VARCHAR".into(),
-            ColumnData::StrDict { .. } => "VARCHAR".into(),
-        },
-        nullable: true,
-    }).collect();
+    let schema: Vec<SchemaField> = result
+        .columns
+        .iter()
+        .map(|c| SchemaField {
+            name: c.name.clone(),
+            dtype: match &c.data {
+                ColumnData::Int64(_) => "INT64".into(),
+                ColumnData::Float64(_) => "FLOAT64".into(),
+                ColumnData::Bool(_) => "BOOL".into(),
+                ColumnData::Str(_) => "VARCHAR".into(),
+                ColumnData::StrDict { .. } => "VARCHAR".into(),
+            },
+            nullable: true,
+        })
+        .collect();
 
-    let mut table = DeltaTable::create(path.as_ref(), kore_delta::DeltaSchema { fields: schema })
-        .map_err(|e| e.into_kore())?;
-    let version   = version_u64(table.insert(&result).map_err(|e| e.into_kore())?)?;
-    let dml       = DmlResult { operation: "CTAS".into(), rows_affected: rows, new_version: version };
+    let mut table =
+        DeltaTable::create(path.as_ref(), kore_delta::DeltaSchema { fields: schema }).map_err(|e| e.into_kore())?;
+    let version = version_u64(table.insert(&result).map_err(|e| e.into_kore())?)?;
+    let dml = DmlResult { operation: "CTAS".into(), rows_affected: rows, new_version: version };
     Ok((table, dml))
 }
 
@@ -238,11 +263,7 @@ pub fn create_table_as_select(
 ///
 /// - Matching rows: update target with source values
 /// - Non-matching source rows: insert into target
-pub fn merge_into(
-    target:     &mut DeltaTable,
-    source:     &DataBlock,
-    join_key:   &str,
-) -> Result<DmlResult, KoreError> {
+pub fn merge_into(target: &mut DeltaTable, source: &DataBlock, join_key: &str) -> Result<DmlResult, KoreError> {
     let current = target.read().map_err(|e| e.into_kore())?;
 
     // Build key → row index in current (target)
@@ -250,8 +271,8 @@ pub fn merge_into(
     if let Some(col) = current.columns.iter().find(|c| c.name == join_key) {
         for r in 0..current.num_rows {
             let k = match &col.data {
-                ColumnData::Int64(v)   => v.get(r).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
-                ColumnData::Str(v)     => v.get(r).and_then(|x| x.clone()).unwrap_or_default(),
+                ColumnData::Int64(v) => v.get(r).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
+                ColumnData::Str(v) => v.get(r).and_then(|x| x.clone()).unwrap_or_default(),
                 _ => format!("{r}"),
             };
             target_keys.insert(k, r);
@@ -265,21 +286,39 @@ pub fn merge_into(
     // Process source rows
     let src_key_col = source.columns.iter().find(|c| c.name == join_key);
     for sr in 0..source.num_rows {
-        let sk = src_key_col.map(|c| match &c.data {
-            ColumnData::Int64(v)   => v.get(sr).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
-            ColumnData::Str(v)     => v.get(sr).and_then(|x| x.clone()).unwrap_or_default(),
-            _ => format!("{sr}"),
-        }).unwrap_or_default();
+        let sk = src_key_col
+            .map(|c| match &c.data {
+                ColumnData::Int64(v) => v.get(sr).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
+                ColumnData::Str(v) => v.get(sr).and_then(|x| x.clone()).unwrap_or_default(),
+                _ => format!("{sr}"),
+            })
+            .unwrap_or_default();
 
         if let Some(&tr) = target_keys.get(&sk) {
             // MATCHED: update target row with source values
             for src_col in &source.columns {
                 if let Some(tgt_col) = result_cols.iter_mut().find(|c| c.name == src_col.name) {
                     match (&mut tgt_col.data, &src_col.data) {
-                        (ColumnData::Int64(t), ColumnData::Int64(s))     => { if tr < t.len() { t[tr] = s.get(sr).copied().flatten(); } }
-                        (ColumnData::Float64(t), ColumnData::Float64(s)) => { if tr < t.len() { t[tr] = s.get(sr).copied().flatten(); } }
-                        (ColumnData::Str(t), ColumnData::Str(s))         => { if tr < t.len() { t[tr] = s.get(sr).cloned().flatten(); } }
-                        (ColumnData::Bool(t), ColumnData::Bool(s))       => { if tr < t.len() { t[tr] = s.get(sr).copied().flatten(); } }
+                        (ColumnData::Int64(t), ColumnData::Int64(s)) => {
+                            if tr < t.len() {
+                                t[tr] = s.get(sr).copied().flatten();
+                            }
+                        }
+                        (ColumnData::Float64(t), ColumnData::Float64(s)) => {
+                            if tr < t.len() {
+                                t[tr] = s.get(sr).copied().flatten();
+                            }
+                        }
+                        (ColumnData::Str(t), ColumnData::Str(s)) => {
+                            if tr < t.len() {
+                                t[tr] = s.get(sr).cloned().flatten();
+                            }
+                        }
+                        (ColumnData::Bool(t), ColumnData::Bool(s)) => {
+                            if tr < t.len() {
+                                t[tr] = s.get(sr).copied().flatten();
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -290,10 +329,10 @@ pub fn merge_into(
             for src_col in &source.columns {
                 if let Some(tgt_col) = result_cols.iter_mut().find(|c| c.name == src_col.name) {
                     match (&mut tgt_col.data, &src_col.data) {
-                        (ColumnData::Int64(t), ColumnData::Int64(s))     => t.push(s.get(sr).copied().flatten()),
+                        (ColumnData::Int64(t), ColumnData::Int64(s)) => t.push(s.get(sr).copied().flatten()),
                         (ColumnData::Float64(t), ColumnData::Float64(s)) => t.push(s.get(sr).copied().flatten()),
-                        (ColumnData::Str(t), ColumnData::Str(s))         => t.push(s.get(sr).cloned().flatten()),
-                        (ColumnData::Bool(t), ColumnData::Bool(s))       => t.push(s.get(sr).copied().flatten()),
+                        (ColumnData::Str(t), ColumnData::Str(s)) => t.push(s.get(sr).cloned().flatten()),
+                        (ColumnData::Bool(t), ColumnData::Bool(s)) => t.push(s.get(sr).copied().flatten()),
                         _ => {}
                     }
                 }
@@ -317,11 +356,21 @@ pub fn merge_into(
 
 fn eval_simple_val(expr: &str) -> serde_json::Value {
     let s = expr.trim();
-    if let Ok(i) = s.parse::<i64>()   { return serde_json::json!(i); }
-    if let Ok(f) = s.parse::<f64>()   { return serde_json::json!(f); }
-    if s.eq_ignore_ascii_case("true")  { return serde_json::json!(true); }
-    if s.eq_ignore_ascii_case("false") { return serde_json::json!(false); }
-    if s.eq_ignore_ascii_case("null")  { return serde_json::Value::Null; }
+    if let Ok(i) = s.parse::<i64>() {
+        return serde_json::json!(i);
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        return serde_json::json!(f);
+    }
+    if s.eq_ignore_ascii_case("true") {
+        return serde_json::json!(true);
+    }
+    if s.eq_ignore_ascii_case("false") {
+        return serde_json::json!(false);
+    }
+    if s.eq_ignore_ascii_case("null") {
+        return serde_json::Value::Null;
+    }
     // String literal: strip quotes
     let stripped = s.trim_matches('\'').trim_matches('"');
     serde_json::json!(stripped)
@@ -338,9 +387,9 @@ mod tests {
 
     fn schema() -> Vec<SchemaField> {
         vec![
-            SchemaField { name: "id".into(),    dtype: "INT64".into(),   nullable: false },
-            SchemaField { name: "name".into(),  dtype: "VARCHAR".into(), nullable: true  },
-            SchemaField { name: "score".into(), dtype: "FLOAT64".into(), nullable: true  },
+            SchemaField { name: "id".into(), dtype: "INT64".into(), nullable: false },
+            SchemaField { name: "name".into(), dtype: "VARCHAR".into(), nullable: true },
+            SchemaField { name: "score".into(), dtype: "FLOAT64".into(), nullable: true },
         ]
     }
 
@@ -354,9 +403,12 @@ mod tests {
         DataBlock {
             num_rows: 3,
             columns: vec![
-                Column { name: "id".into(),    data: ColumnData::Int64(vec![Some(1),Some(2),Some(3)]) },
-                Column { name: "name".into(),  data: ColumnData::Str(vec![Some("A".into()),Some("B".into()),Some("C".into())]) },
-                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(10.0),Some(20.0),Some(30.0)]) },
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) },
+                Column {
+                    name: "name".into(),
+                    data: ColumnData::Str(vec![Some("A".into()), Some("B".into()), Some("C".into())]),
+                },
+                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(10.0), Some(20.0), Some(30.0)]) },
             ],
         }
     }
@@ -417,9 +469,9 @@ mod tests {
         let source = DataBlock {
             num_rows: 2,
             columns: vec![
-                Column { name: "id".into(),    data: ColumnData::Int64(vec![Some(1),Some(4)]) },
-                Column { name: "name".into(),  data: ColumnData::Str(vec![Some("A_updated".into()),Some("D".into())]) },
-                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(99.0),Some(40.0)]) },
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(4)]) },
+                Column { name: "name".into(), data: ColumnData::Str(vec![Some("A_updated".into()), Some("D".into())]) },
+                Column { name: "score".into(), data: ColumnData::Float64(vec![Some(99.0), Some(40.0)]) },
             ],
         };
         let r = merge_into(&mut t, &source, "id").unwrap();

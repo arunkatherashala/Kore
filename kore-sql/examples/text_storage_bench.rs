@@ -7,26 +7,52 @@
 //! path, writes every query result (one cell per line, NULL as `\N`) for the
 //! DuckDB comparison.
 
+use kore_core::{ColumnData, DataBlock};
 use std::io::Write;
 use std::time::Instant;
-use kore_core::{ColumnData, DataBlock};
 
 #[cfg(windows)]
 fn peak_commit_bytes() -> Option<u64> {
     #[repr(C)]
-    struct Pmc { cb: u32, faults: u32, peak_ws: usize, ws: usize, qpp: usize, qp: usize,
-                 qpnp: usize, qnp: usize, pagefile: usize, peak_pagefile: usize }
+    struct Pmc {
+        cb: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        qpp: usize,
+        qp: usize,
+        qpnp: usize,
+        qnp: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
     extern "system" {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(h: isize, p: *mut Pmc, cb: u32) -> i32;
     }
-    let mut p = Pmc { cb: std::mem::size_of::<Pmc>() as u32, faults: 0, peak_ws: 0, ws: 0, qpp: 0,
-                      qp: 0, qpnp: 0, qnp: 0, pagefile: 0, peak_pagefile: 0 };
+    let mut p = Pmc {
+        cb: std::mem::size_of::<Pmc>() as u32,
+        faults: 0,
+        peak_ws: 0,
+        ws: 0,
+        qpp: 0,
+        qp: 0,
+        qpnp: 0,
+        qnp: 0,
+        pagefile: 0,
+        peak_pagefile: 0,
+    };
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb) };
-    if ok != 0 { Some(p.peak_pagefile as u64) } else { None }
+    if ok != 0 {
+        Some(p.peak_pagefile as u64)
+    } else {
+        None
+    }
 }
 #[cfg(not(windows))]
-fn peak_commit_bytes() -> Option<u64> { None }
+fn peak_commit_bytes() -> Option<u64> {
+    None
+}
 
 pub const QUERIES: [&str; 4] = [
     "SELECT COUNT(*) FROM t",

@@ -3,47 +3,39 @@
 //! Each function returns a `BenchResult`.  Results include an estimated JVM
 //! overhead factor so KORE can be compared against a typical Spark baseline.
 
-use std::time::{Duration, Instant};
-use serde::{Deserialize, Serialize};
-use kore_core::{Column, ColumnData, DataBlock, JoinType};
-use std::collections::HashMap;
-use kore_sql::KqlContext;
-use kore_store::{KoreWriter, KoreReader};
-use kore_ml3::{LinearRegressor, KNearestNeighbors, LogisticRegressor};
-use kore_join::{BroadcastJoin, HashJoin, JoinConfig, SortMergeJoin};
 use kore_cache::{new_query_cache, MatViewRegistry};
-use kore_ml2::{GaussianNaiveBayes, GradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor};
-use kore_pipeline::{Pipeline, StandardScaler};
-use kore_cluster::{Coordinator, Worker};
 use kore_cluster::protocol::Operation;
+use kore_cluster::{Coordinator, Worker};
+use kore_core::{Column, ColumnData, DataBlock, JoinType};
+use kore_join::{BroadcastJoin, HashJoin, JoinConfig, SortMergeJoin};
+use kore_ml2::{GaussianNaiveBayes, GradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor};
+use kore_ml3::{KNearestNeighbors, LinearRegressor, LogisticRegressor};
+use kore_pipeline::{Pipeline, StandardScaler};
+use kore_sql::KqlContext;
+use kore_store::{KoreReader, KoreWriter};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 // ─── Result type ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchResult {
-    pub layer:          &'static str,
-    pub operation:      String,
-    pub rows:           usize,
-    pub kore_ms:        f64,
-    pub jvm_est_ms:     f64,    // estimated JVM/Spark time
-    pub speedup:        f64,
-    pub ops_per_sec:    f64,
+    pub layer: &'static str,
+    pub operation: String,
+    pub rows: usize,
+    pub kore_ms: f64,
+    pub jvm_est_ms: f64, // estimated JVM/Spark time
+    pub speedup: f64,
+    pub ops_per_sec: f64,
 }
 
 impl BenchResult {
     fn new(layer: &'static str, operation: &str, rows: usize, dur: Duration, jvm_factor: f64) -> Self {
-        let kore_ms     = dur.as_secs_f64() * 1000.0;
-        let jvm_est_ms  = kore_ms * jvm_factor;
+        let kore_ms = dur.as_secs_f64() * 1000.0;
+        let jvm_est_ms = kore_ms * jvm_factor;
         let ops_per_sec = if dur.as_secs_f64() > 0.0 { rows as f64 / dur.as_secs_f64() } else { f64::INFINITY };
-        Self {
-            layer,
-            operation: operation.into(),
-            rows,
-            kore_ms,
-            jvm_est_ms,
-            speedup: jvm_factor,
-            ops_per_sec,
-        }
+        Self { layer, operation: operation.into(), rows, kore_ms, jvm_est_ms, speedup: jvm_factor, ops_per_sec }
     }
 }
 
@@ -52,57 +44,63 @@ impl BenchResult {
 fn gen_int_block(n: usize, key_range: i64) -> DataBlock {
     let mut rng = kore_ml2::Rng::new(123);
     DataBlock::new(vec![
-        Column::int64("id",    (0..n).map(|_| Some(rng.next_u64() as i64 % key_range)).collect()),
+        Column::int64("id", (0..n).map(|_| Some(rng.next_u64() as i64 % key_range)).collect()),
         Column::float64("val", (0..n).map(|_| Some(rng.next_f64() * 100.0)).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn gen_ml_data(n: usize, n_features: usize) -> (Vec<Vec<f64>>, Vec<f64>) {
     let mut rng = kore_ml2::Rng::new(99);
-    let x: Vec<Vec<f64>> = (0..n)
-        .map(|_| (0..n_features).map(|_| rng.next_f64() * 10.0).collect())
+    let x: Vec<Vec<f64>> = (0..n).map(|_| (0..n_features).map(|_| rng.next_f64() * 10.0).collect()).collect();
+    let y: Vec<f64> = x
+        .iter()
+        .map(|r| {
+            let s: f64 = r.iter().sum();
+            if s > n_features as f64 * 5.0 {
+                1.0
+            } else {
+                0.0
+            }
+        })
         .collect();
-    let y: Vec<f64> = x.iter().map(|r| {
-        let s: f64 = r.iter().sum();
-        if s > n_features as f64 * 5.0 { 1.0 } else { 0.0 }
-    }).collect();
     (x, y)
 }
 
 fn gen_regression_data(n: usize) -> (Vec<Vec<f64>>, Vec<f64>) {
     let mut rng = kore_ml2::Rng::new(7);
     let x: Vec<Vec<f64>> = (0..n).map(|_| vec![rng.next_f64() * 100.0, rng.next_f64() * 50.0]).collect();
-    let y: Vec<f64>      = x.iter().map(|r| r[0] * 2.0 + r[1] * 0.5 + 10.0).collect();
+    let y: Vec<f64> = x.iter().map(|r| r[0] * 2.0 + r[1] * 0.5 + 10.0).collect();
     (x, y)
 }
 
 // ─── Layer 15 — KoreJoin ──────────────────────────────────────────────────────
 
 fn bench_hash_join(n: usize) -> BenchResult {
-    let left  = gen_int_block(n, n as i64);
+    let left = gen_int_block(n, n as i64);
     let right = gen_int_block(n / 4, n as i64);
-    let cfg   = JoinConfig::inner("id", "id");
+    let cfg = JoinConfig::inner("id", "id");
     let t = Instant::now();
     let _out = HashJoin::join(&left, &right, &cfg).unwrap();
-    BenchResult::new("KoreJoin", &format!("HashJoin INNER {}K×{}K", n/1000, n/4000), n, t.elapsed(), 3.2)
+    BenchResult::new("KoreJoin", &format!("HashJoin INNER {}K×{}K", n / 1000, n / 4000), n, t.elapsed(), 3.2)
 }
 
 fn bench_broadcast_join(n: usize) -> BenchResult {
     let large = gen_int_block(n, n as i64);
     let small = gen_int_block(1000, n as i64);
-    let cfg   = JoinConfig::inner("id", "id");
+    let cfg = JoinConfig::inner("id", "id");
     let t = Instant::now();
     let _out = BroadcastJoin::join(&large, &small, &cfg).unwrap();
-    BenchResult::new("KoreJoin", &format!("BroadcastJoin {}K×1K", n/1000), n, t.elapsed(), 4.1)
+    BenchResult::new("KoreJoin", &format!("BroadcastJoin {}K×1K", n / 1000), n, t.elapsed(), 4.1)
 }
 
 fn bench_sort_merge_join(n: usize) -> BenchResult {
-    let left  = gen_int_block(n, n as i64);
+    let left = gen_int_block(n, n as i64);
     let right = gen_int_block(n / 2, n as i64);
-    let cfg   = JoinConfig::new("id", "id", JoinType::Full);
+    let cfg = JoinConfig::new("id", "id", JoinType::Full);
     let t = Instant::now();
     let _out = SortMergeJoin::join(&left, &right, &cfg).unwrap();
-    BenchResult::new("KoreJoin", &format!("SortMergeJoin FULL OUTER {}K", n/1000), n, t.elapsed(), 2.8)
+    BenchResult::new("KoreJoin", &format!("SortMergeJoin FULL OUTER {}K", n / 1000), n, t.elapsed(), 2.8)
 }
 
 // ─── Layer 16 — KoreCache ────────────────────────────────────────────────────
@@ -124,18 +122,24 @@ fn bench_cache_hit(n_entries: usize) -> BenchResult {
         }
     }
     let hit_rate = cache.lock().unwrap().hit_rate();
-    BenchResult::new("KoreCache", &format!("LRU hit-rate={:.0}% {} queries", hit_rate*100.0, n_entries), n_entries, t.elapsed(), 5.0)
+    BenchResult::new(
+        "KoreCache",
+        &format!("LRU hit-rate={:.0}% {} queries", hit_rate * 100.0, n_entries),
+        n_entries,
+        t.elapsed(),
+        5.0,
+    )
 }
 
 fn bench_matview(n: usize) -> BenchResult {
     let mut reg = MatViewRegistry::new();
-    let block   = gen_int_block(n, 10000);
+    let block = gen_int_block(n, 10000);
     let t = Instant::now();
     reg.create_or_replace("sales_summary", block, Some(10), "SELECT ...");
     for _ in 0..100 {
         let _ = reg.get("sales_summary");
     }
-    BenchResult::new("KoreCache", &format!("MatView create+100×read {}K rows", n/1000), n, t.elapsed(), 8.0)
+    BenchResult::new("KoreCache", &format!("MatView create+100×read {}K rows", n / 1000), n, t.elapsed(), 8.0)
 }
 
 // ─── Layer 17 — KoreML2 ───────────────────────────────────────────────────────
@@ -184,8 +188,9 @@ fn bench_pipeline(n: usize) -> BenchResult {
         DataBlock::new(vec![
             Column::float64("x1", (0..n).map(|_| Some(rng.next_f64() * 100.0)).collect()),
             Column::float64("x2", (0..n).map(|_| Some(rng.next_f64() * 50.0)).collect()),
-            Column::float64("y",  (0..n).map(|i| Some(i as f64 * 1.5 + 3.0)).collect()),
-        ]).unwrap()
+            Column::float64("y", (0..n).map(|i| Some(i as f64 * 1.5 + 3.0)).collect()),
+        ])
+        .unwrap()
     };
 
     let t = Instant::now();
@@ -208,15 +213,23 @@ async fn bench_cluster(n: usize) -> BenchResult {
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
     let block = gen_int_block(n, 10000);
-    let coord = Coordinator::new(ports.iter().map(|p| {
-        // We need &str — collect into temp vec first
-        format!("127.0.0.1:{}", p)
-    }).collect::<Vec<_>>().iter().map(|s| s.as_str()).collect());
+    let coord = Coordinator::new(
+        ports
+            .iter()
+            .map(|p| {
+                // We need &str — collect into temp vec first
+                format!("127.0.0.1:{}", p)
+            })
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|s| s.as_str())
+            .collect(),
+    );
 
     let t = Instant::now();
     let result = coord.distribute(&block, Operation::PassThrough).await.unwrap();
     assert_eq!(result.num_rows, n);
-    BenchResult::new("KoreCluster", &format!("4-worker distribute+merge {}K rows", n/1000), n, t.elapsed(), 1.5)
+    BenchResult::new("KoreCluster", &format!("4-worker distribute+merge {}K rows", n / 1000), n, t.elapsed(), 1.5)
 }
 
 // ─── World comparison data ───────────────────────────────────────────────────
@@ -224,25 +237,28 @@ async fn bench_cluster(n: usize) -> BenchResult {
 fn gen_world(n: usize) -> DataBlock {
     let mut rng = kore_ml2::Rng::new(42);
     DataBlock::new(vec![
-        Column::int64("id",  (0..n).map(|_| Some(rng.next_u64() as i64 % (n as i64 / 4))).collect()),
+        Column::int64("id", (0..n).map(|_| Some(rng.next_u64() as i64 % (n as i64 / 4))).collect()),
         Column::float64("val", (0..n).map(|_| Some(rng.next_f64() * 100.0)).collect()),
         Column::int64("cat", (0..n).map(|_| Some(rng.next_u64() as i64 % 50)).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn gen_world_right(n: usize, id_range: usize) -> DataBlock {
     let mut rng = kore_ml2::Rng::new(77);
     DataBlock::new(vec![
-        Column::int64("id",    (0..n).map(|_| Some(rng.next_u64() as i64 % id_range as i64)).collect()),
+        Column::int64("id", (0..n).map(|_| Some(rng.next_u64() as i64 % id_range as i64)).collect()),
         Column::float64("score", (0..n).map(|_| Some(rng.next_f64() * 50.0)).collect()),
-    ]).unwrap()
+    ])
+    .unwrap()
 }
 
 fn gen_world_ml(n: usize, n_feat: usize) -> (Vec<Vec<f64>>, Vec<f64>, Vec<f64>) {
     let mut rng = kore_ml2::Rng::new(99);
     let x: Vec<Vec<f64>> = (0..n).map(|_| (0..n_feat).map(|_| rng.next_f64() * 10.0).collect()).collect();
-    let y_clf: Vec<f64>  = x.iter().map(|r| if r.iter().sum::<f64>() > n_feat as f64 * 5.0 { 1.0 } else { 0.0 }).collect();
-    let y_reg: Vec<f64>  = x.iter().map(|r| r[0] * 2.0 + r[1] * 0.5 + 10.0).collect();
+    let y_clf: Vec<f64> =
+        x.iter().map(|r| if r.iter().sum::<f64>() > n_feat as f64 * 5.0 { 1.0 } else { 0.0 }).collect();
+    let y_reg: Vec<f64> = x.iter().map(|r| r[0] * 2.0 + r[1] * 0.5 + 10.0).collect();
     (x, y_clf, y_reg)
 }
 
@@ -254,9 +270,9 @@ fn bench_world_filter(n: usize) -> BenchResult {
     let t = Instant::now();
     let id_col = block.column("id").unwrap();
     let indices: Vec<usize> = match &id_col.data {
-        ColumnData::Int64(v) => v.iter().enumerate()
-            .filter_map(|(i, opt)| opt.filter(|&x| x < threshold).map(|_| i))
-            .collect(),
+        ColumnData::Int64(v) => {
+            v.iter().enumerate().filter_map(|(i, opt)| opt.filter(|&x| x < threshold).map(|_| i)).collect()
+        }
         _ => vec![],
     };
     let _ = block.select_rows(&indices);
@@ -288,9 +304,9 @@ fn bench_world_groupby(n: usize) -> BenchResult {
 }
 
 fn bench_world_hashjoin(nl: usize, nr: usize) -> BenchResult {
-    let left  = gen_world(nl);
+    let left = gen_world(nl);
     let right = gen_world_right(nr, nl / 4);
-    let cfg   = JoinConfig::inner("id", "id");
+    let cfg = JoinConfig::inner("id", "id");
     let t = Instant::now();
     let _ = HashJoin::join(&left, &right, &cfg).unwrap();
     BenchResult::new("WORLD-DataOps", "WORLD: HashJoin 200K×50K", nl + nr, t.elapsed(), 1.0)
@@ -298,7 +314,7 @@ fn bench_world_hashjoin(nl: usize, nr: usize) -> BenchResult {
 
 fn bench_world_sql_filter(n: usize) -> BenchResult {
     let mut ctx = KqlContext::new();
-    let block   = gen_world(n);
+    let block = gen_world(n);
     ctx.register("t", block);
     let t = Instant::now();
     let _ = ctx.query("SELECT id, val FROM t WHERE id < 6250").unwrap();
@@ -307,7 +323,7 @@ fn bench_world_sql_filter(n: usize) -> BenchResult {
 
 fn bench_world_sql_groupby(n: usize) -> BenchResult {
     let mut ctx = KqlContext::new();
-    let block   = gen_world(n);
+    let block = gen_world(n);
     ctx.register("t", block);
     let t = Instant::now();
     let _ = ctx.query("SELECT cat, SUM(val) AS total FROM t GROUP BY cat").unwrap();
@@ -365,7 +381,7 @@ fn bench_world_knn(n_train: usize, n_pred: usize) -> BenchResult {
     let total = n_train + n_pred;
     let (x, y, _) = gen_world_ml(total, 8);
     let (train_x, pred_x) = x.split_at(n_train);
-    let (train_y, _)      = y.split_at(n_train);
+    let (train_y, _) = y.split_at(n_train);
     let mut knn = KNearestNeighbors::new_classifier(5);
     knn.fit_raw(train_x, train_y);
     let t = Instant::now();
@@ -382,7 +398,7 @@ fn bench_world_store(n: usize) -> (BenchResult, BenchResult) {
     let write = BenchResult::new("WORLD-Store", "WORLD: Store write 100K", n, tw.elapsed(), 1.0);
     let tr = Instant::now();
     let _ = KoreReader::from_bytes(&bytes).unwrap();
-    let read  = BenchResult::new("WORLD-Store", "WORLD: Store read 100K", n, tr.elapsed(), 1.0);
+    let read = BenchResult::new("WORLD-Store", "WORLD: Store read 100K", n, tr.elapsed(), 1.0);
     (write, read)
 }
 

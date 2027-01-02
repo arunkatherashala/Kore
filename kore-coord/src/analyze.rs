@@ -45,7 +45,7 @@ impl Coordinator {
         // Snapshot metrics before to compute deltas after.
         let job_id = format!("job-{}", kore_net::now_ms());
         let succeeded_before = self.metrics.counter("jobs.succeeded");
-        let rows_before      = self.metrics.counter("rows.processed");
+        let rows_before = self.metrics.counter("rows.processed");
 
         self.metrics.start_job(&job_id, sql);
 
@@ -66,7 +66,7 @@ impl Coordinator {
         };
 
         let succeeded_after = self.metrics.counter("jobs.succeeded");
-        let rows_after      = self.metrics.counter("rows.processed");
+        let rows_after = self.metrics.counter("rows.processed");
 
         // Compose the annotated plan tree.
         let mut s = String::new();
@@ -94,7 +94,9 @@ impl Coordinator {
             s.push_str(&format!("tasks_pending   : {}\n", self.lineage.pending_count()));
             // Per-worker breakdown.
             let mut per_worker: std::collections::BTreeMap<&str, usize> = Default::default();
-            for r in &snap { *per_worker.entry(&r.worker_id).or_insert(0) += 1; }
+            for r in &snap {
+                *per_worker.entry(&r.worker_id).or_insert(0) += 1;
+            }
             for (w, n) in per_worker {
                 s.push_str(&format!("  worker {w:<24} : {n} tasks\n"));
             }
@@ -134,10 +136,8 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),
-                    data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
-                Column { name: "amount".into(),
-                    data: ColumnData::Float64((0..n).map(|i| Some(i as f64)).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column { name: "amount".into(), data: ColumnData::Float64((0..n).map(|i| Some(i as f64)).collect()) },
             ],
         }
     }
@@ -166,8 +166,10 @@ mod tests {
 
         // We can produce an explain() string without running.
         let explain = coord.explain("SELECT * FROM t LIMIT 5").expect("explain");
-        assert!(explain.contains("Physical plan") || explain.contains("Scan"),
-            "explain string missing plan tree:\n{explain}");
+        assert!(
+            explain.contains("Physical plan") || explain.contains("Scan"),
+            "explain string missing plan tree:\n{explain}"
+        );
         assert!(explain.contains("Dispatch"), "explain missing dispatch section:\n{explain}");
     }
 }

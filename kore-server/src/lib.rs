@@ -125,18 +125,13 @@ impl PgWireCodec {
             b'P' => {
                 let (name, off) = Self::read_cstring_from(&body, 0);
                 let (query, off) = Self::read_cstring_from(&body, off);
-                let n_params = if off + 2 <= body.len() {
-                    i16::from_be_bytes([body[off], body[off + 1]]) as usize
-                } else {
-                    0
-                };
+                let n_params =
+                    if off + 2 <= body.len() { i16::from_be_bytes([body[off], body[off + 1]]) as usize } else { 0 };
                 let mut param_types = Vec::with_capacity(n_params);
                 let mut pos = off + 2;
                 for _ in 0..n_params {
                     if pos + 4 <= body.len() {
-                        param_types.push(i32::from_be_bytes([
-                            body[pos], body[pos + 1], body[pos + 2], body[pos + 3],
-                        ]));
+                        param_types.push(i32::from_be_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]));
                         pos += 4;
                     }
                 }
@@ -146,22 +141,18 @@ impl PgWireCodec {
                 let (portal, off) = Self::read_cstring_from(&body, 0);
                 let (statement, off) = Self::read_cstring_from(&body, off);
                 // Skip format codes
-                let n_fmt = if off + 2 <= body.len() {
-                    i16::from_be_bytes([body[off], body[off + 1]]) as usize
-                } else {
-                    0
-                };
+                let n_fmt =
+                    if off + 2 <= body.len() { i16::from_be_bytes([body[off], body[off + 1]]) as usize } else { 0 };
                 let mut pos = off + 2 + n_fmt * 2;
-                let n_params = if pos + 2 <= body.len() {
-                    i16::from_be_bytes([body[pos], body[pos + 1]]) as usize
-                } else {
-                    0
-                };
+                let n_params =
+                    if pos + 2 <= body.len() { i16::from_be_bytes([body[pos], body[pos + 1]]) as usize } else { 0 };
                 pos += 2;
                 let mut param_values = Vec::with_capacity(n_params);
                 for _ in 0..n_params {
-                    if pos + 4 > body.len() { break; }
-                    let plen = i32::from_be_bytes([body[pos], body[pos+1], body[pos+2], body[pos+3]]);
+                    if pos + 4 > body.len() {
+                        break;
+                    }
+                    let plen = i32::from_be_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]);
                     pos += 4;
                     if plen == -1 {
                         param_values.push(None);
@@ -181,7 +172,7 @@ impl PgWireCodec {
             b'E' => {
                 let (portal, off) = Self::read_cstring_from(&body, 0);
                 let max_rows = if off + 4 <= body.len() {
-                    i32::from_be_bytes([body[off], body[off+1], body[off+2], body[off+3]])
+                    i32::from_be_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
                 } else {
                     0
                 };
@@ -311,9 +302,13 @@ impl PgWireCodec {
         let mut params = Vec::new();
         let mut i = 0;
         while i < body.len() {
-            if body[i] == 0 { break; }
+            if body[i] == 0 {
+                break;
+            }
             let (key, next) = Self::read_cstring_from(body, i);
-            if key.is_empty() { break; }
+            if key.is_empty() {
+                break;
+            }
             let (val, next) = Self::read_cstring_from(body, next);
             params.push((key, val));
             i = next;
@@ -335,31 +330,33 @@ impl PgWireCodec {
 // ─── DataBlock → PG response helpers ────────────────────────────────────────
 
 pub fn row_description_from_block(block: &DataBlock) -> PgResponse {
-    let fields = block.columns.iter().map(|col| {
-        let type_oid = pg_type_oid(col.data.dtype());
-        let type_len: i16 = match col.data.dtype() {
-            DataType::Int64 => 8,
-            DataType::Float64 => 8,
-            DataType::Bool => 1,
-            DataType::Str => -1,
-        };
-        FieldDesc {
-            name: col.name.clone(),
-            table_oid: 0,
-            col_attr: 0,
-            type_oid,
-            type_len,
-            type_mod: -1,
-            format: 0, // text format
-        }
-    }).collect();
+    let fields = block
+        .columns
+        .iter()
+        .map(|col| {
+            let type_oid = pg_type_oid(col.data.dtype());
+            let type_len: i16 = match col.data.dtype() {
+                DataType::Int64 => 8,
+                DataType::Float64 => 8,
+                DataType::Bool => 1,
+                DataType::Str => -1,
+            };
+            FieldDesc {
+                name: col.name.clone(),
+                table_oid: 0,
+                col_attr: 0,
+                type_oid,
+                type_len,
+                type_mod: -1,
+                format: 0, // text format
+            }
+        })
+        .collect();
     PgResponse::RowDescription { fields }
 }
 
 pub fn data_row_from_block(block: &DataBlock, row: usize) -> PgResponse {
-    let values = block.columns.iter().map(|col| {
-        column_value_to_text(&col.data, row)
-    }).collect();
+    let values = block.columns.iter().map(|col| column_value_to_text(&col.data, row)).collect();
     PgResponse::DataRow { values }
 }
 
@@ -371,7 +368,11 @@ fn column_value_to_text(col: &ColumnData, row: usize) -> Option<Vec<u8>> {
         ColumnData::Str(v) => v.get(row)?.as_ref().map(|s| s.as_bytes().to_vec()),
         ColumnData::StrDict { codes, dict } => {
             let c = *codes.get(row)?;
-            if c == u32::MAX { None } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()) }
+            if c == u32::MAX {
+                None
+            } else {
+                dict.get(c as usize).map(|s| s.as_bytes().to_vec())
+            }
         }
     }
 }
@@ -387,11 +388,7 @@ pub struct KoreServer {
 
 impl KoreServer {
     pub fn new(addr: &str) -> Self {
-        Self {
-            addr: addr.to_string(),
-            ctx: Arc::new(RwLock::new(KqlContext::new())),
-            auth: Auth::Unconfigured,
-        }
+        Self { addr: addr.to_string(), ctx: Arc::new(RwLock::new(KqlContext::new())), auth: Auth::Unconfigured }
     }
 
     pub fn with_auth(mut self, auth: Auth) -> Self {
@@ -417,13 +414,9 @@ impl KoreServer {
     /// if no authentication was chosen, or if it is disabled on a listener that
     /// is not loopback.
     pub async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
-        let refuse = |m: &str| {
-            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string()))
-        };
+        let refuse = |m: &str| Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string()));
         match self.auth {
-            Auth::Unconfigured => {
-                return refuse("no authentication configured: call with_password or allow_no_auth")
-            }
+            Auth::Unconfigured => return refuse("no authentication configured: call with_password or allow_no_auth"),
             Auth::Disabled if !listener.local_addr()?.ip().is_loopback() => {
                 return refuse("authentication may only be disabled on a loopback listener")
             }
@@ -482,21 +475,21 @@ impl KoreServer {
             ok = body.pop() == Some(0) && auth.verify(user, &body);
         }
         if !ok {
-            PgWireCodec::write_response(stream, &PgResponse::ErrorResponse {
-                severity: "FATAL".into(),
-                message: "password authentication failed".into(),
-                code: "28P01".into(),
-            }).await?;
+            PgWireCodec::write_response(
+                stream,
+                &PgResponse::ErrorResponse {
+                    severity: "FATAL".into(),
+                    message: "password authentication failed".into(),
+                    code: "28P01".into(),
+                },
+            )
+            .await?;
             stream.shutdown().await?;
         }
         Ok(ok)
     }
 
-    async fn handle_connection(
-        mut stream: TcpStream,
-        ctx: Arc<RwLock<KqlContext>>,
-        auth: Auth,
-    ) -> std::io::Result<()> {
+    async fn handle_connection(mut stream: TcpStream, ctx: Arc<RwLock<KqlContext>>, auth: Auth) -> std::io::Result<()> {
         // 1. Startup handshake and authentication
         let accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, Self::handshake(&mut stream, &auth))
             .await
@@ -514,9 +507,11 @@ impl KoreServer {
             ("DateStyle", "ISO, MDY"),
         ];
         for (k, v) in params {
-            PgWireCodec::write_response(&mut stream, &PgResponse::ParameterStatus {
-                name: k.to_string(), value: v.to_string(),
-            }).await?;
+            PgWireCodec::write_response(
+                &mut stream,
+                &PgResponse::ParameterStatus { name: k.to_string(), value: v.to_string() },
+            )
+            .await?;
         }
 
         PgWireCodec::write_response(&mut stream, &PgResponse::ReadyForQuery { status: b'I' }).await?;
@@ -535,28 +530,26 @@ impl KoreServer {
                 }
                 PgMessage::Terminate => break,
                 PgMessage::Sync => {
-                    PgWireCodec::write_response(&mut stream,
-                        &PgResponse::ReadyForQuery { status: b'I' }).await?;
+                    PgWireCodec::write_response(&mut stream, &PgResponse::ReadyForQuery { status: b'I' }).await?;
                 }
                 _ => {
-                    PgWireCodec::write_response(&mut stream, &PgResponse::ErrorResponse {
-                        severity: "ERROR".into(),
-                        message: "extended query protocol not yet supported".into(),
-                        code: "0A000".into(),
-                    }).await?;
-                    PgWireCodec::write_response(&mut stream,
-                        &PgResponse::ReadyForQuery { status: b'I' }).await?;
+                    PgWireCodec::write_response(
+                        &mut stream,
+                        &PgResponse::ErrorResponse {
+                            severity: "ERROR".into(),
+                            message: "extended query protocol not yet supported".into(),
+                            code: "0A000".into(),
+                        },
+                    )
+                    .await?;
+                    PgWireCodec::write_response(&mut stream, &PgResponse::ReadyForQuery { status: b'I' }).await?;
                 }
             }
         }
         Ok(())
     }
 
-    async fn handle_query(
-        stream: &mut TcpStream,
-        ctx: &Arc<RwLock<KqlContext>>,
-        sql: &str,
-    ) -> std::io::Result<()> {
+    async fn handle_query(stream: &mut TcpStream, ctx: &Arc<RwLock<KqlContext>>, sql: &str) -> std::io::Result<()> {
         let guard = ctx.read().await;
         match guard.query(sql) {
             Ok(block) => {
@@ -568,21 +561,25 @@ impl KoreServer {
                     PgWireCodec::write_response(stream, &data_row).await?;
                 }
 
-                PgWireCodec::write_response(stream, &PgResponse::CommandComplete {
-                    tag: format!("SELECT {}", block.num_rows),
-                }).await?;
+                PgWireCodec::write_response(
+                    stream,
+                    &PgResponse::CommandComplete { tag: format!("SELECT {}", block.num_rows) },
+                )
+                .await?;
 
-                PgWireCodec::write_response(stream,
-                    &PgResponse::ReadyForQuery { status: b'I' }).await?;
+                PgWireCodec::write_response(stream, &PgResponse::ReadyForQuery { status: b'I' }).await?;
             }
             Err(e) => {
-                PgWireCodec::write_response(stream, &PgResponse::ErrorResponse {
-                    severity: "ERROR".into(),
-                    message: e.to_string(),
-                    code: "42000".into(),
-                }).await?;
-                PgWireCodec::write_response(stream,
-                    &PgResponse::ReadyForQuery { status: b'I' }).await?;
+                PgWireCodec::write_response(
+                    stream,
+                    &PgResponse::ErrorResponse {
+                        severity: "ERROR".into(),
+                        message: e.to_string(),
+                        code: "42000".into(),
+                    },
+                )
+                .await?;
+                PgWireCodec::write_response(stream, &PgResponse::ReadyForQuery { status: b'I' }).await?;
             }
         }
         Ok(())
@@ -603,10 +600,10 @@ mod tests {
         let mut body = Vec::new();
         body.extend_from_slice(b"user\0testuser\0database\0testdb\0\0");
         let params = PgWireCodec::parse_startup_params(&body);
-        assert_eq!(params, vec![
-            ("user".to_string(), "testuser".to_string()),
-            ("database".to_string(), "testdb".to_string()),
-        ]);
+        assert_eq!(
+            params,
+            vec![("user".to_string(), "testuser".to_string()), ("database".to_string(), "testdb".to_string()),]
+        );
     }
 
     #[test]
@@ -728,7 +725,8 @@ mod tests {
             Column::float64("score", vec![Some(3.14)]),
             Column::str_col("name", vec![Some("alice".to_string())]),
             Column::bool_col("active", vec![Some(true)]),
-        ]).unwrap();
+        ])
+        .unwrap();
 
         let resp = row_description_from_block(&block);
         if let PgResponse::RowDescription { fields } = resp {
@@ -756,11 +754,9 @@ mod tests {
 
     #[test]
     fn test_row_description_str_dict() {
-        let block = DataBlock::new(vec![
-            Column::str_dict("city",
-                vec![0, 1, 0],
-                vec!["NYC".to_string(), "LA".to_string()]),
-        ]).unwrap();
+        let block =
+            DataBlock::new(vec![Column::str_dict("city", vec![0, 1, 0], vec!["NYC".to_string(), "LA".to_string()])])
+                .unwrap();
 
         let resp = row_description_from_block(&block);
         if let PgResponse::RowDescription { fields } = resp {
@@ -781,7 +777,8 @@ mod tests {
             Column::float64("score", vec![Some(3.14), None]),
             Column::str_col("name", vec![Some("alice".to_string()), Some("bob".to_string())]),
             Column::bool_col("active", vec![Some(true), Some(false)]),
-        ]).unwrap();
+        ])
+        .unwrap();
 
         // Row 0
         let resp = data_row_from_block(&block, 0);
@@ -809,26 +806,33 @@ mod tests {
 
     #[test]
     fn test_data_row_str_dict() {
-        let block = DataBlock::new(vec![
-            Column::str_dict("city",
-                vec![0, u32::MAX, 1],
-                vec!["NYC".to_string(), "LA".to_string()]),
-        ]).unwrap();
+        let block = DataBlock::new(vec![Column::str_dict(
+            "city",
+            vec![0, u32::MAX, 1],
+            vec!["NYC".to_string(), "LA".to_string()],
+        )])
+        .unwrap();
 
         let r0 = data_row_from_block(&block, 0);
         if let PgResponse::DataRow { values } = r0 {
             assert_eq!(values[0], Some(b"NYC".to_vec()));
-        } else { panic!("expected DataRow"); }
+        } else {
+            panic!("expected DataRow");
+        }
 
         let r1 = data_row_from_block(&block, 1);
         if let PgResponse::DataRow { values } = r1 {
             assert_eq!(values[0], None); // NULL
-        } else { panic!("expected DataRow"); }
+        } else {
+            panic!("expected DataRow");
+        }
 
         let r2 = data_row_from_block(&block, 2);
         if let PgResponse::DataRow { values } = r2 {
             assert_eq!(values[0], Some(b"LA".to_vec()));
-        } else { panic!("expected DataRow"); }
+        } else {
+            panic!("expected DataRow");
+        }
     }
 
     // ── Round-trip: write response → read bytes → verify ────────────────
@@ -851,8 +855,7 @@ mod tests {
     #[tokio::test]
     async fn test_write_ready_for_query() {
         let (mut client, mut server) = tcp_pair().await;
-        PgWireCodec::write_response(&mut server,
-            &PgResponse::ReadyForQuery { status: b'I' }).await.unwrap();
+        PgWireCodec::write_response(&mut server, &PgResponse::ReadyForQuery { status: b'I' }).await.unwrap();
         drop(server);
 
         let mut buf = Vec::new();
@@ -864,9 +867,9 @@ mod tests {
     #[tokio::test]
     async fn test_write_command_complete() {
         let (mut client, mut server) = tcp_pair().await;
-        PgWireCodec::write_response(&mut server, &PgResponse::CommandComplete {
-            tag: "SELECT 3".to_string(),
-        }).await.unwrap();
+        PgWireCodec::write_response(&mut server, &PgResponse::CommandComplete { tag: "SELECT 3".to_string() })
+            .await
+            .unwrap();
         drop(server);
 
         let mut buf = Vec::new();
@@ -881,11 +884,16 @@ mod tests {
     #[tokio::test]
     async fn test_write_error_response() {
         let (mut client, mut server) = tcp_pair().await;
-        PgWireCodec::write_response(&mut server, &PgResponse::ErrorResponse {
-            severity: "ERROR".to_string(),
-            message: "bad query".to_string(),
-            code: "42000".to_string(),
-        }).await.unwrap();
+        PgWireCodec::write_response(
+            &mut server,
+            &PgResponse::ErrorResponse {
+                severity: "ERROR".to_string(),
+                message: "bad query".to_string(),
+                code: "42000".to_string(),
+            },
+        )
+        .await
+        .unwrap();
         drop(server);
 
         let mut buf = Vec::new();
@@ -901,10 +909,9 @@ mod tests {
     async fn test_roundtrip_row_description_and_data_rows() {
         let block = DataBlock::new(vec![
             Column::int64("id", vec![Some(1), Some(2), Some(3)]),
-            Column::str_col("name", vec![
-                Some("alpha".into()), Some("beta".into()), Some("gamma".into()),
-            ]),
-        ]).unwrap();
+            Column::str_col("name", vec![Some("alpha".into()), Some("beta".into()), Some("gamma".into())]),
+        ])
+        .unwrap();
 
         let (mut client, mut server) = tcp_pair().await;
 
@@ -914,9 +921,12 @@ mod tests {
             let dr = data_row_from_block(&block, row);
             PgWireCodec::write_response(&mut server, &dr).await.unwrap();
         }
-        PgWireCodec::write_response(&mut server, &PgResponse::CommandComplete {
-            tag: format!("SELECT {}", block.num_rows),
-        }).await.unwrap();
+        PgWireCodec::write_response(
+            &mut server,
+            &PgResponse::CommandComplete { tag: format!("SELECT {}", block.num_rows) },
+        )
+        .await
+        .unwrap();
         drop(server);
 
         let mut buf = Vec::new();
@@ -931,8 +941,10 @@ mod tests {
         let mut c_count = 0;
         while pos < buf.len() {
             let tag = buf[pos];
-            if pos + 5 > buf.len() { break; }
-            let len = i32::from_be_bytes([buf[pos+1], buf[pos+2], buf[pos+3], buf[pos+4]]) as usize;
+            if pos + 5 > buf.len() {
+                break;
+            }
+            let len = i32::from_be_bytes([buf[pos + 1], buf[pos + 2], buf[pos + 3], buf[pos + 4]]) as usize;
             match tag {
                 b'D' => d_count += 1,
                 b'C' => c_count += 1,
@@ -947,10 +959,12 @@ mod tests {
     #[tokio::test]
     async fn test_roundtrip_parameter_status() {
         let (mut client, mut server) = tcp_pair().await;
-        PgWireCodec::write_response(&mut server, &PgResponse::ParameterStatus {
-            name: "server_encoding".into(),
-            value: "UTF8".into(),
-        }).await.unwrap();
+        PgWireCodec::write_response(
+            &mut server,
+            &PgResponse::ParameterStatus { name: "server_encoding".into(), value: "UTF8".into() },
+        )
+        .await
+        .unwrap();
         drop(server);
 
         let mut buf = Vec::new();
@@ -997,11 +1011,14 @@ mod tests {
         let (mut conn, _) = listener.accept().await.unwrap();
         let msg = PgWireCodec::read_message(&mut conn).await.unwrap();
 
-        assert_eq!(msg, PgMessage::Parse {
-            name: "stmt1".to_string(),
-            query: "SELECT $1".to_string(),
-            param_types: vec![PG_TYPE_INT8],
-        });
+        assert_eq!(
+            msg,
+            PgMessage::Parse {
+                name: "stmt1".to_string(),
+                query: "SELECT $1".to_string(),
+                param_types: vec![PG_TYPE_INT8],
+            }
+        );
         writer.await.unwrap();
     }
 

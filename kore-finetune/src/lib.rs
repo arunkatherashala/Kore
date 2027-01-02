@@ -71,9 +71,7 @@ pub struct FineTuner {
 impl FineTuner {
     pub fn new(config: FinetuneConfig) -> Self {
         let lora = match &config.method {
-            FinetuneMethod::LoRA { rank, alpha } => {
-                Some(LoRAAdapter::new(4096, 4096, *rank, *alpha))
-            }
+            FinetuneMethod::LoRA { rank, alpha } => Some(LoRAAdapter::new(4096, 4096, *rank, *alpha)),
             _ => None,
         };
 
@@ -105,9 +103,7 @@ impl FineTuner {
                     1.0
                 }
             }
-            FinetuneMethod::QLoRA { quant_bits, .. } => {
-                (*quant_bits as f32) / 32.0
-            }
+            FinetuneMethod::QLoRA { quant_bits, .. } => (*quant_bits as f32) / 32.0,
             _ => 1.0,
         }
     }

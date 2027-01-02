@@ -21,27 +21,27 @@
 //!    - SortMergeJoin             — large equi-join
 //!    - LocalAggFirst             — push aggregation before shuffle
 
-use kore_sql::ast::*;
 use kore_catalog::Catalog;
+use kore_sql::ast::*;
 
 pub mod physical;
 pub use physical::{
-    PhysicalPlan, Partitioning, AggMode, JoinStrategy, JoinCond,
-    plan_query, choose_join_strategy, choose_join_strategy_with_stats,
+    choose_join_strategy, choose_join_strategy_with_stats, plan_query, AggMode, JoinCond, JoinStrategy, Partitioning,
+    PhysicalPlan,
 };
 
 // ─── Rule trait ───────────────────────────────────────────────────────────────
 
 pub trait OptRule: Send + Sync {
     fn name(&self) -> &'static str;
-    fn apply(&self, query: &mut Query, catalog: &Catalog) -> bool;   // returns true if changed
+    fn apply(&self, query: &mut Query, catalog: &Catalog) -> bool; // returns true if changed
 }
 
 // ─── Optimizer ────────────────────────────────────────────────────────────────
 
 pub struct CatalystOptimizer {
-    rules:       Vec<Box<dyn OptRule>>,
-    max_passes:  usize,
+    rules: Vec<Box<dyn OptRule>>,
+    max_passes: usize,
 }
 
 impl CatalystOptimizer {
@@ -73,22 +73,30 @@ impl CatalystOptimizer {
                 }
             }
             report.passes += 1;
-            if !changed { break; }
+            if !changed {
+                break;
+            }
         }
         report
     }
 }
 
-impl Default for CatalystOptimizer { fn default() -> Self { Self::new() } }
+impl Default for CatalystOptimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct OptReport {
-    pub passes:      usize,
+    pub passes: usize,
     pub rules_fired: Vec<String>,
 }
 
 impl OptReport {
-    pub fn fired(&self, rule: &str) -> bool { self.rules_fired.iter().any(|r| r == rule) }
+    pub fn fired(&self, rule: &str) -> bool {
+        self.rules_fired.iter().any(|r| r == rule)
+    }
 }
 
 // ─── Rule implementations ─────────────────────────────────────────────────────
@@ -97,14 +105,22 @@ impl OptReport {
 
 pub struct ConstantFoldingRule;
 impl OptRule for ConstantFoldingRule {
-    fn name(&self) -> &'static str { "ConstantFolding" }
+    fn name(&self) -> &'static str {
+        "ConstantFolding"
+    }
     fn apply(&self, query: &mut Query, _: &Catalog) -> bool {
         let mut changed = false;
         if let Some(stmt) = &mut query.body {
-            if let Some(w) = &mut stmt.where_clause { changed |= fold_expr_mut(w); }
-            if let Some(h) = &mut stmt.having       { changed |= fold_expr_mut(h); }
+            if let Some(w) = &mut stmt.where_clause {
+                changed |= fold_expr_mut(w);
+            }
+            if let Some(h) = &mut stmt.having {
+                changed |= fold_expr_mut(h);
+            }
             for p in &mut stmt.projections {
-                if let Projection::Expr { expr, .. } = p { changed |= fold_expr_mut(expr); }
+                if let Projection::Expr { expr, .. } = p {
+                    changed |= fold_expr_mut(expr);
+                }
             }
         }
         changed
@@ -118,16 +134,23 @@ fn fold_expr_mut(expr: &mut Expr) -> bool {
             changed |= fold_expr_mut(left);
             changed |= fold_expr_mut(right);
             if let Some(folded) = try_fold_binop(op, left, right) {
-                *expr = folded; changed = true;
+                *expr = folded;
+                changed = true;
             }
         }
         Expr::Not(inner) => {
             changed |= fold_expr_mut(inner);
-            if let Expr::Bool(b) = inner.as_ref() { *expr = Expr::Bool(!b); changed = true; }
+            if let Expr::Bool(b) = inner.as_ref() {
+                *expr = Expr::Bool(!b);
+                changed = true;
+            }
         }
         Expr::IsNull(inner) => {
             fold_expr_mut(inner);
-            if matches!(inner.as_ref(), Expr::Null) { *expr = Expr::Bool(true); changed = true; }
+            if matches!(inner.as_ref(), Expr::Null) {
+                *expr = Expr::Bool(true);
+                changed = true;
+            }
         }
         _ => {}
     }
@@ -137,23 +160,31 @@ fn fold_expr_mut(expr: &mut Expr) -> bool {
 fn try_fold_binop(op: &BinOpKind, l: &Expr, r: &Expr) -> Option<Expr> {
     match (l, r) {
         (Expr::Int(a), Expr::Int(b)) => Some(match op {
-            BinOpKind::Add => Expr::Int(a + b),  BinOpKind::Sub => Expr::Int(a - b),
-            BinOpKind::Mul => Expr::Int(a * b),  BinOpKind::Div if *b != 0 => Expr::Int(a / b),
-            BinOpKind::Eq  => Expr::Bool(a == b), BinOpKind::Ne => Expr::Bool(a != b),
-            BinOpKind::Lt  => Expr::Bool(a < b),  BinOpKind::Le => Expr::Bool(a <= b),
-            BinOpKind::Gt  => Expr::Bool(a > b),  BinOpKind::Ge => Expr::Bool(a >= b),
+            BinOpKind::Add => Expr::Int(a + b),
+            BinOpKind::Sub => Expr::Int(a - b),
+            BinOpKind::Mul => Expr::Int(a * b),
+            BinOpKind::Div if *b != 0 => Expr::Int(a / b),
+            BinOpKind::Eq => Expr::Bool(a == b),
+            BinOpKind::Ne => Expr::Bool(a != b),
+            BinOpKind::Lt => Expr::Bool(a < b),
+            BinOpKind::Le => Expr::Bool(a <= b),
+            BinOpKind::Gt => Expr::Bool(a > b),
+            BinOpKind::Ge => Expr::Bool(a >= b),
             _ => return None,
         }),
         (Expr::Float(a), Expr::Float(b)) => Some(match op {
-            BinOpKind::Add => Expr::Float(a + b), BinOpKind::Sub => Expr::Float(a - b),
-            BinOpKind::Mul => Expr::Float(a * b), BinOpKind::Div => Expr::Float(a / b),
-            BinOpKind::Eq  => Expr::Bool((a-b).abs() < 1e-10),
-            BinOpKind::Lt  => Expr::Bool(a < b),  BinOpKind::Gt => Expr::Bool(a > b),
+            BinOpKind::Add => Expr::Float(a + b),
+            BinOpKind::Sub => Expr::Float(a - b),
+            BinOpKind::Mul => Expr::Float(a * b),
+            BinOpKind::Div => Expr::Float(a / b),
+            BinOpKind::Eq => Expr::Bool((a - b).abs() < 1e-10),
+            BinOpKind::Lt => Expr::Bool(a < b),
+            BinOpKind::Gt => Expr::Bool(a > b),
             _ => return None,
         }),
         (Expr::Bool(a), Expr::Bool(b)) => Some(match op {
             BinOpKind::And => Expr::Bool(*a && *b),
-            BinOpKind::Or  => Expr::Bool(*a || *b),
+            BinOpKind::Or => Expr::Bool(*a || *b),
             _ => return None,
         }),
         _ => None,
@@ -164,11 +195,15 @@ fn try_fold_binop(op: &BinOpKind, l: &Expr, r: &Expr) -> Option<Expr> {
 
 pub struct BooleanSimplifyRule;
 impl OptRule for BooleanSimplifyRule {
-    fn name(&self) -> &'static str { "BooleanSimplification" }
+    fn name(&self) -> &'static str {
+        "BooleanSimplification"
+    }
     fn apply(&self, query: &mut Query, _: &Catalog) -> bool {
         let mut changed = false;
         if let Some(stmt) = &mut query.body {
-            if let Some(w) = &mut stmt.where_clause { changed |= simplify_bool(w); }
+            if let Some(w) = &mut stmt.where_clause {
+                changed |= simplify_bool(w);
+            }
         }
         changed
     }
@@ -178,28 +213,55 @@ fn simplify_bool(expr: &mut Expr) -> bool {
     let mut changed = false;
     match expr {
         Expr::BinOp { op: BinOpKind::And, left, right } => {
-            changed |= simplify_bool(left); changed |= simplify_bool(right);
+            changed |= simplify_bool(left);
+            changed |= simplify_bool(right);
             match (left.as_ref(), right.as_ref()) {
-                (Expr::Bool(false), _) | (_, Expr::Bool(false)) => { *expr = Expr::Bool(false); return true; }
-                (Expr::Bool(true),  _) => { *expr = *right.clone(); return true; }
-                (_, Expr::Bool(true))  => { *expr = *left.clone();  return true; }
+                (Expr::Bool(false), _) | (_, Expr::Bool(false)) => {
+                    *expr = Expr::Bool(false);
+                    return true;
+                }
+                (Expr::Bool(true), _) => {
+                    *expr = *right.clone();
+                    return true;
+                }
+                (_, Expr::Bool(true)) => {
+                    *expr = *left.clone();
+                    return true;
+                }
                 _ => {}
             }
         }
         Expr::BinOp { op: BinOpKind::Or, left, right } => {
-            changed |= simplify_bool(left); changed |= simplify_bool(right);
+            changed |= simplify_bool(left);
+            changed |= simplify_bool(right);
             match (left.as_ref(), right.as_ref()) {
-                (Expr::Bool(true),  _) | (_, Expr::Bool(true))  => { *expr = Expr::Bool(true);  return true; }
-                (Expr::Bool(false), _) => { *expr = *right.clone(); return true; }
-                (_, Expr::Bool(false)) => { *expr = *left.clone();  return true; }
+                (Expr::Bool(true), _) | (_, Expr::Bool(true)) => {
+                    *expr = Expr::Bool(true);
+                    return true;
+                }
+                (Expr::Bool(false), _) => {
+                    *expr = *right.clone();
+                    return true;
+                }
+                (_, Expr::Bool(false)) => {
+                    *expr = *left.clone();
+                    return true;
+                }
                 _ => {}
             }
         }
         Expr::Not(inner) => {
             changed |= simplify_bool(inner);
             match inner.as_ref() {
-                Expr::Bool(b) => { let v = !b; *expr = Expr::Bool(v); return true; }
-                Expr::Not(inner2) => { *expr = *inner2.clone(); return true; } // NOT NOT x = x
+                Expr::Bool(b) => {
+                    let v = !b;
+                    *expr = Expr::Bool(v);
+                    return true;
+                }
+                Expr::Not(inner2) => {
+                    *expr = *inner2.clone();
+                    return true;
+                } // NOT NOT x = x
                 _ => {}
             }
         }
@@ -212,11 +274,15 @@ fn simplify_bool(expr: &mut Expr) -> bool {
 
 pub struct NullPropagationRule;
 impl OptRule for NullPropagationRule {
-    fn name(&self) -> &'static str { "NullPropagation" }
+    fn name(&self) -> &'static str {
+        "NullPropagation"
+    }
     fn apply(&self, query: &mut Query, _: &Catalog) -> bool {
         let mut changed = false;
         if let Some(stmt) = &mut query.body {
-            if let Some(w) = &mut stmt.where_clause { changed |= propagate_null(w); }
+            if let Some(w) = &mut stmt.where_clause {
+                changed |= propagate_null(w);
+            }
         }
         changed
     }
@@ -239,10 +305,16 @@ fn propagate_null(expr: &mut Expr) -> bool {
 
 pub struct PredicatePushdownRule;
 impl OptRule for PredicatePushdownRule {
-    fn name(&self) -> &'static str { "PredicatePushdown" }
+    fn name(&self) -> &'static str {
+        "PredicatePushdown"
+    }
     fn apply(&self, query: &mut Query, _catalog: &Catalog) -> bool {
-        let Some(stmt) = &mut query.body else { return false; };
-        if stmt.joins.is_empty() { return false; }
+        let Some(stmt) = &mut query.body else {
+            return false;
+        };
+        if stmt.joins.is_empty() {
+            return false;
+        }
         let where_clause = match stmt.where_clause.take() {
             Some(w) => w,
             None => return false,
@@ -250,9 +322,8 @@ impl OptRule for PredicatePushdownRule {
 
         let from_name = stmt.from.name.clone();
         let from_alias = stmt.from.alias.clone();
-        let join_tables: Vec<(String, Option<String>)> = stmt.joins.iter()
-            .map(|j| (j.table.name.clone(), j.table.alias.clone()))
-            .collect();
+        let join_tables: Vec<(String, Option<String>)> =
+            stmt.joins.iter().map(|j| (j.table.name.clone(), j.table.alias.clone())).collect();
 
         let conjuncts = split_conjunction(where_clause);
         let mut remaining = Vec::new();
@@ -265,12 +336,11 @@ impl OptRule for PredicatePushdownRule {
                 continue;
             }
 
-            let refers_to_from = refs.iter().any(|r| {
-                r == &from_name || from_alias.as_deref() == Some(r)
-            });
-            let refers_to_join = join_tables.iter().enumerate().find(|(_, (name, alias))| {
-                refs.iter().any(|r| r == name || alias.as_deref() == Some(r))
-            });
+            let refers_to_from = refs.iter().any(|r| r == &from_name || from_alias.as_deref() == Some(r));
+            let refers_to_join = join_tables
+                .iter()
+                .enumerate()
+                .find(|(_, (name, alias))| refs.iter().any(|r| r == name || alias.as_deref() == Some(r)));
 
             if refs.len() == 1 || (refers_to_from && refers_to_join.is_none()) {
                 if refers_to_from && !refers_to_join.is_some() {
@@ -306,7 +376,9 @@ fn split_conjunction(expr: Expr) -> Vec<Expr> {
 }
 
 fn rebuild_conjunction(mut parts: Vec<Expr>) -> Option<Expr> {
-    if parts.is_empty() { return None; }
+    if parts.is_empty() {
+        return None;
+    }
     let mut result = parts.remove(0);
     for p in parts {
         result = Expr::BinOp { op: BinOpKind::And, left: Box::new(result), right: Box::new(p) };
@@ -324,7 +396,9 @@ fn collect_table_refs(expr: &Expr) -> Vec<String> {
 
 fn collect_table_refs_inner(expr: &Expr, refs: &mut Vec<String>) {
     match expr {
-        Expr::QualCol(table, _) => { refs.push(table.clone()); }
+        Expr::QualCol(table, _) => {
+            refs.push(table.clone());
+        }
         Expr::BinOp { left, right, .. } => {
             collect_table_refs_inner(left, refs);
             collect_table_refs_inner(right, refs);
@@ -339,10 +413,14 @@ fn collect_table_refs_inner(expr: &Expr, refs: &mut Vec<String>) {
 
 pub struct ProjectionPruningRule;
 impl OptRule for ProjectionPruningRule {
-    fn name(&self) -> &'static str { "ProjectionPruning" }
+    fn name(&self) -> &'static str {
+        "ProjectionPruning"
+    }
     fn apply(&self, query: &mut Query, _: &Catalog) -> bool {
         // Remove duplicate projections
-        let Some(stmt) = &mut query.body else { return false; };
+        let Some(stmt) = &mut query.body else {
+            return false;
+        };
         let before = stmt.projections.len();
         let mut seen = std::collections::HashSet::new();
         stmt.projections.retain(|p| {
@@ -357,9 +435,13 @@ impl OptRule for ProjectionPruningRule {
 
 pub struct LimitPushdownRule;
 impl OptRule for LimitPushdownRule {
-    fn name(&self) -> &'static str { "LimitPushdown" }
+    fn name(&self) -> &'static str {
+        "LimitPushdown"
+    }
     fn apply(&self, query: &mut Query, _: &Catalog) -> bool {
-        let Some(stmt) = &mut query.body else { return false; };
+        let Some(stmt) = &mut query.body else {
+            return false;
+        };
         let limit = match stmt.limit {
             Some(n) => n,
             None => return false,
@@ -367,11 +449,7 @@ impl OptRule for LimitPushdownRule {
 
         // Simple case: no ORDER BY, no GROUP BY, no JOINs, no HAVING →
         // mark scan_limit for early termination at the scan stage.
-        if stmt.order_by.is_empty()
-            && stmt.group_by.is_empty()
-            && stmt.joins.is_empty()
-            && stmt.having.is_none()
-        {
+        if stmt.order_by.is_empty() && stmt.group_by.is_empty() && stmt.joins.is_empty() && stmt.having.is_none() {
             if stmt.scan_limit.is_none() {
                 stmt.scan_limit = Some(limit);
                 return true;
@@ -401,10 +479,16 @@ impl OptRule for LimitPushdownRule {
 
 pub struct JoinReorderRule;
 impl OptRule for JoinReorderRule {
-    fn name(&self) -> &'static str { "JoinReorder" }
+    fn name(&self) -> &'static str {
+        "JoinReorder"
+    }
     fn apply(&self, query: &mut Query, catalog: &Catalog) -> bool {
-        let Some(stmt) = &mut query.body else { return false; };
-        if stmt.joins.is_empty() { return false; }
+        let Some(stmt) = &mut query.body else {
+            return false;
+        };
+        if stmt.joins.is_empty() {
+            return false;
+        }
 
         let mut changed = false;
         let mut i = 0;
@@ -434,16 +518,18 @@ impl OptRule for JoinReorderRule {
 /// Estimated cost of executing a query given catalog statistics.
 #[derive(Debug, Clone, Default)]
 pub struct QueryCost {
-    pub estimated_rows:    usize,
-    pub estimated_bytes:   usize,
-    pub join_cost:         f64,
-    pub scan_cost:         f64,
-    pub agg_cost:          f64,
-    pub total:             f64,
+    pub estimated_rows: usize,
+    pub estimated_bytes: usize,
+    pub join_cost: f64,
+    pub scan_cost: f64,
+    pub agg_cost: f64,
+    pub total: f64,
 }
 
 pub fn estimate_cost(query: &Query, catalog: &Catalog) -> QueryCost {
-    let Some(stmt) = &query.body else { return QueryCost::default(); };
+    let Some(stmt) = &query.body else {
+        return QueryCost::default();
+    };
 
     let base_rows = catalog.get(&stmt.from.name).map(|m| m.row_count).unwrap_or(1000);
 
@@ -476,12 +562,12 @@ pub fn estimate_cost(query: &Query, catalog: &Catalog) -> QueryCost {
     let agg_rows = if !stmt.group_by.is_empty() { join_rows / 10 } else { join_rows };
     let agg_rows = agg_rows.max(1);
 
-    let scan_cost  = base_rows as f64 * 0.001;
-    let join_cost  = stmt.joins.len() as f64 * join_rows as f64 * 0.01;
-    let agg_cost   = if !stmt.group_by.is_empty() { agg_rows as f64 * 0.05 } else { 0.0 };
+    let scan_cost = base_rows as f64 * 0.001;
+    let join_cost = stmt.joins.len() as f64 * join_rows as f64 * 0.01;
+    let agg_cost = if !stmt.group_by.is_empty() { agg_rows as f64 * 0.05 } else { 0.0 };
 
     QueryCost {
-        estimated_rows:  agg_rows,
+        estimated_rows: agg_rows,
         estimated_bytes: agg_rows * 64,
         scan_cost,
         join_cost,
@@ -505,10 +591,8 @@ fn estimate_where_selectivity(expr: &Expr, from_table: &str, catalog: &Catalog) 
             (l + r - l * r).min(1.0)
         }
         Expr::BinOp { op, left, right } => {
-            let col_name = extract_col_name(left)
-                .or_else(|| extract_col_name(right));
-            let literal = extract_numeric_literal(right)
-                .or_else(|| extract_numeric_literal(left));
+            let col_name = extract_col_name(left).or_else(|| extract_col_name(right));
+            let literal = extract_numeric_literal(right).or_else(|| extract_numeric_literal(left));
 
             if let (Some(col), Some(val)) = (col_name, literal) {
                 let (lo, hi) = match op {
@@ -633,24 +717,20 @@ impl DynamicPruning {
             negated: false,
         };
 
-        let old = std::mem::replace(plan, PhysicalPlan::Scan {
-            table: String::new(), projected_cols: None, pushed_filter: None, est_rows: 0,
-        });
-        *plan = PhysicalPlan::Filter {
-            predicate: in_expr,
-            input: Box::new(old),
-        };
+        let old = std::mem::replace(
+            plan,
+            PhysicalPlan::Scan { table: String::new(), projected_cols: None, pushed_filter: None, est_rows: 0 },
+        );
+        *plan = PhysicalPlan::Filter { predicate: in_expr, input: Box::new(old) };
     }
 
     /// Try to inject from explicit build-side data.
     /// Given actual dimension table data, extract the keys matching a filter
     /// and inject an InList on the probe side.
-    pub fn try_inject_from_data(
-        probe_plan: &mut PhysicalPlan,
-        probe_join_col: &str,
-        dim_keys: &[i64],
-    ) -> bool {
-        if dim_keys.is_empty() { return false; }
+    pub fn try_inject_from_data(probe_plan: &mut PhysicalPlan, probe_join_col: &str, dim_keys: &[i64]) -> bool {
+        if dim_keys.is_empty() {
+            return false;
+        }
         let in_expr = Expr::In {
             expr: Box::new(if probe_join_col.contains('.') {
                 let parts: Vec<&str> = probe_join_col.splitn(2, '.').collect();
@@ -661,13 +741,11 @@ impl DynamicPruning {
             values: dim_keys.iter().map(|k| Expr::Int(*k)).collect(),
             negated: false,
         };
-        let old = std::mem::replace(probe_plan, PhysicalPlan::Scan {
-            table: String::new(), projected_cols: None, pushed_filter: None, est_rows: 0,
-        });
-        *probe_plan = PhysicalPlan::Filter {
-            predicate: in_expr,
-            input: Box::new(old),
-        };
+        let old = std::mem::replace(
+            probe_plan,
+            PhysicalPlan::Scan { table: String::new(), projected_cols: None, pushed_filter: None, est_rows: 0 },
+        );
+        *probe_plan = PhysicalPlan::Filter { predicate: in_expr, input: Box::new(old) };
         true
     }
 }
@@ -704,10 +782,7 @@ impl RuntimeFilter {
     /// Wrap a scan plan node with a RuntimeFiltered node that applies
     /// this Bloom filter.
     pub fn wrap_plan(keys: &[i64], scan: PhysicalPlan) -> PhysicalPlan {
-        PhysicalPlan::RuntimeFiltered {
-            input: Box::new(scan),
-            build_keys: keys.to_vec(),
-        }
+        PhysicalPlan::RuntimeFiltered { input: Box::new(scan), build_keys: keys.to_vec() }
     }
 
     /// Filter a slice of probe keys, returning only those that might match.
@@ -721,8 +796,8 @@ impl RuntimeFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kore_core::{Column, ColumnData, DataBlock};
     use kore_catalog::Catalog;
+    use kore_core::{Column, ColumnData, DataBlock};
     use kore_sql::parser::parse_query;
 
     fn make_catalog() -> Catalog {
@@ -731,12 +806,10 @@ mod tests {
             num_rows: 1_000_000,
             columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
         };
-        let small = DataBlock {
-            num_rows: 100,
-            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
-        };
+        let small =
+            DataBlock { num_rows: 100, columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }] };
         cat.analyze("orders", &big);
-        cat.analyze("users",  &small);
+        cat.analyze("users", &small);
         cat
     }
 
@@ -794,9 +867,8 @@ mod tests {
 
     #[test]
     fn test_predicate_pushdown_single_table_pred() {
-        let mut q = parse_query(
-            "SELECT * FROM orders JOIN users ON orders.id = users.id WHERE orders.amount > 100"
-        ).unwrap();
+        let mut q =
+            parse_query("SELECT * FROM orders JOIN users ON orders.id = users.id WHERE orders.amount > 100").unwrap();
         let cat = make_catalog();
         let rule = PredicatePushdownRule;
         let changed = rule.apply(&mut q, &cat);
@@ -810,9 +882,8 @@ mod tests {
 
     #[test]
     fn test_predicate_pushdown_join_side_pred() {
-        let mut q = parse_query(
-            "SELECT * FROM orders JOIN users ON orders.id = users.id WHERE users.name = 'Alice'"
-        ).unwrap();
+        let mut q =
+            parse_query("SELECT * FROM orders JOIN users ON orders.id = users.id WHERE users.name = 'Alice'").unwrap();
         let cat = make_catalog();
         let rule = PredicatePushdownRule;
         let changed = rule.apply(&mut q, &cat);
@@ -824,8 +895,9 @@ mod tests {
     #[test]
     fn test_predicate_pushdown_conjunction_split() {
         let mut q = parse_query(
-            "SELECT * FROM orders JOIN users ON orders.id = users.id WHERE orders.amount > 100 AND users.name = 'Bob'"
-        ).unwrap();
+            "SELECT * FROM orders JOIN users ON orders.id = users.id WHERE orders.amount > 100 AND users.name = 'Bob'",
+        )
+        .unwrap();
         let cat = make_catalog();
         let rule = PredicatePushdownRule;
         let changed = rule.apply(&mut q, &cat);
@@ -854,9 +926,7 @@ mod tests {
         // Actually: build side = right; if right is LARGER we swap.
         // orders(1M) JOIN users(100) → right is smaller, no swap needed.
         // Let's test the opposite: FROM users JOIN orders → right(orders)=1M > left(users)=100
-        let mut q = parse_query(
-            "SELECT * FROM users JOIN orders ON users.id = orders.id"
-        ).unwrap();
+        let mut q = parse_query("SELECT * FROM users JOIN orders ON users.id = orders.id").unwrap();
         let cat = make_catalog();
         let rule = JoinReorderRule;
         let changed = rule.apply(&mut q, &cat);
@@ -870,9 +940,7 @@ mod tests {
     #[test]
     fn test_join_reorder_no_swap_when_optimal() {
         // FROM orders(1M) JOIN users(100): right side is smaller → already optimal
-        let mut q = parse_query(
-            "SELECT * FROM orders JOIN users ON orders.id = users.id"
-        ).unwrap();
+        let mut q = parse_query("SELECT * FROM orders JOIN users ON orders.id = users.id").unwrap();
         let cat = make_catalog();
         let rule = JoinReorderRule;
         let changed = rule.apply(&mut q, &cat);
@@ -881,9 +949,7 @@ mod tests {
 
     #[test]
     fn test_join_reorder_swaps_on_columns() {
-        let mut q = parse_query(
-            "SELECT * FROM users JOIN orders ON users.uid = orders.uid"
-        ).unwrap();
+        let mut q = parse_query("SELECT * FROM users JOIN orders ON users.uid = orders.uid").unwrap();
         let cat = make_catalog();
         let rule = JoinReorderRule;
         rule.apply(&mut q, &cat);
@@ -917,9 +983,7 @@ mod tests {
 
     #[test]
     fn test_limit_pushdown_no_fire_with_joins() {
-        let mut q = parse_query(
-            "SELECT * FROM orders JOIN users ON orders.id = users.id LIMIT 10"
-        ).unwrap();
+        let mut q = parse_query("SELECT * FROM orders JOIN users ON orders.id = users.id LIMIT 10").unwrap();
         let cat = Catalog::new();
         let rule = LimitPushdownRule;
         let changed = rule.apply(&mut q, &cat);
@@ -959,72 +1023,56 @@ mod tests {
 
     #[test]
     fn test_dynamic_pruning_injects_inlist_filter() {
-        let mut scan = PhysicalPlan::Scan {
-            table: "fact".into(),
-            projected_cols: None,
-            pushed_filter: None,
-            est_rows: 1_000_000,
-        };
+        let mut scan =
+            PhysicalPlan::Scan { table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000_000 };
         let dim_keys = vec![1, 2, 3];
-        let injected = DynamicPruning::try_inject_from_data(
-            &mut scan, "fact.key", &dim_keys,
-        );
+        let injected = DynamicPruning::try_inject_from_data(&mut scan, "fact.key", &dim_keys);
         assert!(injected, "Should inject IN list filter");
         match &scan {
-            PhysicalPlan::Filter { predicate, .. } => {
-                match predicate {
-                    Expr::In { values, negated, .. } => {
-                        assert!(!negated);
-                        assert_eq!(values.len(), 3);
-                    }
-                    other => panic!("Expected In expr, got: {other:?}"),
+            PhysicalPlan::Filter { predicate, .. } => match predicate {
+                Expr::In { values, negated, .. } => {
+                    assert!(!negated);
+                    assert_eq!(values.len(), 3);
                 }
-            }
+                other => panic!("Expected In expr, got: {other:?}"),
+            },
             other => panic!("Expected Filter node, got: {}", other.explain()),
         }
     }
 
     #[test]
     fn test_dynamic_pruning_reduces_scan_rows() {
-        let scan = PhysicalPlan::Scan {
-            table: "fact".into(),
-            projected_cols: None,
-            pushed_filter: None,
-            est_rows: 1_000_000,
-        };
+        let scan =
+            PhysicalPlan::Scan { table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000_000 };
         let original_rows = scan.est_rows();
 
-        let mut scan2 = PhysicalPlan::Scan {
-            table: "fact".into(),
-            projected_cols: None,
-            pushed_filter: None,
-            est_rows: 1_000_000,
-        };
+        let mut scan2 =
+            PhysicalPlan::Scan { table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000_000 };
         DynamicPruning::try_inject_from_data(&mut scan2, "key", &[1, 2, 3]);
         let after_rows = scan2.est_rows();
-        assert!(after_rows < original_rows,
-            "Pruned plan should have fewer estimated rows: {} vs {}", after_rows, original_rows);
+        assert!(
+            after_rows < original_rows,
+            "Pruned plan should have fewer estimated rows: {} vs {}",
+            after_rows,
+            original_rows
+        );
     }
 
     #[test]
     fn test_dynamic_pruning_empty_keys_no_inject() {
-        let mut scan = PhysicalPlan::Scan {
-            table: "fact".into(),
-            projected_cols: None,
-            pushed_filter: None,
-            est_rows: 1000,
-        };
+        let mut scan =
+            PhysicalPlan::Scan { table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1000 };
         let injected = DynamicPruning::try_inject_from_data(&mut scan, "key", &[]);
         assert!(!injected, "Should not inject for empty key set");
     }
 
     #[test]
     fn test_dynamic_pruning_on_join_plan() {
-        let left = PhysicalPlan::Scan {
-            table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000_000,
-        };
+        let left =
+            PhysicalPlan::Scan { table: "fact".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000_000 };
         let right = PhysicalPlan::Scan {
-            table: "dim".into(), projected_cols: None,
+            table: "dim".into(),
+            projected_cols: None,
             pushed_filter: Some(Expr::BinOp {
                 op: BinOpKind::Eq,
                 left: Box::new(Expr::Col("category".into())),
@@ -1035,7 +1083,7 @@ mod tests {
         let mut plan = PhysicalPlan::Join {
             strategy: JoinStrategy::BroadcastHash,
             join_type: JoinKind::Inner,
-            left:  Box::new(left),
+            left: Box::new(left),
             right: Box::new(right),
             on: vec![JoinCond { left_col: "fact.key".into(), right_col: "dim.key".into() }],
         };
@@ -1062,9 +1110,12 @@ mod tests {
 
         let probe_keys: Vec<i64> = (0..1000).collect();
         let filtered = rf.filter_keys(&probe_keys);
-        assert!(filtered.len() < probe_keys.len(),
+        assert!(
+            filtered.len() < probe_keys.len(),
             "Filtered keys ({}) should be fewer than probe keys ({})",
-            filtered.len(), probe_keys.len());
+            filtered.len(),
+            probe_keys.len()
+        );
         for &k in &build_keys {
             assert!(filtered.contains(&k), "Build key {k} must pass the filter");
         }
@@ -1072,9 +1123,8 @@ mod tests {
 
     #[test]
     fn test_runtime_filter_wrap_plan() {
-        let scan = PhysicalPlan::Scan {
-            table: "probe".into(), projected_cols: None, pushed_filter: None, est_rows: 10_000,
-        };
+        let scan =
+            PhysicalPlan::Scan { table: "probe".into(), projected_cols: None, pushed_filter: None, est_rows: 10_000 };
         let wrapped = RuntimeFilter::wrap_plan(&[1, 2, 3], scan);
         match &wrapped {
             PhysicalPlan::RuntimeFiltered { build_keys, .. } => {
@@ -1100,17 +1150,12 @@ mod tests {
         let mut cat = Catalog::new();
         let small = DataBlock {
             num_rows: 100,
-            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(
-                (0..100).map(|i| Some(i)).collect()
-            )}],
+            columns: vec![Column { name: "id".into(), data: ColumnData::Int64((0..100).map(|i| Some(i)).collect()) }],
         };
         cat.analyze("small_dim", &small);
         let meta = cat.get("small_dim").unwrap();
-        let strategy = choose_join_strategy_with_stats(
-            1_000_000, 100, None, Some(meta), Some("id"),
-        );
-        assert_eq!(strategy, JoinStrategy::BroadcastHash,
-            "Small table should get BroadcastHash");
+        let strategy = choose_join_strategy_with_stats(1_000_000, 100, None, Some(meta), Some("id"));
+        assert_eq!(strategy, JoinStrategy::BroadcastHash, "Small table should get BroadcastHash");
     }
 
     #[test]
@@ -1118,45 +1163,44 @@ mod tests {
         let mut cat = Catalog::new();
         let big = DataBlock {
             num_rows: 500_000,
-            columns: vec![Column { name: "uid".into(), data: ColumnData::Int64(
-                (0..500_000).map(|i| Some(i as i64)).collect()
-            )}],
+            columns: vec![Column {
+                name: "uid".into(),
+                data: ColumnData::Int64((0..500_000).map(|i| Some(i as i64)).collect()),
+            }],
         };
         cat.analyze("users", &big);
         let meta = cat.get("users").unwrap();
-        let strategy = choose_join_strategy_with_stats(
-            500_000, 500_000, Some(meta), Some(meta), Some("uid"),
-        );
-        assert_eq!(strategy, JoinStrategy::ShuffleHash,
-            "High NDV should get ShuffleHash");
+        let strategy = choose_join_strategy_with_stats(500_000, 500_000, Some(meta), Some(meta), Some("uid"));
+        assert_eq!(strategy, JoinStrategy::ShuffleHash, "High NDV should get ShuffleHash");
     }
 
     #[test]
     fn test_strategy_skewed_hash_for_skewed_data() {
-        use kore_catalog::{Histogram, HistBucket};
+        use kore_catalog::{HistBucket, Histogram};
         let mut cat = Catalog::new();
         let mut data: Vec<i64> = Vec::new();
-        for _ in 0..9000 { data.push(1); }
-        for i in 1..1000 { data.push(i + 1); }
+        for _ in 0..9000 {
+            data.push(1);
+        }
+        for i in 1..1000 {
+            data.push(i + 1);
+        }
         let block = DataBlock {
             num_rows: data.len(),
-            columns: vec![Column { name: "key".into(), data: ColumnData::Int64(
-                data.iter().map(|v| Some(*v)).collect()
-            )}],
+            columns: vec![Column {
+                name: "key".into(),
+                data: ColumnData::Int64(data.iter().map(|v| Some(*v)).collect()),
+            }],
         };
         cat.analyze("skewed", &block);
         let meta = cat.get("skewed").unwrap();
-        let strategy = choose_join_strategy_with_stats(
-            10_000, 10_000, Some(meta), Some(meta), Some("key"),
-        );
-        assert_eq!(strategy, JoinStrategy::SkewedHash,
-            "Skewed data should get SkewedHash");
+        let strategy = choose_join_strategy_with_stats(10_000, 10_000, Some(meta), Some(meta), Some("key"));
+        assert_eq!(strategy, JoinStrategy::SkewedHash, "Skewed data should get SkewedHash");
     }
 
     #[test]
     fn test_strategy_fallback_without_stats() {
         let s = choose_join_strategy_with_stats(5_000_000, 3_000_000, None, None, None);
-        assert_eq!(s, JoinStrategy::ShuffleHash,
-            "Without stats, mid-range tables should get ShuffleHash");
+        assert_eq!(s, JoinStrategy::ShuffleHash, "Without stats, mid-range tables should get ShuffleHash");
     }
 }

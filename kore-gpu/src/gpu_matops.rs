@@ -5,26 +5,20 @@
 /// Matrix (row-major, [n_rows × n_cols])
 #[derive(Debug, Clone)]
 pub struct GpuMatrix {
-    pub shape:  (usize, usize),      // (rows, cols)
-    pub data:   Vec<f32>,            // Row-major data
+    pub shape: (usize, usize), // (rows, cols)
+    pub data: Vec<f32>,        // Row-major data
 }
 
 impl GpuMatrix {
     pub fn new(rows: usize, cols: usize) -> Self {
-        Self {
-            shape: (rows, cols),
-            data: vec![0.0; rows * cols],
-        }
+        Self { shape: (rows, cols), data: vec![0.0; rows * cols] }
     }
 
     pub fn from_vec(data: Vec<f32>, rows: usize, cols: usize) -> Option<Self> {
         if data.len() != rows * cols {
             return None;
         }
-        Some(Self {
-            shape: (rows, cols),
-            data,
-        })
+        Some(Self { shape: (rows, cols), data })
     }
 
     pub fn get(&self, i: usize, j: usize) -> f32 {
@@ -41,23 +35,27 @@ impl GpuMatrix {
         }
     }
 
-    pub fn rows(&self) -> usize { self.shape.0 }
-    pub fn cols(&self) -> usize { self.shape.1 }
+    pub fn rows(&self) -> usize {
+        self.shape.0
+    }
+    pub fn cols(&self) -> usize {
+        self.shape.1
+    }
 }
 
 // ─── GEMM: C := α A B + β C ─────────────────────────────────────────────────────
 
 /// General Matrix-Matrix Multiplication: C = α AB + β C
-/// 
+///
 /// Computes C[i,k] = α * Σ_j A[i,j] * B[j,k] + β * C[i,k]
-/// 
+///
 /// When β=0, overwrites C. When β=1, accumulates.
 /// Expected GPU speedup: 10-50× vs CPU (memory bandwidth limited for small matrices,
 /// compute-bound for large matrices).
 pub fn gemm(
     alpha: f32,
-    a: &GpuMatrix,  // [m × n]
-    b: &GpuMatrix,  // [n × k]
+    a: &GpuMatrix, // [m × n]
+    b: &GpuMatrix, // [n × k]
     beta: f32,
     c: &mut GpuMatrix, // [m × k]
 ) -> Result<(), String> {
@@ -116,11 +114,11 @@ pub fn gemm(
 // ─── Batch Normalization ────────────────────────────────────────────────────────
 
 /// Batch normalization: (X - E[X]) / sqrt(Var[X] + eps)
-/// 
+///
 /// X: [batch_size × features]
 /// Returns: normalized X
 pub fn batch_norm(
-    x: &GpuMatrix,  // [batch_size × n_features]
+    x: &GpuMatrix, // [batch_size × n_features]
     eps: f32,
 ) -> Result<GpuMatrix, String> {
     let (batch_size, n_features) = x.shape;
@@ -198,7 +196,7 @@ pub fn sigmoid_grad(x: &GpuMatrix) -> GpuMatrix {
 /// Softmax per row: exp(x) / sum(exp(x))
 pub fn softmax(x: &mut GpuMatrix) {
     let (n_rows, n_cols) = x.shape;
-    
+
     for i in 0..n_rows {
         // Find max for numerical stability
         let mut max_val = f32::NEG_INFINITY;
@@ -246,9 +244,7 @@ pub fn hadamard(a: &GpuMatrix, b: &GpuMatrix) -> Result<GpuMatrix, String> {
     }
 
     let mut result = a.clone();
-    result.data.iter_mut()
-        .zip(b.data.iter())
-        .for_each(|(r, &b_val)| *r *= b_val);
+    result.data.iter_mut().zip(b.data.iter()).for_each(|(r, &b_val)| *r *= b_val);
 
     Ok(result)
 }
@@ -260,9 +256,7 @@ pub fn add(a: &GpuMatrix, b: &GpuMatrix) -> Result<GpuMatrix, String> {
     }
 
     let mut result = a.clone();
-    result.data.iter_mut()
-        .zip(b.data.iter())
-        .for_each(|(r, &b_val)| *r += b_val);
+    result.data.iter_mut().zip(b.data.iter()).for_each(|(r, &b_val)| *r += b_val);
 
     Ok(result)
 }
@@ -285,7 +279,7 @@ mod tests {
         let mut c = GpuMatrix::new(2, 2);
 
         gemm(1.0, &a, &b, 0.0, &mut c).unwrap();
-        
+
         // A @ B = [[1*5 + 2*7, 1*6 + 2*8], [3*5 + 4*7, 3*6 + 4*8]]
         //       = [[19, 22], [43, 50]]
         assert_eq!(c.get(0, 0), 19.0);

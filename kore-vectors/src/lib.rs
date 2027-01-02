@@ -34,13 +34,7 @@ impl DistanceMetric {
     /// Calculate distance between two vectors
     pub fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
         match self {
-            DistanceMetric::Euclidean => {
-                a.iter()
-                    .zip(b.iter())
-                    .map(|(x, y)| (x - y).powi(2))
-                    .sum::<f32>()
-                    .sqrt()
-            }
+            DistanceMetric::Euclidean => a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt(),
             DistanceMetric::Cosine => {
                 let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
                 let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -51,15 +45,8 @@ impl DistanceMetric {
                     1.0 - (dot / (norm_a * norm_b))
                 }
             }
-            DistanceMetric::DotProduct => {
-                a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
-            }
-            DistanceMetric::Hamming => {
-                a.iter()
-                    .zip(b.iter())
-                    .filter(|(x, y)| x != y)
-                    .count() as f32
-            }
+            DistanceMetric::DotProduct => a.iter().zip(b.iter()).map(|(x, y)| x * y).sum(),
+            DistanceMetric::Hamming => a.iter().zip(b.iter()).filter(|(x, y)| x != y).count() as f32,
         }
     }
 }
@@ -107,11 +94,7 @@ impl VectorDB {
 
         // Initialize HNSW node
         let level = ((-self.ml * (rand::random::<f32>()).ln()).ceil()) as usize;
-        let node = HNSWNode {
-            vector_id: id.clone(),
-            neighbors: vec![Vec::new(); level + 1],
-            level,
-        };
+        let node = HNSWNode { vector_id: id.clone(), neighbors: vec![Vec::new(); level + 1], level };
         self.hnsw_nodes.insert(id.clone(), node);
 
         // Set entry point if first insertion
@@ -128,11 +111,7 @@ impl VectorDB {
             return Ok(Vec::new());
         }
 
-        let entry_point = self
-            .entry_point
-            .as_ref()
-            .ok_or("No vectors in index")?
-            .clone();
+        let entry_point = self.entry_point.as_ref().ok_or("No vectors in index")?.clone();
 
         let mut candidates: Vec<(String, f32)> = Vec::new();
 
@@ -148,15 +127,8 @@ impl VectorDB {
     }
 
     /// Batch search for multiple queries
-    pub fn batch_search(
-        &self,
-        queries: Vec<Vec<f32>>,
-        k: usize,
-    ) -> Result<Vec<Vec<(String, f32)>>, String> {
-        queries
-            .into_iter()
-            .map(|q| self.search(&q, k, 100))
-            .collect()
+    pub fn batch_search(&self, queries: Vec<Vec<f32>>, k: usize) -> Result<Vec<Vec<(String, f32)>>, String> {
+        queries.into_iter().map(|q| self.search(&q, k, 100)).collect()
     }
 
     /// Delete vector from database
@@ -208,19 +180,14 @@ pub struct EmbeddingModel {
 
 impl EmbeddingModel {
     pub fn new(name: &str, dimension: usize) -> Self {
-        EmbeddingModel {
-            name: name.to_string(),
-            dimension,
-        }
+        EmbeddingModel { name: name.to_string(), dimension }
     }
 
     /// Generate embedding (stub - would call actual ML model)
     pub fn embed(&self, text: &str) -> Vec<f32> {
         // In production: call Sentence-Transformers, OpenAI, etc.
         // For now: random embedding
-        (0..self.dimension)
-            .map(|_| rand::random::<f32>())
-            .collect()
+        (0..self.dimension).map(|_| rand::random::<f32>()).collect()
     }
 
     /// Batch embed
@@ -237,19 +204,11 @@ mod tests {
     fn test_vector_insert_search() {
         let mut db = VectorDB::new(DistanceMetric::Cosine);
 
-        let v1 = Vector {
-            id: "doc1".to_string(),
-            embedding: vec![1.0, 0.0, 0.0],
-            metadata: HashMap::new(),
-            timestamp: 0,
-        };
+        let v1 =
+            Vector { id: "doc1".to_string(), embedding: vec![1.0, 0.0, 0.0], metadata: HashMap::new(), timestamp: 0 };
 
-        let v2 = Vector {
-            id: "doc2".to_string(),
-            embedding: vec![0.9, 0.1, 0.0],
-            metadata: HashMap::new(),
-            timestamp: 0,
-        };
+        let v2 =
+            Vector { id: "doc2".to_string(), embedding: vec![0.9, 0.1, 0.0], metadata: HashMap::new(), timestamp: 0 };
 
         db.insert(v1).unwrap();
         db.insert(v2).unwrap();

@@ -3,10 +3,10 @@
 //! Supports INNER, LEFT, RIGHT and FULL OUTER joins.
 //! Probe phase is parallelized via Rayon (O(n/T) per thread).
 
+use kore_core::{Column, DataBlock, JoinType, KoreError};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-use rayon::prelude::*;
-use kore_core::{Column, DataBlock, JoinType, KoreError};
 
 use crate::{join_keys, JoinConfig, JoinKey};
 use std::sync::atomic::Ordering;
@@ -16,14 +16,20 @@ static SERIAL: crate::switches::Switch = crate::switches::Switch::new(0);
 static STAGE_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Turn single stages of the parallel join mechanics off (mask 1 build, 2 concat, 4 gather); 0 = all on.
-pub fn set_serial_stages(mask: u8) { STAGE_OFF.store(mask, Ordering::Relaxed); }
+pub fn set_serial_stages(mask: u8) {
+    STAGE_OFF.store(mask, Ordering::Relaxed);
+}
 
 #[inline]
-fn stage_off(bit: u8) -> bool { STAGE_OFF.load(Ordering::Relaxed) & bit != 0 }
+fn stage_off(bit: u8) -> bool {
+    STAGE_OFF.load(Ordering::Relaxed) & bit != 0
+}
 
 /// Force the original single-threaded hash build, serial output concatenation and per-column-only gather
 /// (A/B oracle for the parallel kernels). Results are identical either way.
-pub fn set_serial_join(on: bool) { SERIAL.store(on, Ordering::Relaxed); }
+pub fn set_serial_join(on: bool) {
+    SERIAL.store(on, Ordering::Relaxed);
+}
 
 #[inline]
 pub fn serial_join() -> bool {
@@ -42,29 +48,30 @@ const GATHER_CHUNK: usize = 1 << 15;
 struct SendPtr<T>(*mut T);
 unsafe impl<T> Send for SendPtr<T> {}
 unsafe impl<T> Sync for SendPtr<T> {}
-impl<T> Clone for SendPtr<T> { fn clone(&self) -> Self { SendPtr(self.0) } }
+impl<T> Clone for SendPtr<T> {
+    fn clone(&self) -> Self {
+        SendPtr(self.0)
+    }
+}
 impl<T> Copy for SendPtr<T> {}
 impl<T> SendPtr<T> {
-    #[inline(always)] fn get(self) -> *mut T { self.0 }
+    #[inline(always)]
+    fn get(self) -> *mut T {
+        self.0
+    }
 }
 
 pub struct HashJoin;
 
 impl HashJoin {
     /// Execute the join.  `left` is the probe side; `right` is the build side.
-    pub fn join(
-        left: &DataBlock,
-        right: &DataBlock,
-        cfg: &JoinConfig,
-    ) -> Result<DataBlock, KoreError> {
+    pub fn join(left: &DataBlock, right: &DataBlock, cfg: &JoinConfig) -> Result<DataBlock, KoreError> {
         // ── Fast path: Int64 key columns (most common, no JoinKey allocation) ──
         let right_int_col = right.columns.iter().find(|c| c.name == cfg.right_key);
-        let left_int_col  = left.columns.iter().find(|c| c.name == cfg.left_key);
+        let left_int_col = left.columns.iter().find(|c| c.name == cfg.left_key);
 
         if let (Some(rc), Some(lc)) = (right_int_col, left_int_col) {
-            if let (kore_core::ColumnData::Int64(rv), kore_core::ColumnData::Int64(lv)) =
-                (&rc.data, &lc.data)
-            {
+            if let (kore_core::ColumnData::Int64(rv), kore_core::ColumnData::Int64(lv)) = (&rc.data, &lc.data) {
                 return Self::join_int64(left, right, lv, rv, cfg);
             }
         }
@@ -86,7 +93,9 @@ impl HashJoin {
         let mut table: HashMap<JoinKey, Vec<usize>> = HashMap::with_capacity(right.num_rows);
         for (i, key) in join_keys(right, &cfg.right_key)?.into_iter().enumerate() {
             // a NULL key equals nothing, not even another NULL
-            if key.is_null() { continue; }
+            if key.is_null() {
+                continue;
+            }
             table.entry(key).or_default().push(i);
         }
         let table = Arc::new(table);
@@ -100,14 +109,18 @@ impl HashJoin {
             .into_par_iter()
             .map(|t| {
                 let start = t * chunk_sz;
-                let end   = (start + chunk_sz).min(n_left);
-                if start >= end { return vec![]; }
+                let end = (start + chunk_sz).min(n_left);
+                if start >= end {
+                    return vec![];
+                }
                 let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
                 for l in start..end {
                     let key = &left_keys[l];
                     let hit = if key.is_null() { None } else { table.get(key) };
                     if let Some(right_rows) = hit {
-                        for &r in right_rows { pairs.push((Some(l), Some(r))); }
+                        for &r in right_rows {
+                            pairs.push((Some(l), Some(r)));
+                        }
                     } else if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
                         pairs.push((Some(l), None));
                     }
@@ -117,13 +130,21 @@ impl HashJoin {
             .collect();
 
         let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-        for lp in local_pairs { pairs.extend(lp); }
+        for lp in local_pairs {
+            pairs.extend(lp);
+        }
 
         if matches!(cfg.join_type, JoinType::Right | JoinType::Full) {
             let mut right_matched = vec![false; right.num_rows];
-            for &(_, r) in &pairs { if let Some(ri) = r { right_matched[ri] = true; } }
+            for &(_, r) in &pairs {
+                if let Some(ri) = r {
+                    right_matched[ri] = true;
+                }
+            }
             for (r, matched) in right_matched.iter().enumerate() {
-                if !matched { pairs.push((None, Some(r))); }
+                if !matched {
+                    pairs.push((None, Some(r)));
+                }
             }
         }
 
@@ -157,7 +178,9 @@ impl HashJoin {
                 (Some(lc), Some(rc)) => match (&lc.data, &rc.data) {
                     (kore_core::ColumnData::Int64(lv), kore_core::ColumnData::Int64(rv))
                         if lv.len() < u32::MAX as usize && rv.len() < u32::MAX as usize =>
-                        Some(Self::join_int64_idx(lv, rv, cfg)),
+                    {
+                        Some(Self::join_int64_idx(lv, rv, cfg))
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -195,41 +218,54 @@ impl HashJoin {
         let n_probe = pk.len();
         const PCHUNK: usize = 32_768;
         let keep_unmatched = matches!(cfg.join_type, JoinType::Left | JoinType::Full);
-        let parts: Vec<(Vec<u32>, Vec<u32>)> = (0..n_probe.div_ceil(PCHUNK)).into_par_iter().map(|c| {
-            let lo = c * PCHUNK;
-            let hi = (lo + PCHUNK).min(n_probe);
-            let mut pi: Vec<u32> = Vec::with_capacity(hi - lo);
-            let mut bi: Vec<u32> = Vec::with_capacity(hi - lo);
-            for p in lo..hi {
-                if let Some(k) = pk[p] {
-                    let mut e = table.first(k);
-                    if e == NONE {
-                        if keep_unmatched { pi.push(p as u32); bi.push(NONE); }
-                    } else {
-                        while e != NONE {
-                            pi.push(p as u32);
-                            bi.push(e);
-                            e = table.next[e as usize];
+        let parts: Vec<(Vec<u32>, Vec<u32>)> = (0..n_probe.div_ceil(PCHUNK))
+            .into_par_iter()
+            .map(|c| {
+                let lo = c * PCHUNK;
+                let hi = (lo + PCHUNK).min(n_probe);
+                let mut pi: Vec<u32> = Vec::with_capacity(hi - lo);
+                let mut bi: Vec<u32> = Vec::with_capacity(hi - lo);
+                for p in lo..hi {
+                    if let Some(k) = pk[p] {
+                        let mut e = table.first(k);
+                        if e == NONE {
+                            if keep_unmatched {
+                                pi.push(p as u32);
+                                bi.push(NONE);
+                            }
+                        } else {
+                            while e != NONE {
+                                pi.push(p as u32);
+                                bi.push(e);
+                                e = table.next[e as usize];
+                            }
                         }
+                    } else if keep_unmatched {
+                        // a NULL key matches nothing, but an outer join still keeps the row
+                        pi.push(p as u32);
+                        bi.push(NONE);
                     }
-                } else if keep_unmatched {
-                    // a NULL key matches nothing, but an outer join still keeps the row
-                    pi.push(p as u32); bi.push(NONE);
                 }
-            }
-            (pi, bi)
-        }).collect();
+                (pi, bi)
+            })
+            .collect();
         let total: usize = parts.iter().map(|p| p.0.len()).sum();
         let (pidx, bidx) = if serial_join() || stage_off(2) || total < PAR_GATHER_MIN {
             let mut pidx: Vec<u32> = Vec::with_capacity(total);
             let mut bidx: Vec<u32> = Vec::with_capacity(total);
-            for (a, b) in &parts { pidx.extend_from_slice(a); bidx.extend_from_slice(b); }
+            for (a, b) in &parts {
+                pidx.extend_from_slice(a);
+                bidx.extend_from_slice(b);
+            }
             (pidx, bidx)
         } else {
             // prefix sums, then every part copies into its own disjoint range
             let mut offs: Vec<usize> = Vec::with_capacity(parts.len());
             let mut acc = 0usize;
-            for p in &parts { offs.push(acc); acc += p.0.len(); }
+            for p in &parts {
+                offs.push(acc);
+                acc += p.0.len();
+            }
             let mut pidx: Vec<u32> = Vec::with_capacity(total);
             let mut bidx: Vec<u32> = Vec::with_capacity(total);
             let (pp, bp) = (SendPtr(pidx.as_mut_ptr()), SendPtr(bidx.as_mut_ptr()));
@@ -238,7 +274,10 @@ impl HashJoin {
                 std::ptr::copy_nonoverlapping(b.as_ptr(), bp.get().add(o), b.len());
             });
             // SAFETY: the parts cover exactly 0..total and each element is written once
-            unsafe { pidx.set_len(total); bidx.set_len(total); }
+            unsafe {
+                pidx.set_len(total);
+                bidx.set_len(total);
+            }
             (pidx, bidx)
         };
         drop(parts);
@@ -247,9 +286,16 @@ impl HashJoin {
 
         if matches!(cfg.join_type, JoinType::Right | JoinType::Full) {
             let mut matched = vec![false; rv.len()];
-            for &r in &ridx { if r != NONE { matched[r as usize] = true; } }
+            for &r in &ridx {
+                if r != NONE {
+                    matched[r as usize] = true;
+                }
+            }
             for (r, m) in matched.iter().enumerate() {
-                if !m { lidx.push(NONE); ridx.push(r as u32); }
+                if !m {
+                    lidx.push(NONE);
+                    ridx.push(r as u32);
+                }
             }
         }
         (lidx, ridx)
@@ -257,21 +303,42 @@ impl HashJoin {
 
     /// Fallback for inputs too large for 32-bit row ids (never hit in practice).
     fn join_int64_wide(
-        left: &DataBlock, right: &DataBlock, lv: &[Option<i64>], rv: &[Option<i64>], cfg: &JoinConfig,
+        left: &DataBlock,
+        right: &DataBlock,
+        lv: &[Option<i64>],
+        rv: &[Option<i64>],
+        cfg: &JoinConfig,
     ) -> Result<DataBlock, KoreError> {
         let mut table: HashMap<i64, Vec<usize>> = HashMap::with_capacity(rv.len() / 4 + 16);
-        for (i, k) in rv.iter().enumerate() { if let Some(k) = k { table.entry(*k).or_default().push(i); } }
+        for (i, k) in rv.iter().enumerate() {
+            if let Some(k) = k {
+                table.entry(*k).or_default().push(i);
+            }
+        }
         let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         for (l, k) in lv.iter().enumerate() {
             if let Some(k) = k {
-                if let Some(rows) = table.get(k) { for &r in rows { pairs.push((Some(l), Some(r))); } }
-                else if matches!(cfg.join_type, JoinType::Left | JoinType::Full) { pairs.push((Some(l), None)); }
+                if let Some(rows) = table.get(k) {
+                    for &r in rows {
+                        pairs.push((Some(l), Some(r)));
+                    }
+                } else if matches!(cfg.join_type, JoinType::Left | JoinType::Full) {
+                    pairs.push((Some(l), None));
+                }
             }
         }
         if matches!(cfg.join_type, JoinType::Right | JoinType::Full) {
             let mut matched = vec![false; rv.len()];
-            for &(_, r) in &pairs { if let Some(ri) = r { matched[ri] = true; } }
-            for (r, m) in matched.iter().enumerate() { if !m { pairs.push((None, Some(r))); } }
+            for &(_, r) in &pairs {
+                if let Some(ri) = r {
+                    matched[ri] = true;
+                }
+            }
+            for (r, m) in matched.iter().enumerate() {
+                if !m {
+                    pairs.push((None, Some(r)));
+                }
+            }
         }
         build_result(left, right, &pairs)
     }
@@ -282,10 +349,10 @@ impl HashJoin {
 struct FlatTable {
     min: i64,
     direct: bool,
-    heads: Vec<u32>,      // direct: indexed by key-min; hashed: head row per slot
-    slot_keys: Vec<i64>,  // hashed only
-    mask: usize,          // hashed: slot mask inside one partition (partition size - 1)
-    pbits: u32,           // hashed: log2 of the number of partitions (0 = one plain table)
+    heads: Vec<u32>,     // direct: indexed by key-min; hashed: head row per slot
+    slot_keys: Vec<i64>, // hashed only
+    mask: usize,         // hashed: slot mask inside one partition (partition size - 1)
+    pbits: u32,          // hashed: log2 of the number of partitions (0 = one plain table)
     next: Vec<u32>,
 }
 
@@ -301,12 +368,18 @@ impl FlatTable {
     /// First slot of the probe sequence of hash `h` (partition base; the in-partition position is `h & mask`).
     #[inline(always)]
     fn base(&self, h: usize) -> usize {
-        if self.pbits == 0 { 0 } else { (h >> (64 - self.pbits)) * (self.mask + 1) }
+        if self.pbits == 0 {
+            0
+        } else {
+            (h >> (64 - self.pbits)) * (self.mask + 1)
+        }
     }
 
     fn build(keys: &[Option<i64>]) -> Self {
         if keys.len() >= PAR_BUILD_MIN && !serial_join() && !stage_off(1) && rayon::current_num_threads() > 1 {
-            if let Some(t) = Self::build_par(keys) { return t; }
+            if let Some(t) = Self::build_par(keys) {
+                return t;
+            }
         }
         Self::build_serial(keys)
     }
@@ -320,15 +393,34 @@ impl FlatTable {
         let nt = rayon::current_num_threads();
         let chunk = n.div_ceil(nt * 4).max(1 << 14);
         let nchunks = n.div_ceil(chunk);
-        let (lo, hi, any) = keys.par_chunks(chunk).map(|c| {
-            let (mut lo, mut hi, mut any) = (i64::MAX, i64::MIN, false);
-            for k in c.iter().flatten() { any = true; if *k < lo { lo = *k; } if *k > hi { hi = *k; } }
-            (lo, hi, any)
-        }).reduce(|| (i64::MAX, i64::MIN, false), |a, b| (a.0.min(b.0), a.1.max(b.1), a.2 || b.2));
+        let (lo, hi, any) = keys
+            .par_chunks(chunk)
+            .map(|c| {
+                let (mut lo, mut hi, mut any) = (i64::MAX, i64::MIN, false);
+                for k in c.iter().flatten() {
+                    any = true;
+                    if *k < lo {
+                        lo = *k;
+                    }
+                    if *k > hi {
+                        hi = *k;
+                    }
+                }
+                (lo, hi, any)
+            })
+            .reduce(|| (i64::MAX, i64::MIN, false), |a, b| (a.0.min(b.0), a.1.max(b.1), a.2 || b.2));
         let mut next: Vec<u32> = Vec::with_capacity(n);
         if !any {
             next.resize(n, Self::NONE);
-            return Some(FlatTable { min: 0, direct: true, heads: Vec::new(), slot_keys: Vec::new(), mask: 0, pbits: 0, next });
+            return Some(FlatTable {
+                min: 0,
+                direct: true,
+                heads: Vec::new(),
+                slot_keys: Vec::new(),
+                mask: 0,
+                pbits: 0,
+                next,
+            });
         }
         let range = (hi as i128 - lo as i128) as u128 + 1;
         let direct = range <= (4 * n as u128 + 1024).max(1 << 16).min(1 << 27);
@@ -336,34 +428,60 @@ impl FlatTable {
         if direct {
             let r = range as usize;
             let span = r.div_ceil(nt * 4).max(1 << 12).next_power_of_two();
-            np = r.div_ceil(span); pshift = span.trailing_zeros(); pbits = 0u32; cap = r; sub = 0usize;
+            np = r.div_ceil(span);
+            pshift = span.trailing_zeros();
+            pbits = 0u32;
+            cap = r;
+            sub = 0usize;
         } else {
             let pb = (nt * 4).next_power_of_two().trailing_zeros();
             cap = (n * 2).next_power_of_two().max(16);
-            np = 1usize << pb; sub = cap / np; pshift = 0; pbits = pb;
-            if pb == 0 || sub < 1024 { return None; }
+            np = 1usize << pb;
+            sub = cap / np;
+            pshift = 0;
+            pbits = pb;
+            if pb == 0 || sub < 1024 {
+                return None;
+            }
         }
         let part_of = |k: i64| -> usize {
-            if direct { ((k as i128 - lo as i128) as usize) >> pshift } else { Self::hash(k) >> (64 - pbits) }
+            if direct {
+                ((k as i128 - lo as i128) as usize) >> pshift
+            } else {
+                Self::hash(k) >> (64 - pbits)
+            }
         };
         // phase 1: bucket the row ids of every chunk by partition (ascending inside a bucket)
-        let buckets: Vec<(Vec<u32>, Vec<usize>)> = (0..nchunks).into_par_iter().map(|c| {
-            let lo_r = c * chunk;
-            let hi_r = (lo_r + chunk).min(n);
-            let mut counts = vec![0usize; np + 1];
-            for k in keys[lo_r..hi_r].iter().flatten() { counts[part_of(*k) + 1] += 1; }
-            for p in 0..np { counts[p + 1] += counts[p]; }
-            let offs = counts.clone();
-            let mut rows = vec![0u32; counts[np]];
-            for r in lo_r..hi_r {
-                if let Some(k) = keys[r] { let p = part_of(k); rows[counts[p]] = r as u32; counts[p] += 1; }
-            }
-            (rows, offs)
-        }).collect();
+        let buckets: Vec<(Vec<u32>, Vec<usize>)> = (0..nchunks)
+            .into_par_iter()
+            .map(|c| {
+                let lo_r = c * chunk;
+                let hi_r = (lo_r + chunk).min(n);
+                let mut counts = vec![0usize; np + 1];
+                for k in keys[lo_r..hi_r].iter().flatten() {
+                    counts[part_of(*k) + 1] += 1;
+                }
+                for p in 0..np {
+                    counts[p + 1] += counts[p];
+                }
+                let offs = counts.clone();
+                let mut rows = vec![0u32; counts[np]];
+                for r in lo_r..hi_r {
+                    if let Some(k) = keys[r] {
+                        let p = part_of(k);
+                        rows[counts[p]] = r as u32;
+                        counts[p] += 1;
+                    }
+                }
+                (rows, offs)
+            })
+            .collect();
         if !direct {
             // a partition holding more than 3/4 of its slots in rows could overflow its probe range
             let skew = (0..np).any(|p| buckets.iter().map(|(_, o)| o[p + 1] - o[p]).sum::<usize>() * 4 > sub * 3);
-            if skew { return None; }
+            if skew {
+                return None;
+            }
         }
         // phase 2: one task per partition (disjoint slots / rows)
         next.resize(n, Self::NONE);
@@ -382,8 +500,13 @@ impl FlatTable {
                         let base = p * sub;
                         let mut s = Self::hash(k) & (sub - 1);
                         loop {
-                            if *hp.get().add(base + s) == Self::NONE { *sk.get().add(base + s) = k; break; }
-                            if *sk.get().add(base + s) == k { break; }
+                            if *hp.get().add(base + s) == Self::NONE {
+                                *sk.get().add(base + s) = k;
+                                break;
+                            }
+                            if *sk.get().add(base + s) == k {
+                                break;
+                            }
                             s = (s + 1) & (sub - 1);
                         }
                         *nx.get().add(r as usize) = *hp.get().add(base + s);
@@ -402,10 +525,26 @@ impl FlatTable {
     fn build_serial(keys: &[Option<i64>]) -> Self {
         let n = keys.len();
         let (mut lo, mut hi, mut any) = (i64::MAX, i64::MIN, false);
-        for k in keys.iter().flatten() { any = true; if *k < lo { lo = *k; } if *k > hi { hi = *k; } }
+        for k in keys.iter().flatten() {
+            any = true;
+            if *k < lo {
+                lo = *k;
+            }
+            if *k > hi {
+                hi = *k;
+            }
+        }
         let mut next = vec![Self::NONE; n];
         if !any {
-            return FlatTable { min: 0, direct: true, heads: Vec::new(), slot_keys: Vec::new(), mask: 0, pbits: 0, next };
+            return FlatTable {
+                min: 0,
+                direct: true,
+                heads: Vec::new(),
+                slot_keys: Vec::new(),
+                mask: 0,
+                pbits: 0,
+                next,
+            };
         }
         let range = (hi as i128 - lo as i128) as u128 + 1;
         if range <= (4 * n as u128 + 1024).max(1 << 16).min(1 << 27) {
@@ -427,8 +566,13 @@ impl FlatTable {
                 if let Some(k) = keys[i] {
                     let mut s = Self::hash(k) & mask;
                     loop {
-                        if heads[s] == Self::NONE { slot_keys[s] = k; break; }
-                        if slot_keys[s] == k { break; }
+                        if heads[s] == Self::NONE {
+                            slot_keys[s] = k;
+                            break;
+                        }
+                        if slot_keys[s] == k {
+                            break;
+                        }
                         s = (s + 1) & mask;
                     }
                     next[i] = heads[s];
@@ -444,7 +588,9 @@ impl FlatTable {
     fn first(&self, k: i64) -> u32 {
         if self.direct {
             let d = k as i128 - self.min as i128;
-            if d < 0 || d >= self.heads.len() as i128 { return Self::NONE; }
+            if d < 0 || d >= self.heads.len() as i128 {
+                return Self::NONE;
+            }
             self.heads[d as usize]
         } else {
             let h = Self::hash(k);
@@ -452,8 +598,12 @@ impl FlatTable {
             let mut s = h & self.mask;
             loop {
                 let hd = self.heads[base + s];
-                if hd == Self::NONE { return Self::NONE; }
-                if self.slot_keys[base + s] == k { return hd; }
+                if hd == Self::NONE {
+                    return Self::NONE;
+                }
+                if self.slot_keys[base + s] == k {
+                    return hd;
+                }
                 s = (s + 1) & self.mask;
             }
         }
@@ -463,21 +613,34 @@ impl FlatTable {
 static NO_TEXT_JOIN: crate::switches::Switch = crate::switches::Switch::new(1);
 
 /// Send text-key joins down the generic `JoinKey` path again (A/B oracle for `join_text_row_ids`).
-pub fn set_no_text_join(on: bool) { NO_TEXT_JOIN.store(on, Ordering::Relaxed); }
+pub fn set_no_text_join(on: bool) {
+    NO_TEXT_JOIN.store(on, Ordering::Relaxed);
+}
 /// Current value of `set_no_text_join` (evidence records).
-pub fn no_text_join_on() -> bool { NO_TEXT_JOIN.load(Ordering::Relaxed) }
+pub fn no_text_join_on() -> bool {
+    NO_TEXT_JOIN.load(Ordering::Relaxed)
+}
 
 /// Text-key joins use `join_text_row_ids` (not switched off by `set_no_text_join`).
-pub fn text_join_on() -> bool { !NO_TEXT_JOIN.load(Ordering::Relaxed) }
+pub fn text_join_on() -> bool {
+    !NO_TEXT_JOIN.load(Ordering::Relaxed)
+}
 
 /// Borrowed keys of a text column (Str or StrDict), None for other types, when the text join is switched off,
 /// or when the column is too long for 32-bit row ids.
 pub fn text_keys(c: &kore_core::ColumnData) -> Option<Vec<Option<&str>>> {
     use kore_core::ColumnData;
-    if NO_TEXT_JOIN.load(Ordering::Relaxed) || c.len() >= u32::MAX as usize { return None; }
+    if NO_TEXT_JOIN.load(Ordering::Relaxed) || c.len() >= u32::MAX as usize {
+        return None;
+    }
     match c {
         ColumnData::Str(v) => Some(v.iter().map(|x| x.as_deref()).collect()),
-        ColumnData::StrDict { codes, dict } => Some(codes.iter().map(|&k| if k == u32::MAX { None } else { dict.get(k as usize).map(|s| s.as_str()) }).collect()),
+        ColumnData::StrDict { codes, dict } => Some(
+            codes
+                .iter()
+                .map(|&k| if k == u32::MAX { None } else { dict.get(k as usize).map(|s| s.as_str()) })
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -489,18 +652,31 @@ pub(crate) struct StrHasher(u64);
 pub(crate) type StrHasherPub = StrHasher;
 
 impl std::hash::Hasher for StrHasher {
-    fn finish(&self) -> u64 { let h = self.0; (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26) }
+    fn finish(&self) -> u64 {
+        let h = self.0;
+        (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26)
+    }
     fn write(&mut self, bytes: &[u8]) {
         let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks { self.write_u64(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])); }
+        for c in &mut chunks {
+            self.write_u64(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        }
         let rem = chunks.remainder();
         let mut w = 0u64;
-        for (i, &b) in rem.iter().enumerate() { w |= (b as u64) << (8 * i); }
+        for (i, &b) in rem.iter().enumerate() {
+            w |= (b as u64) << (8 * i);
+        }
         self.write_u64(w ^ ((rem.len() as u64) << 58));
     }
-    fn write_u8(&mut self, i: u8) { self.write_u64(i as u64); }
-    fn write_usize(&mut self, i: usize) { self.write_u64(i as u64); }
-    fn write_u64(&mut self, i: u64) { self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95); }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(i as u64);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
 }
 
 /// Row-id pairs (left, right) of a join on text keys, u32::MAX = no row. Keys are equal when their bytes are
@@ -528,39 +704,74 @@ pub fn join_text_row_ids(lk: &[Option<&str>], rk: &[Option<&str>], join_type: Jo
         let mut li: Vec<u32> = Vec::with_capacity(hi - lo);
         let mut ri: Vec<u32> = Vec::with_capacity(hi - lo);
         for p in lo..hi {
-            let mut e = match lk[p] { Some(k) => head.get(k).copied().unwrap_or(NONE), None => NONE };
+            let mut e = match lk[p] {
+                Some(k) => head.get(k).copied().unwrap_or(NONE),
+                None => NONE,
+            };
             if e == NONE {
-                if keep_unmatched { li.push(p as u32); ri.push(NONE); }
+                if keep_unmatched {
+                    li.push(p as u32);
+                    ri.push(NONE);
+                }
                 continue;
             }
-            while e != NONE { li.push(p as u32); ri.push(e); e = next[e as usize]; }
+            while e != NONE {
+                li.push(p as u32);
+                ri.push(e);
+                e = next[e as usize];
+            }
         }
         (li, ri)
     };
     let nch = n.div_ceil(PCHUNK);
-    let parts: Vec<(Vec<u32>, Vec<u32>)> = if serial_join() || nch <= 1 { (0..nch).map(probe).collect() } else { (0..nch).into_par_iter().map(probe).collect() };
+    let parts: Vec<(Vec<u32>, Vec<u32>)> = if serial_join() || nch <= 1 {
+        (0..nch).map(probe).collect()
+    } else {
+        (0..nch).into_par_iter().map(probe).collect()
+    };
     let total: usize = parts.iter().map(|p| p.0.len()).sum();
     let mut lidx: Vec<u32> = Vec::with_capacity(total);
     let mut ridx: Vec<u32> = Vec::with_capacity(total);
-    for (a, b) in parts { lidx.extend_from_slice(&a); ridx.extend_from_slice(&b); }
+    for (a, b) in parts {
+        lidx.extend_from_slice(&a);
+        ridx.extend_from_slice(&b);
+    }
     if matches!(join_type, JoinType::Right | JoinType::Full) {
         let mut matched = vec![false; rk.len()];
-        for &r in &ridx { if r != NONE { matched[r as usize] = true; } }
-        for (r, m) in matched.iter().enumerate() { if !m { lidx.push(NONE); ridx.push(r as u32); } }
+        for &r in &ridx {
+            if r != NONE {
+                matched[r as usize] = true;
+            }
+        }
+        for (r, m) in matched.iter().enumerate() {
+            if !m {
+                lidx.push(NONE);
+                ridx.push(r as u32);
+            }
+        }
     }
     (lidx, ridx)
 }
 
 /// Gather both sides' columns for row-id pairs (u32::MAX = no row, i.e. NULL), one column per task.
-pub(crate) fn build_result_idx(left: &DataBlock, right: &DataBlock, lidx: &[u32], ridx: &[u32]) -> Result<DataBlock, KoreError> {
+pub(crate) fn build_result_idx(
+    left: &DataBlock,
+    right: &DataBlock,
+    lidx: &[u32],
+    ridx: &[u32],
+) -> Result<DataBlock, KoreError> {
     let left_names: std::collections::HashSet<&str> = left.columns.iter().map(|c| c.name.as_str()).collect();
-    let mut jobs: Vec<(String, &kore_core::ColumnData, &[u32])> = Vec::with_capacity(left.columns.len() + right.columns.len());
-    for c in &left.columns { jobs.push((c.name.clone(), &c.data, lidx)); }
+    let mut jobs: Vec<(String, &kore_core::ColumnData, &[u32])> =
+        Vec::with_capacity(left.columns.len() + right.columns.len());
+    for c in &left.columns {
+        jobs.push((c.name.clone(), &c.data, lidx));
+    }
     for c in &right.columns {
         let name = if left_names.contains(c.name.as_str()) { format!("{}_r", c.name) } else { c.name.clone() };
         jobs.push((name, &c.data, ridx));
     }
-    let columns: Vec<Column> = jobs.into_par_iter().map(|(name, data, idx)| Column { name, data: gather(data, idx) }).collect();
+    let columns: Vec<Column> =
+        jobs.into_par_iter().map(|(name, data, idx)| Column { name, data: gather(data, idx) }).collect();
     Ok(DataBlock { columns, num_rows: lidx.len() })
 }
 
@@ -569,60 +780,88 @@ fn build_result_idx_owned(left: DataBlock, right: DataBlock, lidx: &[u32], ridx:
     let left_names: std::collections::HashSet<String> = left.columns.iter().map(|c| c.name.clone()).collect();
     // a side whose row ids are 0, 1, 2, ... (every row kept once, in order: the probe side of a lookup join) is moved, not gathered
     let (l_id, r_id) = (is_identity(lidx, left.num_rows), is_identity(ridx, right.num_rows));
-    let mut jobs: Vec<(String, kore_core::ColumnData, &[u32], bool)> = Vec::with_capacity(left.columns.len() + right.columns.len());
-    for c in left.columns { jobs.push((c.name, c.data, lidx, l_id)); }
+    let mut jobs: Vec<(String, kore_core::ColumnData, &[u32], bool)> =
+        Vec::with_capacity(left.columns.len() + right.columns.len());
+    for c in left.columns {
+        jobs.push((c.name, c.data, lidx, l_id));
+    }
     for c in right.columns {
         let name = if left_names.contains(c.name.as_str()) { format!("{}_r", c.name) } else { c.name };
         jobs.push((name, c.data, ridx, r_id));
     }
-    let columns: Vec<Column> = jobs.into_par_iter().map(|(name, data, idx, id)| {
-        if id { return Column { name, data }; }
-        let g = gather(&data, idx);
-        drop(data);
-        Column { name, data: g }
-    }).collect();
+    let columns: Vec<Column> = jobs
+        .into_par_iter()
+        .map(|(name, data, idx, id)| {
+            if id {
+                return Column { name, data };
+            }
+            let g = gather(&data, idx);
+            drop(data);
+            Column { name, data: g }
+        })
+        .collect();
     DataBlock { columns, num_rows: lidx.len() }
 }
 
 static NO_IDENTITY: crate::switches::Switch = crate::switches::Switch::new(2);
 
 /// Always gather join output columns, even when the row ids are the identity (A/B oracle for the move shortcut).
-pub fn set_no_identity_gather(on: bool) { NO_IDENTITY.store(on, Ordering::Relaxed); }
+pub fn set_no_identity_gather(on: bool) {
+    NO_IDENTITY.store(on, Ordering::Relaxed);
+}
 /// Current value of `set_no_identity_gather` (evidence records).
-pub fn no_identity_gather_on() -> bool { NO_IDENTITY.load(Ordering::Relaxed) }
+pub fn no_identity_gather_on() -> bool {
+    NO_IDENTITY.load(Ordering::Relaxed)
+}
 
 /// `idx` is exactly `0, 1, ..., n - 1`: gathering through it would copy the column unchanged.
 pub fn is_identity(idx: &[u32], n: usize) -> bool {
-    if idx.len() != n || n == 0 || NO_IDENTITY.load(Ordering::Relaxed) { return false; }
+    if idx.len() != n || n == 0 || NO_IDENTITY.load(Ordering::Relaxed) {
+        return false;
+    }
     if n >= PAR_GATHER_MIN && !serial_join() {
-        idx.par_chunks(GATHER_CHUNK).enumerate().all(|(c, ch)| ch.iter().enumerate().all(|(i, &x)| x as usize == c * GATHER_CHUNK + i))
+        idx.par_chunks(GATHER_CHUNK)
+            .enumerate()
+            .all(|(c, ch)| ch.iter().enumerate().all(|(i, &x)| x as usize == c * GATHER_CHUNK + i))
     } else {
         idx.iter().enumerate().all(|(i, &x)| x as usize == i)
     }
 }
 
 /// Take rows `idx` of `src` (u32::MAX = NULL).
-pub fn gather_rows(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData { gather(src, idx) }
+pub fn gather_rows(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
+    gather(src, idx)
+}
 
 /// `out[i] = f(idx[i])`, in parallel chunks for long index vectors.
 fn gather_with<T: Send, F: Fn(u32) -> T + Sync>(idx: &[u32], f: F) -> Vec<T> {
     let n = idx.len();
-    if n < PAR_GATHER_MIN || serial_join() || stage_off(4) { return idx.iter().map(|&i| f(i)).collect(); }
+    if n < PAR_GATHER_MIN || serial_join() || stage_off(4) {
+        return idx.iter().map(|&i| f(i)).collect();
+    }
     let mut out: Vec<T> = Vec::with_capacity(n);
     out.spare_capacity_mut()[..n].par_chunks_mut(GATHER_CHUNK).zip(idx.par_chunks(GATHER_CHUNK)).for_each(|(o, ix)| {
-        for (slot, &i) in o.iter_mut().zip(ix) { slot.write(f(i)); }
+        for (slot, &i) in o.iter_mut().zip(ix) {
+            slot.write(f(i));
+        }
     });
     // SAFETY: every one of the n slots was written above (a panic in `f` unwinds before this point)
-    unsafe { out.set_len(n); }
+    unsafe {
+        out.set_len(n);
+    }
     out
 }
 
 static NO_DICT_GATHER: crate::switches::Switch = crate::switches::Switch::new(3);
 
 /// Always gather plain text as plain text (A/B oracle for `dict_gather`).
-pub fn set_no_dict_gather(on: bool) { NO_DICT_GATHER.store(on, Ordering::Relaxed); }
+pub fn set_no_dict_gather(on: bool) {
+    NO_DICT_GATHER.store(on, Ordering::Relaxed);
+}
 /// Current value of `set_no_dict_gather` (evidence records).
-pub fn no_dict_gather_on() -> bool { NO_DICT_GATHER.load(Ordering::Relaxed) }
+pub fn no_dict_gather_on() -> bool {
+    NO_DICT_GATHER.load(Ordering::Relaxed)
+}
 
 /// Output rows from which a small plain-text source (a dimension table) is gathered as dictionary text.
 pub const DICT_GATHER_MIN: usize = 1 << 16;
@@ -631,7 +870,10 @@ pub const DICT_GATHER_MIN: usize = 1 << 16;
 /// as dictionary text (`StrDict`, one code per row) when the source holds at most 254 distinct values: the
 /// same values and NULLs, without one String per output row. None = not applicable.
 fn dict_gather(src: &[Option<String>], idx: &[u32]) -> Option<kore_core::ColumnData> {
-    if NO_DICT_GATHER.load(Ordering::Relaxed) || idx.len() < DICT_GATHER_MIN || src.len().saturating_mul(4) > idx.len() { return None; }
+    if NO_DICT_GATHER.load(Ordering::Relaxed) || idx.len() < DICT_GATHER_MIN || src.len().saturating_mul(4) > idx.len()
+    {
+        return None;
+    }
     let mut dict: Vec<String> = Vec::new();
     let mut pos: HashMap<&str, u32, std::hash::BuildHasherDefault<StrHasher>> = HashMap::default();
     let mut code_of: Vec<u32> = Vec::with_capacity(src.len());
@@ -641,7 +883,9 @@ fn dict_gather(src: &[Option<String>], idx: &[u32]) -> Option<kore_core::ColumnD
             Some(s) => match pos.get(s.as_str()) {
                 Some(&c) => c,
                 None => {
-                    if dict.len() >= 254 { return None; }
+                    if dict.len() >= 254 {
+                        return None;
+                    }
                     let c = dict.len() as u32;
                     dict.push(s.clone());
                     pos.insert(s.as_str(), c);
@@ -658,13 +902,19 @@ fn gather(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
     use kore_core::ColumnData;
     const NONE: u32 = u32::MAX;
     if let ColumnData::Str(v) = src {
-        if let Some(d) = dict_gather(v, idx) { return d; }
+        if let Some(d) = dict_gather(v, idx) {
+            return d;
+        }
     }
     match src {
         ColumnData::Int64(v) => ColumnData::Int64(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
-        ColumnData::Float64(v) => ColumnData::Float64(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
+        ColumnData::Float64(v) => {
+            ColumnData::Float64(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] }))
+        }
         ColumnData::Bool(v) => ColumnData::Bool(gather_with(idx, |i| if i == NONE { None } else { v[i as usize] })),
-        ColumnData::Str(v) => ColumnData::Str(gather_with(idx, |i| if i == NONE { None } else { v[i as usize].clone() })),
+        ColumnData::Str(v) => {
+            ColumnData::Str(gather_with(idx, |i| if i == NONE { None } else { v[i as usize].clone() }))
+        }
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
             codes: gather_with(idx, |i| if i == NONE { u32::MAX } else { codes[i as usize] }),
             dict: dict.clone(),
@@ -675,14 +925,18 @@ fn gather(src: &kore_core::ColumnData, idx: &[u32]) -> kore_core::ColumnData {
 /// Parallel copy of a whole column (plain `clone` below the parallel threshold or in serial mode).
 pub fn clone_column(src: &kore_core::ColumnData) -> kore_core::ColumnData {
     let n = src.len();
-    if serial_join() || n < PAR_GATHER_MIN || n >= u32::MAX as usize { return src.clone(); }
+    if serial_join() || n < PAR_GATHER_MIN || n >= u32::MAX as usize {
+        return src.clone();
+    }
     let ident: Vec<u32> = (0..n as u32).collect();
     gather(src, &ident)
 }
 
 /// Parallel `take_rows`: rows `idx` of `src` (out-of-range indices give NULL, like `take_rows`).
 pub fn take_rows_par(src: &kore_core::ColumnData, idx: &[usize]) -> kore_core::ColumnData {
-    if serial_join() || idx.len() < PAR_GATHER_MIN || src.len() >= u32::MAX as usize { return src.take_rows(idx); }
+    if serial_join() || idx.len() < PAR_GATHER_MIN || src.len() >= u32::MAX as usize {
+        return src.take_rows(idx);
+    }
     let n = src.len();
     let ix: Vec<u32> = idx.par_iter().map(|&i| if i < n { i as u32 } else { u32::MAX }).collect();
     gather(src, &ix)
@@ -692,18 +946,17 @@ pub fn take_rows_par(src: &kore_core::ColumnData, idx: &[usize]) -> kore_core::C
 /// Uses bulk column-at-a-time copy — replaces 102M per-row virtual dispatch
 /// calls with tight indexed iterator chains that LLVM can vectorize.
 pub(crate) fn build_result(
-    left:  &DataBlock,
+    left: &DataBlock,
     right: &DataBlock,
     pairs: &[(Option<usize>, Option<usize>)],
 ) -> Result<DataBlock, KoreError> {
     let n = pairs.len();
 
     // Pre-extract index vecs once (avoids re-scanning pairs per column)
-    let left_idxs:  Vec<Option<usize>> = pairs.iter().map(|(l, _)| *l).collect();
+    let left_idxs: Vec<Option<usize>> = pairs.iter().map(|(l, _)| *l).collect();
     let right_idxs: Vec<Option<usize>> = pairs.iter().map(|(_, r)| *r).collect();
 
-    let left_names: std::collections::HashSet<&str> =
-        left.columns.iter().map(|c| c.name.as_str()).collect();
+    let left_names: std::collections::HashSet<&str> = left.columns.iter().map(|c| c.name.as_str()).collect();
 
     let mut columns: Vec<Column> = Vec::with_capacity(left.columns.len() + right.columns.len());
 
@@ -715,11 +968,7 @@ pub(crate) fn build_result(
 
     // Bulk-copy right columns column-at-a-time (suffix _r on name clash)
     for col in &right.columns {
-        let name = if left_names.contains(col.name.as_str()) {
-            format!("{}_r", col.name)
-        } else {
-            col.name.clone()
-        };
+        let name = if left_names.contains(col.name.as_str()) { format!("{}_r", col.name) } else { col.name.clone() };
         let data = bulk_copy(&col.data, &right_idxs);
         columns.push(Column { name, data });
     }
@@ -731,19 +980,32 @@ pub(crate) fn build_result(
 fn bulk_copy(src: &kore_core::ColumnData, idxs: &[Option<usize>]) -> kore_core::ColumnData {
     use kore_core::ColumnData;
     match src {
-        ColumnData::Int64(v) =>
-            ColumnData::Int64(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect()),
-        ColumnData::Float64(v) =>
-            ColumnData::Float64(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect()),
-        ColumnData::Bool(v) =>
-            ColumnData::Bool(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect()),
-        ColumnData::Str(v) =>
-            ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| x.clone()))).collect()),
-        ColumnData::StrDict { codes, dict } =>
-            ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| {
-                let c = codes.get(r).copied().unwrap_or(u32::MAX);
-                if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
-            })).collect()),
+        ColumnData::Int64(v) => {
+            ColumnData::Int64(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect())
+        }
+        ColumnData::Float64(v) => {
+            ColumnData::Float64(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect())
+        }
+        ColumnData::Bool(v) => {
+            ColumnData::Bool(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| *x))).collect())
+        }
+        ColumnData::Str(v) => {
+            ColumnData::Str(idxs.iter().map(|i| i.and_then(|r| v.get(r).and_then(|x| x.clone()))).collect())
+        }
+        ColumnData::StrDict { codes, dict } => ColumnData::Str(
+            idxs.iter()
+                .map(|i| {
+                    i.and_then(|r| {
+                        let c = codes.get(r).copied().unwrap_or(u32::MAX);
+                        if c == u32::MAX {
+                            None
+                        } else {
+                            dict.get(c as usize).cloned()
+                        }
+                    })
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -756,13 +1018,15 @@ mod tests {
 
     fn make_blocks() -> (DataBlock, DataBlock) {
         let left = DataBlock::new(vec![
-            Column::int64("id",  vec![Some(1), Some(2), Some(3)]),
+            Column::int64("id", vec![Some(1), Some(2), Some(3)]),
             Column::str_col("name", vec![Some("alice".into()), Some("bob".into()), Some("carol".into())]),
-        ]).unwrap();
+        ])
+        .unwrap();
         let right = DataBlock::new(vec![
-            Column::int64("id",    vec![Some(2), Some(3), Some(4)]),
+            Column::int64("id", vec![Some(2), Some(3), Some(4)]),
             Column::float64("score", vec![Some(9.1), Some(8.5), Some(7.2)]),
-        ]).unwrap();
+        ])
+        .unwrap();
         (left, right)
     }
 
@@ -794,7 +1058,9 @@ mod tests {
     fn null_keys_never_match_but_outer_joins_keep_the_row() {
         // integer keys (fast path)
         let l = DataBlock::new(vec![Column::int64("k", vec![Some(1), None, Some(3)])]).unwrap();
-        let r = DataBlock::new(vec![Column::int64("k", vec![None, Some(3)]), Column::int64("v", vec![Some(10), Some(30)])]).unwrap();
+        let r =
+            DataBlock::new(vec![Column::int64("k", vec![None, Some(3)]), Column::int64("v", vec![Some(10), Some(30)])])
+                .unwrap();
         assert_eq!(HashJoin::join(&l, &r, &JoinConfig::inner("k", "k")).unwrap().num_rows, 1);
         // LEFT keeps the NULL-key row and the unmatched row: 1 -> none, NULL -> none, 3 -> 30
         assert_eq!(HashJoin::join(&l, &r, &JoinConfig::left("k", "k")).unwrap().num_rows, 3);
@@ -807,14 +1073,22 @@ mod tests {
 
     struct Rng(u64);
     impl Rng {
-        fn next(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); self.0 >> 33 }
-        fn below(&mut self, n: u64) -> u64 { self.next() % n.max(1) }
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n.max(1)
+        }
     }
 
     fn chain(t: &FlatTable, k: i64) -> Vec<u32> {
         let mut v = Vec::new();
         let mut e = t.first(k);
-        while e != FlatTable::NONE { v.push(e); e = t.next[e as usize]; }
+        while e != FlatTable::NONE {
+            v.push(e);
+            e = t.next[e as usize];
+        }
         v
     }
 
@@ -833,14 +1107,18 @@ mod tests {
                 Box::new(|r, _| Some(i64::MAX - r.below(5) as i64)),
                 Box::new(|r, _| Some(-(r.below(300_000) as i64) - 5)),
                 Box::new(|_, _| None),
-                Box::new(|r, _| if r.below(2) == 0 { Some(i64::MIN + r.below(3) as i64) } else { Some(r.next() as i64) }),
+                Box::new(
+                    |r, _| if r.below(2) == 0 { Some(i64::MIN + r.below(3) as i64) } else { Some(r.next() as i64) },
+                ),
             ];
             for (gi, g) in gens.iter().enumerate() {
                 let keys: Vec<Option<i64>> = (0..n).map(|i| g(&mut r, i)).collect();
                 let s = FlatTable::build_serial(&keys);
                 let t = FlatTable::build(&keys);
                 assert_eq!(s.next, t.next, "next differs n={n} gen={gi}");
-                for k in keys.iter().flatten().step_by(4999) { assert_eq!(chain(&s, *k), chain(&t, *k), "chain n={n} gen={gi} key={k}"); }
+                for k in keys.iter().flatten().step_by(4999) {
+                    assert_eq!(chain(&s, *k), chain(&t, *k), "chain n={n} gen={gi} key={k}");
+                }
                 for probe in [i64::MIN, -1, 0, 1, 12345, i64::MAX, (1i64 << 53) + (1 << 21), 999_999_999_937] {
                     assert_eq!(chain(&s, probe), chain(&t, probe), "absent n={n} gen={gi} probe={probe}");
                 }
@@ -851,17 +1129,34 @@ mod tests {
     fn naive(lv: &[Option<i64>], rv: &[Option<i64>], jt: JoinType) -> Vec<(u32, u32)> {
         use std::collections::HashMap;
         let mut m: HashMap<i64, Vec<u32>> = HashMap::new();
-        for (i, k) in rv.iter().enumerate() { if let Some(k) = k { m.entry(*k).or_default().push(i as u32); } }
+        for (i, k) in rv.iter().enumerate() {
+            if let Some(k) = k {
+                m.entry(*k).or_default().push(i as u32);
+            }
+        }
         let mut out = Vec::new();
         let mut matched = vec![false; rv.len()];
         for (l, k) in lv.iter().enumerate() {
             match k.and_then(|k| m.get(&k)) {
-                Some(rs) => for &r in rs { matched[r as usize] = true; out.push((l as u32, r)); },
-                None => if matches!(jt, JoinType::Left | JoinType::Full) { out.push((l as u32, u32::MAX)); },
+                Some(rs) => {
+                    for &r in rs {
+                        matched[r as usize] = true;
+                        out.push((l as u32, r));
+                    }
+                }
+                None => {
+                    if matches!(jt, JoinType::Left | JoinType::Full) {
+                        out.push((l as u32, u32::MAX));
+                    }
+                }
             }
         }
         if matches!(jt, JoinType::Right | JoinType::Full) {
-            for (r, m) in matched.iter().enumerate() { if !m { out.push((u32::MAX, r as u32)); } }
+            for (r, m) in matched.iter().enumerate() {
+                if !m {
+                    out.push((u32::MAX, r as u32));
+                }
+            }
         }
         out.sort();
         out
@@ -870,9 +1165,25 @@ mod tests {
     #[test]
     fn join_row_ids_match_naive_and_serial_across_sizes() {
         let mut r = Rng(7);
-        for &(nl, nr, dom) in &[(0usize, 0usize, 4u64), (5, 0, 4), (0, 5, 4), (40_000, 140_000, 50_000), (200_000, 131_072, 1 << 40), (150_000, 20_000, 3_000), (70_000, 300_000, 1000)] {
+        for &(nl, nr, dom) in &[
+            (0usize, 0usize, 4u64),
+            (5, 0, 4),
+            (0, 5, 4),
+            (40_000, 140_000, 50_000),
+            (200_000, 131_072, 1 << 40),
+            (150_000, 20_000, 3_000),
+            (70_000, 300_000, 1000),
+        ] {
             let mk = |r: &mut Rng, n: usize| -> Vec<Option<i64>> {
-                (0..n).map(|_| if r.below(12) == 0 { None } else { Some(((1i64 << 53) + 3) * (r.below(2) as i64) + r.below(dom) as i64) }).collect()
+                (0..n)
+                    .map(|_| {
+                        if r.below(12) == 0 {
+                            None
+                        } else {
+                            Some(((1i64 << 53) + 3) * (r.below(2) as i64) + r.below(dom) as i64)
+                        }
+                    })
+                    .collect()
             };
             let lv = mk(&mut r, nl);
             let rv = mk(&mut r, nr);
@@ -892,7 +1203,8 @@ mod tests {
         let n = PAR_GATHER_MIN * 3 + 17;
         let mut r = Rng(3);
         let ints: Vec<Option<i64>> = (0..1000).map(|i| if i % 5 == 0 { None } else { Some(i) }).collect();
-        let strs: Vec<Option<String>> = (0..1000).map(|i| if i % 7 == 0 { None } else { Some(format!("s{i}")) }).collect();
+        let strs: Vec<Option<String>> =
+            (0..1000).map(|i| if i % 7 == 0 { None } else { Some(format!("s{i}")) }).collect();
         let codes: Vec<u32> = (0..1000).map(|i| if i % 9 == 0 { u32::MAX } else { (i % 5) as u32 }).collect();
         let idx: Vec<u32> = (0..n).map(|_| if r.below(10) == 0 { u32::MAX } else { r.below(1000) as u32 }).collect();
         let cols = vec![
@@ -903,9 +1215,16 @@ mod tests {
         for c in &cols {
             let par = gather(c, &idx);
             let ser: ColumnData = match c {
-                ColumnData::Int64(v) => ColumnData::Int64(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize] }).collect()),
-                ColumnData::Str(v) => ColumnData::Str(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize].clone() }).collect()),
-                ColumnData::StrDict { codes, dict } => ColumnData::StrDict { codes: idx.iter().map(|&i| if i == u32::MAX { u32::MAX } else { codes[i as usize] }).collect(), dict: dict.clone() },
+                ColumnData::Int64(v) => {
+                    ColumnData::Int64(idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize] }).collect())
+                }
+                ColumnData::Str(v) => ColumnData::Str(
+                    idx.iter().map(|&i| if i == u32::MAX { None } else { v[i as usize].clone() }).collect(),
+                ),
+                ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
+                    codes: idx.iter().map(|&i| if i == u32::MAX { u32::MAX } else { codes[i as usize] }).collect(),
+                    dict: dict.clone(),
+                },
                 _ => unreachable!(),
             };
             assert_eq!(par, ser);
@@ -921,10 +1240,17 @@ mod tests {
         use kore_core::ColumnData;
         use std::time::Instant;
         let mut r = Rng(1);
-        for &(nb, np, stride) in &[(1_500_000usize, 6_000_000usize, 4i64), (4_500_000, 18_000_000, 4), (1_000_000, 6_000_000, 40_000_000_011)] {
+        for &(nb, np, stride) in &[
+            (1_500_000usize, 6_000_000usize, 4i64),
+            (4_500_000, 18_000_000, 4),
+            (1_000_000, 6_000_000, 40_000_000_011),
+        ] {
             // unique build keys in random row order, fact keys drawn from them
             let mut bk: Vec<Option<i64>> = (0..nb as i64).map(|i| Some(i * stride)).collect();
-            for i in (1..nb).rev() { let j = r.below(i as u64 + 1) as usize; bk.swap(i, j); }
+            for i in (1..nb).rev() {
+                let j = r.below(i as u64 + 1) as usize;
+                bk.swap(i, j);
+            }
             let pk: Vec<Option<i64>> = (0..np).map(|_| Some(r.below(nb as u64) as i64 * stride)).collect();
             let sc = ColumnData::Str((0..nb).map(|i| Some(format!("clerk#{:09}", i % 1000))).collect());
             let ic = ColumnData::Int64((0..nb as i64).map(Some).collect());
@@ -947,13 +1273,17 @@ mod tests {
                     let t = Instant::now();
                     let g2 = gather(&ic, &ri);
                     best[m][3] = best[m][3].min(t.elapsed().as_secs_f64() * 1e3);
-                    assert_eq!(g.len(), li.len()); assert_eq!(g2.len(), li.len());
+                    assert_eq!(g.len(), li.len());
+                    assert_eq!(g2.len(), li.len());
                 }
             }
             set_serial_stages(0);
             println!("build={nb} probe={np} stride={stride}  [ms: FlatTable::build | join_row_ids | Str gather | Int gather]", );
             for (m, &mask) in masks.iter().enumerate() {
-                println!("   serial-mask {mask}: {:.0} | {:.0} | {:.0} | {:.0}", best[m][0], best[m][1], best[m][2], best[m][3]);
+                println!(
+                    "   serial-mask {mask}: {:.0} | {:.0} | {:.0} | {:.0}",
+                    best[m][0], best[m][1], best[m][2], best[m][3]
+                );
             }
         }
     }

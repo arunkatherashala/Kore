@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 /// JWT claims structure
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Claims {
-    pub sub: String,           // Subject (username)
-    pub role: String,          // Role (admin/user/viewer)
-    pub exp: i64,              // Expiration time
-    pub iat: i64,              // Issued at
-    pub iss: String,           // Issuer ("kore-api")
+    pub sub: String,  // Subject (username)
+    pub role: String, // Role (admin/user/viewer)
+    pub exp: i64,     // Expiration time
+    pub iat: i64,     // Issued at
+    pub iss: String,  // Issuer ("kore-api")
 }
 
 /// RBAC role definitions
@@ -70,9 +70,7 @@ pub struct TokenManager {
 impl TokenManager {
     /// Create new token manager
     pub fn new(secret: &str) -> Self {
-        Self {
-            secret: secret.as_bytes().to_vec(),
-        }
+        Self { secret: secret.as_bytes().to_vec() }
     }
 
     /// Generate JWT token
@@ -89,23 +87,15 @@ impl TokenManager {
             iss: "kore-api".to_string(),
         };
 
-        encode(
-            &Header::default(),
-            &claims,
-            &EncodingKey::from_secret(&self.secret),
-        )
-        .map_err(|e| format!("Token generation failed: {}", e))
+        encode(&Header::default(), &claims, &EncodingKey::from_secret(&self.secret))
+            .map_err(|e| format!("Token generation failed: {}", e))
     }
 
     /// Validate and decode JWT token
     pub fn validate_token(&self, token: &str) -> Result<Claims, String> {
-        decode::<Claims>(
-            token,
-            &DecodingKey::from_secret(&self.secret),
-            &Validation::default(),
-        )
-        .map(|data| data.claims)
-        .map_err(|e| format!("Token validation failed: {}", e))
+        decode::<Claims>(token, &DecodingKey::from_secret(&self.secret), &Validation::default())
+            .map(|data| data.claims)
+            .map_err(|e| format!("Token validation failed: {}", e))
     }
 }
 
@@ -116,13 +106,9 @@ mod tests {
     #[test]
     fn test_token_generation_and_validation() {
         let manager = TokenManager::new("test-secret");
-        let token = manager
-            .generate_token("testuser", Role::User, 1)
-            .expect("Token generation failed");
+        let token = manager.generate_token("testuser", Role::User, 1).expect("Token generation failed");
 
-        let claims = manager
-            .validate_token(&token)
-            .expect("Token validation failed");
+        let claims = manager.validate_token(&token).expect("Token validation failed");
         assert_eq!(claims.sub, "testuser");
         assert_eq!(claims.role, "user");
     }

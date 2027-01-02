@@ -23,9 +23,7 @@ impl RateLimitManager {
         Self {
             user_limiters: Mutex::new(HashMap::new()),
             ip_limiters: Mutex::new(HashMap::new()),
-            default_quota: Quota::per_second(
-                std::num::NonZeroU32::new(1000).unwrap(),
-            ),
+            default_quota: Quota::per_second(std::num::NonZeroU32::new(1000).unwrap()),
         }
     }
 
@@ -43,9 +41,7 @@ impl RateLimitManager {
     /// Check if user can make request
     pub fn check_user_limit(&self, username: &str) -> bool {
         let mut limiters = self.user_limiters.lock().unwrap();
-        let limiter = limiters
-            .entry(username.to_string())
-            .or_insert_with(|| RateLimiter::direct(self.default_quota));
+        let limiter = limiters.entry(username.to_string()).or_insert_with(|| RateLimiter::direct(self.default_quota));
 
         limiter.check().is_ok()
     }
@@ -53,9 +49,7 @@ impl RateLimitManager {
     /// Check if IP can make request
     pub fn check_ip_limit(&self, ip: &str) -> bool {
         let mut limiters = self.ip_limiters.lock().unwrap();
-        let limiter = limiters
-            .entry(ip.to_string())
-            .or_insert_with(|| RateLimiter::direct(self.default_quota));
+        let limiter = limiters.entry(ip.to_string()).or_insert_with(|| RateLimiter::direct(self.default_quota));
 
         limiter.check().is_ok()
     }

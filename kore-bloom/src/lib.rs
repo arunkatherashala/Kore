@@ -21,37 +21,28 @@ use kore_core::{Column, ColumnData, DataBlock, KoreError};
 /// A simple Bloom filter backed by a bit-array.
 /// Uses `k = 7` independent hash functions (FNV-based double-hashing).
 pub struct BloomFilter {
-    bits:     Vec<u64>,   // packed bit-array
+    bits: Vec<u64>, // packed bit-array
     num_bits: usize,
-    k:        usize,      // number of hash functions
+    k: usize, // number of hash functions
 }
 
 impl BloomFilter {
     /// Create a filter sized for `expected_items` at `false_positive_rate`.
     pub fn new(expected_items: usize, false_positive_rate: f64) -> Self {
         // m = -n * ln(p) / (ln(2)^2)
-        let m = (-(expected_items as f64) * false_positive_rate.ln()
-                  / std::f64::consts::LN_2.powi(2))
-                  .ceil() as usize;
+        let m = (-(expected_items as f64) * false_positive_rate.ln() / std::f64::consts::LN_2.powi(2)).ceil() as usize;
         let m = m.max(64);
         // k = (m/n) * ln(2)
-        let k = ((m as f64 / expected_items as f64) * std::f64::consts::LN_2)
-                  .round() as usize;
+        let k = ((m as f64 / expected_items as f64) * std::f64::consts::LN_2).round() as usize;
         let k = k.max(1).min(15);
-        BloomFilter {
-            bits: vec![0u64; (m + 63) / 64],
-            num_bits: m,
-            k,
-        }
+        BloomFilter { bits: vec![0u64; (m + 63) / 64], num_bits: m, k }
     }
 
     fn hashes(&self, key: u64) -> impl Iterator<Item = usize> + '_ {
         // Double-hashing: h_i(x) = h1(x) + i * h2(x)
         let h1 = fnv1a(key);
         let h2 = fnv1a(key.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        (0..self.k).map(move |i| {
-            (h1.wrapping_add((i as u64).wrapping_mul(h2)) % self.num_bits as u64) as usize
-        })
+        (0..self.k).map(move |i| (h1.wrapping_add((i as u64).wrapping_mul(h2)) % self.num_bits as u64) as usize)
     }
 
     pub fn insert(&mut self, key: u64) {
@@ -65,9 +56,14 @@ impl BloomFilter {
     }
 
     /// Insert a string key (hashed).
-    pub fn insert_str(&mut self, s: &str) { self.insert(fnv1a_str(s)); }
+    pub fn insert_str(&mut self, s: &str) {
+        self.insert(fnv1a_str(s));
+    }
     /// Query a string key.
-    pub fn may_contain_str(&self, s: &str) -> bool { self.may_contain(fnv1a_str(s)); false || self.may_contain(fnv1a_str(s)) }
+    pub fn may_contain_str(&self, s: &str) -> bool {
+        self.may_contain(fnv1a_str(s));
+        false || self.may_contain(fnv1a_str(s))
+    }
 
     /// Estimated false positive rate given the number of insertions.
     pub fn false_positive_rate(&self, n: usize) -> f64 {
@@ -102,21 +98,25 @@ fn fnv1a_str(s: &str) -> u64 {
 
 fn cell_key(data: &ColumnData, row: usize) -> Option<u64> {
     match data {
-        ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).map(|i| i as u64),
+        ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i as u64),
         ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| f.to_bits()),
-        ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b as u64),
-        ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref()).map(fnv1a_str),
-        ColumnData::StrDict { codes, dict } => codes.get(row).and_then(|&c| if c == u32::MAX { None } else { dict.get(c as usize) }).map(|s| fnv1a_str(s)),
+        ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| b as u64),
+        ColumnData::Str(v) => v.get(row).and_then(|x| x.as_deref()).map(fnv1a_str),
+        ColumnData::StrDict { codes, dict } => {
+            codes.get(row).and_then(|&c| if c == u32::MAX { None } else { dict.get(c as usize) }).map(|s| fnv1a_str(s))
+        }
     }
 }
 
 fn str_key(data: &ColumnData, row: usize) -> Option<String> {
     match data {
-        ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).map(|i| i.to_string()),
+        ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i.to_string()),
         ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| format!("{f:.10}")),
-        ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b.to_string()),
-        ColumnData::Str(v)     => v.get(row).and_then(|x| x.clone()),
-        ColumnData::StrDict { codes, dict } => codes.get(row).and_then(|&c| if c == u32::MAX { None } else { dict.get(c as usize).cloned() }),
+        ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| b.to_string()),
+        ColumnData::Str(v) => v.get(row).and_then(|x| x.clone()),
+        ColumnData::StrDict { codes, dict } => {
+            codes.get(row).and_then(|&c| if c == u32::MAX { None } else { dict.get(c as usize).cloned() })
+        }
     }
 }
 
@@ -144,16 +144,14 @@ pub fn bloom_join(
     // 2. Build Bloom filter from build side
     let mut filter = BloomFilter::new(build.num_rows.max(16), 0.01);
     for r in 0..build.num_rows {
-        if let Some(k) = cell_key(&bk_col.data, r) { filter.insert(k); }
+        if let Some(k) = cell_key(&bk_col.data, r) {
+            filter.insert(k);
+        }
     }
 
     // 3. Pre-filter probe side
     let probe_candidates: Vec<usize> = (0..probe.num_rows)
-        .filter(|&r| {
-            cell_key(&pk_col.data, r)
-                .map(|k| filter.may_contain(k))
-                .unwrap_or(false)
-        })
+        .filter(|&r| cell_key(&pk_col.data, r).map(|k| filter.may_contain(k)).unwrap_or(false))
         .collect();
     let probe_filtered = probe.select_rows(&probe_candidates);
 
@@ -170,7 +168,7 @@ fn hash_join_inner(
 ) -> Result<DataBlock, KoreError> {
     use std::collections::HashMap;
 
-    let lk = find_col(left,  left_key)
+    let lk = find_col(left, left_key)
         .ok_or_else(|| KoreError::InvalidArgument(format!("left key not found: {left_key}")))?;
     let rk = find_col(right, right_key)
         .ok_or_else(|| KoreError::InvalidArgument(format!("right key not found: {right_key}")))?;
@@ -184,7 +182,7 @@ fn hash_join_inner(
     }
 
     // Probe from left side
-    let mut left_rows:  Vec<usize> = Vec::new();
+    let mut left_rows: Vec<usize> = Vec::new();
     let mut right_rows: Vec<usize> = Vec::new();
 
     for l in 0..left.num_rows {
@@ -206,7 +204,9 @@ fn hash_join_inner(
     for c in &right.columns {
         let mut nc = select_col(c, &right_rows);
         // Avoid duplicate key column name
-        if nc.name == right_key { nc.name = format!("{}.right", nc.name); }
+        if nc.name == right_key {
+            nc.name = format!("{}.right", nc.name);
+        }
         cols.push(nc);
     }
 
@@ -220,10 +220,10 @@ fn find_col<'a>(block: &'a DataBlock, name: &str) -> Option<&'a Column> {
 
 fn select_col(col: &Column, indices: &[usize]) -> Column {
     let data = match &col.data {
-        ColumnData::Int64(v)   => ColumnData::Int64  (indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
+        ColumnData::Int64(v) => ColumnData::Int64(indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
         ColumnData::Float64(v) => ColumnData::Float64(indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-        ColumnData::Bool(v)    => ColumnData::Bool   (indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-        ColumnData::Str(v)     => ColumnData::Str    (indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
+        ColumnData::Bool(v) => ColumnData::Bool(indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
+        ColumnData::Str(v) => ColumnData::Str(indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
         ColumnData::StrDict { codes, dict } => ColumnData::StrDict {
             codes: indices.iter().map(|&i| codes.get(i).copied().unwrap_or(u32::MAX)).collect(),
             dict: dict.clone(),
@@ -249,7 +249,7 @@ mod tests {
         // Very unlikely to have a false positive for completely unrelated value
         // (we can't assert !may_contain because of FP, but 99.9% it won't match)
         let fpr = bf.false_positive_rate(2);
-        assert!(fpr < 0.05);  // < 5% FPR with only 2 items in a 1000-item filter
+        assert!(fpr < 0.05); // < 5% FPR with only 2 items in a 1000-item filter
     }
 
     #[test]
@@ -257,18 +257,24 @@ mod tests {
         let build = DataBlock {
             num_rows: 3,
             columns: vec![
-                Column { name: "id".into(),   data: ColumnData::Int64(vec![Some(1),Some(2),Some(3)]) },
-                Column { name: "name".into(), data: ColumnData::Str(vec![
-                    Some("Alice".into()), Some("Bob".into()), Some("Carol".into())]) },
+                Column { name: "id".into(), data: ColumnData::Int64(vec![Some(1), Some(2), Some(3)]) },
+                Column {
+                    name: "name".into(),
+                    data: ColumnData::Str(vec![Some("Alice".into()), Some("Bob".into()), Some("Carol".into())]),
+                },
             ],
         };
         let probe = DataBlock {
             num_rows: 5,
             columns: vec![
-                Column { name: "user_id".into(), data: ColumnData::Int64(vec![
-                    Some(1), Some(2), Some(99), Some(3), Some(99)]) },
-                Column { name: "score".into(),   data: ColumnData::Float64(vec![
-                    Some(90.0), Some(80.0), Some(70.0), Some(95.0), Some(60.0)]) },
+                Column {
+                    name: "user_id".into(),
+                    data: ColumnData::Int64(vec![Some(1), Some(2), Some(99), Some(3), Some(99)]),
+                },
+                Column {
+                    name: "score".into(),
+                    data: ColumnData::Float64(vec![Some(90.0), Some(80.0), Some(70.0), Some(95.0), Some(60.0)]),
+                },
             ],
         };
         let result = bloom_join(&build, &probe, "id", "user_id").unwrap();
@@ -280,9 +286,7 @@ mod tests {
     fn test_bloom_no_matches() {
         let build = DataBlock {
             num_rows: 2,
-            columns: vec![
-                Column { name: "k".into(), data: ColumnData::Int64(vec![Some(1), Some(2)]) },
-            ],
+            columns: vec![Column { name: "k".into(), data: ColumnData::Int64(vec![Some(1), Some(2)]) }],
         };
         let probe = DataBlock {
             num_rows: 3,

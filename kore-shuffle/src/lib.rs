@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 pub struct HashPartitioner {
     pub n_partitions: usize,
-    pub key_cols:     Vec<String>,
+    pub key_cols: Vec<String>,
 }
 
 impl HashPartitioner {
@@ -33,7 +33,7 @@ impl HashPartitioner {
     /// Split block into n_partitions smaller DataBlocks.
     /// Rows with the same key always land in the same partition.
     pub fn partition(&self, block: &DataBlock) -> Vec<DataBlock> {
-        let n  = block.num_rows;
+        let n = block.num_rows;
         let np = self.n_partitions;
         let mut buckets: Vec<Vec<usize>> = vec![vec![]; np];
 
@@ -42,17 +42,15 @@ impl HashPartitioner {
             buckets[h % np].push(i);
         }
 
-        buckets.iter()
-            .map(|indices| block.select_rows(indices))
-            .collect()
+        buckets.iter().map(|indices| block.select_rows(indices)).collect()
     }
 
     /// Merge independently processed partition results back into one block.
     pub fn merge(blocks: Vec<DataBlock>) -> Result<DataBlock, KoreError> {
-        let non_empty: Vec<DataBlock> = blocks.into_iter()
-            .filter(|b| b.num_rows > 0)
-            .collect();
-        if non_empty.is_empty() { return Ok(DataBlock::empty()); }
+        let non_empty: Vec<DataBlock> = blocks.into_iter().filter(|b| b.num_rows > 0).collect();
+        if non_empty.is_empty() {
+            return Ok(DataBlock::empty());
+        }
         DataBlock::concat(non_empty)
     }
 
@@ -61,17 +59,23 @@ impl HashPartitioner {
         for col_name in &self.key_cols {
             if let Some(col) = block.column(col_name) {
                 let bytes: Vec<u8> = match &col.data {
-                    ColumnData::Int64(v)  => v.get(row).and_then(|x| *x)
-                        .map(|i| i.to_le_bytes().to_vec()).unwrap_or_default(),
-                    ColumnData::Float64(v) => v.get(row).and_then(|x| *x)
-                        .map(|f| f.to_bits().to_le_bytes().to_vec()).unwrap_or_default(),
-                    ColumnData::Bool(v)    => v.get(row).and_then(|x| *x)
-                        .map(|b| vec![b as u8]).unwrap_or_default(),
-                    ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref())
-                        .map(|s| s.as_bytes().to_vec()).unwrap_or_default(),
+                    ColumnData::Int64(v) => {
+                        v.get(row).and_then(|x| *x).map(|i| i.to_le_bytes().to_vec()).unwrap_or_default()
+                    }
+                    ColumnData::Float64(v) => {
+                        v.get(row).and_then(|x| *x).map(|f| f.to_bits().to_le_bytes().to_vec()).unwrap_or_default()
+                    }
+                    ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| vec![b as u8]).unwrap_or_default(),
+                    ColumnData::Str(v) => {
+                        v.get(row).and_then(|x| x.as_deref()).map(|s| s.as_bytes().to_vec()).unwrap_or_default()
+                    }
                     ColumnData::StrDict { codes, dict } => {
                         let c = codes.get(row).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { vec![] } else { dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default() }
+                        if c == u32::MAX {
+                            vec![]
+                        } else {
+                            dict.get(c as usize).map(|s| s.as_bytes().to_vec()).unwrap_or_default()
+                        }
                     }
                 };
                 for byte in bytes {
@@ -91,13 +95,17 @@ pub struct RoundRobinPartitioner {
 }
 
 impl RoundRobinPartitioner {
-    pub fn new(n: usize) -> Self { Self { n_partitions: n } }
+    pub fn new(n: usize) -> Self {
+        Self { n_partitions: n }
+    }
 
     pub fn partition(&self, block: &DataBlock) -> Vec<DataBlock> {
         let np = self.n_partitions;
-        let n  = block.num_rows;
+        let n = block.num_rows;
         let mut buckets: Vec<Vec<usize>> = vec![vec![]; np];
-        for i in 0..n { buckets[i % np].push(i); }
+        for i in 0..n {
+            buckets[i % np].push(i);
+        }
         buckets.iter().map(|idx| block.select_rows(idx)).collect()
     }
 }
@@ -106,8 +114,8 @@ impl RoundRobinPartitioner {
 
 pub struct RangePartitioner {
     pub n_partitions: usize,
-    pub sort_col:     String,
-    pub ascending:    bool,
+    pub sort_col: String,
+    pub ascending: bool,
 }
 
 impl RangePartitioner {
@@ -118,13 +126,16 @@ impl RangePartitioner {
     /// Sort block by sort_col, then split into n equal-size partitions.
     pub fn partition(&self, block: &DataBlock) -> Result<Vec<DataBlock>, KoreError> {
         let sorted = block.sort_by(&self.sort_col, self.ascending)?;
-        let chunk  = (sorted.num_rows + self.n_partitions - 1) / self.n_partitions;
-        let parts  = (0..self.n_partitions).map(|p| {
-            let start = p * chunk;
-            let end   = ((p + 1) * chunk).min(sorted.num_rows);
-            let indices: Vec<usize> = (start..end).collect();
-            sorted.select_rows(&indices)
-        }).filter(|b| b.num_rows > 0).collect();
+        let chunk = (sorted.num_rows + self.n_partitions - 1) / self.n_partitions;
+        let parts = (0..self.n_partitions)
+            .map(|p| {
+                let start = p * chunk;
+                let end = ((p + 1) * chunk).min(sorted.num_rows);
+                let indices: Vec<usize> = (start..end).collect();
+                sorted.select_rows(&indices)
+            })
+            .filter(|b| b.num_rows > 0)
+            .collect();
         Ok(parts)
     }
 }
@@ -132,11 +143,17 @@ impl RangePartitioner {
 // ── Distributed GROUP BY (two-phase aggregation) ─────────────────────────────
 
 #[derive(Debug, Clone, Copy)]
-pub enum AggOp { Sum, Avg, Count, Min, Max }
+pub enum AggOp {
+    Sum,
+    Avg,
+    Count,
+    Min,
+    Max,
+}
 
 pub struct AggSpec {
-    pub col:    String,
-    pub op:     AggOp,
+    pub col: String,
+    pub op: AggOp,
     pub output: String,
 }
 
@@ -147,40 +164,42 @@ pub struct AggSpec {
 ///
 /// This is exactly what Spark's Exchange + HashAgg does.
 pub fn distributed_group_by(
-    block:      &DataBlock,
+    block: &DataBlock,
     group_keys: &[String],
-    aggs:       &[AggSpec],
-    n_workers:  usize,
+    aggs: &[AggSpec],
+    n_workers: usize,
 ) -> Result<DataBlock, KoreError> {
     // Phase 1: partition by group keys
     let partitioner = HashPartitioner::new(n_workers, group_keys.to_vec());
-    let partitions  = partitioner.partition(block);
+    let partitions = partitioner.partition(block);
 
     // Phase 1b: compute local aggregates in each partition
-    let partial: Vec<DataBlock> = partitions.iter()
+    let partial: Vec<DataBlock> = partitions
+        .iter()
         .filter(|p| p.num_rows > 0)
         .map(|p| local_group_by(p, group_keys, aggs))
         .collect::<Result<Vec<_>, _>>()?;
 
-    if partial.is_empty() { return Ok(DataBlock::empty()); }
+    if partial.is_empty() {
+        return Ok(DataBlock::empty());
+    }
 
     // Phase 2: merge partial results and re-aggregate.
     // After phase 1, aggregate columns are already named by AggSpec.output,
     // so we aggregate on those names in phase 2.
     let merged = DataBlock::concat(partial)?;
-    let phase2_aggs: Vec<AggSpec> = aggs.iter().map(|a| AggSpec {
-        col:    a.output.clone(),  // column produced by phase 1
-        op:     a.op,
-        output: a.output.clone(),
-    }).collect();
+    let phase2_aggs: Vec<AggSpec> = aggs
+        .iter()
+        .map(|a| AggSpec {
+            col: a.output.clone(), // column produced by phase 1
+            op: a.op,
+            output: a.output.clone(),
+        })
+        .collect();
     local_group_by(&merged, group_keys, &phase2_aggs)
 }
 
-fn local_group_by(
-    block:      &DataBlock,
-    group_keys: &[String],
-    aggs:       &[AggSpec],
-) -> Result<DataBlock, KoreError> {
+fn local_group_by(block: &DataBlock, group_keys: &[String], aggs: &[AggSpec]) -> Result<DataBlock, KoreError> {
     let n = block.num_rows;
 
     // Build groups: key-string → row indices
@@ -188,22 +207,35 @@ fn local_group_by(
     let mut key_order: Vec<String> = Vec::new();
 
     for i in 0..n {
-        let key = group_keys.iter().map(|c| {
-            block.column(c)
-                .map(|col| match &col.data {
-                    ColumnData::Int64(v)   => v.get(i).and_then(|x| *x).map(|v| v.to_string()).unwrap_or_default(),
-                    ColumnData::Float64(v) => v.get(i).and_then(|x| *x).map(|v| format!("{v:.10}")).unwrap_or_default(),
-                    ColumnData::Str(v)     => v.get(i).and_then(|x| x.as_deref()).unwrap_or("").to_string(),
-                    ColumnData::StrDict { codes, dict } => {
-                        let c = codes.get(i).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
-                    }
-                    ColumnData::Bool(v)    => v.get(i).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
-                })
-                .unwrap_or_default()
-        }).collect::<Vec<_>>().join("\x00");
+        let key = group_keys
+            .iter()
+            .map(|c| {
+                block
+                    .column(c)
+                    .map(|col| match &col.data {
+                        ColumnData::Int64(v) => v.get(i).and_then(|x| *x).map(|v| v.to_string()).unwrap_or_default(),
+                        ColumnData::Float64(v) => {
+                            v.get(i).and_then(|x| *x).map(|v| format!("{v:.10}")).unwrap_or_default()
+                        }
+                        ColumnData::Str(v) => v.get(i).and_then(|x| x.as_deref()).unwrap_or("").to_string(),
+                        ColumnData::StrDict { codes, dict } => {
+                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                String::new()
+                            } else {
+                                dict.get(c as usize).cloned().unwrap_or_default()
+                            }
+                        }
+                        ColumnData::Bool(v) => v.get(i).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
+                    })
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("\x00");
 
-        if !groups.contains_key(&key) { key_order.push(key.clone()); }
+        if !groups.contains_key(&key) {
+            key_order.push(key.clone());
+        }
         groups.entry(key).or_default().push(i);
     }
 
@@ -216,37 +248,74 @@ fn local_group_by(
         let col = block.column(key_col).ok_or_else(|| KoreError::ColumnNotFound(key_col.clone()))?;
         let data = match &col.data {
             ColumnData::Int64(_) => ColumnData::Int64(
-                key_order.iter().map(|k| {
-                    let first = groups[k][0];
-                    if let ColumnData::Int64(v) = &col.data { v.get(first).copied().flatten() } else { None }
-                }).collect()
+                key_order
+                    .iter()
+                    .map(|k| {
+                        let first = groups[k][0];
+                        if let ColumnData::Int64(v) = &col.data {
+                            v.get(first).copied().flatten()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
             ),
             ColumnData::Float64(_) => ColumnData::Float64(
-                key_order.iter().map(|k| {
-                    let first = groups[k][0];
-                    if let ColumnData::Float64(v) = &col.data { v.get(first).copied().flatten() } else { None }
-                }).collect()
+                key_order
+                    .iter()
+                    .map(|k| {
+                        let first = groups[k][0];
+                        if let ColumnData::Float64(v) = &col.data {
+                            v.get(first).copied().flatten()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
             ),
             ColumnData::Str(_) => ColumnData::Str(
-                key_order.iter().map(|k| {
-                    let first = groups[k][0];
-                    if let ColumnData::Str(v) = &col.data { v.get(first).cloned().flatten() } else { None }
-                }).collect()
+                key_order
+                    .iter()
+                    .map(|k| {
+                        let first = groups[k][0];
+                        if let ColumnData::Str(v) = &col.data {
+                            v.get(first).cloned().flatten()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
             ),
             ColumnData::StrDict { .. } => ColumnData::Str(
-                key_order.iter().map(|k| {
-                    let first = groups[k][0];
-                    if let ColumnData::StrDict { codes, dict } = &col.data {
-                        let c = codes.get(first).copied().unwrap_or(u32::MAX);
-                        if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
-                    } else { None }
-                }).collect()
+                key_order
+                    .iter()
+                    .map(|k| {
+                        let first = groups[k][0];
+                        if let ColumnData::StrDict { codes, dict } = &col.data {
+                            let c = codes.get(first).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                None
+                            } else {
+                                dict.get(c as usize).cloned()
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
             ),
             ColumnData::Bool(_) => ColumnData::Bool(
-                key_order.iter().map(|k| {
-                    let first = groups[k][0];
-                    if let ColumnData::Bool(v) = &col.data { v.get(first).copied().flatten() } else { None }
-                }).collect()
+                key_order
+                    .iter()
+                    .map(|k| {
+                        let first = groups[k][0];
+                        if let ColumnData::Bool(v) = &col.data {
+                            v.get(first).copied().flatten()
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
             ),
         };
         out_cols.push(Column { name: key_col.clone(), data });
@@ -254,31 +323,35 @@ fn local_group_by(
 
     // Aggregate columns
     for spec in aggs {
-        let agg_col = block.column(&spec.col)
-            .ok_or_else(|| KoreError::ColumnNotFound(spec.col.clone()))?;
+        let agg_col = block.column(&spec.col).ok_or_else(|| KoreError::ColumnNotFound(spec.col.clone()))?;
 
-        let vals: Vec<Option<f64>> = key_order.iter().map(|k| {
-            let indices = &groups[k];
-            let nums: Vec<f64> = indices.iter().filter_map(|&i| match &agg_col.data {
-                ColumnData::Float64(v) => v.get(i).and_then(|x| *x),
-                ColumnData::Int64(v)   => v.get(i).and_then(|x| *x).map(|n| n as f64),
-                _ => None,
-            }).collect();
+        let vals: Vec<Option<f64>> = key_order
+            .iter()
+            .map(|k| {
+                let indices = &groups[k];
+                let nums: Vec<f64> = indices
+                    .iter()
+                    .filter_map(|&i| match &agg_col.data {
+                        ColumnData::Float64(v) => v.get(i).and_then(|x| *x),
+                        ColumnData::Int64(v) => v.get(i).and_then(|x| *x).map(|n| n as f64),
+                        _ => None,
+                    })
+                    .collect();
 
-            if nums.is_empty() { return None; }
-            Some(match spec.op {
-                AggOp::Sum   => nums.iter().sum(),
-                AggOp::Avg   => nums.iter().sum::<f64>() / nums.len() as f64,
-                AggOp::Count => nums.len() as f64,
-                AggOp::Min   => nums.iter().copied().fold(f64::INFINITY, f64::min),
-                AggOp::Max   => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                if nums.is_empty() {
+                    return None;
+                }
+                Some(match spec.op {
+                    AggOp::Sum => nums.iter().sum(),
+                    AggOp::Avg => nums.iter().sum::<f64>() / nums.len() as f64,
+                    AggOp::Count => nums.len() as f64,
+                    AggOp::Min => nums.iter().copied().fold(f64::INFINITY, f64::min),
+                    AggOp::Max => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                })
             })
-        }).collect();
+            .collect();
 
-        out_cols.push(Column {
-            name: spec.output.clone(),
-            data: ColumnData::Float64(vals),
-        });
+        out_cols.push(Column { name: spec.output.clone(), data: ColumnData::Float64(vals) });
     }
 
     Ok(DataBlock { columns: out_cols, num_rows: ng })
@@ -289,22 +362,21 @@ fn local_group_by(
 /// Partition both sides on the join key, then hash-join matching partitions.
 /// Equivalent to Spark's SortMergeJoin with exchange (shuffle) on both sides.
 pub fn distributed_join(
-    left:       &DataBlock,
-    right:      &DataBlock,
-    left_key:   &str,
-    right_key:  &str,
-    n_workers:  usize,
+    left: &DataBlock,
+    right: &DataBlock,
+    left_key: &str,
+    right_key: &str,
+    n_workers: usize,
 ) -> Result<DataBlock, KoreError> {
-    
-    
-
     let lp = HashPartitioner::new(n_workers, vec![left_key.into()]);
     let rp = HashPartitioner::new(n_workers, vec![right_key.into()]);
 
     let l_parts = lp.partition(left);
     let r_parts = rp.partition(right);
 
-    let results: Vec<DataBlock> = l_parts.iter().zip(r_parts.iter())
+    let results: Vec<DataBlock> = l_parts
+        .iter()
+        .zip(r_parts.iter())
         .filter(|(l, r)| l.num_rows > 0 && r.num_rows > 0)
         .map(|(l, r)| {
             // Local hash join on this partition pair
@@ -313,14 +385,16 @@ pub fn distributed_join(
         .collect::<Result<Vec<_>, _>>()?;
 
     let non_empty: Vec<DataBlock> = results.into_iter().filter(|b| b.num_rows > 0).collect();
-    if non_empty.is_empty() { return Ok(DataBlock::empty()); }
+    if non_empty.is_empty() {
+        return Ok(DataBlock::empty());
+    }
     DataBlock::concat(non_empty)
 }
 
 fn local_hash_join(
-    left:      &DataBlock,
-    right:     &DataBlock,
-    left_key:  &str,
+    left: &DataBlock,
+    right: &DataBlock,
+    left_key: &str,
     right_key: &str,
 ) -> Result<DataBlock, KoreError> {
     // Build hash table from right side
@@ -345,32 +419,66 @@ fn local_hash_join(
     }
 
     // Build result block
-    let mut cols: Vec<Column> = left.columns.iter().map(|c| Column {
-        name: c.name.clone(),
-        data: match &c.data {
-            ColumnData::Int64(v)   => ColumnData::Int64(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-            ColumnData::Float64(v) => ColumnData::Float64(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-            ColumnData::Bool(v)    => ColumnData::Bool(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-            ColumnData::Str(v)     => ColumnData::Str(l_indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
-            ColumnData::StrDict { codes, dict } => ColumnData::Str(l_indices.iter().map(|&i| {
-                let c = codes.get(i).copied().unwrap_or(u32::MAX);
-                if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
-            }).collect()),
-        },
-    }).collect();
+    let mut cols: Vec<Column> = left
+        .columns
+        .iter()
+        .map(|c| Column {
+            name: c.name.clone(),
+            data: match &c.data {
+                ColumnData::Int64(v) => {
+                    ColumnData::Int64(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Float64(v) => {
+                    ColumnData::Float64(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Bool(v) => {
+                    ColumnData::Bool(l_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Str(v) => ColumnData::Str(l_indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
+                ColumnData::StrDict { codes, dict } => ColumnData::Str(
+                    l_indices
+                        .iter()
+                        .map(|&i| {
+                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                None
+                            } else {
+                                dict.get(c as usize).cloned()
+                            }
+                        })
+                        .collect(),
+                ),
+            },
+        })
+        .collect();
 
     for c in right.columns.iter().filter(|c| c.name != right_key) {
         cols.push(Column {
             name: format!("right.{}", c.name),
             data: match &c.data {
-                ColumnData::Int64(v)   => ColumnData::Int64(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-                ColumnData::Float64(v) => ColumnData::Float64(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-                ColumnData::Bool(v)    => ColumnData::Bool(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect()),
-                ColumnData::Str(v)     => ColumnData::Str(r_indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
-                ColumnData::StrDict { codes, dict } => ColumnData::Str(r_indices.iter().map(|&i| {
-                    let c = codes.get(i).copied().unwrap_or(u32::MAX);
-                    if c == u32::MAX { None } else { dict.get(c as usize).cloned() }
-                }).collect()),
+                ColumnData::Int64(v) => {
+                    ColumnData::Int64(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Float64(v) => {
+                    ColumnData::Float64(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Bool(v) => {
+                    ColumnData::Bool(r_indices.iter().map(|&i| v.get(i).copied().flatten()).collect())
+                }
+                ColumnData::Str(v) => ColumnData::Str(r_indices.iter().map(|&i| v.get(i).cloned().flatten()).collect()),
+                ColumnData::StrDict { codes, dict } => ColumnData::Str(
+                    r_indices
+                        .iter()
+                        .map(|&i| {
+                            let c = codes.get(i).copied().unwrap_or(u32::MAX);
+                            if c == u32::MAX {
+                                None
+                            } else {
+                                dict.get(c as usize).cloned()
+                            }
+                        })
+                        .collect(),
+                ),
             },
         });
     }
@@ -380,16 +488,23 @@ fn local_hash_join(
 }
 
 fn row_key(block: &DataBlock, col_name: &str, row: usize) -> String {
-    block.column(col_name).map(|c| match &c.data {
-        ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
-        ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| format!("{f:.10}")).unwrap_or_default(),
-        ColumnData::Str(v)     => v.get(row).and_then(|x| x.as_deref()).unwrap_or("").to_string(),
-        ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(row).copied().unwrap_or(u32::MAX);
-            if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
-        }
-        ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
-    }).unwrap_or_default()
+    block
+        .column(col_name)
+        .map(|c| match &c.data {
+            ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
+            ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| format!("{f:.10}")).unwrap_or_default(),
+            ColumnData::Str(v) => v.get(row).and_then(|x| x.as_deref()).unwrap_or("").to_string(),
+            ColumnData::StrDict { codes, dict } => {
+                let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                if c == u32::MAX {
+                    String::new()
+                } else {
+                    dict.get(c as usize).cloned().unwrap_or_default()
+                }
+            }
+            ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
+        })
+        .unwrap_or_default()
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -401,11 +516,10 @@ mod tests {
 
     fn data_block(n: usize, n_groups: usize) -> DataBlock {
         DataBlock::new(vec![
-            Column::str_col("cat",
-                (0..n).map(|i| Some(format!("g{}", i % n_groups))).collect()),
-            Column::float64("val",
-                (0..n).map(|i| Some(i as f64)).collect()),
-        ]).unwrap()
+            Column::str_col("cat", (0..n).map(|i| Some(format!("g{}", i % n_groups))).collect()),
+            Column::float64("val", (0..n).map(|i| Some(i as f64)).collect()),
+        ])
+        .unwrap()
     }
 
     #[test]
@@ -426,7 +540,8 @@ mod tests {
             &["cat".to_string()],
             &[AggSpec { col: "val".into(), op: AggOp::Sum, output: "total".into() }],
             4,
-        ).unwrap();
+        )
+        .unwrap();
         // 5 groups, each with 40 rows, sum = 0+5+10+...+(200-5) for each group
         assert_eq!(result.num_rows, 5);
     }
@@ -436,11 +551,13 @@ mod tests {
         let left = DataBlock::new(vec![
             Column::int64("id", (0..10).map(|i| Some(i as i64)).collect()),
             Column::float64("lval", (0..10).map(|i| Some(i as f64 * 2.0)).collect()),
-        ]).unwrap();
+        ])
+        .unwrap();
         let right = DataBlock::new(vec![
             Column::int64("id", (5..15).map(|i| Some(i as i64)).collect()),
             Column::float64("rval", (5..15).map(|i| Some(i as f64 * 3.0)).collect()),
-        ]).unwrap();
+        ])
+        .unwrap();
         let joined = distributed_join(&left, &right, "id", "id", 4).unwrap();
         // Overlap: ids 5..10 → 5 rows
         assert_eq!(joined.num_rows, 5);

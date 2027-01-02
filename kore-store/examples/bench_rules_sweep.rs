@@ -13,9 +13,20 @@ use kore_core::{Column, DataBlock};
 use kore_store::{rules, CompactOptions, KoreReader};
 use serde_json::{json, Value};
 
-const CITIES: [(&str, &str); 8] = [("Paris", "FR"), ("Lyon", "FR"), ("Berlin", "DE"), ("Rome", "IT"), ("Oslo", "NO"), ("Lima", "PE"), ("Pune", "IN"), ("Osaka", "JP")];
+const CITIES: [(&str, &str); 8] = [
+    ("Paris", "FR"),
+    ("Lyon", "FR"),
+    ("Berlin", "DE"),
+    ("Rome", "IT"),
+    ("Oslo", "NO"),
+    ("Lima", "PE"),
+    ("Pune", "IN"),
+    ("Osaka", "JP"),
+];
 
-fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
 
 /// `kind`: "plain" catalog prices, "ties" prices whose products sit on 2-decimal rounding ties in decimal,
 /// "huge" prices near 1e13 (k = 100 * value close to 2^53).
@@ -37,8 +48,14 @@ fn block(n: usize, rate_permille: u64, kind: &str, seed: u64) -> DataBlock {
         price.push(Some(p));
         total.push(Some(if exc(&mut r) { round2(r.unit() * 2000.0) } else { round2(q as f64 * p) }));
     }
-    DataBlock::new(vec![Column::str_col("city", city), Column::str_col("country", country), Column::int64("qty", qty),
-        Column::float64("price", price), Column::float64("line_total", total)]).unwrap()
+    DataBlock::new(vec![
+        Column::str_col("city", city),
+        Column::str_col("country", country),
+        Column::int64("qty", qty),
+        Column::float64("price", price),
+        Column::float64("line_total", total),
+    ])
+    .unwrap()
 }
 
 fn main() {
@@ -49,7 +66,8 @@ fn main() {
     let o19 = CompactOptions::default().with_zstd_level(19);
     let mut rows: Vec<Value> = vec![];
     for kind in ["plain", "ties", "huge"] {
-        let rates: &[u64] = if kind == "plain" { &[0, 1, 10, 50, 100, 200, 250, 300, 350, 400, 450, 500] } else { &[0, 10] };
+        let rates: &[u64] =
+            if kind == "plain" { &[0, 1, 10, 50, 100, 200, 250, 300, 350, 400, 450, 500] } else { &[0, 10] };
         for &rate in rates {
             let b = block(n, rate, kind, 7 + rate);
             let one = |name: &str, o: &CompactOptions| {
@@ -58,7 +76,9 @@ fn main() {
             };
             let (bytes, rep) = rules::write_explained(&b, &o19.clone().with_rules()).unwrap();
             let back = KoreReader::from_bytes(&bytes).unwrap();
-            for (x, y) in b.columns.iter().zip(&back.columns) { assert_eq!(rules::digest(&x.data), rules::digest(&y.data)); }
+            for (x, y) in b.columns.iter().zip(&back.columns) {
+                assert_eq!(rules::digest(&x.data), rules::digest(&y.data));
+            }
             let cands = rules::cross_candidates(&b, &o19.clone().with_rules());
             for col in ["line_total", "country"] {
                 let best = cands.iter().filter(|c| c.0 == col).min_by_key(|c| c.2);

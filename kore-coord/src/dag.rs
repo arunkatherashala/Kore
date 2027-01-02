@@ -11,13 +11,13 @@
 //! single stage. Exchange nodes become stage boundaries where data is
 //! repartitioned across workers.
 
-use std::collections::HashMap;
 use kore_aqe::{AqeDecision, AqeOptimizer, StageStats};
 use kore_catalyst::physical::{AggMode, JoinStrategy, Partitioning, PhysicalPlan};
 use kore_core::{DataBlock, KoreError};
 use kore_fault::RetryScheduler;
 use kore_net::partition_block;
 use kore_sql::executor::KqlContext;
+use std::collections::HashMap;
 
 use crate::Coordinator;
 
@@ -102,13 +102,11 @@ impl StageDAG {
     /// Human-readable summary for EXPLAIN DAG.
     pub fn explain(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("StageDAG: {} stages, result=stage_{}\n",
-            self.stages.len(), self.result_stage));
+        out.push_str(&format!("StageDAG: {} stages, result=stage_{}\n", self.stages.len(), self.result_stage));
         for stage in &self.stages {
             out.push_str(&format!(
                 "  stage_{}: deps={:?} tables={:?} partitioning={:?}\n",
-                stage.id, stage.dependencies, stage.source_tables,
-                stage.output_partitioning,
+                stage.id, stage.dependencies, stage.source_tables, stage.output_partitioning,
             ));
             let plan_text = stage.plan_fragment.explain();
             for line in plan_text.lines() {
@@ -163,14 +161,11 @@ impl DagCompiler {
                 let left_stage = self.compile(left, original_sql);
                 let right_stage = self.compile(right, original_sql);
 
-                let left_table = self.stages[left_stage]
-                    .source_tables.first().cloned().unwrap_or_default();
-                let right_table = self.stages[right_stage]
-                    .source_tables.first().cloned().unwrap_or_default();
+                let left_table = self.stages[left_stage].source_tables.first().cloned().unwrap_or_default();
+                let right_table = self.stages[right_stage].source_tables.first().cloned().unwrap_or_default();
 
-                let (left_key, right_key) = on.first()
-                    .map(|c| (c.left_col.clone(), c.right_col.clone()))
-                    .unwrap_or_default();
+                let (left_key, right_key) =
+                    on.first().map(|c| (c.left_col.clone(), c.right_col.clone())).unwrap_or_default();
 
                 let id = self.alloc_id();
                 let mut tables = self.stages[left_stage].source_tables.clone();
@@ -202,11 +197,7 @@ impl DagCompiler {
                 let id = self.alloc_id();
                 let tables = self.stages[child_stage].source_tables.clone();
 
-                let reduce_sql = if !keys.is_empty() {
-                    Some(original_sql.to_string())
-                } else {
-                    None
-                };
+                let reduce_sql = if !keys.is_empty() { Some(original_sql.to_string()) } else { None };
 
                 self.stages.push(Stage {
                     id,
@@ -250,9 +241,7 @@ impl DagCompiler {
             }
 
             PhysicalPlan::Union { inputs } => {
-                let child_ids: Vec<usize> = inputs.iter()
-                    .map(|inp| self.compile(inp, original_sql))
-                    .collect();
+                let child_ids: Vec<usize> = inputs.iter().map(|inp| self.compile(inp, original_sql)).collect();
 
                 let id = self.alloc_id();
                 let mut tables = Vec::new();
@@ -280,11 +269,7 @@ impl DagCompiler {
 pub fn compile_dag(plan: &PhysicalPlan, original_sql: &str) -> StageDAG {
     let mut compiler = DagCompiler::new();
     let result_stage = compiler.compile(plan, original_sql);
-    StageDAG {
-        stages: compiler.stages,
-        result_stage,
-        original_sql: original_sql.to_string(),
-    }
+    StageDAG { stages: compiler.stages, result_stage, original_sql: original_sql.to_string() }
 }
 
 // ─── DAG Execution ────────────────────────────────────────────────────────────
@@ -298,11 +283,7 @@ impl Coordinator {
     /// Compiles the PhysicalPlan into stages, executes them in topological
     /// order, collects runtime stats for AQE re-optimization, and retries
     /// failed stages via the fault tolerance layer.
-    pub async fn execute_dag(
-        &self,
-        plan: &PhysicalPlan,
-        sql: &str,
-    ) -> Result<DataBlock, KoreError> {
+    pub async fn execute_dag(&self, plan: &PhysicalPlan, sql: &str) -> Result<DataBlock, KoreError> {
         let dag = compile_dag(plan, sql);
         let order = dag.topological_order();
         let mut results: StageResults = HashMap::new();
@@ -313,20 +294,21 @@ impl Coordinator {
             let stage = &dag.stages[stage_id];
 
             // Fault-tolerant execution: retry failed stages
-            let result = retry.run_with_retry(|_attempt| {
-                let stage = stage.clone();
-                let results_ref = results.clone();
-                let sql = sql.to_string();
-                let coord = self.clone();
-                async move {
-                    coord.execute_stage(&stage, &results_ref, &sql).await
-                        .map_err(|e| std::io::Error::new(
-                            std::io::ErrorKind::Other, e.to_string()
-                        ))
-                }
-            }).await.map_err(|e| KoreError::InvalidArgument(
-                format!("stage {} failed after retries: {e:?}", stage_id)
-            ))?;
+            let result = retry
+                .run_with_retry(|_attempt| {
+                    let stage = stage.clone();
+                    let results_ref = results.clone();
+                    let sql = sql.to_string();
+                    let coord = self.clone();
+                    async move {
+                        coord
+                            .execute_stage(&stage, &results_ref, &sql)
+                            .await
+                            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                    }
+                })
+                .await
+                .map_err(|e| KoreError::InvalidArgument(format!("stage {} failed after retries: {e:?}", stage_id)))?;
 
             // AQE: collect runtime stats after each stage completes
             let stats = StageStats::collect(
@@ -337,10 +319,7 @@ impl Coordinator {
             aqe.record(stats);
 
             // AQE: check for optimization decisions
-            let decision = aqe.decide(
-                &format!("stage_{stage_id}"),
-                None,
-            );
+            let decision = aqe.decide(&format!("stage_{stage_id}"), None);
             match decision {
                 AqeDecision::BroadcastJoin { .. } => {
                     // Stage output is small enough to broadcast — downstream
@@ -363,8 +342,7 @@ impl Coordinator {
                 worker_id: "coordinator".into(),
                 stage_id: format!("stage_{stage_id}"),
                 sql: sql.to_string(),
-                table_name: stage.source_tables.first()
-                    .cloned().unwrap_or_default(),
+                table_name: stage.source_tables.first().cloned().unwrap_or_default(),
                 state: kore_fault::PartitionState::Completed,
                 started_at_ms: kore_net::now_ms(),
                 finished_at_ms: Some(kore_net::now_ms()),
@@ -372,20 +350,16 @@ impl Coordinator {
 
             // Track metrics
             self.metrics.inc("dag.stages_completed");
-            self.metrics.observe(
-                "dag.stage_rows",
-                result.num_rows as f64,
-            );
+            self.metrics.observe("dag.stage_rows", result.num_rows as f64);
 
             results.insert(stage_id, result);
         }
 
         self.metrics.inc("dag.queries_completed");
 
-        results.remove(&dag.result_stage)
-            .ok_or_else(|| KoreError::InvalidArgument(
-                "DAG execution produced no result".into()
-            ))
+        results
+            .remove(&dag.result_stage)
+            .ok_or_else(|| KoreError::InvalidArgument("DAG execution produced no result".into()))
     }
 
     /// Execute a single stage, using results from completed parent stages.
@@ -405,10 +379,9 @@ impl Coordinator {
 
         if stage.dependencies.len() == 1 {
             let parent_id = stage.dependencies[0];
-            let input = parent_results.get(&parent_id)
-                .ok_or_else(|| KoreError::InvalidArgument(
-                    format!("missing parent stage {parent_id} result")
-                ))?;
+            let input = parent_results
+                .get(&parent_id)
+                .ok_or_else(|| KoreError::InvalidArgument(format!("missing parent stage {parent_id} result")))?;
 
             return self.execute_pipeline_stage(stage, input.clone(), original_sql).await;
         }
@@ -430,17 +403,12 @@ impl Coordinator {
     }
 
     /// Execute a leaf stage (Scan) — fetch data from registered tables.
-    async fn execute_leaf_stage(
-        &self,
-        stage: &Stage,
-    ) -> Result<DataBlock, KoreError> {
-        let table = stage.source_tables.first()
-            .ok_or_else(|| KoreError::InvalidArgument("leaf stage has no table".into()))?;
+    async fn execute_leaf_stage(&self, stage: &Stage) -> Result<DataBlock, KoreError> {
+        let table =
+            stage.source_tables.first().ok_or_else(|| KoreError::InvalidArgument("leaf stage has no table".into()))?;
 
         self.peek_registered(table)
-            .ok_or_else(|| KoreError::InvalidArgument(
-                format!("table '{table}' not registered for DAG execution")
-            ))
+            .ok_or_else(|| KoreError::InvalidArgument(format!("table '{table}' not registered for DAG execution")))
     }
 
     /// Execute a pipeline stage (filter/project/agg over parent output).
@@ -454,27 +422,19 @@ impl Coordinator {
 
         // If we have workers, distribute the work
         if !workers.is_empty() {
-            let table_name = stage.source_tables.first()
-                .cloned()
-                .unwrap_or_else(|| "__stage_data__".to_string());
+            let table_name = stage.source_tables.first().cloned().unwrap_or_else(|| "__stage_data__".to_string());
 
             let sql = stage.sql.as_deref().unwrap_or(original_sql);
 
             if let Some(reduce_sql) = &stage.reduce_sql {
-                return self.execute_distributed_v2(
-                    sql, &table_name, input, Some(reduce_sql),
-                ).await;
+                return self.execute_distributed_v2(sql, &table_name, input, Some(reduce_sql)).await;
             }
 
-            return self.execute_distributed_v2(
-                sql, &table_name, input, None,
-            ).await;
+            return self.execute_distributed_v2(sql, &table_name, input, None).await;
         }
 
         // Fallback: execute locally
-        let table_name = stage.source_tables.first()
-            .cloned()
-            .unwrap_or_else(|| "__stage_data__".to_string());
+        let table_name = stage.source_tables.first().cloned().unwrap_or_else(|| "__stage_data__".to_string());
         let sql = stage.sql.as_deref().unwrap_or(original_sql);
 
         let mut ctx = KqlContext::new();
@@ -489,44 +449,33 @@ impl Coordinator {
         parent_results: &StageResults,
         original_sql: &str,
     ) -> Result<DataBlock, KoreError> {
-        let left_data = parent_results.get(&join_info.left_stage)
-            .ok_or_else(|| KoreError::InvalidArgument(
-                format!("missing left stage {} for join", join_info.left_stage)
-            ))?;
-        let right_data = parent_results.get(&join_info.right_stage)
-            .ok_or_else(|| KoreError::InvalidArgument(
-                format!("missing right stage {} for join", join_info.right_stage)
-            ))?;
+        let left_data = parent_results.get(&join_info.left_stage).ok_or_else(|| {
+            KoreError::InvalidArgument(format!("missing left stage {} for join", join_info.left_stage))
+        })?;
+        let right_data = parent_results.get(&join_info.right_stage).ok_or_else(|| {
+            KoreError::InvalidArgument(format!("missing right stage {} for join", join_info.right_stage))
+        })?;
 
         match join_info.strategy {
             JoinStrategy::BroadcastHash => {
                 let workers = self.workers.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if !workers.is_empty() {
-                    let (large, small, large_name, small_name) =
-                        if left_data.num_rows >= right_data.num_rows {
-                            (left_data.clone(), right_data.clone(),
-                             &join_info.left_table, &join_info.right_table)
-                        } else {
-                            (right_data.clone(), left_data.clone(),
-                             &join_info.right_table, &join_info.left_table)
-                        };
-                    return self.execute_broadcast_join(
-                        original_sql, large_name, large, small_name, small,
-                    ).await;
+                    let (large, small, large_name, small_name) = if left_data.num_rows >= right_data.num_rows {
+                        (left_data.clone(), right_data.clone(), &join_info.left_table, &join_info.right_table)
+                    } else {
+                        (right_data.clone(), left_data.clone(), &join_info.right_table, &join_info.left_table)
+                    };
+                    return self.execute_broadcast_join(original_sql, large_name, large, small_name, small).await;
                 }
                 // Local fallback
-                let joined = kore_sortmerge::broadcast_join(
-                    left_data, right_data,
-                    &join_info.left_key, &join_info.right_key,
-                );
+                let joined =
+                    kore_sortmerge::broadcast_join(left_data, right_data, &join_info.left_key, &join_info.right_key);
                 Ok(joined)
             }
 
             JoinStrategy::SortMerge => {
-                let joined = kore_sortmerge::sort_merge_join(
-                    left_data, right_data,
-                    &join_info.left_key, &join_info.right_key,
-                );
+                let joined =
+                    kore_sortmerge::sort_merge_join(left_data, right_data, &join_info.left_key, &join_info.right_key);
                 Ok(joined)
             }
 
@@ -541,10 +490,7 @@ impl Coordinator {
                     let mut join_results = Vec::new();
                     for (lp, rp) in left_parts.into_iter().zip(right_parts.into_iter()) {
                         if lp.num_rows > 0 && rp.num_rows > 0 {
-                            let joined = kore_sortmerge::hash_join(
-                                &lp, &rp,
-                                &join_info.left_key, &join_info.right_key,
-                            );
+                            let joined = kore_sortmerge::hash_join(&lp, &rp, &join_info.left_key, &join_info.right_key);
                             if joined.num_rows > 0 {
                                 join_results.push(joined);
                             }
@@ -557,10 +503,8 @@ impl Coordinator {
                     return DataBlock::concat(join_results);
                 }
                 // Local fallback
-                let joined = kore_sortmerge::hash_join(
-                    left_data, right_data,
-                    &join_info.left_key, &join_info.right_key,
-                );
+                let joined =
+                    kore_sortmerge::hash_join(left_data, right_data, &join_info.left_key, &join_info.right_key);
                 Ok(joined)
             }
         }
@@ -586,17 +530,12 @@ impl Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kore_catalyst::physical::{AggMode, Partitioning, PhysicalPlan};
     use kore_core::{Column, DataBlock};
-    use kore_catalyst::physical::{PhysicalPlan, Partitioning, AggMode};
     use kore_sql::ast::*;
 
     fn scan(table: &str, rows: usize) -> PhysicalPlan {
-        PhysicalPlan::Scan {
-            table: table.into(),
-            projected_cols: None,
-            pushed_filter: None,
-            est_rows: rows,
-        }
+        PhysicalPlan::Scan { table: table.into(), projected_cols: None, pushed_filter: None, est_rows: rows }
     }
 
     #[test]
@@ -610,10 +549,7 @@ mod tests {
 
     #[test]
     fn compile_filter_fuses_into_scan_stage() {
-        let plan = PhysicalPlan::Filter {
-            predicate: Expr::Bool(true),
-            input: Box::new(scan("orders", 1000)),
-        };
+        let plan = PhysicalPlan::Filter { predicate: Expr::Bool(true), input: Box::new(scan("orders", 1000)) };
         let dag = compile_dag(&plan, "SELECT * FROM orders WHERE true");
         assert_eq!(dag.stages.len(), 1, "filter should fuse with scan");
     }
@@ -621,10 +557,7 @@ mod tests {
     #[test]
     fn compile_exchange_creates_two_stages() {
         let plan = PhysicalPlan::Exchange {
-            partitioning: Partitioning::HashBy {
-                cols: vec!["region".into()],
-                n: 4,
-            },
+            partitioning: Partitioning::HashBy { cols: vec!["region".into()], n: 4 },
             input: Box::new(scan("orders", 1000)),
         };
         let dag = compile_dag(&plan, "SELECT region FROM orders");
@@ -639,10 +572,7 @@ mod tests {
             aggs: vec![],
             mode: AggMode::Final,
             input: Box::new(PhysicalPlan::Exchange {
-                partitioning: Partitioning::HashBy {
-                    cols: vec!["region".into()],
-                    n: 200,
-                },
+                partitioning: Partitioning::HashBy { cols: vec!["region".into()], n: 200 },
                 input: Box::new(PhysicalPlan::HashAggregate {
                     keys: vec!["region".into()],
                     aggs: vec![],
@@ -670,10 +600,7 @@ mod tests {
                 partitioning: Partitioning::Broadcast,
                 input: Box::new(scan("dim", 100)),
             }),
-            on: vec![kore_catalyst::physical::JoinCond {
-                left_col: "dim_id".into(),
-                right_col: "id".into(),
-            }],
+            on: vec![kore_catalyst::physical::JoinCond { left_col: "dim_id".into(), right_col: "id".into() }],
         };
         let dag = compile_dag(&plan, "SELECT * FROM fact JOIN dim ON fact.dim_id = dim.id");
         assert!(dag.stages.len() >= 3, "broadcast join needs >=3 stages, got {}", dag.stages.len());
@@ -690,9 +617,7 @@ mod tests {
             aggs: vec![],
             mode: AggMode::Final,
             input: Box::new(PhysicalPlan::Exchange {
-                partitioning: Partitioning::HashBy {
-                    cols: vec!["k".into()], n: 4
-                },
+                partitioning: Partitioning::HashBy { cols: vec!["k".into()], n: 4 },
                 input: Box::new(scan("t", 100)),
             }),
         };
@@ -703,8 +628,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for &sid in &order {
             for &dep in &dag.stages[sid].dependencies {
-                assert!(seen.contains(&dep),
-                    "stage {sid} depends on {dep} which hasn't been executed yet");
+                assert!(seen.contains(&dep), "stage {sid} depends on {dep} which hasn't been executed yet");
             }
             seen.insert(sid);
         }
@@ -713,9 +637,7 @@ mod tests {
     #[test]
     fn dag_explain_includes_all_stages() {
         let plan = PhysicalPlan::Exchange {
-            partitioning: Partitioning::HashBy {
-                cols: vec!["id".into()], n: 10
-            },
+            partitioning: Partitioning::HashBy { cols: vec!["id".into()], n: 10 },
             input: Box::new(scan("t", 100)),
         };
         let dag = compile_dag(&plan, "SELECT * FROM t");
@@ -730,7 +652,8 @@ mod tests {
         let data = DataBlock::new(vec![
             Column::int64("id", vec![Some(1), Some(2), Some(3)]),
             Column::float64("val", vec![Some(10.0), Some(20.0), Some(30.0)]),
-        ]).unwrap();
+        ])
+        .unwrap();
         coord.register_table_for_planning("t", data);
 
         let plan = scan("t", 3);
@@ -744,12 +667,11 @@ mod tests {
         let data = DataBlock::new(vec![
             Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
             Column::float64("val", vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0), Some(50.0)]),
-        ]).unwrap();
+        ])
+        .unwrap();
         coord.register_table_for_planning("t", data);
 
-        let result = coord.execute_dag_planned(
-            "SELECT * FROM t WHERE val > 25"
-        ).await.unwrap();
+        let result = coord.execute_dag_planned("SELECT * FROM t WHERE val > 25").await.unwrap();
         assert!(result.num_rows <= 5);
     }
 }

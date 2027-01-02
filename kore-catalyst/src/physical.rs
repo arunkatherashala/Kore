@@ -69,7 +69,7 @@ pub enum JoinStrategy {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinCond {
-    pub left_col:  String,
+    pub left_col: String,
     pub right_col: String,
 }
 
@@ -80,41 +80,41 @@ pub enum PhysicalPlan {
     Scan {
         table: String,
         projected_cols: Option<Vec<String>>,
-        pushed_filter:  Option<Expr>,
-        est_rows:       usize,
+        pushed_filter: Option<Expr>,
+        est_rows: usize,
     },
     Filter {
         predicate: Expr,
-        input:     Box<PhysicalPlan>,
+        input: Box<PhysicalPlan>,
     },
     Project {
         exprs: Vec<Projection>,
         input: Box<PhysicalPlan>,
     },
     HashAggregate {
-        keys:  Vec<String>,
-        aggs:  Vec<Projection>,
-        mode:  AggMode,
+        keys: Vec<String>,
+        aggs: Vec<Projection>,
+        mode: AggMode,
         input: Box<PhysicalPlan>,
     },
     Exchange {
         partitioning: Partitioning,
-        input:        Box<PhysicalPlan>,
+        input: Box<PhysicalPlan>,
     },
     Sort {
-        keys:  Vec<OrderByItem>,
+        keys: Vec<OrderByItem>,
         input: Box<PhysicalPlan>,
     },
     Limit {
-        n:     u64,
+        n: u64,
         input: Box<PhysicalPlan>,
     },
     Join {
-        strategy:  JoinStrategy,
+        strategy: JoinStrategy,
         join_type: JoinKind,
-        left:      Box<PhysicalPlan>,
-        right:     Box<PhysicalPlan>,
-        on:        Vec<JoinCond>,
+        left: Box<PhysicalPlan>,
+        right: Box<PhysicalPlan>,
+        on: Vec<JoinCond>,
     },
     Union {
         inputs: Vec<PhysicalPlan>,
@@ -175,10 +175,7 @@ impl PhysicalPlan {
                 input.explain_indent(depth + 1, out);
             }
             Self::HashAggregate { keys, aggs, mode, input } => {
-                out.push_str(&format!(
-                    "{pad}HashAggregate[{mode:?}] keys=[{}] aggs={}\n",
-                    keys.join(","), aggs.len()
-                ));
+                out.push_str(&format!("{pad}HashAggregate[{mode:?}] keys=[{}] aggs={}\n", keys.join(","), aggs.len()));
                 input.explain_indent(depth + 1, out);
             }
             Self::Exchange { partitioning, input } => {
@@ -200,7 +197,9 @@ impl PhysicalPlan {
             }
             Self::Union { inputs } => {
                 out.push_str(&format!("{pad}Union[{}]\n", inputs.len()));
-                for i in inputs { i.explain_indent(depth + 1, out); }
+                for i in inputs {
+                    i.explain_indent(depth + 1, out);
+                }
             }
             Self::RuntimeFiltered { input, build_keys } => {
                 out.push_str(&format!("{pad}RuntimeFiltered[{} keys]\n", build_keys.len()));
@@ -212,29 +211,20 @@ impl PhysicalPlan {
 
 fn debug_expr(e: &Expr) -> String {
     // Keep it terse — this is just for explain().
-    format!("{e:?}")
-        .chars()
-        .take(60)
-        .collect::<String>()
+    format!("{e:?}").chars().take(60).collect::<String>()
 }
 
 // ─── Planner ──────────────────────────────────────────────────────────────────
 
 /// Broadcast threshold (rows). Matches `kore-distributed::planner`.
 fn broadcast_row_threshold() -> usize {
-    std::env::var("KORE_BROADCAST_ROWS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(100_000)
+    std::env::var("KORE_BROADCAST_ROWS").ok().and_then(|s| s.parse().ok()).unwrap_or(100_000)
 }
 
 /// Number of shuffle partitions (matches Spark's `spark.sql.shuffle.partitions`
 /// default of 200; scale down for small clusters).
 fn shuffle_partitions() -> usize {
-    std::env::var("KORE_SHUFFLE_PARTITIONS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(200)
+    std::env::var("KORE_SHUFFLE_PARTITIONS").ok().and_then(|s| s.parse().ok()).unwrap_or(200)
 }
 
 /// Pick a join strategy given left/right cardinalities.
@@ -257,7 +247,7 @@ pub fn choose_join_strategy_with_stats(
     join_key: Option<&str>,
 ) -> JoinStrategy {
     let smaller = left_rows.min(right_rows);
-    let larger  = left_rows.max(right_rows);
+    let larger = left_rows.max(right_rows);
 
     let build_meta = if left_rows <= right_rows { left_meta } else { right_meta };
 
@@ -270,11 +260,13 @@ pub fn choose_join_strategy_with_stats(
     }
 
     if let Some(key) = join_key {
-        let left_sorted = left_meta.and_then(|m| m.col(key))
+        let left_sorted = left_meta
+            .and_then(|m| m.col(key))
             .and_then(|cs| cs.histogram.as_ref())
             .map(|h| is_sorted_histogram(h))
             .unwrap_or(false);
-        let right_sorted = right_meta.and_then(|m| m.col(key))
+        let right_sorted = right_meta
+            .and_then(|m| m.col(key))
             .and_then(|cs| cs.histogram.as_ref())
             .map(|h| is_sorted_histogram(h))
             .unwrap_or(false);
@@ -290,7 +282,9 @@ pub fn choose_join_strategy_with_stats(
                     return JoinStrategy::SkewedHash;
                 }
                 if let Some(hist) = &cs.histogram {
-                    if has_skew(hist) { return JoinStrategy::SkewedHash; }
+                    if has_skew(hist) {
+                        return JoinStrategy::SkewedHash;
+                    }
                 }
                 if cs.ndv > smaller / 2 {
                     return JoinStrategy::ShuffleHash;
@@ -313,12 +307,16 @@ pub fn choose_join_strategy_with_stats(
 }
 
 fn is_sorted_histogram(hist: &kore_catalog::Histogram) -> bool {
-    if hist.buckets.len() < 2 { return true; }
+    if hist.buckets.len() < 2 {
+        return true;
+    }
     hist.buckets.windows(2).all(|w| w[0].hi <= w[1].lo)
 }
 
 fn has_skew(hist: &kore_catalog::Histogram) -> bool {
-    if hist.buckets.is_empty() { return false; }
+    if hist.buckets.is_empty() {
+        return false;
+    }
     let avg = hist.total as f64 / hist.buckets.len() as f64;
     let max_count = hist.buckets.iter().map(|b| b.count).max().unwrap_or(0);
     max_count as f64 > 3.0 * avg
@@ -343,10 +341,10 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
     let referenced = referenced_cols(stmt);
     let projected = if referenced.is_empty() { None } else { Some(referenced.clone()) };
     let mut plan = PhysicalPlan::Scan {
-        table:          stmt.from.name.clone(),
+        table: stmt.from.name.clone(),
         projected_cols: projected,
-        pushed_filter:  stmt.where_clause.clone(),   // pushed → suppresses top-level Filter
-        est_rows:       base_rows,
+        pushed_filter: stmt.where_clause.clone(), // pushed → suppresses top-level Filter
+        est_rows: base_rows,
     };
 
     // 2. Joins — cardinality-based strategy selection.
@@ -356,44 +354,39 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
         let left_meta = catalog.get(&stmt.from.name);
         let right_meta = catalog.get(&j.table.name);
         let join_key_name = j.on.right_col.split('.').last().unwrap_or(&j.on.right_col);
-        let strategy = choose_join_strategy_with_stats(
-            left_rows, right_rows, left_meta, right_meta, Some(join_key_name),
-        );
+        let strategy =
+            choose_join_strategy_with_stats(left_rows, right_rows, left_meta, right_meta, Some(join_key_name));
 
         let right_scan = PhysicalPlan::Scan {
-            table:          j.table.name.clone(),
+            table: j.table.name.clone(),
             projected_cols: None,
-            pushed_filter:  None,
-            est_rows:       right_rows,
+            pushed_filter: None,
+            est_rows: right_rows,
         };
 
         let (l_input, r_input) = match strategy {
             JoinStrategy::BroadcastHash => {
                 // Broadcast the smaller side.
                 if right_rows <= left_rows {
-                    (plan, PhysicalPlan::Exchange {
-                        partitioning: Partitioning::Broadcast,
-                        input:        Box::new(right_scan),
-                    })
+                    (
+                        plan,
+                        PhysicalPlan::Exchange { partitioning: Partitioning::Broadcast, input: Box::new(right_scan) },
+                    )
                 } else {
-                    (PhysicalPlan::Exchange {
-                        partitioning: Partitioning::Broadcast,
-                        input:        Box::new(plan),
-                    }, right_scan)
+                    (
+                        PhysicalPlan::Exchange { partitioning: Partitioning::Broadcast, input: Box::new(plan) },
+                        right_scan,
+                    )
                 }
             }
             JoinStrategy::ShuffleHash | JoinStrategy::SortMerge | JoinStrategy::SkewedHash => {
                 let n = shuffle_partitions();
                 let l = PhysicalPlan::Exchange {
-                    partitioning: Partitioning::HashBy {
-                        cols: vec![j.on.left_col.clone()], n,
-                    },
+                    partitioning: Partitioning::HashBy { cols: vec![j.on.left_col.clone()], n },
                     input: Box::new(plan),
                 };
                 let r = PhysicalPlan::Exchange {
-                    partitioning: Partitioning::HashBy {
-                        cols: vec![j.on.right_col.clone()], n,
-                    },
+                    partitioning: Partitioning::HashBy { cols: vec![j.on.right_col.clone()], n },
                     input: Box::new(right_scan),
                 };
                 (l, r)
@@ -404,12 +397,9 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
         plan = PhysicalPlan::Join {
             strategy,
             join_type: j.join_type.clone(),
-            left:      Box::new(l_input),
-            right:     Box::new(r_input),
-            on:        vec![JoinCond {
-                left_col:  j.on.left_col.clone(),
-                right_col: j.on.right_col.clone(),
-            }],
+            left: Box::new(l_input),
+            right: Box::new(r_input),
+            on: vec![JoinCond { left_col: j.on.left_col.clone(), right_col: j.on.right_col.clone() }],
         };
         // For subsequent joins we treat the join output as the new "left".
         left_rows = match strategy {
@@ -421,10 +411,7 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
     // 3. Filter — only wrap when we didn't push it into the scan (i.e. after joins).
     if !stmt.joins.is_empty() {
         if let Some(w) = &stmt.where_clause {
-            plan = PhysicalPlan::Filter {
-                predicate: w.clone(),
-                input:     Box::new(plan),
-            };
+            plan = PhysicalPlan::Filter { predicate: w.clone(), input: Box::new(plan) };
         }
     }
 
@@ -434,28 +421,20 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
         let keys = stmt.group_by.clone();
         let aggs = stmt.projections.clone();
         plan = PhysicalPlan::HashAggregate {
-            keys:  keys.clone(),
-            aggs:  aggs.clone(),
-            mode:  AggMode::Partial,
+            keys: keys.clone(),
+            aggs: aggs.clone(),
+            mode: AggMode::Partial,
             input: Box::new(plan),
         };
         // Exchange by grouping keys, then final aggregate.
         let n = shuffle_partitions();
-        let partitioning = if keys.is_empty() {
-            Partitioning::Single
-        } else {
-            Partitioning::HashBy { cols: keys.clone(), n }
-        };
+        let partitioning =
+            if keys.is_empty() { Partitioning::Single } else { Partitioning::HashBy { cols: keys.clone(), n } };
         plan = PhysicalPlan::Exchange { partitioning, input: Box::new(plan) };
-        plan = PhysicalPlan::HashAggregate {
-            keys, aggs, mode: AggMode::Final, input: Box::new(plan),
-        };
+        plan = PhysicalPlan::HashAggregate { keys, aggs, mode: AggMode::Final, input: Box::new(plan) };
     } else {
         // Simple projection over post-filter plan.
-        plan = PhysicalPlan::Project {
-            exprs: stmt.projections.clone(),
-            input: Box::new(plan),
-        };
+        plan = PhysicalPlan::Project { exprs: stmt.projections.clone(), input: Box::new(plan) };
     }
 
     // 5. Sort + Limit.
@@ -475,35 +454,68 @@ fn referenced_cols(stmt: &SelectStmt) -> Vec<String> {
             collect_cols(expr, &mut out);
         }
         // Projection::Star means all cols → return empty to signal "no pruning".
-        if matches!(p, Projection::Star) { return vec![]; }
+        if matches!(p, Projection::Star) {
+            return vec![];
+        }
     }
-    if let Some(w) = &stmt.where_clause { collect_cols(w, &mut out); }
-    for k in &stmt.group_by { out.insert(k.clone()); }
-    if let Some(h) = &stmt.having { collect_cols(h, &mut out); }
+    if let Some(w) = &stmt.where_clause {
+        collect_cols(w, &mut out);
+    }
+    for k in &stmt.group_by {
+        out.insert(k.clone());
+    }
+    if let Some(h) = &stmt.having {
+        collect_cols(h, &mut out);
+    }
     out.into_iter().collect()
 }
 
 fn collect_cols(e: &Expr, out: &mut std::collections::BTreeSet<String>) {
     match e {
-        Expr::Col(c) => { out.insert(c.clone()); }
-        Expr::QualCol(_, c) => { out.insert(c.clone()); }
-        Expr::BinOp { left, right, .. } => { collect_cols(left, out); collect_cols(right, out); }
+        Expr::Col(c) => {
+            out.insert(c.clone());
+        }
+        Expr::QualCol(_, c) => {
+            out.insert(c.clone());
+        }
+        Expr::BinOp { left, right, .. } => {
+            collect_cols(left, out);
+            collect_cols(right, out);
+        }
         Expr::Not(inner) | Expr::IsNull(inner) | Expr::IsNotNull(inner) => collect_cols(inner, out),
         Expr::Agg { expr, .. } => collect_cols(expr, out),
         Expr::Case { operand, branches, else_val } => {
-            if let Some(o) = operand { collect_cols(o, out); }
-            for (c, r) in branches { collect_cols(c, out); collect_cols(r, out); }
-            if let Some(e) = else_val { collect_cols(e, out); }
+            if let Some(o) = operand {
+                collect_cols(o, out);
+            }
+            for (c, r) in branches {
+                collect_cols(c, out);
+                collect_cols(r, out);
+            }
+            if let Some(e) = else_val {
+                collect_cols(e, out);
+            }
         }
         Expr::In { expr, values, .. } => {
             collect_cols(expr, out);
-            for v in values { collect_cols(v, out); }
+            for v in values {
+                collect_cols(v, out);
+            }
         }
         Expr::Between { expr, low, high, .. } => {
-            collect_cols(expr, out); collect_cols(low, out); collect_cols(high, out);
+            collect_cols(expr, out);
+            collect_cols(low, out);
+            collect_cols(high, out);
         }
-        Expr::Like { expr, pattern, .. } => { collect_cols(expr, out); collect_cols(pattern, out); }
-        Expr::FuncCall { args, .. } => { for a in args { collect_cols(a, out); } }
+        Expr::Like { expr, pattern, .. } => {
+            collect_cols(expr, out);
+            collect_cols(pattern, out);
+        }
+        Expr::FuncCall { args, .. } => {
+            for a in args {
+                collect_cols(a, out);
+            }
+        }
         _ => {}
     }
 }
@@ -535,14 +547,20 @@ mod tests {
 
     fn make_catalog(orders: usize, users: usize) -> Catalog {
         let mut cat = Catalog::new();
-        cat.analyze("orders", &DataBlock {
-            num_rows: orders,
-            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
-        });
-        cat.analyze("users",  &DataBlock {
-            num_rows: users,
-            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
-        });
+        cat.analyze(
+            "orders",
+            &DataBlock {
+                num_rows: orders,
+                columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
+            },
+        );
+        cat.analyze(
+            "users",
+            &DataBlock {
+                num_rows: users,
+                columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vec![]) }],
+            },
+        );
         cat
     }
 
@@ -555,14 +573,12 @@ mod tests {
         let text = plan.explain();
         assert!(text.contains("Scan[orders]"), "explain missing Scan:\n{text}");
         assert!(text.contains("(filter pushed)"), "expected pushdown:\n{text}");
-        assert!(text.contains("Project"),        "expected Project:\n{text}");
+        assert!(text.contains("Project"), "expected Project:\n{text}");
     }
 
     #[test]
     fn plan_group_by_inserts_exchange() {
-        let q = parse_query(
-            "SELECT region, SUM(sales) AS total FROM orders GROUP BY region"
-        ).unwrap();
+        let q = parse_query("SELECT region, SUM(sales) AS total FROM orders GROUP BY region").unwrap();
         let cat = make_catalog(1_000_000, 1);
         let plan = plan_query(&q, &cat).expect("plan");
         let text = plan.explain();
@@ -574,28 +590,22 @@ mod tests {
 
     #[test]
     fn plan_join_picks_broadcast_for_small_dim() {
-        let q = parse_query(
-            "SELECT * FROM orders INNER JOIN users ON orders.uid = users.id"
-        ).unwrap();
+        let q = parse_query("SELECT * FROM orders INNER JOIN users ON orders.uid = users.id").unwrap();
         let cat = make_catalog(10_000_000, 100);
         let plan = plan_query(&q, &cat).expect("plan");
         let text = plan.explain();
-        assert!(text.contains("Join[BroadcastHash"),
-            "expected BroadcastHash for small dim:\n{text}");
+        assert!(text.contains("Join[BroadcastHash"), "expected BroadcastHash for small dim:\n{text}");
         assert!(text.contains("Broadcast"), "expected Broadcast exchange:\n{text}");
     }
 
     #[test]
     fn plan_join_picks_sortmerge_for_large_x_large() {
-        let q = parse_query(
-            "SELECT * FROM orders INNER JOIN users ON orders.uid = users.id"
-        ).unwrap();
+        let q = parse_query("SELECT * FROM orders INNER JOIN users ON orders.uid = users.id").unwrap();
         // Both sides > 10M → sort-merge join.
         let cat = make_catalog(50_000_000, 20_000_000);
         let plan = plan_query(&q, &cat).expect("plan");
         let text = plan.explain();
-        assert!(text.contains("Join[SortMerge"),
-            "expected SortMerge for large*large:\n{text}");
+        assert!(text.contains("Join[SortMerge"), "expected SortMerge for large*large:\n{text}");
     }
 
     #[test]
@@ -608,12 +618,8 @@ mod tests {
 
     #[test]
     fn est_rows_after_filter_shrinks() {
-        let scan = PhysicalPlan::Scan {
-            table: "t".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000,
-        };
-        let filt = PhysicalPlan::Filter {
-            predicate: Expr::Bool(true), input: Box::new(scan),
-        };
+        let scan = PhysicalPlan::Scan { table: "t".into(), projected_cols: None, pushed_filter: None, est_rows: 1_000 };
+        let filt = PhysicalPlan::Filter { predicate: Expr::Bool(true), input: Box::new(scan) };
         assert!(filt.est_rows() < 1_000);
     }
 
@@ -623,7 +629,6 @@ mod tests {
         let cat = make_catalog(1_000, 1);
         let plan = plan_query(&q, &cat).expect("plan");
         // Top of tree should be Limit
-        assert!(matches!(plan, PhysicalPlan::Limit { n: 42, .. }),
-            "expected Limit at root:\n{}", plan.explain());
+        assert!(matches!(plan, PhysicalPlan::Limit { n: 42, .. }), "expected Limit at root:\n{}", plan.explain());
     }
 }

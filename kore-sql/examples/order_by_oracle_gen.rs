@@ -41,42 +41,74 @@ use std::path::{Path, PathBuf};
 
 struct Rng(u64);
 impl Rng {
-    fn next(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); self.0 >> 33 }
-    fn below(&mut self, n: u64) -> u64 { self.next() % n }
-    fn chance(&mut self, pct: u64) -> bool { self.below(100) < pct }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
 }
 
 #[derive(Clone)]
-enum Data { I(Vec<Option<i64>>), F(Vec<Option<f64>>), S(Vec<Option<String>>, bool /* dictionary-encoded */), B(Vec<Option<bool>>) }
+enum Data {
+    I(Vec<Option<i64>>),
+    F(Vec<Option<f64>>),
+    S(Vec<Option<String>>, bool /* dictionary-encoded */),
+    B(Vec<Option<bool>>),
+}
 
-struct Table { cols: Vec<(String, Data)> }
+struct Table {
+    cols: Vec<(String, Data)>,
+}
 
 impl Table {
     fn block(&self) -> DataBlock {
-        DataBlock::new(self.cols.iter().map(|(name, d)| match d {
-            Data::I(v) => Column::int64(name, v.clone()),
-            Data::F(v) => Column::float64(name, v.clone()),
-            Data::B(v) => Column::bool_col(name, v.clone()),
-            Data::S(v, false) => Column::str_col(name, v.clone()),
-            Data::S(v, true) => {
-                let mut dict: Vec<String> = Vec::new();
-                let codes = v.iter().map(|x| match x {
-                    None => kore_core::DICT_NULL,
-                    Some(t) => match dict.iter().position(|y| y == t) {
-                        Some(p) => p as u32,
-                        None => { dict.push(t.clone()); (dict.len() - 1) as u32 }
-                    },
-                }).collect();
-                Column::str_dict(name, codes, dict)
-            }
-        }).collect()).unwrap()
+        DataBlock::new(
+            self.cols
+                .iter()
+                .map(|(name, d)| match d {
+                    Data::I(v) => Column::int64(name, v.clone()),
+                    Data::F(v) => Column::float64(name, v.clone()),
+                    Data::B(v) => Column::bool_col(name, v.clone()),
+                    Data::S(v, false) => Column::str_col(name, v.clone()),
+                    Data::S(v, true) => {
+                        let mut dict: Vec<String> = Vec::new();
+                        let codes = v
+                            .iter()
+                            .map(|x| match x {
+                                None => kore_core::DICT_NULL,
+                                Some(t) => match dict.iter().position(|y| y == t) {
+                                    Some(p) => p as u32,
+                                    None => {
+                                        dict.push(t.clone());
+                                        (dict.len() - 1) as u32
+                                    }
+                                },
+                            })
+                            .collect();
+                        Column::str_dict(name, codes, dict)
+                    }
+                })
+                .collect(),
+        )
+        .unwrap()
     }
 }
 
 fn esc(s: &str) -> String {
     let mut o = String::from("=");
     for ch in s.chars() {
-        match ch { '\\' => o.push_str("\\\\"), '\t' => o.push_str("\\t"), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), c => o.push(c) }
+        match ch {
+            '\\' => o.push_str("\\\\"),
+            '\t' => o.push_str("\\t"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            c => o.push(c),
+        }
     }
     o
 }
@@ -87,18 +119,45 @@ fn cell(d: &ColumnData, r: usize) -> String {
         ColumnData::Float64(v) => v[r].map(|x| format!("{x:?}")).unwrap_or("\\N".into()),
         ColumnData::Bool(v) => v[r].map(|x| x.to_string()).unwrap_or("\\N".into()),
         ColumnData::Str(v) => v[r].as_deref().map(esc).unwrap_or("\\N".into()),
-        ColumnData::StrDict { codes, dict } => if codes[r] == kore_core::DICT_NULL { "\\N".into() } else { esc(&dict[codes[r] as usize]) },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[r] == kore_core::DICT_NULL {
+                "\\N".into()
+            } else {
+                esc(&dict[codes[r] as usize])
+            }
+        }
     }
 }
 
-struct Out { dir: PathBuf, tables: String, queries: String, tid: usize, qid: usize, ctx: KqlContext, spills: usize }
+struct Out {
+    dir: PathBuf,
+    tables: String,
+    queries: String,
+    tid: usize,
+    qid: usize,
+    ctx: KqlContext,
+    spills: usize,
+}
 
 impl Out {
     fn table(&mut self, t: &Table) {
         self.tid += 1;
-        let schema = t.cols.iter().map(|(n, d)| format!("{n}:{}", match d {
-            Data::I(_) => "BIGINT", Data::F(_) => "DOUBLE", Data::S(..) => "VARCHAR", Data::B(_) => "BOOLEAN",
-        })).collect::<Vec<_>>().join(",");
+        let schema = t
+            .cols
+            .iter()
+            .map(|(n, d)| {
+                format!(
+                    "{n}:{}",
+                    match d {
+                        Data::I(_) => "BIGINT",
+                        Data::F(_) => "DOUBLE",
+                        Data::S(..) => "VARCHAR",
+                        Data::B(_) => "BOOLEAN",
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         writeln!(self.tables, "{}\t{schema}", self.tid).unwrap();
         let b = t.block();
         let mut s = t.cols.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join("\t");
@@ -132,8 +191,20 @@ impl Out {
     }
 }
 
-fn dir_s(desc: bool) -> &'static str { if desc { " DESC" } else { " ASC" } }
-fn nulls_s(n: Option<bool>) -> &'static str { match n { Some(true) => " NULLS FIRST", Some(false) => " NULLS LAST", None => "" } }
+fn dir_s(desc: bool) -> &'static str {
+    if desc {
+        " DESC"
+    } else {
+        " ASC"
+    }
+}
+fn nulls_s(n: Option<bool>) -> &'static str {
+    match n {
+        Some(true) => " NULLS FIRST",
+        Some(false) => " NULLS LAST",
+        None => "",
+    }
+}
 
 /// `rand_orderby`: the same random stream as `randomized_multikey_order_by_matches_stable_reference`.
 fn rand_orderby(o: &mut Out) {
@@ -152,30 +223,50 @@ fn rand_orderby(o: &mut Out) {
             s.push(if r.chance(null_pct) { None } else { Some(STRS[r.below(card.min(6)) as usize].to_string()) });
             d.push(if r.chance(null_pct) { None } else { Some(STRS[r.below(card.min(6)) as usize].to_string()) });
         }
-        o.table(&Table { cols: vec![
-            ("id".into(), Data::I((0..n as i64).map(Some).collect())),
-            ("i".into(), Data::I(i)), ("j".into(), Data::I(j)), ("f".into(), Data::F(f)),
-            ("s".into(), Data::S(s, false)), ("d".into(), Data::S(d, true)),
-        ] });
+        o.table(&Table {
+            cols: vec![
+                ("id".into(), Data::I((0..n as i64).map(Some).collect())),
+                ("i".into(), Data::I(i)),
+                ("j".into(), Data::I(j)),
+                ("f".into(), Data::F(f)),
+                ("s".into(), Data::S(s, false)),
+                ("d".into(), Data::S(d, true)),
+            ],
+        });
         for _q in 0..20 {
             let nk = 1 + r.below(3) as usize;
             let mut keys: Vec<(usize, bool, Option<bool>)> = vec![];
             for _ in 0..nk {
                 let k = r.below(5) as usize;
-                let nulls = match r.below(4) { 0 => Some(true), 1 => Some(false), _ => None };
+                let nulls = match r.below(4) {
+                    0 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                };
                 keys.push((k, r.chance(50), nulls));
             }
             let limit = if r.chance(50) { Some(1 + r.below(10) as usize) } else { None };
             let lim = limit.map(|l| format!(" LIMIT {l}")).unwrap_or_default();
-            let kore = keys.iter().map(|&(k, desc, nl)| format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl))).collect::<Vec<_>>().join(", ");
-            let duck = keys.iter().map(|&(k, desc, nl)| match nl {
-                Some(_) => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl)),
-                // KORE's default NULL placement without a NULLS clause: NULL is the smallest value
-                None => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(Some(!desc))),
-            }).collect::<Vec<_>>().join(", ");
+            let kore = keys
+                .iter()
+                .map(|&(k, desc, nl)| format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let duck = keys
+                .iter()
+                .map(|&(k, desc, nl)| match nl {
+                    Some(_) => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(nl)),
+                    // KORE's default NULL placement without a NULLS clause: NULL is the smallest value
+                    None => format!("{}{}{}", COLS[k], dir_s(desc), nulls_s(Some(!desc))),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let group = if keys.iter().any(|k| k.2.is_none()) { "rand_orderby_default" } else { "rand_orderby" };
-            o.query(group,&format!("SELECT id, i, j, f, s, d FROM t ORDER BY {kore}{lim}"),
-                &format!("SELECT id, i, j, f, s, d FROM t ORDER BY {duck}, id ASC{lim}"));
+            o.query(
+                group,
+                &format!("SELECT id, i, j, f, s, d FROM t ORDER BY {kore}{lim}"),
+                &format!("SELECT id, i, j, f, s, d FROM t ORDER BY {duck}, id ASC{lim}"),
+            );
         }
     }
 }
@@ -207,27 +298,56 @@ fn ties(o: &mut Out) {
         d.push(if pick(&mut r, 15) { Some(TEXT[r.below(10) as usize].to_string()) } else { None });
         b.push(if pick(&mut r, 15) { Some(r.chance(50)) } else { None });
     }
-    o.table(&Table { cols: vec![
-        ("id".into(), Data::I((0..n as i64).map(Some).collect())),
-        ("a".into(), Data::I(a)), ("f".into(), Data::F(f)), ("s".into(), Data::S(s, false)),
-        ("d".into(), Data::S(d, true)), ("b".into(), Data::B(b)),
-    ] });
+    o.table(&Table {
+        cols: vec![
+            ("id".into(), Data::I((0..n as i64).map(Some).collect())),
+            ("a".into(), Data::I(a)),
+            ("f".into(), Data::F(f)),
+            ("s".into(), Data::S(s, false)),
+            ("d".into(), Data::S(d, true)),
+            ("b".into(), Data::B(b)),
+        ],
+    });
     const K: [&str; 5] = ["a", "f", "s", "d", "b"];
     let sel = "SELECT id, a, f, s, d, b FROM t ORDER BY";
     let run = |o: &mut Out, keys: &[(usize, bool, bool)], lim: &str| {
-        let ob = keys.iter().map(|&(k, desc, nf)| format!("{}{}{}", K[k], dir_s(desc), nulls_s(Some(nf)))).collect::<Vec<_>>().join(", ");
+        let ob = keys
+            .iter()
+            .map(|&(k, desc, nf)| format!("{}{}{}", K[k], dir_s(desc), nulls_s(Some(nf))))
+            .collect::<Vec<_>>()
+            .join(", ");
         o.query("ties", &format!("{sel} {ob}{lim}"), &format!("{sel} {ob}, id ASC{lim}"));
     };
-    for k1 in 0..5 { for d1 in [false, true] { for n1 in [false, true] { for lim in ["", " LIMIT 7"] {
-        run(o, &[(k1, d1, n1)], lim);
-    } } } }
-    for k1 in 0..5 { for k2 in 0..5 { if k1 == k2 { continue; }
-        for d1 in [false, true] { for d2 in [false, true] { for n1 in [false, true] { for n2 in [false, true] { for lim in ["", " LIMIT 7"] {
-            run(o, &[(k1, d1, n1), (k2, d2, n2)], lim);
-        } } } } }
-    } }
+    for k1 in 0..5 {
+        for d1 in [false, true] {
+            for n1 in [false, true] {
+                for lim in ["", " LIMIT 7"] {
+                    run(o, &[(k1, d1, n1)], lim);
+                }
+            }
+        }
+    }
+    for k1 in 0..5 {
+        for k2 in 0..5 {
+            if k1 == k2 {
+                continue;
+            }
+            for d1 in [false, true] {
+                for d2 in [false, true] {
+                    for n1 in [false, true] {
+                        for n2 in [false, true] {
+                            for lim in ["", " LIMIT 7"] {
+                                run(o, &[(k1, d1, n1), (k2, d2, n2)], lim);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     for _ in 0..100 {
-        let keys: Vec<(usize, bool, bool)> = (0..3).map(|_| (r.below(5) as usize, r.chance(50), r.chance(50))).collect();
+        let keys: Vec<(usize, bool, bool)> =
+            (0..3).map(|_| (r.below(5) as usize, r.chance(50), r.chance(50))).collect();
         let lim = if r.chance(50) { format!(" LIMIT {}", 1 + r.below(20)) } else { String::new() };
         run(o, &keys, &lim);
     }
@@ -235,18 +355,42 @@ fn ties(o: &mut Out) {
 
 fn floats(o: &mut Out) {
     let mut r = Rng(4242);
-    let vals = [Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(-0.0), Some(0.0), Some(1.5), Some(-2.0), Some(1e300), None];
+    let vals = [
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        Some(-0.0),
+        Some(0.0),
+        Some(1.5),
+        Some(-2.0),
+        Some(1e300),
+        None,
+    ];
     let n = 200usize;
     let f: Vec<Option<f64>> = (0..n).map(|_| vals[r.below(9) as usize]).collect();
     let g: Vec<Option<i64>> = (0..n).map(|_| Some(r.below(3) as i64)).collect();
-    o.table(&Table { cols: vec![("id".into(), Data::I((0..n as i64).map(Some).collect())), ("f".into(), Data::F(f)), ("g".into(), Data::I(g))] });
-    for desc in [false, true] { for nf in [false, true] { for lim in ["", " LIMIT 5"] {
-        let fk = format!("f{}{}", dir_s(desc), nulls_s(Some(nf)));
-        let gk = format!("g{} NULLS LAST", dir_s(!desc));
-        for ob in [fk.clone(), format!("{fk}, {gk}"), format!("{gk}, {fk}")] {
-            o.query("floats", &format!("SELECT id, f, g FROM t ORDER BY {ob}{lim}"), &format!("SELECT id, f, g FROM t ORDER BY {ob}, id ASC{lim}"));
+    o.table(&Table {
+        cols: vec![
+            ("id".into(), Data::I((0..n as i64).map(Some).collect())),
+            ("f".into(), Data::F(f)),
+            ("g".into(), Data::I(g)),
+        ],
+    });
+    for desc in [false, true] {
+        for nf in [false, true] {
+            for lim in ["", " LIMIT 5"] {
+                let fk = format!("f{}{}", dir_s(desc), nulls_s(Some(nf)));
+                let gk = format!("g{} NULLS LAST", dir_s(!desc));
+                for ob in [fk.clone(), format!("{fk}, {gk}"), format!("{gk}, {fk}")] {
+                    o.query(
+                        "floats",
+                        &format!("SELECT id, f, g FROM t ORDER BY {ob}{lim}"),
+                        &format!("SELECT id, f, g FROM t ORDER BY {ob}, id ASC{lim}"),
+                    );
+                }
+            }
         }
-    } } }
+    }
 }
 
 fn window(o: &mut Out) {
@@ -256,21 +400,47 @@ fn window(o: &mut Out) {
     let f: Vec<Option<f64>> = (0..n).map(|_| Some(r.below(3) as f64 * 0.5)).collect();
     let s: Vec<Option<String>> = (0..n).map(|_| Some(TEXT[r.below(10) as usize].to_string())).collect();
     let d: Vec<Option<String>> = (0..n).map(|_| Some(TEXT[r.below(10) as usize].to_string())).collect();
-    o.table(&Table { cols: vec![
-        ("id".into(), Data::I((0..n as i64).map(Some).collect())),
-        ("a".into(), Data::I(a)), ("f".into(), Data::F(f)), ("s".into(), Data::S(s, false)), ("d".into(), Data::S(d, true)),
-    ] });
+    o.table(&Table {
+        cols: vec![
+            ("id".into(), Data::I((0..n as i64).map(Some).collect())),
+            ("a".into(), Data::I(a)),
+            ("f".into(), Data::F(f)),
+            ("s".into(), Data::S(s, false)),
+            ("d".into(), Data::S(d, true)),
+        ],
+    });
     const K: [&str; 4] = ["a", "f", "s", "d"];
     let w = |o: &mut Out, part: &str, ob: &str| {
-        o.query("window",
+        o.query(
+            "window",
             &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {ob}) AS rn FROM t ORDER BY id ASC NULLS LAST"),
-            &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {ob}, id ASC) AS rn FROM t ORDER BY id ASC NULLS LAST"));
+            &format!(
+                "SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {ob}, id ASC) AS rn FROM t ORDER BY id ASC NULLS LAST"
+            ),
+        );
     };
-    for k in 0..4 { for desc in [false, true] { w(o, "", &format!("{}{}", K[k], dir_s(desc))); } }
-    for k1 in 0..4 { for k2 in 0..4 { if k1 == k2 { continue; } for d1 in [false, true] { for d2 in [false, true] {
-        w(o, "", &format!("{}{}, {}{}", K[k1], dir_s(d1), K[k2], dir_s(d2)));
-    } } } }
-    for k in 1..4 { for desc in [false, true] { w(o, "PARTITION BY a ", &format!("{}{}", K[k], dir_s(desc))); } }
+    for k in 0..4 {
+        for desc in [false, true] {
+            w(o, "", &format!("{}{}", K[k], dir_s(desc)));
+        }
+    }
+    for k1 in 0..4 {
+        for k2 in 0..4 {
+            if k1 == k2 {
+                continue;
+            }
+            for d1 in [false, true] {
+                for d2 in [false, true] {
+                    w(o, "", &format!("{}{}, {}{}", K[k1], dir_s(d1), K[k2], dir_s(d2)));
+                }
+            }
+        }
+    }
+    for k in 1..4 {
+        for desc in [false, true] {
+            w(o, "PARTITION BY a ", &format!("{}{}", K[k], dir_s(desc)));
+        }
+    }
 }
 
 fn m3_text(o: &mut Out) {
@@ -278,10 +448,13 @@ fn m3_text(o: &mut Out) {
         let mut r = Rng(seed * 31337);
         let n = 1 + r.below(400) as usize;
         let card = 2 + r.below(9);
-        let g: Vec<Option<String>> = (0..n).map(|_| if r.chance(10) { None } else { Some(TEXT[r.below(card) as usize].to_string()) }).collect();
+        let g: Vec<Option<String>> =
+            (0..n).map(|_| if r.chance(10) { None } else { Some(TEXT[r.below(card) as usize].to_string()) }).collect();
         o.table(&Table { cols: vec![("g".into(), Data::S(g, seed % 2 == 0))] });
-        for sql in ["SELECT g, COUNT(*) AS n FROM t WHERE g IS NOT NULL GROUP BY g ORDER BY n DESC, g ASC LIMIT 3",
-                    "SELECT g, COUNT(*) AS n FROM t WHERE g IS NOT NULL GROUP BY g ORDER BY n ASC, g DESC LIMIT 4"] {
+        for sql in [
+            "SELECT g, COUNT(*) AS n FROM t WHERE g IS NOT NULL GROUP BY g ORDER BY n DESC, g ASC LIMIT 3",
+            "SELECT g, COUNT(*) AS n FROM t WHERE g IS NOT NULL GROUP BY g ORDER BY n ASC, g DESC LIMIT 4",
+        ] {
             o.query("m3_text", sql, sql);
         }
     }
@@ -293,7 +466,10 @@ const NZ: f64 = -0.0;
 
 /// One ORDER BY key for KORE and for DuckDB (KORE's default NULL placement spelled out; DuckDB's is NULLS LAST).
 fn key2(e: &str, desc: bool, nulls: Option<bool>) -> (String, String) {
-    (format!("{e}{}{}", dir_s(desc), nulls_s(nulls)), format!("{e}{}{}", dir_s(desc), nulls_s(Some(nulls.unwrap_or(!desc)))))
+    (
+        format!("{e}{}{}", dir_s(desc), nulls_s(nulls)),
+        format!("{e}{}{}", dir_s(desc), nulls_s(Some(nulls.unwrap_or(!desc)))),
+    )
 }
 
 const NULLS3: [Option<bool>; 3] = [None, Some(true), Some(false)];
@@ -306,34 +482,49 @@ fn zero_queries(o: &mut Out, group: &str, sel: &str, keysets: &[&[&str]], limits
             1 => [false, true].iter().flat_map(|&d| NULLS3.iter().map(move |&n| vec![(d, n)])).collect(),
             _ => {
                 let mut v = vec![];
-                for d1 in [false, true] { for n1 in NULLS3 { for d2 in [false, true] { for n2 in NULLS3 {
-                    let mut c = vec![(d1, n1), (d2, n2)];
-                    for _ in 2..ks.len() { c.push((false, None)); }
-                    v.push(c);
-                } } } }
+                for d1 in [false, true] {
+                    for n1 in NULLS3 {
+                        for d2 in [false, true] {
+                            for n2 in NULLS3 {
+                                let mut c = vec![(d1, n1), (d2, n2)];
+                                for _ in 2..ks.len() {
+                                    c.push((false, None));
+                                }
+                                v.push(c);
+                            }
+                        }
+                    }
+                }
                 v
             }
         };
         for c in combos {
             let (kore, duck): (Vec<String>, Vec<String>) = ks.iter().zip(&c).map(|(e, &(d, n))| key2(e, d, n)).unzip();
             for lim in limits {
-                o.query(group, &format!("SELECT {sel} FROM t ORDER BY {}{lim}", kore.join(", ")),
-                    &format!("SELECT {sel} FROM t ORDER BY {}, id ASC{lim}", duck.join(", ")));
+                o.query(
+                    group,
+                    &format!("SELECT {sel} FROM t ORDER BY {}{lim}", kore.join(", ")),
+                    &format!("SELECT {sel} FROM t ORDER BY {}, id ASC{lim}", duck.join(", ")),
+                );
             }
         }
     }
 }
 
 fn zero_windows(o: &mut Out, group: &str, keys: &[&str]) {
-    for k in keys { for desc in [false, true] { for n in NULLS3 {
-        let (kk, dk) = key2(k, desc, n);
-        for part in ["", "PARTITION BY g "] {
-            // ROW_NUMBER needs the tie breaker in DuckDB; RANK does not (peers share a rank; -0.0 and 0.0 are peers)
-            o.query(group,
+    for k in keys {
+        for desc in [false, true] {
+            for n in NULLS3 {
+                let (kk, dk) = key2(k, desc, n);
+                for part in ["", "PARTITION BY g "] {
+                    // ROW_NUMBER needs the tie breaker in DuckDB; RANK does not (peers share a rank; -0.0 and 0.0 are peers)
+                    o.query(group,
                 &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {kk}) AS rn, RANK() OVER ({part}ORDER BY {kk}) AS rk FROM t ORDER BY id ASC NULLS LAST"),
                 &format!("SELECT id, ROW_NUMBER() OVER ({part}ORDER BY {dk}, id ASC) AS rn, RANK() OVER ({part}ORDER BY {dk}) AS rk FROM t ORDER BY id ASC NULLS LAST"));
+                }
+            }
         }
-    } } }
+    }
 }
 
 fn zero_table(r: &mut Rng, n: usize, cols: &[(&str, &[Option<f64>])]) -> Table {
@@ -347,7 +538,18 @@ fn zero_table(r: &mut Rng, n: usize, cols: &[(&str, &[Option<f64>])]) -> Table {
 
 fn zeros(o: &mut Out) {
     let mut r = Rng(271828);
-    let all: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(f64::NAN), None, Some(-1.5), Some(1.5), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(NZ), Some(0.0)];
+    let all: &[Option<f64>] = &[
+        Some(NZ),
+        Some(0.0),
+        Some(f64::NAN),
+        None,
+        Some(-1.5),
+        Some(1.5),
+        Some(f64::INFINITY),
+        Some(f64::NEG_INFINITY),
+        Some(NZ),
+        Some(0.0),
+    ];
     let nonan: &[Option<f64>] = &[Some(NZ), Some(0.0), None, Some(2.0), Some(NZ), Some(0.0)];
     let plain: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(-1.5), Some(1.5)];
     let nan_nonull: &[Option<f64>] = &[Some(NZ), Some(0.0), Some(f64::NAN), Some(1.5), Some(f64::NEG_INFINITY)];
@@ -355,7 +557,13 @@ fn zeros(o: &mut Out) {
 
     // NULLs, NaN and both zeros: the NULL-aware sort (small table: full sorts), ORDER BY an expression
     o.table(&zero_table(&mut r, 400, &[("f", all), ("f2", nonan)]));
-    zero_queries(o, "zeros_mix", "id, f, f2, g", &[&["f"], &["f2"], &["f", "g"], &["g", "f"], &["f", "f2"], &["f2", "f"], &["f * 1.0"]], lims);
+    zero_queries(
+        o,
+        "zeros_mix",
+        "id, f, f2, g",
+        &[&["f"], &["f2"], &["f", "g"], &["g", "f"], &["f", "f2"], &["f2", "f"], &["f * 1.0"]],
+        lims,
+    );
     zero_windows(o, "zeros_mix_window", &["f", "f2"]);
     // the same shapes on the general path, with its typed comparators and with the generic one
     kore_sql::testing::set_force_general(true);
@@ -382,16 +590,32 @@ fn zeros(o: &mut Out) {
 
     // 60,000 rows: ORDER BY .. LIMIT takes the top-N path (more than 50,000 rows, k <= 100,000)
     o.table(&zero_table(&mut r, 60_000, &[("f", all), ("f2", nonan), ("f3", plain)]));
-    zero_queries(o, "zeros_big", "id, f, f2, f3, g", &[&["f"], &["f2"], &["f3"], &["f2", "g"], &["g", "f2"], &["f3", "f2"], &["f", "f3"]], &[" LIMIT 10", " LIMIT 200 OFFSET 7"]);
+    zero_queries(
+        o,
+        "zeros_big",
+        "id, f, f2, f3, g",
+        &[&["f"], &["f2"], &["f3"], &["f2", "g"], &["g", "f2"], &["f3", "f2"], &["f", "f3"]],
+        &[" LIMIT 10", " LIMIT 200 OFFSET 7"],
+    );
     zero_queries(o, "zeros_big_full", "id, f, f2, f3, g", &[&["f3", "g", "f2"]], &[""]);
 }
 
 fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).expect("usage: order_by_oracle_gen OUT_DIR [--old-float-order]"));
-    if std::env::args().skip(2).any(|a| a == "--old-float-order") { kore_sql::testing::set_old_float_order(true); }
+    if std::env::args().skip(2).any(|a| a == "--old-float-order") {
+        kore_sql::testing::set_old_float_order(true);
+    }
     assert!(!Path::new(&dir).exists(), "{} exists", dir.display());
     std::fs::create_dir_all(&dir).unwrap();
-    let mut o = Out { dir: dir.clone(), tables: String::new(), queries: String::new(), tid: 0, qid: 0, ctx: KqlContext::new(), spills: 0 };
+    let mut o = Out {
+        dir: dir.clone(),
+        tables: String::new(),
+        queries: String::new(),
+        tid: 0,
+        qid: 0,
+        ctx: KqlContext::new(),
+        spills: 0,
+    };
     rand_orderby(&mut o);
     rand_grouptop3(&mut o);
     ties(&mut o);

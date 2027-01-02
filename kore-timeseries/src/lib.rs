@@ -31,10 +31,7 @@ pub struct TimeSeries {
 
 impl TimeSeries {
     pub fn new(window_size: usize) -> Self {
-        TimeSeries {
-            data: VecDeque::new(),
-            window_size,
-        }
+        TimeSeries { data: VecDeque::new(), window_size }
     }
 
     pub fn add_point(&mut self, point: TimeSeriesPoint) {
@@ -71,13 +68,7 @@ pub struct ARIMAModel {
 
 impl ARIMAModel {
     pub fn new(p: usize, d: usize, q: usize) -> Self {
-        ARIMAModel {
-            p,
-            d,
-            q,
-            ar_coeffs: vec![0.0; p],
-            ma_coeffs: vec![0.0; q],
-        }
+        ARIMAModel { p, d, q, ar_coeffs: vec![0.0; p], ma_coeffs: vec![0.0; q] }
     }
 
     pub fn fit(&mut self, data: &[f64]) -> Result<f64, String> {
@@ -126,11 +117,7 @@ pub struct ExponentialSmoothing {
 
 impl ExponentialSmoothing {
     pub fn new(alpha: f64) -> Self {
-        ExponentialSmoothing {
-            alpha,
-            level: 0.0,
-            trend: 0.0,
-        }
+        ExponentialSmoothing { alpha, level: 0.0, trend: 0.0 }
     }
 
     pub fn update(&mut self, value: f64) {
@@ -140,9 +127,7 @@ impl ExponentialSmoothing {
     }
 
     pub fn forecast(&self, steps: usize) -> Vec<f64> {
-        (0..steps)
-            .map(|i| self.level + (i + 1) as f64 * self.trend)
-            .collect()
+        (0..steps).map(|i| self.level + (i + 1) as f64 * self.trend).collect()
     }
 }
 
@@ -153,10 +138,7 @@ pub struct AnomalyDetector {
 
 impl AnomalyDetector {
     pub fn new(threshold: f64, window_size: usize) -> Self {
-        AnomalyDetector {
-            threshold,
-            window_size,
-        }
+        AnomalyDetector { threshold, window_size }
     }
 
     pub fn detect(&self, data: &[f64]) -> Vec<(usize, f64)> {
@@ -167,11 +149,7 @@ impl AnomalyDetector {
             let window = &data[window_start..i];
 
             let mean = window.iter().sum::<f64>() / window.len() as f64;
-            let variance = window
-                .iter()
-                .map(|v| (v - mean).powi(2))
-                .sum::<f64>()
-                / window.len() as f64;
+            let variance = window.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / window.len() as f64;
             let std_dev = variance.sqrt();
 
             let z_score = (data[i] - mean).abs() / (std_dev + 1e-6);

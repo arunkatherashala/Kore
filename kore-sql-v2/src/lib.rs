@@ -12,9 +12,9 @@
 //! | GROUPING SETS    | `GROUP BY GROUPING SETS ((a,b),(a),(b),())`  | ✅ New |
 //! | LATERAL JOIN     | `CROSS JOIN LATERAL (SELECT ...)`            | 🔄 Planned |
 
-use std::collections::{HashMap, HashSet};
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use kore_sql::executor::KqlContext;
+use std::collections::{HashMap, HashSet};
 
 // ─── SELECT DISTINCT ──────────────────────────────────────────────────────────
 
@@ -45,13 +45,9 @@ pub fn select_distinct(ctx: &KqlContext, sql: &str) -> Result<DataBlock, KoreErr
 /// EXCEPT: rows in `left` that are NOT in `right` (set difference).
 /// Equivalent to Spark's `DataFrame.exceptAll()` / SQL `EXCEPT ALL`.
 pub fn except(left: &DataBlock, right: &DataBlock) -> DataBlock {
-    let right_keys: HashSet<String> = (0..right.num_rows)
-        .map(|r| row_key(right, r))
-        .collect();
+    let right_keys: HashSet<String> = (0..right.num_rows).map(|r| row_key(right, r)).collect();
 
-    let keep: Vec<usize> = (0..left.num_rows)
-        .filter(|&r| !right_keys.contains(&row_key(left, r)))
-        .collect();
+    let keep: Vec<usize> = (0..left.num_rows).filter(|&r| !right_keys.contains(&row_key(left, r))).collect();
     left.select_rows(&keep)
 }
 
@@ -67,7 +63,9 @@ pub fn except_all(left: &DataBlock, right: &DataBlock) -> DataBlock {
     for l in 0..left.num_rows {
         let k = row_key(left, l);
         match right_counts.get_mut(&k) {
-            Some(count) if *count > 0 => { *count -= 1; }  // consumed one match
+            Some(count) if *count > 0 => {
+                *count -= 1;
+            } // consumed one match
             _ => keep.push(l),
         }
     }
@@ -76,9 +74,7 @@ pub fn except_all(left: &DataBlock, right: &DataBlock) -> DataBlock {
 
 /// INTERSECT: rows in BOTH `left` AND `right` (set intersection).
 pub fn intersect(left: &DataBlock, right: &DataBlock) -> DataBlock {
-    let right_keys: HashSet<String> = (0..right.num_rows)
-        .map(|r| row_key(right, r))
-        .collect();
+    let right_keys: HashSet<String> = (0..right.num_rows).map(|r| row_key(right, r)).collect();
 
     // Deduplicate result (INTERSECT = distinct intersection)
     let mut seen = HashSet::new();
@@ -102,7 +98,10 @@ pub fn intersect_all(left: &DataBlock, right: &DataBlock) -> DataBlock {
     for l in 0..left.num_rows {
         let k = row_key(left, l);
         if let Some(count) = right_counts.get_mut(&k) {
-            if *count > 0 { *count -= 1; keep.push(l); }
+            if *count > 0 {
+                *count -= 1;
+                keep.push(l);
+            }
         }
     }
     left.select_rows(&keep)
@@ -116,11 +115,11 @@ pub fn intersect_all(left: &DataBlock, right: &DataBlock) -> DataBlock {
 /// Returns a Vec of DataBlocks, one per grouping level.
 /// The caller can UNION ALL them together.
 pub fn rollup(
-    block:    &DataBlock,
-    ctx:      &KqlContext,
-    table:    &str,
-    cols:     &[String],
-    agg_sql:  &str,   // e.g. "SUM(revenue) AS total"
+    block: &DataBlock,
+    ctx: &KqlContext,
+    table: &str,
+    cols: &[String],
+    agg_sql: &str, // e.g. "SUM(revenue) AS total"
 ) -> Result<DataBlock, KoreError> {
     let mut parts: Vec<DataBlock> = Vec::new();
 
@@ -142,10 +141,10 @@ pub fn rollup(
 /// CUBE(a, b) generates all 2^n combinations of GROUP BY:
 ///   (a, b), (a), (b), ()
 pub fn cube(
-    block:   &DataBlock,
-    ctx:     &KqlContext,
-    table:   &str,
-    cols:    &[String],
+    block: &DataBlock,
+    ctx: &KqlContext,
+    table: &str,
+    cols: &[String],
     agg_sql: &str,
 ) -> Result<DataBlock, KoreError> {
     let n = cols.len();
@@ -153,10 +152,7 @@ pub fn cube(
 
     // All 2^n subsets
     for mask in 0..(1u32 << n) {
-        let group_cols: Vec<String> = (0..n)
-            .filter(|&i| (mask >> i) & 1 == 1)
-            .map(|i| cols[i].clone())
-            .collect();
+        let group_cols: Vec<String> = (0..n).filter(|&i| (mask >> i) & 1 == 1).map(|i| cols[i].clone()).collect();
         let sql = build_agg_sql(table, &group_cols, agg_sql);
         let mut ctx2 = ctx.clone();
         ctx2.register(table, block.clone());
@@ -170,18 +166,20 @@ pub fn cube(
 
 /// GROUPING SETS — execute exactly the specified grouping combinations.
 pub fn grouping_sets(
-    block:    &DataBlock,
-    ctx:      &KqlContext,
-    table:    &str,
-    sets:     &[Vec<String>],   // each inner Vec is one grouping
-    agg_sql:  &str,
+    block: &DataBlock,
+    ctx: &KqlContext,
+    table: &str,
+    sets: &[Vec<String>], // each inner Vec is one grouping
+    agg_sql: &str,
 ) -> Result<DataBlock, KoreError> {
     let all_cols: Vec<String> = {
         let mut seen = std::collections::LinkedList::new();
-        let mut set  = HashSet::new();
+        let mut set = HashSet::new();
         for group in sets {
             for c in group {
-                if set.insert(c.clone()) { seen.push_back(c.clone()); }
+                if set.insert(c.clone()) {
+                    seen.push_back(c.clone());
+                }
             }
         }
         seen.into_iter().collect()
@@ -203,16 +201,25 @@ pub fn grouping_sets(
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 fn row_key(block: &DataBlock, row: usize) -> String {
-    block.columns.iter().map(|col| match &col.data {
-        ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
-        ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| format!("{f:.10}")).unwrap_or_default(),
-        ColumnData::Str(v)     => v.get(row).and_then(|x| x.clone()).unwrap_or_default(),
-        ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
-        ColumnData::StrDict { codes, dict } => {
-            let c = codes.get(row).copied().unwrap_or(u32::MAX);
-            if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
-        }
-    }).collect::<Vec<_>>().join("\x01")
+    block
+        .columns
+        .iter()
+        .map(|col| match &col.data {
+            ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
+            ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| format!("{f:.10}")).unwrap_or_default(),
+            ColumnData::Str(v) => v.get(row).and_then(|x| x.clone()).unwrap_or_default(),
+            ColumnData::Bool(v) => v.get(row).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
+            ColumnData::StrDict { codes, dict } => {
+                let c = codes.get(row).copied().unwrap_or(u32::MAX);
+                if c == u32::MAX {
+                    String::new()
+                } else {
+                    dict.get(c as usize).cloned().unwrap_or_default()
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\x01")
 }
 
 fn build_agg_sql(table: &str, group_cols: &[String], agg_expr: &str) -> String {
@@ -229,10 +236,7 @@ fn pad_grouping_cols(mut block: DataBlock, all_cols: &[String], n_present: usize
     let n = block.num_rows;
     for col_name in all_cols.iter().skip(n_present) {
         if !block.columns.iter().any(|c| c.name == *col_name) {
-            block.columns.insert(0, Column {
-                name: col_name.clone(),
-                data: ColumnData::Str(vec![None; n]),
-            });
+            block.columns.insert(0, Column { name: col_name.clone(), data: ColumnData::Str(vec![None; n]) });
         }
     }
     block
@@ -250,13 +254,28 @@ mod tests {
         DataBlock {
             num_rows: 6,
             columns: vec![
-                Column { name: "region".into(), data: ColumnData::Str(vec![
-                    Some("EU".into()),Some("US".into()),Some("EU".into()),
-                    Some("AP".into()),Some("US".into()),Some("EU".into()),
-                ])},
-                Column { name: "revenue".into(), data: ColumnData::Float64(vec![
-                    Some(100.0),Some(200.0),Some(150.0),Some(80.0),Some(300.0),Some(50.0),
-                ])},
+                Column {
+                    name: "region".into(),
+                    data: ColumnData::Str(vec![
+                        Some("EU".into()),
+                        Some("US".into()),
+                        Some("EU".into()),
+                        Some("AP".into()),
+                        Some("US".into()),
+                        Some("EU".into()),
+                    ]),
+                },
+                Column {
+                    name: "revenue".into(),
+                    data: ColumnData::Float64(vec![
+                        Some(100.0),
+                        Some(200.0),
+                        Some(150.0),
+                        Some(80.0),
+                        Some(300.0),
+                        Some(50.0),
+                    ]),
+                },
             ],
         }
     }
@@ -264,9 +283,7 @@ mod tests {
     fn numbers(vals: Vec<i64>) -> DataBlock {
         DataBlock {
             num_rows: vals.len(),
-            columns: vec![
-                Column { name: "id".into(), data: ColumnData::Int64(vals.into_iter().map(Some).collect()) },
-            ],
+            columns: vec![Column { name: "id".into(), data: ColumnData::Int64(vals.into_iter().map(Some).collect()) }],
         }
     }
 
@@ -274,9 +291,16 @@ mod tests {
     fn test_distinct() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![Column { name: "v".into(), data: ColumnData::Str(vec![
-                Some("a".into()),Some("b".into()),Some("a".into()),Some("c".into()),Some("b".into()),
-            ])}],
+            columns: vec![Column {
+                name: "v".into(),
+                data: ColumnData::Str(vec![
+                    Some("a".into()),
+                    Some("b".into()),
+                    Some("a".into()),
+                    Some("c".into()),
+                    Some("b".into()),
+                ]),
+            }],
         };
         let d = apply_distinct(&block);
         assert_eq!(d.num_rows, 3);
@@ -287,7 +311,7 @@ mod tests {
         let a = numbers(vec![1, 2, 3, 4, 5]);
         let b = numbers(vec![3, 4]);
         let r = except(&a, &b);
-        assert_eq!(r.num_rows, 3);  // 1, 2, 5
+        assert_eq!(r.num_rows, 3); // 1, 2, 5
     }
 
     #[test]
@@ -295,7 +319,7 @@ mod tests {
         let a = numbers(vec![1, 2, 3, 4]);
         let b = numbers(vec![2, 4, 6]);
         let r = intersect(&a, &b);
-        assert_eq!(r.num_rows, 2);  // 2, 4
+        assert_eq!(r.num_rows, 2); // 2, 4
     }
 
     #[test]

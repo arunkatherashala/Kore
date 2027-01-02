@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use kore_core::{DataBlock, KoreError};
-use kore_net::{KoreFrame, KoreMsg, TaskStats, now_ms};
+use kore_net::{now_ms, KoreFrame, KoreMsg, TaskStats};
 use kore_shuffle::HashPartitioner;
 use kore_sql::executor::KqlContext;
 use shuffle_store::ShuffleStore;
@@ -16,11 +16,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{interval, Duration};
 
 pub struct Worker {
-    pub id:     String,
-    pub cores:  usize,
-    tables:     TableStore,
-    shuffles:   ShuffleStore,
-    active:     Arc<AtomicUsize>,
+    pub id: String,
+    pub cores: usize,
+    tables: TableStore,
+    shuffles: ShuffleStore,
+    active: Arc<AtomicUsize>,
 }
 
 impl Worker {
@@ -35,8 +35,7 @@ impl Worker {
     }
 
     pub async fn run(&self, coord_addr: &str) -> Result<(), std::io::Error> {
-        self.run_with_bind(coord_addr, &kore_net::worker_bind_addr())
-            .await
+        self.run_with_bind(coord_addr, &kore_net::worker_bind_addr()).await
     }
 
     pub async fn run_with_bind(&self, coord_addr: &str, bind: &str) -> Result<(), std::io::Error> {
@@ -44,11 +43,7 @@ impl Worker {
         let port = listener.local_addr()?.port();
         let task_addr = kore_net::worker_advertise_addr(port);
 
-        eprintln!(
-            "[worker {}] task_addr={task_addr} tables={}",
-            self.id,
-            self.tables.table_count()
-        );
+        eprintln!("[worker {}] task_addr={task_addr} tables={}", self.id, self.tables.table_count());
 
         let mut reg_stream = TcpStream::connect(coord_addr).await?;
         KoreFrame::write(
@@ -125,13 +120,7 @@ async fn handle_task_conn(
             eprintln!("[worker {worker_id}] registered table {table_name} ({rows} rows)");
             KoreFrame::write(&mut stream, &KoreMsg::Pong).await?;
         }
-        KoreMsg::AssignTaskLocal {
-            task_id,
-            partition_id,
-            sql,
-            table_name,
-            ..
-        } => {
+        KoreMsg::AssignTaskLocal { task_id, partition_id, sql, table_name, .. } => {
             let t0 = now_ms();
             // Grab the primary table (must exist).
             let primary = tables.get(&table_name).ok_or_else(|| {
@@ -162,43 +151,20 @@ async fn handle_task_conn(
             // `primary` retained implicitly via snapshot_all(); avoid warning.
             drop(primary);
         }
-        KoreMsg::AssignTask {
-            task_id,
-            partition_id,
-            sql,
-            table_name,
-            data,
-            ..
-        } => {
+        KoreMsg::AssignTask { task_id, partition_id, sql, table_name, data, .. } => {
             let t0 = now_ms();
             let rows_in = data.num_rows;
-            respond_sql(
-                &mut stream,
-                &task_id,
-                partition_id,
-                &sql,
-                &table_name,
-                data,
-                rows_in,
-                t0,
-                worker_id,
-            )
-            .await?;
+            respond_sql(&mut stream, &task_id, partition_id, &sql, &table_name, data, rows_in, t0, worker_id).await?;
         }
 
         // ── True network shuffle (Phase 9) ────────────────────────────────
-        KoreMsg::ShufflePush {
-            shuffle_id,
-            src_worker,
-            partition,
-            data,
-        } => {
+        KoreMsg::ShufflePush { shuffle_id, src_worker, partition, data } => {
             let rows = data.num_rows;
             shuffles.push(&shuffle_id, partition, data);
-            eprintln!("[worker {worker_id}] shuffle push  sh={shuffle_id} part={partition} rows={rows} from={src_worker}");
-            KoreFrame::write(&mut stream, &KoreMsg::ShufflePushAck {
-                shuffle_id, partition,
-            }).await?;
+            eprintln!(
+                "[worker {worker_id}] shuffle push  sh={shuffle_id} part={partition} rows={rows} from={src_worker}"
+            );
+            KoreFrame::write(&mut stream, &KoreMsg::ShufflePushAck { shuffle_id, partition }).await?;
         }
         KoreMsg::ShuffleMapTask {
             task_id,
@@ -211,24 +177,32 @@ async fn handle_task_conn(
             reducer_addrs,
         } => {
             handle_shuffle_map(
-                &mut stream, worker_id, tables,
-                &task_id, &shuffle_id, &map_sql, &table_name,
-                &partition_keys, n_reducers, &reducer_addrs,
-            ).await?;
+                &mut stream,
+                worker_id,
+                tables,
+                &task_id,
+                &shuffle_id,
+                &map_sql,
+                &table_name,
+                &partition_keys,
+                n_reducers,
+                &reducer_addrs,
+            )
+            .await?;
         }
-        KoreMsg::ShuffleReduceTask {
-            task_id,
-            shuffle_id,
-            reduce_partition,
-            expected_maps,
-            reduce_sql,
-            table_name,
-        } => {
+        KoreMsg::ShuffleReduceTask { task_id, shuffle_id, reduce_partition, expected_maps, reduce_sql, table_name } => {
             handle_shuffle_reduce(
-                &mut stream, worker_id, shuffles,
-                &task_id, &shuffle_id, reduce_partition, expected_maps,
-                &reduce_sql, &table_name,
-            ).await?;
+                &mut stream,
+                worker_id,
+                shuffles,
+                &task_id,
+                &shuffle_id,
+                reduce_partition,
+                expected_maps,
+                &reduce_sql,
+                &table_name,
+            )
+            .await?;
         }
 
         KoreMsg::Ping => {
@@ -245,15 +219,15 @@ async fn handle_task_conn(
                     let rows = block.num_rows;
                     tables.register(&table_name, block);
                     let load_ms = now_ms() - t0;
-                    eprintln!("[worker {worker_id}] loaded shard '{table_name}' from {path} ({rows} rows, {load_ms}ms)");
+                    eprintln!(
+                        "[worker {worker_id}] loaded shard '{table_name}' from {path} ({rows} rows, {load_ms}ms)"
+                    );
                     KoreFrame::write(&mut stream, &KoreMsg::LoadShardAck { table_name, rows, load_ms }).await?;
                 }
                 Err(e) => {
                     eprintln!("[worker {worker_id}] LoadShard failed: {path} — {e}");
-                    KoreFrame::write(&mut stream, &KoreMsg::LoadShardErr {
-                        table_name,
-                        message: e.to_string(),
-                    }).await?;
+                    KoreFrame::write(&mut stream, &KoreMsg::LoadShardErr { table_name, message: e.to_string() })
+                        .await?;
                 }
             }
         }
@@ -281,18 +255,18 @@ async fn handle_shuffle_map(
 ) -> Result<(), std::io::Error> {
     let t0 = now_ms();
     if reducer_addrs.len() != n_reducers {
-        return send_error(stream, task_id, format!(
-            "reducer_addrs len {} != n_reducers {}",
-            reducer_addrs.len(), n_reducers
-        )).await;
+        return send_error(
+            stream,
+            task_id,
+            format!("reducer_addrs len {} != n_reducers {}", reducer_addrs.len(), n_reducers),
+        )
+        .await;
     }
 
     // Load local slice of the source table.
     let data = match tables.get(table_name) {
         Some(d) => d,
-        None => return send_error(stream, task_id, format!(
-            "table {table_name} not registered on worker"
-        )).await,
+        None => return send_error(stream, task_id, format!("table {table_name} not registered on worker")).await,
     };
     let rows_in = data.num_rows;
 
@@ -314,16 +288,14 @@ async fn handle_shuffle_map(
     for (p, block) in parts.into_iter().enumerate() {
         let addr = &reducer_addrs[p];
         let push = KoreMsg::ShufflePush {
-            shuffle_id:  shuffle_id.to_string(),
-            src_worker:  worker_id.to_string(),
-            partition:   p,
-            data:        block,
+            shuffle_id: shuffle_id.to_string(),
+            src_worker: worker_id.to_string(),
+            partition: p,
+            data: block,
         };
         match push_to_peer(addr, &push).await {
             Ok(()) => pushed.push(p),
-            Err(e) => return send_error(stream, task_id, format!(
-                "push to reducer {p} at {addr}: {e}"
-            )).await,
+            Err(e) => return send_error(stream, task_id, format!("push to reducer {p} at {addr}: {e}")).await,
         }
     }
 
@@ -331,19 +303,16 @@ async fn handle_shuffle_map(
     let elapsed = now_ms() - t0;
     eprintln!("[worker {worker_id}] shuffle map  {task_id} sh={shuffle_id} {rows_in} rows -> {n_reducers} reducers {elapsed}ms");
 
-    KoreFrame::write(stream, &KoreMsg::ShuffleMapAck {
-        task_id:    task_id.to_string(),
-        shuffle_id: shuffle_id.to_string(),
-        partitions_pushed: pushed,
-        stats: TaskStats {
-            elapsed_ms:    elapsed,
-            rows_in,
-            rows_out,
-            bytes_read:    0,
-            bytes_written: 0,
-            attempt:       1,
+    KoreFrame::write(
+        stream,
+        &KoreMsg::ShuffleMapAck {
+            task_id: task_id.to_string(),
+            shuffle_id: shuffle_id.to_string(),
+            partitions_pushed: pushed,
+            stats: TaskStats { elapsed_ms: elapsed, rows_in, rows_out, bytes_read: 0, bytes_written: 0, attempt: 1 },
         },
-    }).await
+    )
+    .await
 }
 
 async fn push_to_peer(addr: &str, msg: &KoreMsg) -> Result<(), std::io::Error> {
@@ -351,10 +320,9 @@ async fn push_to_peer(addr: &str, msg: &KoreMsg) -> Result<(), std::io::Error> {
     KoreFrame::write(&mut conn, msg).await?;
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::ShufflePushAck { .. } => Ok(()),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("expected ShufflePushAck, got {other:?}"),
-        )),
+        other => {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("expected ShufflePushAck, got {other:?}")))
+        }
     }
 }
 
@@ -374,16 +342,20 @@ async fn handle_shuffle_reduce(
     let t0 = now_ms();
     // 60s timeout — covers slow LAN links but fails fast if a mapper is dead.
     let timeout = Duration::from_secs(60);
-    let blocks = match shuffles
-        .wait_and_drain(shuffle_id, reduce_partition, expected_maps, timeout)
-        .await
-    {
+    let blocks = match shuffles.wait_and_drain(shuffle_id, reduce_partition, expected_maps, timeout).await {
         Some(b) => b,
-        None => return send_error(stream, task_id, format!(
-            "shuffle reduce timeout: sh={shuffle_id} part={reduce_partition} \
+        None => {
+            return send_error(
+                stream,
+                task_id,
+                format!(
+                    "shuffle reduce timeout: sh={shuffle_id} part={reduce_partition} \
              expected {expected_maps}, have {}",
-            shuffles.count(shuffle_id, reduce_partition)
-        )).await,
+                    shuffles.count(shuffle_id, reduce_partition)
+                ),
+            )
+            .await
+        }
     };
 
     let merged = match DataBlock::concat(blocks) {
@@ -400,32 +372,21 @@ async fn handle_shuffle_reduce(
     let elapsed = now_ms() - t0;
     eprintln!("[worker {worker_id}] shuffle reduce  {task_id} sh={shuffle_id} part={reduce_partition} {rows_in}->{rows_out} {elapsed}ms");
 
-    KoreFrame::write(stream, &KoreMsg::ShuffleReduceResult {
-        task_id:          task_id.to_string(),
-        shuffle_id:       shuffle_id.to_string(),
-        reduce_partition,
-        result,
-        stats: TaskStats {
-            elapsed_ms:    elapsed,
-            rows_in,
-            rows_out,
-            bytes_read:    0,
-            bytes_written: 0,
-            attempt:       1,
+    KoreFrame::write(
+        stream,
+        &KoreMsg::ShuffleReduceResult {
+            task_id: task_id.to_string(),
+            shuffle_id: shuffle_id.to_string(),
+            reduce_partition,
+            result,
+            stats: TaskStats { elapsed_ms: elapsed, rows_in, rows_out, bytes_read: 0, bytes_written: 0, attempt: 1 },
         },
-    }).await
+    )
+    .await
 }
 
-async fn send_error(
-    stream: &mut TcpStream,
-    task_id: &str,
-    message: String,
-) -> Result<(), std::io::Error> {
-    KoreFrame::write(stream, &KoreMsg::TaskError {
-        task_id: task_id.to_string(),
-        message,
-        attempt: 1,
-    }).await
+async fn send_error(stream: &mut TcpStream, task_id: &str, message: String) -> Result<(), std::io::Error> {
+    KoreFrame::write(stream, &KoreMsg::TaskError { task_id: task_id.to_string(), message, attempt: 1 }).await
 }
 
 async fn respond_sql(
@@ -443,9 +404,7 @@ async fn respond_sql(
         Ok(result) => {
             let rows_out = result.num_rows;
             let elapsed = now_ms() - t0;
-            eprintln!(
-                "[worker {worker_id}] {task_id} part={partition_id} {rows_in}→{rows_out} {elapsed}ms"
-            );
+            eprintln!("[worker {worker_id}] {task_id} part={partition_id} {rows_in}→{rows_out} {elapsed}ms");
             KoreFrame::write(
                 stream,
                 &KoreMsg::TaskResult {
@@ -467,11 +426,7 @@ async fn respond_sql(
         Err(e) => {
             KoreFrame::write(
                 stream,
-                &KoreMsg::TaskError {
-                    task_id: task_id.to_string(),
-                    message: e.to_string(),
-                    attempt: 1,
-                },
+                &KoreMsg::TaskError { task_id: task_id.to_string(), message: e.to_string(), attempt: 1 },
             )
             .await?;
         }
@@ -487,10 +442,7 @@ fn run_sql(sql: &str, table_name: &str, data: DataBlock) -> Result<DataBlock, Ko
 
 /// Run SQL with multiple registered tables — used for broadcast joins and
 /// any query that references dimensions in addition to the primary table.
-fn run_sql_multi(
-    sql: &str,
-    tables: Vec<(String, DataBlock)>,
-) -> Result<DataBlock, KoreError> {
+fn run_sql_multi(sql: &str, tables: Vec<(String, DataBlock)>) -> Result<DataBlock, KoreError> {
     let mut ctx = KqlContext::new();
     for (name, data) in tables {
         ctx.register(name, data);
@@ -539,11 +491,7 @@ async fn respond_sql_multi(
         Err(e) => {
             KoreFrame::write(
                 stream,
-                &KoreMsg::TaskError {
-                    task_id: task_id.to_string(),
-                    message: e.to_string(),
-                    attempt: 1,
-                },
+                &KoreMsg::TaskError { task_id: task_id.to_string(), message: e.to_string(), attempt: 1 },
             )
             .await?;
         }
@@ -552,9 +500,7 @@ async fn respond_sql_multi(
 }
 
 fn num_cpus() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
 fn available_mem_mb() -> usize {
@@ -571,26 +517,29 @@ fn load_shard_from_path(path: &str, filter_sql: Option<&str>) -> Result<DataBloc
         // For now: treat cloud paths as local paths with prefix stripped (LAN/MinIO setup)
         // Full S3 AWS Sig V4 support: set KORE_S3_ENDPOINT, KORE_S3_KEY, KORE_S3_SECRET
         let bare = path.splitn(4, '/').skip(3).collect::<Vec<_>>().join("/");
-        kore_io::CsvReader::new(&bare).read()
+        kore_io::CsvReader::new(&bare)
+            .read()
             .map_err(|e| KoreError::InvalidArgument(format!("cloud shard '{path}': {e}")))?
     } else {
-        let ext = std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
+        let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         match ext.as_str() {
-            "parquet" => kore_parquet::ParquetReader::new(path).read()
+            "parquet" => kore_parquet::ParquetReader::new(path)
+                .read()
                 .map_err(|e| KoreError::InvalidArgument(format!("parquet: {e}")))?,
             "kore" => kore_store::reader::KoreReader::read_file(std::path::Path::new(path))?,
             "csv" | "tsv" => {
                 let delim = if ext == "tsv" { b'\t' } else { b',' };
-                kore_io::CsvReader::new(path).delimiter(delim).read()
+                kore_io::CsvReader::new(path)
+                    .delimiter(delim)
+                    .read()
                     .map_err(|e| KoreError::InvalidArgument(format!("csv: {e}")))?
             }
-            _ => return Err(KoreError::InvalidArgument(
-                format!("LoadShard: unsupported format '{}' for path '{}'", ext, path)
-            )),
+            _ => {
+                return Err(KoreError::InvalidArgument(format!(
+                    "LoadShard: unsupported format '{}' for path '{}'",
+                    ext, path
+                )))
+            }
         }
     };
 
@@ -615,14 +564,7 @@ mod tests {
         let (mut stream, _) = listener.accept().await.unwrap();
         let msg = KoreFrame::read(&mut stream).await.unwrap();
         if let KoreMsg::RegisterWorker { id, task_addr, .. } = msg {
-            KoreFrame::write(
-                &mut stream,
-                &KoreMsg::RegisterAck {
-                    worker_id: id.clone(),
-                },
-            )
-            .await
-            .unwrap();
+            KoreFrame::write(&mut stream, &KoreMsg::RegisterAck { worker_id: id.clone() }).await.unwrap();
             return (id, task_addr);
         }
         panic!("expected RegisterWorker");
@@ -648,37 +590,17 @@ mod tests {
             columns: vec![
                 Column {
                     name: "id".into(),
-                    data: ColumnData::Int64(vec![
-                        Some(1),
-                        Some(2),
-                        Some(3),
-                        Some(4),
-                        Some(5),
-                    ]),
+                    data: ColumnData::Int64(vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
                 },
                 Column {
                     name: "val".into(),
-                    data: ColumnData::Float64(vec![
-                        Some(10.0),
-                        Some(20.0),
-                        Some(30.0),
-                        Some(40.0),
-                        Some(50.0),
-                    ]),
+                    data: ColumnData::Float64(vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0), Some(50.0)]),
                 },
             ],
         };
 
         let mut reg_conn = TcpStream::connect(&task_addr).await.unwrap();
-        KoreFrame::write(
-            &mut reg_conn,
-            &KoreMsg::RegisterTable {
-                table_name: "tbl".into(),
-                data,
-            },
-        )
-        .await
-        .unwrap();
+        KoreFrame::write(&mut reg_conn, &KoreMsg::RegisterTable { table_name: "tbl".into(), data }).await.unwrap();
         let _ = KoreFrame::read(&mut reg_conn).await.unwrap();
         drop(reg_conn);
 

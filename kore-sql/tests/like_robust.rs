@@ -1,21 +1,29 @@
 //! LIKE / ILIKE / NOT LIKE / ESCAPE on very long text must neither overflow the stack nor go exponential.
 //! (The unit-level differential test against a recursive reference lives in `executor.rs`, module `like_robust_tests`.)
 
-use std::time::{Duration, Instant};
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_sql::KqlContext;
+use std::time::{Duration, Instant};
 
 fn ctx_with(vals: Vec<Option<String>>) -> KqlContext {
     let n = vals.len();
     let mut ctx = KqlContext::new();
-    ctx.register("t", DataBlock { num_rows: n, columns: vec![
-        Column { name: "id".into(), data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
-        Column { name: "s".into(), data: ColumnData::Str(vals) },
-    ]});
+    ctx.register(
+        "t",
+        DataBlock {
+            num_rows: n,
+            columns: vec![
+                Column { name: "id".into(), data: ColumnData::Int64((0..n as i64).map(Some).collect()) },
+                Column { name: "s".into(), data: ColumnData::Str(vals) },
+            ],
+        },
+    );
     ctx
 }
 
-fn count(ctx: &KqlContext, sql: &str) -> usize { ctx.query(sql).unwrap().num_rows }
+fn count(ctx: &KqlContext, sql: &str) -> usize {
+    ctx.query(sql).unwrap().num_rows
+}
 
 /// Runs on the default test thread stack (2 MB) on purpose: a recursive matcher dies here at ~10 KB of text.
 #[test]

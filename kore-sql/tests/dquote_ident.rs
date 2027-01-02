@@ -13,15 +13,29 @@ fn lock() -> MutexGuard<'static, ()> {
     L.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn s(v: &[Option<&str>]) -> Vec<Option<String>> { v.iter().map(|x| x.map(|y| y.to_string())).collect() }
+fn s(v: &[Option<&str>]) -> Vec<Option<String>> {
+    v.iter().map(|x| x.map(|y| y.to_string())).collect()
+}
 
 fn cell(c: &Column, i: usize) -> String {
     match &c.data {
         ColumnData::Int64(v) => v[i].map_or("NULL".into(), |x| x.to_string()),
-        ColumnData::Float64(v) => v[i].map_or("NULL".into(), |x| if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { x.to_string() }),
+        ColumnData::Float64(v) => v[i].map_or("NULL".into(), |x| {
+            if x.fract() == 0.0 && x.abs() < 1e15 {
+                format!("{}", x as i64)
+            } else {
+                x.to_string()
+            }
+        }),
         ColumnData::Bool(v) => v[i].map_or("NULL".into(), |x| x.to_string()),
         ColumnData::Str(v) => v[i].clone().unwrap_or_else(|| "NULL".into()),
-        ColumnData::StrDict { codes, dict } => if codes[i] == u32::MAX { "NULL".into() } else { dict[codes[i] as usize].clone() },
+        ColumnData::StrDict { codes, dict } => {
+            if codes[i] == u32::MAX {
+                "NULL".into()
+            } else {
+                dict[codes[i] as usize].clone()
+            }
+        }
     }
 }
 
@@ -32,18 +46,26 @@ fn rows(b: &DataBlock) -> Vec<String> {
 /// t(id, d, g, CamelCol, a"b, "my col"); u(id, w); "my t"(k). Same data as the oracle script.
 fn ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("t", DataBlock::new(vec![
-        Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4)]),
-        Column::int64("d", vec![Some(10), Some(20), Some(30), None]),
-        Column::str_col("g", s(&[Some("x"), Some("y"), Some("x"), Some("z")])),
-        Column::int64("CamelCol", vec![Some(100), Some(200), Some(300), Some(400)]),
-        Column::int64("a\"b", vec![Some(7), Some(8), Some(9), None]),
-        Column::int64("my col", vec![Some(70), Some(80), Some(90), None]),
-    ]).unwrap());
-    c.register("u", DataBlock::new(vec![
-        Column::int64("id", vec![Some(1), Some(3), Some(5)]),
-        Column::str_col("w", s(&[Some("p"), Some("q"), Some("r")])),
-    ]).unwrap());
+    c.register(
+        "t",
+        DataBlock::new(vec![
+            Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4)]),
+            Column::int64("d", vec![Some(10), Some(20), Some(30), None]),
+            Column::str_col("g", s(&[Some("x"), Some("y"), Some("x"), Some("z")])),
+            Column::int64("CamelCol", vec![Some(100), Some(200), Some(300), Some(400)]),
+            Column::int64("a\"b", vec![Some(7), Some(8), Some(9), None]),
+            Column::int64("my col", vec![Some(70), Some(80), Some(90), None]),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "u",
+        DataBlock::new(vec![
+            Column::int64("id", vec![Some(1), Some(3), Some(5)]),
+            Column::str_col("w", s(&[Some("p"), Some("q"), Some("r")])),
+        ])
+        .unwrap(),
+    );
     c.register("my t", DataBlock::new(vec![Column::int64("k", vec![Some(1), Some(2)])]).unwrap());
     c
 }
@@ -94,7 +116,9 @@ fn dq1_matches_duckdb() {
             Ok(b) => rows(&b),
             Err(_) => vec!["ERR".to_string()],
         };
-        if got != want.iter().map(|x| x.to_string()).collect::<Vec<_>>() { bad.push(format!("{sql}\n  got  {got:?}\n  want {want:?}")); }
+        if got != want.iter().map(|x| x.to_string()).collect::<Vec<_>>() {
+            bad.push(format!("{sql}\n  got  {got:?}\n  want {want:?}"));
+        }
     }
     assert!(bad.is_empty(), "{} of {} differ from DuckDB:\n{}", bad.len(), CASES.len(), bad.join("\n"));
 }
@@ -144,7 +168,10 @@ fn dq4_session_option_both_modes() {
     c.set_dquote_strings(true);
     assert!(c.dquote_strings());
     assert_eq!(rows(&c.query(sql).unwrap()), ["d", "d", "d", "d"]);
-    assert_eq!(rows(&c.query(r#"SELECT "nosuch" AS x FROM t ORDER BY id"#).unwrap()), ["nosuch", "nosuch", "nosuch", "nosuch"]);
+    assert_eq!(
+        rows(&c.query(r#"SELECT "nosuch" AS x FROM t ORDER BY id"#).unwrap()),
+        ["nosuch", "nosuch", "nosuch", "nosuch"]
+    );
     // single quotes and backticks are the same in both modes
     assert_eq!(rows(&c.query("SELECT 'd', `d` FROM t ORDER BY id").unwrap()), ["d,10", "d,20", "d,30", "d,NULL"]);
     c.set_dquote_strings(false);
@@ -210,16 +237,26 @@ fn dq4_views_follow_the_session() {
 /// m(id, amount, status); n(cat, car, cap, cab, bat): for the "column not found" hints.
 fn hint_ctx() -> KqlContext {
     let mut c = KqlContext::new();
-    c.register("m", DataBlock::new(vec![
-        Column::int64("id", vec![Some(1)]),
-        Column::int64("amount", vec![Some(5)]),
-        Column::str_col("status", s(&[Some("Pending")])),
-    ]).unwrap());
-    c.register("n", DataBlock::new(["cat", "car", "cap", "cab", "bat"].iter().map(|n| Column::int64(n, vec![Some(1)])).collect()).unwrap());
+    c.register(
+        "m",
+        DataBlock::new(vec![
+            Column::int64("id", vec![Some(1)]),
+            Column::int64("amount", vec![Some(5)]),
+            Column::str_col("status", s(&[Some("Pending")])),
+        ])
+        .unwrap(),
+    );
+    c.register(
+        "n",
+        DataBlock::new(["cat", "car", "cap", "cab", "bat"].iter().map(|n| Column::int64(n, vec![Some(1)])).collect())
+            .unwrap(),
+    );
     c
 }
 
-fn err(c: &KqlContext, sql: &str) -> String { c.query(sql).unwrap_err().to_string() }
+fn err(c: &KqlContext, sql: &str) -> String {
+    c.query(sql).unwrap_err().to_string()
+}
 
 /// docs/DQUOTE_IDENT.md "Error hints": the exact texts. The prefix `column not found: <name>` and the column
 /// list are unchanged; the hint is appended.
@@ -229,35 +266,53 @@ fn dq5_missing_column_hints() {
     let c = hint_ctx();
     let cases: &[(&str, &str)] = &[
         // quoted, one close name
-        (r#"SELECT "amonut" FROM m"#,
-         r#"invalid argument: column not found: amonut; available columns: m.id, m.amount, m.status. Did you mean "amount"? For text, use single quotes: 'amonut'"#),
+        (
+            r#"SELECT "amonut" FROM m"#,
+            r#"invalid argument: column not found: amonut; available columns: m.id, m.amount, m.status. Did you mean "amount"? For text, use single quotes: 'amonut'"#,
+        ),
         // quoted, several close names: at most 3, by distance then name
-        (r#"SELECT "cax" FROM n"#,
-         r#"invalid argument: column not found: cax; available columns: n.cat, n.car, n.cap, n.cab, n.bat. Did you mean "cab", "cap", "car"? For text, use single quotes: 'cax'"#),
+        (
+            r#"SELECT "cax" FROM n"#,
+            r#"invalid argument: column not found: cax; available columns: n.cat, n.car, n.cap, n.cab, n.bat. Did you mean "cab", "cap", "car"? For text, use single quotes: 'cax'"#,
+        ),
         // quoted, no close name
-        (r#"SELECT id FROM m WHERE status = "Pending""#,
-         r#"invalid argument: column not found: Pending; available columns: m.id, m.amount, m.status. No column "Pending". If you meant the text, write 'Pending'"#),
+        (
+            r#"SELECT id FROM m WHERE status = "Pending""#,
+            r#"invalid argument: column not found: Pending; available columns: m.id, m.amount, m.status. No column "Pending". If you meant the text, write 'Pending'"#,
+        ),
         // a quote inside the name is doubled in the suggested text
-        (r#"SELECT "it's" FROM m"#,
-         r#"invalid argument: column not found: it's; available columns: m.id, m.amount, m.status. No column "it's". If you meant the text, write 'it''s'"#),
+        (
+            r#"SELECT "it's" FROM m"#,
+            r#"invalid argument: column not found: it's; available columns: m.id, m.amount, m.status. No column "it's". If you meant the text, write 'it''s'"#,
+        ),
         // unquoted, close name: the did-you-mean part only
-        ("SELECT amonut FROM m",
-         r#"invalid argument: column not found: amonut; available columns: m.id, m.amount, m.status. Did you mean "amount"?"#),
+        (
+            "SELECT amonut FROM m",
+            r#"invalid argument: column not found: amonut; available columns: m.id, m.amount, m.status. Did you mean "amount"?"#,
+        ),
         // case-insensitive distance: AMOUTN is 2 edits from amount
-        ("SELECT AMOUTN FROM m",
-         r#"invalid argument: column not found: AMOUTN; available columns: m.id, m.amount, m.status. Did you mean "amount"?"#),
+        (
+            "SELECT AMOUTN FROM m",
+            r#"invalid argument: column not found: AMOUTN; available columns: m.id, m.amount, m.status. Did you mean "amount"?"#,
+        ),
         // unquoted, no close name: the old text, unchanged
         ("SELECT zzz FROM m", "invalid argument: column not found: zzz; available columns: m.id, m.amount, m.status"),
     ];
     let mut bad = Vec::new();
     for (sql, want) in cases {
         let got = err(&c, sql);
-        if got != *want { bad.push(format!("{sql}\n  got  {got}\n  want {want}")); }
+        if got != *want {
+            bad.push(format!("{sql}\n  got  {got}\n  want {want}"));
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     // qualified quoted name: hint on the column part
     let e = err(&c, r#"SELECT m."amonut" FROM m"#);
-    assert!(e.starts_with("invalid argument: column not found: m.amonut;") && e.ends_with(r#". Did you mean "amount"? For text, use single quotes: 'amonut'"#), "{e}");
+    assert!(
+        e.starts_with("invalid argument: column not found: m.amonut;")
+            && e.ends_with(r#". Did you mean "amount"? For text, use single quotes: 'amonut'"#),
+        "{e}"
+    );
 }
 
 /// Spark mode: a double-quoted token is text, so there is nothing to hint; unquoted names still get the

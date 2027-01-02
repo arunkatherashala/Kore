@@ -36,11 +36,7 @@ pub struct GPUGroupBy {
 
 impl GPUGroupBy {
     pub fn new(num_buckets: usize) -> Self {
-        Self {
-            num_buckets,
-            bucket_keys: vec![0; num_buckets],
-            bucket_values: vec![0.0; num_buckets],
-        }
+        Self { num_buckets, bucket_keys: vec![0; num_buckets], bucket_values: vec![0.0; num_buckets] }
     }
 
     /// Aggregate values by key (SUM operation)
@@ -98,9 +94,7 @@ pub struct GPUHashJoin {
 
 impl GPUHashJoin {
     pub fn new() -> Self {
-        Self {
-            build_table: HashMap::new(),
-        }
+        Self { build_table: HashMap::new() }
     }
 
     /// Build phase: create hash table from left side
@@ -137,9 +131,12 @@ pub struct GPURadixSort;
 impl GPURadixSort {
     /// In-place radix sort (base-256, process 1 byte at a time)
     pub fn sort(data: &mut [u64]) {
-        if data.is_empty() { return; }
+        if data.is_empty() {
+            return;
+        }
 
-        for byte_idx in 0..8 {  // 64-bit integers: 8 bytes
+        for byte_idx in 0..8 {
+            // 64-bit integers: 8 bytes
             Self::count_sort_by_byte(data, byte_idx);
         }
     }
@@ -182,10 +179,7 @@ pub struct MultiGPUSharding {
 
 impl MultiGPUSharding {
     pub fn new(num_gpus: usize) -> Self {
-        Self {
-            num_gpus,
-            shards: vec![vec![]; num_gpus],
-        }
+        Self { num_gpus, shards: vec![vec![]; num_gpus] }
     }
 
     /// Distribute data across GPUs using round-robin (or hash-based)
@@ -252,13 +246,13 @@ mod tests {
         let mut gb = GPUGroupBy::new(100);
         let keys = vec![1, 2, 1, 3, 2];
         let values = vec![10.0, 20.0, 5.0, 30.0, 15.0];
-        
+
         gb.aggregate_sum(&keys, &values).unwrap();
         let results = gb.finalize();
-        
-        assert_eq!(results.get(&1), Some(&15.0));  // 10 + 5
-        assert_eq!(results.get(&2), Some(&35.0));  // 20 + 15
-        assert_eq!(results.get(&3), Some(&30.0));  // 30
+
+        assert_eq!(results.get(&1), Some(&15.0)); // 10 + 5
+        assert_eq!(results.get(&2), Some(&35.0)); // 20 + 15
+        assert_eq!(results.get(&3), Some(&30.0)); // 30
     }
 
     #[test]
@@ -266,9 +260,9 @@ mod tests {
         let mut join = GPUHashJoin::new();
         let left = vec![1, 2, 3];
         let right = vec![2, 3, 4];
-        
+
         let results = join.join(&left, &right).unwrap();
-        
+
         // Should match (1,1) for key 2 and (2,1) for key 3
         assert_eq!(results.len(), 2);
     }
@@ -285,7 +279,7 @@ mod tests {
         let mut sharding = MultiGPUSharding::new(3);
         let data = vec![1, 2, 3, 4, 5, 6];
         sharding.shard(&data);
-        
+
         // Round-robin: GPU 0 gets [1,4], GPU 1 gets [2,5], GPU 2 gets [3,6]
         assert_eq!(sharding.get_shard(0), &[1, 4]);
         assert_eq!(sharding.get_shard(1), &[2, 5]);

@@ -15,9 +15,9 @@
 //!   4. Aggregate with SIMD sum/min/max/count per batch
 //!   5. Merge partial aggregates at end
 
-use std::collections::HashMap;
-use rayon::prelude::*;
 use kore_core::types::{Column, ColumnData, DataBlock};
+use rayon::prelude::*;
+use std::collections::HashMap;
 
 pub const BATCH_SIZE: usize = 1024;
 
@@ -25,7 +25,14 @@ pub const BATCH_SIZE: usize = 1024;
 
 /// A single comparison operation on a numeric column.
 #[derive(Debug, Clone, Copy)]
-pub enum CmpOp { Eq, Ne, Lt, Le, Gt, Ge }
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
 
 /// A compound filter: multiple AND conditions on different columns.
 /// Each condition is col OP literal (the dominant pattern in TPC-H).
@@ -36,30 +43,34 @@ pub struct VecFilter {
 
 #[derive(Debug, Clone)]
 pub struct ColCondition {
-    pub col_name:   String,
-    pub op:         CmpOp,
-    pub threshold:  f64,
-    pub str_value:  Option<String>,  // if set: string equality comparison (op must be Eq or Ne)
+    pub col_name: String,
+    pub op: CmpOp,
+    pub threshold: f64,
+    pub str_value: Option<String>, // if set: string equality comparison (op must be Eq or Ne)
 }
 
 // ─── Vectorized aggregation ───────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub enum VecAgg {
-    Sum, Count, Min, Max, Avg,
+    Sum,
+    Count,
+    Min,
+    Max,
+    Avg,
 }
 
 #[derive(Debug, Clone)]
 pub struct AggSpec {
-    pub input_col:  String,
-    pub agg:        VecAgg,
+    pub input_col: String,
+    pub agg: VecAgg,
     pub output_col: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct GroupBySpec {
     pub group_cols: Vec<String>,
-    pub aggs:       Vec<AggSpec>,
+    pub aggs: Vec<AggSpec>,
 }
 
 // ─── Hot inner loops (LLVM vectorizes these) ─────────────────────────────────
@@ -71,12 +82,48 @@ pub fn batch_cmp_f64(vals: &[f64], threshold: f64, op: CmpOp) -> u64 {
     let n = vals.len().min(64);
     let mut mask = 0u64;
     match op {
-        CmpOp::Lt => { for i in 0..n { if vals[i] <  threshold { mask |= 1 << i; } } }
-        CmpOp::Le => { for i in 0..n { if vals[i] <= threshold { mask |= 1 << i; } } }
-        CmpOp::Gt => { for i in 0..n { if vals[i] >  threshold { mask |= 1 << i; } } }
-        CmpOp::Ge => { for i in 0..n { if vals[i] >= threshold { mask |= 1 << i; } } }
-        CmpOp::Eq => { for i in 0..n { if (vals[i] - threshold).abs() < 1e-10 { mask |= 1 << i; } } }
-        CmpOp::Ne => { for i in 0..n { if (vals[i] - threshold).abs() >= 1e-10 { mask |= 1 << i; } } }
+        CmpOp::Lt => {
+            for i in 0..n {
+                if vals[i] < threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Le => {
+            for i in 0..n {
+                if vals[i] <= threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Gt => {
+            for i in 0..n {
+                if vals[i] > threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Ge => {
+            for i in 0..n {
+                if vals[i] >= threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Eq => {
+            for i in 0..n {
+                if (vals[i] - threshold).abs() < 1e-10 {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Ne => {
+            for i in 0..n {
+                if (vals[i] - threshold).abs() >= 1e-10 {
+                    mask |= 1 << i;
+                }
+            }
+        }
     }
     mask
 }
@@ -87,12 +134,48 @@ pub fn batch_cmp_i64(vals: &[i64], threshold: i64, op: CmpOp) -> u64 {
     let n = vals.len().min(64);
     let mut mask = 0u64;
     match op {
-        CmpOp::Lt => { for i in 0..n { if vals[i] <  threshold { mask |= 1 << i; } } }
-        CmpOp::Le => { for i in 0..n { if vals[i] <= threshold { mask |= 1 << i; } } }
-        CmpOp::Gt => { for i in 0..n { if vals[i] >  threshold { mask |= 1 << i; } } }
-        CmpOp::Ge => { for i in 0..n { if vals[i] >= threshold { mask |= 1 << i; } } }
-        CmpOp::Eq => { for i in 0..n { if vals[i] == threshold { mask |= 1 << i; } } }
-        CmpOp::Ne => { for i in 0..n { if vals[i] != threshold { mask |= 1 << i; } } }
+        CmpOp::Lt => {
+            for i in 0..n {
+                if vals[i] < threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Le => {
+            for i in 0..n {
+                if vals[i] <= threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Gt => {
+            for i in 0..n {
+                if vals[i] > threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Ge => {
+            for i in 0..n {
+                if vals[i] >= threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Eq => {
+            for i in 0..n {
+                if vals[i] == threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        CmpOp::Ne => {
+            for i in 0..n {
+                if vals[i] != threshold {
+                    mask |= 1 << i;
+                }
+            }
+        }
     }
     mask
 }
@@ -102,7 +185,9 @@ pub fn batch_cmp_i64(vals: &[i64], threshold: i64, op: CmpOp) -> u64 {
 pub fn batch_sum_masked(vals: &[f64], mask: u64, n: usize) -> f64 {
     let mut sum = 0.0f64;
     for i in 0..n.min(64) {
-        if (mask >> i) & 1 == 1 { sum += vals[i]; }
+        if (mask >> i) & 1 == 1 {
+            sum += vals[i];
+        }
     }
     sum
 }
@@ -111,15 +196,23 @@ pub fn batch_sum_masked(vals: &[f64], mask: u64, n: usize) -> f64 {
 /// LLVM AVX2 vectorizes to: 4 × vaddpd ymm (32 f64/cycle throughput).
 #[inline(always)]
 pub fn batch_sum_full(vals: &[f64]) -> f64 {
-    let mut s0 = 0.0f64; let mut s1 = 0.0f64;
-    let mut s2 = 0.0f64; let mut s3 = 0.0f64;
+    let mut s0 = 0.0f64;
+    let mut s1 = 0.0f64;
+    let mut s2 = 0.0f64;
+    let mut s3 = 0.0f64;
     let chunks = vals.len() / 4 * 4;
     let mut i = 0;
     while i < chunks {
-        s0 += vals[i]; s1 += vals[i+1]; s2 += vals[i+2]; s3 += vals[i+3];
+        s0 += vals[i];
+        s1 += vals[i + 1];
+        s2 += vals[i + 2];
+        s3 += vals[i + 3];
         i += 4;
     }
-    while i < vals.len() { s0 += vals[i]; i += 1; }
+    while i < vals.len() {
+        s0 += vals[i];
+        i += 1;
+    }
     s0 + s1 + s2 + s3
 }
 
@@ -137,25 +230,40 @@ pub fn vectorized_filter(block: &DataBlock, filter: &VecFilter) -> Vec<usize> {
         let nthreads = rayon::current_num_threads();
         let chunk_sz = ((n + nthreads - 1) / nthreads).max(64);
         // Pre-locate columns once (shared across threads)
-        let col_refs: Vec<Option<&Column>> = filter.conditions.iter()
-            .map(|c| block.columns.iter().find(|col| col.name == c.col_name || col.name.ends_with(&format!(".{}", c.col_name))))
+        let col_refs: Vec<Option<&Column>> = filter
+            .conditions
+            .iter()
+            .map(|c| {
+                block
+                    .columns
+                    .iter()
+                    .find(|col| col.name == c.col_name || col.name.ends_with(&format!(".{}", c.col_name)))
+            })
             .collect();
         let local: Vec<Vec<usize>> = (0..nthreads)
             .into_par_iter()
             .map(|t| {
                 let row_start = t * chunk_sz;
-                let row_end   = (row_start + chunk_sz).min(n);
-                if row_start >= row_end { return vec![]; }
+                let row_end = (row_start + chunk_sz).min(n);
+                if row_start >= row_end {
+                    return vec![];
+                }
                 filter_range(block, filter, &col_refs, row_start, row_end)
             })
             .collect();
         let mut result = Vec::with_capacity(n / 8);
-        for v in local { result.extend(v); }
+        for v in local {
+            result.extend(v);
+        }
         return result;
     }
     // Sequential for small blocks
-    let col_refs: Vec<Option<&Column>> = filter.conditions.iter()
-        .map(|c| block.columns.iter().find(|col| col.name == c.col_name || col.name.ends_with(&format!(".{}", c.col_name))))
+    let col_refs: Vec<Option<&Column>> = filter
+        .conditions
+        .iter()
+        .map(|c| {
+            block.columns.iter().find(|col| col.name == c.col_name || col.name.ends_with(&format!(".{}", c.col_name)))
+        })
         .collect();
     filter_range(block, filter, &col_refs, 0, n)
 }
@@ -179,17 +287,20 @@ fn filter_range(
         let mut combined_mask: u64 = if batch_len >= 64 { u64::MAX } else { (1u64 << batch_len) - 1 };
 
         for (cond_idx, cond) in filter.conditions.iter().enumerate() {
-            if combined_mask == 0 { break; }  // short-circuit
-            let col = match col_refs[cond_idx] { Some(c) => c, None => continue };
+            if combined_mask == 0 {
+                break;
+            } // short-circuit
+            let col = match col_refs[cond_idx] {
+                Some(c) => c,
+                None => continue,
+            };
             let mask = match &col.data {
                 ColumnData::Float64(v) => {
-                    let slice: Vec<f64> = v[row..batch_end].iter()
-                        .map(|x| x.unwrap_or(f64::NAN)).collect();
+                    let slice: Vec<f64> = v[row..batch_end].iter().map(|x| x.unwrap_or(f64::NAN)).collect();
                     batch_cmp_f64(&slice, cond.threshold, cond.op)
                 }
                 ColumnData::Int64(v) => {
-                    let slice: Vec<i64> = v[row..batch_end].iter()
-                        .map(|x| x.unwrap_or(i64::MIN)).collect();
+                    let slice: Vec<i64> = v[row..batch_end].iter().map(|x| x.unwrap_or(i64::MIN)).collect();
                     batch_cmp_i64(&slice, cond.threshold as i64, cond.op)
                 }
                 ColumnData::Str(v) => {
@@ -200,22 +311,36 @@ fn filter_range(
                         match cond.op {
                             CmpOp::Eq => {
                                 for i in 0..n2.min(64) {
-                                    if v[row + i].as_deref() == Some(sv.as_str()) { mask |= 1 << i; }
+                                    if v[row + i].as_deref() == Some(sv.as_str()) {
+                                        mask |= 1 << i;
+                                    }
                                 }
                             }
                             CmpOp::Ne => {
                                 for i in 0..n2.min(64) {
-                                    if v[row + i].as_deref() != Some(sv.as_str()) { mask |= 1 << i; }
+                                    if v[row + i].as_deref() != Some(sv.as_str()) {
+                                        mask |= 1 << i;
+                                    }
                                 }
                             }
                             _ => mask = if batch_len >= 64 { u64::MAX } else { (1u64 << batch_len) - 1 },
                         }
                         mask
                     } else {
-                        if batch_len >= 64 { u64::MAX } else { (1u64 << batch_len) - 1 }
+                        if batch_len >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << batch_len) - 1
+                        }
                     }
                 }
-                _ => if batch_len >= 64 { u64::MAX } else { (1u64 << batch_len) - 1 },  // pass through
+                _ => {
+                    if batch_len >= 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << batch_len) - 1
+                    }
+                } // pass through
             };
             combined_mask &= mask;
         }
@@ -225,7 +350,7 @@ fn filter_range(
         while m != 0 {
             let bit = m.trailing_zeros() as usize;
             indices.push(row + bit);
-            m &= m - 1;  // clear lowest set bit
+            m &= m - 1; // clear lowest set bit
         }
         row += 64;
     }
@@ -238,46 +363,55 @@ fn filter_range(
 #[derive(Debug, Clone)]
 pub struct AggResult {
     pub col_name: String,
-    pub agg:      VecAgg,
-    pub value:    f64,
+    pub agg: VecAgg,
+    pub value: f64,
 }
 
 /// Aggregate a DataBlock using vectorized SIMD inner loops.
 pub fn vectorized_agg(block: &DataBlock, row_indices: &[usize], specs: &[AggSpec]) -> Vec<AggResult> {
-    specs.iter().map(|spec| {
-        let col = block.columns.iter().find(|c|
-            c.name == spec.input_col || c.name.ends_with(&format!(".{}", spec.input_col))
-        );
+    specs
+        .iter()
+        .map(|spec| {
+            let col = block
+                .columns
+                .iter()
+                .find(|c| c.name == spec.input_col || c.name.ends_with(&format!(".{}", spec.input_col)));
 
-        let value = match col {
-            None => 0.0,
-            Some(c) => match &c.data {
-                ColumnData::Float64(v) => {
-                    // Extract values for selected rows
-                    let vals: Vec<f64> = row_indices.iter()
-                        .filter_map(|&r| v.get(r).and_then(|x| *x)).collect();
-                    compute_agg(&vals, &spec.agg)
-                }
-                ColumnData::Int64(v) => {
-                    let vals: Vec<f64> = row_indices.iter()
-                        .filter_map(|&r| v.get(r).and_then(|x| *x).map(|i| i as f64)).collect();
-                    compute_agg(&vals, &spec.agg)
-                }
-                _ => 0.0,
-            }
-        };
+            let value = match col {
+                None => 0.0,
+                Some(c) => match &c.data {
+                    ColumnData::Float64(v) => {
+                        // Extract values for selected rows
+                        let vals: Vec<f64> = row_indices.iter().filter_map(|&r| v.get(r).and_then(|x| *x)).collect();
+                        compute_agg(&vals, &spec.agg)
+                    }
+                    ColumnData::Int64(v) => {
+                        let vals: Vec<f64> =
+                            row_indices.iter().filter_map(|&r| v.get(r).and_then(|x| *x).map(|i| i as f64)).collect();
+                        compute_agg(&vals, &spec.agg)
+                    }
+                    _ => 0.0,
+                },
+            };
 
-        AggResult { col_name: spec.output_col.clone(), agg: spec.agg.clone(), value }
-    }).collect()
+            AggResult { col_name: spec.output_col.clone(), agg: spec.agg.clone(), value }
+        })
+        .collect()
 }
 
 fn compute_agg(vals: &[f64], agg: &VecAgg) -> f64 {
     match agg {
-        VecAgg::Sum   => batch_sum_full(vals),
+        VecAgg::Sum => batch_sum_full(vals),
         VecAgg::Count => vals.len() as f64,
-        VecAgg::Min   => vals.iter().copied().fold(f64::INFINITY, f64::min),
-        VecAgg::Max   => vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        VecAgg::Avg   => if vals.is_empty() { 0.0 } else { batch_sum_full(vals) / vals.len() as f64 },
+        VecAgg::Min => vals.iter().copied().fold(f64::INFINITY, f64::min),
+        VecAgg::Max => vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        VecAgg::Avg => {
+            if vals.is_empty() {
+                0.0
+            } else {
+                batch_sum_full(vals) / vals.len() as f64
+            }
+        }
     }
 }
 
@@ -285,17 +419,13 @@ fn compute_agg(vals: &[f64], agg: &VecAgg) -> f64 {
 
 #[derive(Debug, Clone)]
 pub struct GroupResult {
-    pub key:   HashMap<String, String>,  // group key values
-    pub aggs:  Vec<AggResult>,
+    pub key: HashMap<String, String>, // group key values
+    pub aggs: Vec<AggResult>,
 }
 
 /// Vectorized GROUP BY: uses FNV-1a hash keys (zero String allocation per row).
 /// Then aggregates each group with SIMD batch_sum_full.
-pub fn vectorized_group_by(
-    block: &DataBlock,
-    row_indices: &[usize],
-    spec: &GroupBySpec,
-) -> Vec<GroupResult> {
+pub fn vectorized_group_by(block: &DataBlock, row_indices: &[usize], spec: &GroupBySpec) -> Vec<GroupResult> {
     use rayon::prelude::*;
 
     // Build group key → row indices map using u128 FNV hash
@@ -307,7 +437,9 @@ pub fn vectorized_group_by(
     let chunk_sz = ((n_rows + nchunks - 1) / nchunks).max(1);
 
     // Pre-locate group columns
-    let gcols: Vec<Option<&Column>> = spec.group_cols.iter()
+    let gcols: Vec<Option<&Column>> = spec
+        .group_cols
+        .iter()
         .map(|name| block.columns.iter().find(|c| c.name == *name || c.name.ends_with(&format!(".{name}"))))
         .collect();
 
@@ -318,84 +450,123 @@ pub fn vectorized_group_by(
             let v: u64 = match col_opt {
                 None => 0,
                 Some(col) => match &col.data {
-                    ColumnData::Int64(v)   => v.get(row).and_then(|x| *x).unwrap_or(i64::MIN) as u64,
+                    ColumnData::Int64(v) => v.get(row).and_then(|x| *x).unwrap_or(i64::MIN) as u64,
                     ColumnData::Float64(v) => v.get(row).and_then(|x| *x).map(|f| f.to_bits()).unwrap_or(0),
-                    ColumnData::Bool(v)    => v.get(row).and_then(|x| *x).unwrap_or(false) as u64,
-                    ColumnData::Str(v)     => {
+                    ColumnData::Bool(v) => v.get(row).and_then(|x| *x).unwrap_or(false) as u64,
+                    ColumnData::Str(v) => {
                         let s = v.get(row).and_then(|x| x.as_deref()).unwrap_or("");
                         let mut h: u64 = 14695981039346656037;
-                        for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
+                        for b in s.bytes() {
+                            h ^= b as u64;
+                            h = h.wrapping_mul(1099511628211);
+                        }
                         h
                     }
                     ColumnData::StrDict { codes, dict } => {
                         let c = codes.get(row).copied().unwrap_or(u32::MAX);
                         let s = if c == u32::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
                         let mut h: u64 = 14695981039346656037;
-                        for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); }
+                        for b in s.bytes() {
+                            h ^= b as u64;
+                            h = h.wrapping_mul(1099511628211);
+                        }
                         h
                     }
-                }
+                },
             };
-            k = k.wrapping_add(v as u128)
-                 .wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835u128)
-                 .rotate_left((i as u32 * 11 + 7) % 127);
+            k = k
+                .wrapping_add(v as u128)
+                .wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835u128)
+                .rotate_left((i as u32 * 11 + 7) % 127);
         }
         k
     }
 
     // Local maps per chunk
     type LocalMap = Vec<(u128, Vec<usize>)>;
-    let local_maps: Vec<LocalMap> = (0..nchunks).into_par_iter().map(|c| {
-        let start = c * chunk_sz;
-        let end   = (start + chunk_sz).min(n_rows);
-        if start >= end { return vec![]; }
-        let mut local: HashMap<u128, Vec<usize>> = HashMap::new();
-        let mut order: Vec<u128> = Vec::new();
-        for &row in &row_indices[start..end] {
-            let k = make_key(&gcols, row);
-            if !local.contains_key(&k) { order.push(k); }
-            local.entry(k).or_default().push(row);
-        }
-        order.into_iter().map(|k| { let v = local.remove(&k).unwrap(); (k, v) }).collect()
-    }).collect();
+    let local_maps: Vec<LocalMap> = (0..nchunks)
+        .into_par_iter()
+        .map(|c| {
+            let start = c * chunk_sz;
+            let end = (start + chunk_sz).min(n_rows);
+            if start >= end {
+                return vec![];
+            }
+            let mut local: HashMap<u128, Vec<usize>> = HashMap::new();
+            let mut order: Vec<u128> = Vec::new();
+            for &row in &row_indices[start..end] {
+                let k = make_key(&gcols, row);
+                if !local.contains_key(&k) {
+                    order.push(k);
+                }
+                local.entry(k).or_default().push(row);
+            }
+            order
+                .into_iter()
+                .map(|k| {
+                    let v = local.remove(&k).unwrap();
+                    (k, v)
+                })
+                .collect()
+        })
+        .collect();
 
     // Merge
     let mut group_map: HashMap<u128, Vec<usize>> = HashMap::new();
     let mut key_order: Vec<u128> = Vec::new();
     for local in local_maps {
         for (key, mut idxs) in local {
-            if !group_map.contains_key(&key) { key_order.push(key); }
+            if !group_map.contains_key(&key) {
+                key_order.push(key);
+            }
             group_map.entry(key).or_default().append(&mut idxs);
         }
     }
 
     // Aggregate each group
-    key_order.iter().map(|&key| {
-        let rows = &group_map[&key];
-        let first = rows[0];
+    key_order
+        .iter()
+        .map(|&key| {
+            let rows = &group_map[&key];
+            let first = rows[0];
 
-        // Reconstruct key values
-        let key_vals: HashMap<String, String> = spec.group_cols.iter().zip(gcols.iter())
-            .map(|(name, col_opt)| {
-                let val = match col_opt {
-                    None => "null".to_string(),
-                    Some(col) => match &col.data {
-                        ColumnData::Int64(v)   => v.get(first).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default(),
-                        ColumnData::Float64(v) => v.get(first).and_then(|x| *x).map(|f| format!("{f:.4}")).unwrap_or_default(),
-                        ColumnData::Bool(v)    => v.get(first).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default(),
-                        ColumnData::Str(v)     => v.get(first).and_then(|x| x.clone()).unwrap_or_default(),
-                        ColumnData::StrDict { codes, dict } => {
-                            let c = codes.get(first).copied().unwrap_or(u32::MAX);
-                            if c == u32::MAX { String::new() } else { dict.get(c as usize).cloned().unwrap_or_default() }
-                        }
-                    }
-                };
-                (name.clone(), val)
-            }).collect();
+            // Reconstruct key values
+            let key_vals: HashMap<String, String> = spec
+                .group_cols
+                .iter()
+                .zip(gcols.iter())
+                .map(|(name, col_opt)| {
+                    let val = match col_opt {
+                        None => "null".to_string(),
+                        Some(col) => match &col.data {
+                            ColumnData::Int64(v) => {
+                                v.get(first).and_then(|x| *x).map(|i| i.to_string()).unwrap_or_default()
+                            }
+                            ColumnData::Float64(v) => {
+                                v.get(first).and_then(|x| *x).map(|f| format!("{f:.4}")).unwrap_or_default()
+                            }
+                            ColumnData::Bool(v) => {
+                                v.get(first).and_then(|x| *x).map(|b| b.to_string()).unwrap_or_default()
+                            }
+                            ColumnData::Str(v) => v.get(first).and_then(|x| x.clone()).unwrap_or_default(),
+                            ColumnData::StrDict { codes, dict } => {
+                                let c = codes.get(first).copied().unwrap_or(u32::MAX);
+                                if c == u32::MAX {
+                                    String::new()
+                                } else {
+                                    dict.get(c as usize).cloned().unwrap_or_default()
+                                }
+                            }
+                        },
+                    };
+                    (name.clone(), val)
+                })
+                .collect();
 
-        let agg_results = vectorized_agg(block, rows, &spec.aggs);
-        GroupResult { key: key_vals, aggs: agg_results }
-    }).collect()
+            let agg_results = vectorized_agg(block, rows, &spec.aggs);
+            GroupResult { key: key_vals, aggs: agg_results }
+        })
+        .collect()
 }
 
 // ─── Vectorized Hash Join ─────────────────────────────────────────────────────
@@ -410,33 +581,46 @@ fn fnv1a_column_value(col: &Column, row: usize) -> u64 {
             let val = v.get(row).and_then(|x| *x).unwrap_or(i64::MIN);
             let bytes = val.to_le_bytes();
             let mut h = FNV_OFFSET;
-            for b in &bytes { h ^= *b as u64; h = h.wrapping_mul(FNV_PRIME); }
+            for b in &bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(FNV_PRIME);
+            }
             h
         }
         ColumnData::Float64(v) => {
             let val = v.get(row).and_then(|x| *x).unwrap_or(f64::NAN);
             let bytes = val.to_bits().to_le_bytes();
             let mut h = FNV_OFFSET;
-            for b in &bytes { h ^= *b as u64; h = h.wrapping_mul(FNV_PRIME); }
+            for b in &bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(FNV_PRIME);
+            }
             h
         }
         ColumnData::Str(v) => {
             let s = v.get(row).and_then(|x| x.as_deref()).unwrap_or("");
             let mut h = FNV_OFFSET;
-            for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(FNV_PRIME); }
+            for b in s.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(FNV_PRIME);
+            }
             h
         }
         ColumnData::StrDict { codes, dict } => {
             let c = codes.get(row).copied().unwrap_or(u32::MAX);
             let s = if c == u32::MAX { "" } else { dict.get(c as usize).map(|x| x.as_str()).unwrap_or("") };
             let mut h = FNV_OFFSET;
-            for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(FNV_PRIME); }
+            for b in s.bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(FNV_PRIME);
+            }
             h
         }
         ColumnData::Bool(v) => {
             let val = v.get(row).and_then(|x| *x).unwrap_or(false) as u8;
             let mut h = FNV_OFFSET;
-            h ^= val as u64; h = h.wrapping_mul(FNV_PRIME);
+            h ^= val as u64;
+            h = h.wrapping_mul(FNV_PRIME);
             h
         }
     }
@@ -479,12 +663,7 @@ fn column_values_eq(left_col: &Column, left_row: usize, right_col: &Column, righ
 ///
 /// Uses FNV-1a hashing for the build phase and processes the probe side
 /// in batches of BATCH_SIZE for cache-friendly access patterns.
-pub fn vectorized_hash_join(
-    left: &DataBlock,
-    right: &DataBlock,
-    left_key: &str,
-    right_key: &str,
-) -> DataBlock {
+pub fn vectorized_hash_join(left: &DataBlock, right: &DataBlock, left_key: &str, right_key: &str) -> DataBlock {
     let left_col = left.columns.iter().find(|c| c.name == left_key);
     let right_col = right.columns.iter().find(|c| c.name == right_key);
 
@@ -528,22 +707,18 @@ pub fn vectorized_hash_join(
     let mut out_columns: Vec<Column> = Vec::new();
 
     for col in &left.columns {
-        out_columns.push(Column {
-            name: col.name.clone(),
-            data: col.data.take_rows(&left_indices),
-        });
+        out_columns.push(Column { name: col.name.clone(), data: col.data.take_rows(&left_indices) });
     }
     for col in &right.columns {
-        if col.name == right_key { continue; }
+        if col.name == right_key {
+            continue;
+        }
         let out_name = if left.columns.iter().any(|c| c.name == col.name) {
             format!("{}_right", col.name)
         } else {
             col.name.clone()
         };
-        out_columns.push(Column {
-            name: out_name,
-            data: col.data.take_rows(&right_indices),
-        });
+        out_columns.push(Column { name: out_name, data: col.data.take_rows(&right_indices) });
     }
 
     DataBlock { columns: out_columns, num_rows: left_indices.len() }
@@ -555,12 +730,7 @@ pub fn vectorized_hash_join(
 ///
 /// Handles duplicate keys by tracking run boundaries and producing the
 /// cross product for matching key groups, processed in batches.
-pub fn vectorized_sort_merge_join(
-    left: &DataBlock,
-    right: &DataBlock,
-    left_key: &str,
-    right_key: &str,
-) -> DataBlock {
+pub fn vectorized_sort_merge_join(left: &DataBlock, right: &DataBlock, left_key: &str, right_key: &str) -> DataBlock {
     // Sort both sides by key column
     let left_sorted = match left.sort_by(left_key, true) {
         Ok(b) => b,
@@ -592,16 +762,24 @@ pub fn vectorized_sort_merge_join(
     while li < n_left && ri < n_right {
         let cmp = compare_column_values(left_col, li, right_col, ri);
         match cmp {
-            std::cmp::Ordering::Less => { li += 1; }
-            std::cmp::Ordering::Greater => { ri += 1; }
+            std::cmp::Ordering::Less => {
+                li += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                ri += 1;
+            }
             std::cmp::Ordering::Equal => {
                 // Find the extent of duplicates on both sides
                 let li_start = li;
-                while li < n_left && compare_column_values(left_col, li, left_col, li_start) == std::cmp::Ordering::Equal {
+                while li < n_left
+                    && compare_column_values(left_col, li, left_col, li_start) == std::cmp::Ordering::Equal
+                {
                     li += 1;
                 }
                 let ri_start = ri;
-                while ri < n_right && compare_column_values(right_col, ri, right_col, ri_start) == std::cmp::Ordering::Equal {
+                while ri < n_right
+                    && compare_column_values(right_col, ri, right_col, ri_start) == std::cmp::Ordering::Equal
+                {
                     ri += 1;
                 }
                 // Cross-product of matching groups, in batches
@@ -624,22 +802,18 @@ pub fn vectorized_sort_merge_join(
     let mut out_columns: Vec<Column> = Vec::new();
 
     for col in &left_sorted.columns {
-        out_columns.push(Column {
-            name: col.name.clone(),
-            data: col.data.take_rows(&left_indices),
-        });
+        out_columns.push(Column { name: col.name.clone(), data: col.data.take_rows(&left_indices) });
     }
     for col in &right_sorted.columns {
-        if col.name == right_key { continue; }
+        if col.name == right_key {
+            continue;
+        }
         let out_name = if left_sorted.columns.iter().any(|c| c.name == col.name) {
             format!("{}_right", col.name)
         } else {
             col.name.clone()
         };
-        out_columns.push(Column {
-            name: out_name,
-            data: col.data.take_rows(&right_indices),
-        });
+        out_columns.push(Column { name: out_name, data: col.data.take_rows(&right_indices) });
     }
 
     DataBlock { columns: out_columns, num_rows: left_indices.len() }
@@ -757,7 +931,9 @@ fn build_partitions(block: &DataBlock, partition_col: Option<&str>, order_col: &
             let mut order: Vec<u64> = Vec::new();
             for row in 0..block.num_rows {
                 let h = fnv1a_column_value(col, row);
-                if !map.contains_key(&h) { order.push(h); }
+                if !map.contains_key(&h) {
+                    order.push(h);
+                }
                 map.entry(h).or_default().push(row);
             }
             order.into_iter().map(|k| map.remove(&k).unwrap()).collect()
@@ -766,14 +942,15 @@ fn build_partitions(block: &DataBlock, partition_col: Option<&str>, order_col: &
 
     // Sort each group by order_col
     let order_col_ref = block.columns.iter().find(|c| c.name == order_col);
-    groups.into_iter().map(|mut group| {
-        if let Some(ocol) = order_col_ref {
-            group.sort_by(|&a, &b| {
-                compare_column_values_single(ocol, a, ocol, b)
-            });
-        }
-        group
-    }).collect()
+    groups
+        .into_iter()
+        .map(|mut group| {
+            if let Some(ocol) = order_col_ref {
+                group.sort_by(|&a, &b| compare_column_values_single(ocol, a, ocol, b));
+            }
+            group
+        })
+        .collect()
 }
 
 /// Compare values within a single column at two row positions.
@@ -797,7 +974,9 @@ fn compute_window_for_partition(
         }
 
         VecWindowFn::Rank => {
-            if partition.is_empty() { return; }
+            if partition.is_empty() {
+                return;
+            }
             output[partition[0]] = Some(1.0);
             for i in 1..partition.len() {
                 let prev = partition[i - 1];
@@ -815,7 +994,9 @@ fn compute_window_for_partition(
         }
 
         VecWindowFn::DenseRank => {
-            if partition.is_empty() { return; }
+            if partition.is_empty() {
+                return;
+            }
             let mut dense = 1.0f64;
             output[partition[0]] = Some(dense);
             for i in 1..partition.len() {
@@ -825,7 +1006,9 @@ fn compute_window_for_partition(
                     Some(c) => compare_column_values(c, prev, c, curr) == std::cmp::Ordering::Equal,
                     None => true,
                 };
-                if !same { dense += 1.0; }
+                if !same {
+                    dense += 1.0;
+                }
                 output[curr] = Some(dense);
             }
         }
@@ -885,7 +1068,7 @@ fn get_numeric_value(_block: &DataBlock, order_col: Option<&Column>, row: usize)
             ColumnData::Int64(v) => v.get(row).and_then(|x| *x).map(|i| i as f64),
             ColumnData::Float64(v) => v.get(row).and_then(|x| *x),
             _ => None,
-        }
+        },
     }
 }
 
@@ -899,12 +1082,12 @@ pub fn execute_vectorized(
 ) -> Vec<GroupResult> {
     let filtered_rows = match filter {
         Some(f) => vectorized_filter(block, f),
-        None    => (0..block.num_rows).collect(),
+        None => (0..block.num_rows).collect(),
     };
 
     match group_by {
         Some(g) => vectorized_group_by(block, &filtered_rows, g),
-        None    => {
+        None => {
             // Global aggregation — single group
             if !filtered_rows.is_empty() {
                 let aggs: Vec<AggResult> = vec![];
@@ -925,12 +1108,11 @@ mod tests {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "amount".into(), data: ColumnData::Float64(
-                    (0..n).map(|i| Some(i as f64)).collect()
-                )},
-                Column { name: "cat".into(), data: ColumnData::Str(
-                    (0..n).map(|i| Some(["A","B","C"][i%3].to_string())).collect()
-                )},
+                Column { name: "amount".into(), data: ColumnData::Float64((0..n).map(|i| Some(i as f64)).collect()) },
+                Column {
+                    name: "cat".into(),
+                    data: ColumnData::Str((0..n).map(|i| Some(["A", "B", "C"][i % 3].to_string())).collect()),
+                },
             ],
         }
     }
@@ -938,9 +1120,14 @@ mod tests {
     #[test]
     fn test_vectorized_filter() {
         let block = make_block(1000);
-        let filter = VecFilter { conditions: vec![
-            ColCondition { col_name: "amount".into(), op: CmpOp::Lt, threshold: 100.0, str_value: None },
-        ]};
+        let filter = VecFilter {
+            conditions: vec![ColCondition {
+                col_name: "amount".into(),
+                op: CmpOp::Lt,
+                threshold: 100.0,
+                str_value: None,
+            }],
+        };
         let rows = vectorized_filter(&block, &filter);
         assert_eq!(rows.len(), 100);
     }
@@ -963,8 +1150,10 @@ mod tests {
             aggs: vec![AggSpec { input_col: "amount".into(), agg: VecAgg::Count, output_col: "cnt".into() }],
         };
         let results = vectorized_group_by(&block, &all_rows, &spec);
-        assert_eq!(results.len(), 3);  // 3 distinct categories
-        for r in &results { assert_eq!(r.aggs[0].value, 100.0); }  // 100 rows each
+        assert_eq!(results.len(), 3); // 3 distinct categories
+        for r in &results {
+            assert_eq!(r.aggs[0].value, 100.0);
+        } // 100 rows each
     }
 
     // ─── Hash Join Tests ─────────────────────────────────────────────────────
@@ -974,10 +1163,16 @@ mod tests {
             num_rows: 5,
             columns: vec![
                 Column::int64("id", vec![Some(1), Some(2), Some(3), Some(4), Some(5)]),
-                Column::str_col("name", vec![
-                    Some("Alice".into()), Some("Bob".into()), Some("Charlie".into()),
-                    Some("Diana".into()), Some("Eve".into()),
-                ]),
+                Column::str_col(
+                    "name",
+                    vec![
+                        Some("Alice".into()),
+                        Some("Bob".into()),
+                        Some("Charlie".into()),
+                        Some("Diana".into()),
+                        Some("Eve".into()),
+                    ],
+                ),
             ],
         };
         let right = DataBlock {
@@ -1000,7 +1195,9 @@ mod tests {
             let mut ids: Vec<i64> = vals.iter().filter_map(|x| *x).collect();
             ids.sort();
             assert_eq!(ids, vec![2, 3, 5]);
-        } else { panic!("expected Int64 column"); }
+        } else {
+            panic!("expected Int64 column");
+        }
     }
 
     #[test]
@@ -1009,9 +1206,7 @@ mod tests {
             num_rows: 4,
             columns: vec![
                 Column::int64("key", vec![Some(1), Some(1), Some(2), Some(3)]),
-                Column::str_col("val", vec![
-                    Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into()),
-                ]),
+                Column::str_col("val", vec![Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into())]),
             ],
         };
         let right = DataBlock {
@@ -1028,18 +1223,8 @@ mod tests {
 
     #[test]
     fn test_hash_join_no_matches() {
-        let left = DataBlock {
-            num_rows: 2,
-            columns: vec![
-                Column::int64("id", vec![Some(10), Some(20)]),
-            ],
-        };
-        let right = DataBlock {
-            num_rows: 2,
-            columns: vec![
-                Column::int64("id", vec![Some(30), Some(40)]),
-            ],
-        };
+        let left = DataBlock { num_rows: 2, columns: vec![Column::int64("id", vec![Some(10), Some(20)])] };
+        let right = DataBlock { num_rows: 2, columns: vec![Column::int64("id", vec![Some(30), Some(40)])] };
         let result = vectorized_hash_join(&left, &right, "id", "id");
         assert_eq!(result.num_rows, 0);
     }
@@ -1049,9 +1234,7 @@ mod tests {
         let left = DataBlock {
             num_rows: 3,
             columns: vec![
-                Column::str_col("dept", vec![
-                    Some("eng".into()), Some("sales".into()), Some("eng".into()),
-                ]),
+                Column::str_col("dept", vec![Some("eng".into()), Some("sales".into()), Some("eng".into())]),
                 Column::int64("emp_id", vec![Some(1), Some(2), Some(3)]),
             ],
         };
@@ -1068,14 +1251,8 @@ mod tests {
 
     #[test]
     fn test_hash_join_missing_column() {
-        let left = DataBlock {
-            num_rows: 2,
-            columns: vec![Column::int64("a", vec![Some(1), Some(2)])],
-        };
-        let right = DataBlock {
-            num_rows: 2,
-            columns: vec![Column::int64("b", vec![Some(1), Some(2)])],
-        };
+        let left = DataBlock { num_rows: 2, columns: vec![Column::int64("a", vec![Some(1), Some(2)])] };
+        let right = DataBlock { num_rows: 2, columns: vec![Column::int64("b", vec![Some(1), Some(2)])] };
         let result = vectorized_hash_join(&left, &right, "x", "y");
         assert_eq!(result.num_rows, 0);
     }
@@ -1116,9 +1293,7 @@ mod tests {
             num_rows: 4,
             columns: vec![
                 Column::int64("key", vec![Some(1), Some(1), Some(2), Some(3)]),
-                Column::str_col("val", vec![
-                    Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into()),
-                ]),
+                Column::str_col("val", vec![Some("a".into()), Some("b".into()), Some("c".into()), Some("d".into())]),
             ],
         };
         let right = DataBlock {
@@ -1138,9 +1313,7 @@ mod tests {
             num_rows: 4,
             columns: vec![
                 Column::int64("id", vec![Some(5), Some(1), Some(3), Some(2)]),
-                Column::str_col("data", vec![
-                    Some("e".into()), Some("a".into()), Some("c".into()), Some("b".into()),
-                ]),
+                Column::str_col("data", vec![Some("e".into()), Some("a".into()), Some("c".into()), Some("b".into())]),
             ],
         };
         let right = DataBlock {
@@ -1156,14 +1329,8 @@ mod tests {
 
     #[test]
     fn test_sort_merge_join_no_matches() {
-        let left = DataBlock {
-            num_rows: 2,
-            columns: vec![Column::int64("id", vec![Some(1), Some(2)])],
-        };
-        let right = DataBlock {
-            num_rows: 2,
-            columns: vec![Column::int64("id", vec![Some(3), Some(4)])],
-        };
+        let left = DataBlock { num_rows: 2, columns: vec![Column::int64("id", vec![Some(1), Some(2)])] };
+        let right = DataBlock { num_rows: 2, columns: vec![Column::int64("id", vec![Some(3), Some(4)])] };
         let result = vectorized_sort_merge_join(&left, &right, "id", "id");
         assert_eq!(result.num_rows, 0);
     }
@@ -1173,9 +1340,7 @@ mod tests {
         let left = DataBlock {
             num_rows: 3,
             columns: vec![
-                Column::str_col("name", vec![
-                    Some("bob".into()), Some("alice".into()), Some("charlie".into()),
-                ]),
+                Column::str_col("name", vec![Some("bob".into()), Some("alice".into()), Some("charlie".into())]),
                 Column::int64("age", vec![Some(30), Some(25), Some(35)]),
             ],
         };
@@ -1204,16 +1369,23 @@ mod tests {
         DataBlock {
             num_rows: 8,
             columns: vec![
-                Column::str_col("dept", vec![
-                    Some("eng".into()), Some("eng".into()), Some("eng".into()),
-                    Some("sales".into()), Some("sales".into()),
-                    Some("hr".into()), Some("hr".into()), Some("hr".into()),
-                ]),
-                Column::int64("salary", vec![
-                    Some(100), Some(120), Some(110),
-                    Some(90), Some(95),
-                    Some(80), Some(85), Some(82),
-                ]),
+                Column::str_col(
+                    "dept",
+                    vec![
+                        Some("eng".into()),
+                        Some("eng".into()),
+                        Some("eng".into()),
+                        Some("sales".into()),
+                        Some("sales".into()),
+                        Some("hr".into()),
+                        Some("hr".into()),
+                        Some("hr".into()),
+                    ],
+                ),
+                Column::int64(
+                    "salary",
+                    vec![Some(100), Some(120), Some(110), Some(90), Some(95), Some(80), Some(85), Some(82)],
+                ),
             ],
         }
     }
@@ -1222,9 +1394,7 @@ mod tests {
     fn test_window_row_number_no_partition() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("val", vec![Some(50), Some(30), Some(40), Some(10), Some(20)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(50), Some(30), Some(40), Some(10), Some(20)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::RowNumber);
         assert_eq!(result.num_rows, 5);
@@ -1236,7 +1406,9 @@ mod tests {
             assert_eq!(vals[1], Some(3.0)); // val=30 is rank 3
             assert_eq!(vals[2], Some(4.0)); // val=40 is rank 4
             assert_eq!(vals[0], Some(5.0)); // val=50 is rank 5
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
@@ -1252,38 +1424,38 @@ mod tests {
             assert_eq!(vals[2], Some(2.0));
             // Original row 1 (salary=120) → row_number 3
             assert_eq!(vals[1], Some(3.0));
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_rank() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("score", vec![Some(100), Some(90), Some(100), Some(80), Some(90)]),
-            ],
+            columns: vec![Column::int64("score", vec![Some(100), Some(90), Some(100), Some(80), Some(90)])],
         };
         let result = vectorized_window(&block, None, "score", VecWindowFn::Rank);
         let win_col = result.column("_window").unwrap();
         if let ColumnData::Float64(vals) = &win_col.data {
             // Sorted: 80(row3), 90(row1), 90(row4), 100(row0), 100(row2)
             assert_eq!(vals[3], Some(1.0)); // 80 → rank 1
-            // 90s share rank 2
+                                            // 90s share rank 2
             assert_eq!(vals[1], Some(2.0));
             assert_eq!(vals[4], Some(2.0));
             // 100s share rank 4
             assert_eq!(vals[0], Some(4.0));
             assert_eq!(vals[2], Some(4.0));
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_dense_rank() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("score", vec![Some(100), Some(90), Some(100), Some(80), Some(90)]),
-            ],
+            columns: vec![Column::int64("score", vec![Some(100), Some(90), Some(100), Some(80), Some(90)])],
         };
         let result = vectorized_window(&block, None, "score", VecWindowFn::DenseRank);
         let win_col = result.column("_window").unwrap();
@@ -1294,36 +1466,36 @@ mod tests {
             assert_eq!(vals[4], Some(2.0)); // 90 → dense_rank 2
             assert_eq!(vals[0], Some(3.0)); // 100 → dense_rank 3
             assert_eq!(vals[2], Some(3.0)); // 100 → dense_rank 3
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_lag() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::Lag(1));
         let win_col = result.column("_window").unwrap();
         if let ColumnData::Float64(vals) = &win_col.data {
             // Already sorted (10,20,30,40,50). Lag(1) gives previous value in sorted order.
-            assert_eq!(vals[0], None);       // first in sort → no lag
+            assert_eq!(vals[0], None); // first in sort → no lag
             assert_eq!(vals[1], Some(10.0)); // lag of 20 = 10
             assert_eq!(vals[2], Some(20.0)); // lag of 30 = 20
             assert_eq!(vals[3], Some(30.0)); // lag of 40 = 30
             assert_eq!(vals[4], Some(40.0)); // lag of 50 = 40
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_lead() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::Lead(1));
         let win_col = result.column("_window").unwrap();
@@ -1332,17 +1504,17 @@ mod tests {
             assert_eq!(vals[1], Some(30.0)); // lead of 20 = 30
             assert_eq!(vals[2], Some(40.0)); // lead of 30 = 40
             assert_eq!(vals[3], Some(50.0)); // lead of 40 = 50
-            assert_eq!(vals[4], None);       // last in sort → no lead
-        } else { panic!("expected Float64"); }
+            assert_eq!(vals[4], None); // last in sort → no lead
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_lag_offset_2() {
         let block = DataBlock {
             num_rows: 5,
-            columns: vec![
-                Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40), Some(50)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::Lag(2));
         let win_col = result.column("_window").unwrap();
@@ -1352,43 +1524,45 @@ mod tests {
             assert_eq!(vals[2], Some(10.0));
             assert_eq!(vals[3], Some(20.0));
             assert_eq!(vals[4], Some(30.0));
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_running_sum() {
         let block = DataBlock {
             num_rows: 4,
-            columns: vec![
-                Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::RunningSum);
         let win_col = result.column("_window").unwrap();
         if let ColumnData::Float64(vals) = &win_col.data {
-            assert_eq!(vals[0], Some(10.0));  // 10
-            assert_eq!(vals[1], Some(30.0));  // 10+20
-            assert_eq!(vals[2], Some(60.0));  // 10+20+30
+            assert_eq!(vals[0], Some(10.0)); // 10
+            assert_eq!(vals[1], Some(30.0)); // 10+20
+            assert_eq!(vals[2], Some(60.0)); // 10+20+30
             assert_eq!(vals[3], Some(100.0)); // 10+20+30+40
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_running_avg() {
         let block = DataBlock {
             num_rows: 4,
-            columns: vec![
-                Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40)]),
-            ],
+            columns: vec![Column::int64("val", vec![Some(10), Some(20), Some(30), Some(40)])],
         };
         let result = vectorized_window(&block, None, "val", VecWindowFn::RunningAvg);
         let win_col = result.column("_window").unwrap();
         if let ColumnData::Float64(vals) = &win_col.data {
-            assert!((vals[0].unwrap() - 10.0).abs() < 0.01);  // 10/1
-            assert!((vals[1].unwrap() - 15.0).abs() < 0.01);  // 30/2
-            assert!((vals[2].unwrap() - 20.0).abs() < 0.01);  // 60/3
-            assert!((vals[3].unwrap() - 25.0).abs() < 0.01);  // 100/4
-        } else { panic!("expected Float64"); }
+            assert!((vals[0].unwrap() - 10.0).abs() < 0.01); // 10/1
+            assert!((vals[1].unwrap() - 15.0).abs() < 0.01); // 30/2
+            assert!((vals[2].unwrap() - 20.0).abs() < 0.01); // 60/3
+            assert!((vals[3].unwrap() - 25.0).abs() < 0.01); // 100/4
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
@@ -1396,10 +1570,17 @@ mod tests {
         let block = DataBlock {
             num_rows: 6,
             columns: vec![
-                Column::str_col("grp", vec![
-                    Some("A".into()), Some("A".into()), Some("A".into()),
-                    Some("B".into()), Some("B".into()), Some("B".into()),
-                ]),
+                Column::str_col(
+                    "grp",
+                    vec![
+                        Some("A".into()),
+                        Some("A".into()),
+                        Some("A".into()),
+                        Some("B".into()),
+                        Some("B".into()),
+                        Some("B".into()),
+                    ],
+                ),
                 Column::int64("val", vec![Some(10), Some(20), Some(30), Some(5), Some(15), Some(25)]),
             ],
         };
@@ -1414,14 +1595,14 @@ mod tests {
             assert_eq!(vals[3], Some(5.0));
             assert_eq!(vals[4], Some(20.0));
             assert_eq!(vals[5], Some(45.0));
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]
     fn test_window_empty_block() {
-        let block = DataBlock { num_rows: 0, columns: vec![
-            Column::int64("val", vec![]),
-        ]};
+        let block = DataBlock { num_rows: 0, columns: vec![Column::int64("val", vec![])] };
         let result = vectorized_window(&block, None, "val", VecWindowFn::RowNumber);
         assert_eq!(result.num_rows, 0);
         assert!(result.column("_window").is_some());
@@ -1429,15 +1610,14 @@ mod tests {
 
     #[test]
     fn test_window_single_row() {
-        let block = DataBlock {
-            num_rows: 1,
-            columns: vec![Column::int64("val", vec![Some(42)])],
-        };
+        let block = DataBlock { num_rows: 1, columns: vec![Column::int64("val", vec![Some(42)])] };
         let result = vectorized_window(&block, None, "val", VecWindowFn::RowNumber);
         let win_col = result.column("_window").unwrap();
         if let ColumnData::Float64(vals) = &win_col.data {
             assert_eq!(vals[0], Some(1.0));
-        } else { panic!("expected Float64"); }
+        } else {
+            panic!("expected Float64");
+        }
     }
 
     #[test]

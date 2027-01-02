@@ -8,14 +8,14 @@
 //! Wire format:
 //!   [ 4 bytes: payload length (big-endian u32) ][ N bytes: serde_json payload ]
 
+use kore_core::DataBlock;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use kore_core::DataBlock;
 
-mod codec;
 pub mod arrow_transport;
+mod codec;
+pub use arrow_transport::{arrow_decode_block, arrow_encode_block};
 pub use codec::{WireCodec, WireFormat, BINARY_MAGIC};
-pub use arrow_transport::{arrow_encode_block, arrow_decode_block};
 
 /// Internal: encode any `KoreMsg` with the fast binary format (bincode+LZ4).
 /// Used by kore-worker's shuffle spill so on-disk and on-wire representations
@@ -42,72 +42,78 @@ pub enum KoreMsg {
     // ── Registration ────────────────────────────────────────────────────────
     /// Worker → Coordinator: announce presence.
     RegisterWorker {
-        id:         String,
-        task_addr:  String,
-        cores:      usize,
-        memory_mb:  usize,
+        id: String,
+        task_addr: String,
+        cores: usize,
+        memory_mb: usize,
         #[serde(default)]
         auth_token: Option<String>,
     },
     /// Coordinator → Worker: registration confirmed.
-    RegisterAck { worker_id: String },
+    RegisterAck {
+        worker_id: String,
+    },
 
     // ── Task dispatch ────────────────────────────────────────────────────────
     /// Coordinator → Worker: execute this SQL on this data partition.
     AssignTask {
-        task_id:      String,
-        stage_id:     usize,
+        task_id: String,
+        stage_id: usize,
         partition_id: usize,
-        sql:          String,
-        table_name:   String,
-        data:         DataBlock,
+        sql: String,
+        table_name: String,
+        data: DataBlock,
     },
     /// Coordinator → Worker: store a table partition locally (Phase 3 — no inline ship per task).
     RegisterTable {
         table_name: String,
-        data:       DataBlock,
+        data: DataBlock,
     },
     /// Coordinator → Worker: SQL only — data already registered via RegisterTable.
     AssignTaskLocal {
-        task_id:      String,
-        stage_id:     usize,
+        task_id: String,
+        stage_id: usize,
         partition_id: usize,
-        sql:          String,
-        table_name:   String,
+        sql: String,
+        table_name: String,
     },
     /// Worker → Coordinator: task completed successfully.
     TaskResult {
-        task_id:      String,
+        task_id: String,
         partition_id: usize,
-        result:       DataBlock,
-        stats:        TaskStats,
+        result: DataBlock,
+        stats: TaskStats,
     },
     /// Worker → Coordinator: task failed.
     TaskError {
-        task_id:  String,
-        message:  String,
-        attempt:  usize,
+        task_id: String,
+        message: String,
+        attempt: usize,
     },
 
     // ── Heartbeat ────────────────────────────────────────────────────────────
     Heartbeat {
-        worker_id:    String,
+        worker_id: String,
         timestamp_ms: u64,
         active_tasks: usize,
-        free_mem_mb:  usize,
+        free_mem_mb: usize,
     },
 
     // ── Shuffle (legacy — kept for backward-compat with older peers) ─────────
     /// Worker → Coordinator (shuffle store): push a partition.
     ShuffleWrite {
-        src_worker:    String,
-        dest_part:     usize,
-        data:          DataBlock,
+        src_worker: String,
+        dest_part: usize,
+        data: DataBlock,
     },
     /// Coordinator → Worker: pull these shuffle partitions.
-    ShuffleRead { partition_ids: Vec<usize> },
+    ShuffleRead {
+        partition_ids: Vec<usize>,
+    },
     /// Coordinator → Worker: here are the requested shuffle partitions.
-    ShuffleData { partitions: Vec<(usize, DataBlock)> },
+    ShuffleData {
+        partitions: Vec<(usize, DataBlock)>,
+    },
 
     // ── True network shuffle (Phase 9) ───────────────────────────────────────
     // Model:
@@ -122,77 +128,77 @@ pub enum KoreMsg {
     //
     /// Coordinator → map worker: run map SQL then hash-partition and push.
     ShuffleMapTask {
-        task_id:        String,
-        shuffle_id:     String,
-        stage_id:       usize,
-        map_sql:        String,
-        table_name:     String,
+        task_id: String,
+        shuffle_id: String,
+        stage_id: usize,
+        map_sql: String,
+        table_name: String,
         partition_keys: Vec<String>,
-        n_reducers:     usize,
+        n_reducers: usize,
         /// One address per reduce partition (`reducer_addrs[p]` = who owns
         /// reduce partition `p`). Length must equal `n_reducers`.
-        reducer_addrs:  Vec<String>,
+        reducer_addrs: Vec<String>,
     },
     /// Worker → peer worker: here is your shuffle partition. Reducer stores it.
     ShufflePush {
-        shuffle_id:  String,
-        src_worker:  String,
-        partition:   usize,
-        data:        DataBlock,
+        shuffle_id: String,
+        src_worker: String,
+        partition: usize,
+        data: DataBlock,
     },
     /// Peer worker → sending worker: partition accepted.
     ShufflePushAck {
         shuffle_id: String,
-        partition:  usize,
+        partition: usize,
     },
     /// Worker → Coordinator: map+push phase complete for this task.
     ShuffleMapAck {
-        task_id:       String,
-        shuffle_id:    String,
+        task_id: String,
+        shuffle_id: String,
         partitions_pushed: Vec<usize>,
-        stats:         TaskStats,
+        stats: TaskStats,
     },
     /// Coordinator → reduce worker: gather all pushes for `reduce_partition`
     /// from `expected_maps` map tasks, then run `reduce_sql` over them.
     ShuffleReduceTask {
-        task_id:          String,
-        shuffle_id:       String,
+        task_id: String,
+        shuffle_id: String,
         reduce_partition: usize,
-        expected_maps:    usize,
-        reduce_sql:       String,
-        table_name:       String,
+        expected_maps: usize,
+        reduce_sql: String,
+        table_name: String,
     },
     /// Worker → Coordinator: reduce complete.
     ShuffleReduceResult {
-        task_id:   String,
+        task_id: String,
         shuffle_id: String,
         reduce_partition: usize,
-        result:    DataBlock,
-        stats:     TaskStats,
+        result: DataBlock,
+        stats: TaskStats,
     },
 
     // ── Client queries ───────────────────────────────────────────────────────
     /// Client → Coordinator: run distributed SQL on registered workers.
     SubmitQuery {
-        query_id:     String,
-        sql:          String,
-        table_name:   String,
-        data:         DataBlock,
-        reduce_sql:   Option<String>,
+        query_id: String,
+        sql: String,
+        table_name: String,
+        data: DataBlock,
+        reduce_sql: Option<String>,
         #[serde(default)]
         local_tables: bool,
         #[serde(default)]
-        auth_token:   Option<String>,
+        auth_token: Option<String>,
     },
     /// Coordinator → Client: query succeeded.
     QueryResult {
         query_id: String,
-        result:   DataBlock,
+        result: DataBlock,
     },
     /// Coordinator → Client: query failed.
     QueryError {
         query_id: String,
-        message:  String,
+        message: String,
     },
 
     // ── Control ──────────────────────────────────────────────────────────────
@@ -206,15 +212,15 @@ pub enum KoreMsg {
     /// bytes from `kore_arrow::ipc::encode`.  Receivers call `ipc_decode` to
     /// reconstruct the ArrowBlock, then convert back to DataBlock if needed.
     ArrowShufflePush {
-        shuffle_id:  String,
-        src_worker:  String,
-        partition:   usize,
+        shuffle_id: String,
+        src_worker: String,
+        partition: usize,
         ipc_payload: Vec<u8>,
     },
     /// Peer worker → sending worker: Arrow shuffle partition accepted.
     ArrowShufflePushAck {
         shuffle_id: String,
-        partition:  usize,
+        partition: usize,
     },
 
     // ── Data locality (100K-node scale) ──────────────────────────────────────
@@ -230,32 +236,32 @@ pub enum KoreMsg {
     LoadShard {
         table_name: String,
         /// Path: local file, s3://bucket/key, gs://bucket/key, az://container/blob
-        path:       String,
+        path: String,
         /// Optional row filter applied at load time (predicate pushdown).
         filter_sql: Option<String>,
     },
     /// Worker → Coordinator: shard loaded successfully.
     LoadShardAck {
         table_name: String,
-        rows:       usize,
-        load_ms:    u64,
+        rows: usize,
+        load_ms: u64,
     },
     /// Worker → Coordinator: shard load failed.
     LoadShardErr {
         table_name: String,
-        message:    String,
+        message: String,
     },
 }
 
 /// Per-task performance metadata.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TaskStats {
-    pub elapsed_ms:    u64,
-    pub rows_in:       usize,
-    pub rows_out:      usize,
-    pub bytes_read:    usize,
+    pub elapsed_ms: u64,
+    pub rows_in: usize,
+    pub rows_out: usize,
+    pub bytes_read: usize,
     pub bytes_written: usize,
-    pub attempt:       usize,
+    pub attempt: usize,
 }
 
 // ─── Framing ──────────────────────────────────────────────────────────────────
@@ -277,14 +283,16 @@ impl KoreFrame {
     /// Write one message using the default wire format (from `KORE_WIRE` env,
     /// which defaults to `binary` = bincode + LZ4).
     pub async fn write<W>(w: &mut W, msg: &KoreMsg) -> std::io::Result<()>
-    where W: tokio::io::AsyncWrite + Unpin
+    where
+        W: tokio::io::AsyncWrite + Unpin,
     {
         Self::write_with(w, msg, WireFormat::from_env()).await
     }
 
     /// Force a specific wire format for this message.
     pub async fn write_with<W>(w: &mut W, msg: &KoreMsg, fmt: WireFormat) -> std::io::Result<()>
-    where W: tokio::io::AsyncWrite + Unpin
+    where
+        W: tokio::io::AsyncWrite + Unpin,
     {
         let payload = codec::encode(msg, fmt)?;
         let len = (payload.len() as u32).to_be_bytes();
@@ -295,7 +303,8 @@ impl KoreFrame {
 
     /// Read one message. Auto-detects JSON vs binary in the payload body.
     pub async fn read<R>(r: &mut R) -> std::io::Result<KoreMsg>
-    where R: tokio::io::AsyncRead + Unpin
+    where
+        R: tokio::io::AsyncRead + Unpin,
     {
         let mut len_buf = [0u8; 4];
         r.read_exact(&mut len_buf).await?;
@@ -316,10 +325,7 @@ impl KoreFrame {
 
 /// Returns the current time as milliseconds since the Unix epoch.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// Coordinator bind address (default localhost; set `KORE_COORD_BIND=0.0.0.0:7878` for LAN).
@@ -364,20 +370,24 @@ pub fn worker_advertise_addr(port: u16) -> String {
 
 /// Split a `DataBlock` into `n` roughly equal partitions by row range.
 pub fn partition_block(block: DataBlock, n: usize) -> Vec<DataBlock> {
-    if n == 0 { return vec![block]; }
+    if n == 0 {
+        return vec![block];
+    }
     let rows = block.num_rows;
-    let chunk = (rows + n - 1) / n;   // ceiling division
+    let chunk = (rows + n - 1) / n; // ceiling division
     (0..n)
         .map(|i| {
             let start = i * chunk;
-            let end   = rows.min(start + chunk);
+            let end = rows.min(start + chunk);
             if start >= rows {
                 // Empty partition (fewer rows than partitions)
                 DataBlock {
                     num_rows: 0,
-                    columns: block.columns.iter().map(|c| {
-                        kore_core::Column { name: c.name.clone(), data: c.data.empty_like() }
-                    }).collect(),
+                    columns: block
+                        .columns
+                        .iter()
+                        .map(|c| kore_core::Column { name: c.name.clone(), data: c.data.empty_like() })
+                        .collect(),
                 }
             } else {
                 let indices: Vec<usize> = (start..end).collect();
@@ -393,17 +403,18 @@ pub fn partition_block(block: DataBlock, n: usize) -> Vec<DataBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::{TcpListener, TcpStream};
     use kore_core::{Column, ColumnData, DataBlock};
+    use tokio::net::{TcpListener, TcpStream};
 
     fn make_block(n: usize) -> DataBlock {
         DataBlock {
             num_rows: n,
             columns: vec![
-                Column { name: "id".into(),
-                    data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
-                Column { name: "val".into(),
-                    data: ColumnData::Float64((0..n).map(|i| Some(i as f64 * 1.5)).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..n).map(|i| Some(i as i64)).collect()) },
+                Column {
+                    name: "val".into(),
+                    data: ColumnData::Float64((0..n).map(|i| Some(i as f64 * 1.5)).collect()),
+                },
             ],
         }
     }
@@ -454,11 +465,19 @@ mod tests {
         });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
-        KoreFrame::write(&mut client, &KoreMsg::AssignTask {
-            task_id: "t1".into(), stage_id: 0, partition_id: 0,
-            sql: "SELECT * FROM data".into(), table_name: "data".into(),
-            data: block_clone,
-        }).await.unwrap();
+        KoreFrame::write(
+            &mut client,
+            &KoreMsg::AssignTask {
+                task_id: "t1".into(),
+                stage_id: 0,
+                partition_id: 0,
+                sql: "SELECT * FROM data".into(),
+                table_name: "data".into(),
+                data: block_clone,
+            },
+        )
+        .await
+        .unwrap();
         let _ = KoreFrame::read(&mut client).await.unwrap();
     }
 
@@ -509,10 +528,11 @@ mod tests {
         let big_block = DataBlock {
             num_rows: 50_000,
             columns: vec![
-                Column { name: "id".into(),
-                    data: ColumnData::Int64((0..50_000).map(|i| Some(i as i64)).collect()) },
-                Column { name: "payload".into(),
-                    data: ColumnData::Float64((0..50_000).map(|i| Some(i as f64 * 3.14)).collect()) },
+                Column { name: "id".into(), data: ColumnData::Int64((0..50_000).map(|i| Some(i as i64)).collect()) },
+                Column {
+                    name: "payload".into(),
+                    data: ColumnData::Float64((0..50_000).map(|i| Some(i as f64 * 3.14)).collect()),
+                },
             ],
         };
         let expected_rows = big_block.num_rows;
@@ -525,11 +545,19 @@ mod tests {
         });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
-        KoreFrame::write(&mut client, &KoreMsg::AssignTask {
-            task_id: "big".into(), stage_id: 0, partition_id: 0,
-            sql: "SELECT *".into(), table_name: "t".into(),
-            data: big_clone,
-        }).await.unwrap();
+        KoreFrame::write(
+            &mut client,
+            &KoreMsg::AssignTask {
+                task_id: "big".into(),
+                stage_id: 0,
+                partition_id: 0,
+                sql: "SELECT *".into(),
+                table_name: "t".into(),
+                data: big_clone,
+            },
+        )
+        .await
+        .unwrap();
 
         let reply = KoreFrame::read(&mut client).await.unwrap();
         if let KoreMsg::AssignTask { data, .. } = reply {

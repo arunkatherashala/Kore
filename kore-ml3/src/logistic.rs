@@ -4,16 +4,18 @@ use kore_core::{DataBlock, Estimator, KoreError};
 
 #[derive(Debug, Clone)]
 pub struct LogisticRegressor {
-    pub lr:          f64,      // learning rate
-    pub epochs:      usize,
-    pub batch_size:  usize,
-    pub lambda:      f64,      // L2 reg
-    weights:         Vec<f64>, // includes bias at index 0
-    feature_cols:    Vec<String>,
+    pub lr: f64, // learning rate
+    pub epochs: usize,
+    pub batch_size: usize,
+    pub lambda: f64,   // L2 reg
+    weights: Vec<f64>, // includes bias at index 0
+    feature_cols: Vec<String>,
 }
 
 impl Default for LogisticRegressor {
-    fn default() -> Self { Self::new(0.1, 100, 32, 1e-4) }
+    fn default() -> Self {
+        Self::new(0.1, 100, 32, 1e-4)
+    }
 }
 
 impl LogisticRegressor {
@@ -28,7 +30,7 @@ impl LogisticRegressor {
 
         for epoch in 0..self.epochs {
             let offset = (epoch * self.batch_size) % n.max(1);
-            let end    = (offset + self.batch_size).min(n);
+            let end = (offset + self.batch_size).min(n);
             let batch_x = &x[offset..end];
             let batch_y = &y[offset..end];
 
@@ -36,9 +38,11 @@ impl LogisticRegressor {
             for (xi, &yi) in batch_x.iter().zip(batch_y.iter()) {
                 let aug: Vec<f64> = std::iter::once(1.0).chain(xi.iter().copied()).collect();
                 let score = dot(&self.weights, &aug);
-                let prob  = sigmoid(score);
-                let err   = prob - yi;
-                for j in 0..d { grad[j] += err * aug[j]; }
+                let prob = sigmoid(score);
+                let err = prob - yi;
+                for j in 0..d {
+                    grad[j] += err * aug[j];
+                }
             }
 
             let m = batch_x.len().max(1) as f64;
@@ -56,7 +60,11 @@ impl LogisticRegressor {
     }
 
     pub fn predict_single(&self, x: &[f64]) -> f64 {
-        if self.predict_proba(x) >= 0.5 { 1.0 } else { 0.0 }
+        if self.predict_proba(x) >= 0.5 {
+            1.0
+        } else {
+            0.0
+        }
     }
 
     pub fn predict_raw(&self, x: &[Vec<f64>]) -> Vec<f64> {
@@ -68,15 +76,20 @@ impl LogisticRegressor {
     }
 }
 
-fn sigmoid(x: f64) -> f64 { 1.0 / (1.0 + (-x).exp()) }
-fn dot(a: &[f64], b: &[f64]) -> f64 { a.iter().zip(b.iter()).map(|(x, y)| x * y).sum() }
+fn sigmoid(x: f64) -> f64 {
+    1.0 / (1.0 + (-x).exp())
+}
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
 
 impl Estimator for LogisticRegressor {
-    fn name(&self) -> &str { "LogisticRegressor" }
+    fn name(&self) -> &str {
+        "LogisticRegressor"
+    }
 
     fn fit(&mut self, data: &DataBlock, target_col: &str) -> Result<(), KoreError> {
-        self.feature_cols = data.columns.iter()
-            .filter(|c| c.name != target_col).map(|c| c.name.clone()).collect();
+        self.feature_cols = data.columns.iter().filter(|c| c.name != target_col).map(|c| c.name.clone()).collect();
         let feat: Vec<&str> = self.feature_cols.iter().map(|s| s.as_str()).collect();
         self.fit_raw(&data.to_feature_matrix(&feat)?, &data.to_target_vector(target_col)?);
         Ok(())
@@ -97,10 +110,10 @@ mod tests {
     #[test]
     fn logistic_binary() {
         let x: Vec<Vec<f64>> = (0..40).map(|i| vec![i as f64 - 20.0]).collect();
-        let y: Vec<f64>      = x.iter().map(|r| if r[0] < 0.0 { 0.0 } else { 1.0 }).collect();
+        let y: Vec<f64> = x.iter().map(|r| if r[0] < 0.0 { 0.0 } else { 1.0 }).collect();
         let mut lr = LogisticRegressor::new(0.05, 300, 20, 1e-4);
         lr.fit_raw(&x, &y);
         assert_eq!(lr.predict_single(&[-10.0]) as i32, 0);
-        assert_eq!(lr.predict_single(&[ 10.0]) as i32, 1);
+        assert_eq!(lr.predict_single(&[10.0]) as i32, 1);
     }
 }
