@@ -156,7 +156,7 @@ pub(crate) fn enter(
 }
 
 fn is_decimal(name: &str) -> bool {
-    NAMES.with(|n| n.borrow().as_ref().map_or(false, |s| s.contains(&bare(name))))
+    NAMES.with(|n| n.borrow().as_ref().is_some_and(|s| s.contains(&bare(name))))
 }
 
 /// Order-preserving ranks for sorting column `c` named `name`: a DECIMAL column, or decimals too wide for a

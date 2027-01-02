@@ -661,7 +661,7 @@ impl ExactDec {
             // ... and its shortest text (what JSON and casts print) still shows every digit
             Some(f)
                 if self.int_digits() <= 15
-                    && ExactDec::from_f64_shortest(f).map_or(false, |d| d.cmp_exact(self) == Ordering::Equal) =>
+                    && ExactDec::from_f64_shortest(f).is_some_and(|d| d.cmp_exact(self) == Ordering::Equal) =>
             {
                 V::Float(f)
             }

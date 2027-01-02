@@ -392,7 +392,7 @@ pub(crate) fn decimal_text_arith(e: &Expr, block: &DataBlock) -> bool {
         matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. })
             && (0..block.num_rows)
                 .find_map(|r| d.get_str(r))
-                .map_or(false, |s| s.contains('.') && crate::scalar::ExactDec::looks_decimal(s))
+                .is_some_and(|s| s.contains('.') && crate::scalar::ExactDec::looks_decimal(s))
     };
     any_node(e, &|x| {
         matches!(x, Expr::BinOp { op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul, left, right }
