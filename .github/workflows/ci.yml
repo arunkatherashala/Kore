@@ -137,13 +137,15 @@ jobs:
           assert len(top) == 3, top
           EOF
 
-  # Format is blocking. Clippy is reported but does not block until its existing findings are fixed.
+  # Format is blocking. Clippy is reported but does not block until the findings left in kore-store and
+  # kore-core are fixed. Both lint jobs pin the toolchain, because new compiler releases add lints: raise the
+  # pin on purpose, together with the fixes.
   fmt:
     name: Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
@@ -155,7 +157,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
