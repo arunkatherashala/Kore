@@ -113,7 +113,7 @@ impl ClusterNode {
     pub fn start_worker(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let addr = self.config.addr();
-            let listener = TcpListener::bind(&addr).await.expect(&format!("worker bind {addr}"));
+            let listener = TcpListener::bind(&addr).await.unwrap_or_else(|_| panic!("worker bind {addr}"));
 
             loop {
                 let Ok((mut stream, _peer)) = listener.accept().await else { continue };
@@ -189,7 +189,7 @@ impl ClusterNode {
         let block = self.get_table(table).ok_or_else(|| format!("table '{table}' not found on coordinator"))?;
 
         let n_workers = workers.len();
-        let shard_size = (block.num_rows + n_workers - 1) / n_workers;
+        let shard_size = block.num_rows.div_ceil(n_workers);
 
         // Send shards in parallel and collect partial results
         let mut handles: Vec<tokio::task::JoinHandle<Result<DataBlock, String>>> = Vec::new();

@@ -468,7 +468,7 @@ async fn main() {
 
     // ── Print ──
     println!();
-    println!("  {:<10} {:<54} {:>10} {:>10} {:>10}  {}", "Layer", "Test", "rows_in", "rows_out", "ms", "Status");
+    println!("  {:<10} {:<54} {:>10} {:>10} {:>10}  Status", "Layer", "Test", "rows_in", "rows_out", "ms");
     println!("  {}", "─".repeat(115));
 
     let mut slowest_ms = 0u128;
@@ -487,7 +487,7 @@ async fn main() {
         );
         if ms > slowest_ms {
             slowest_ms = ms;
-            slowest_name = &r.tag;
+            slowest_name = r.tag;
         }
     }
     println!("  {}", "─".repeat(115));

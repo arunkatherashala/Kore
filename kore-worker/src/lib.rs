@@ -1,5 +1,8 @@
 //! KORE Layer 38 — Distributed Worker Node
 
+// Style only: operator entry points pass their state as plain arguments and tuples.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 mod shuffle_store;
 mod table_store;
 

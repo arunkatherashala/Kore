@@ -86,6 +86,7 @@ impl KafkaConsumer {
             let n = self.batch_size;
             let ids: Vec<Option<i64>> = (0..n).map(|i| Some((offset_start + i as u64) as i64)).collect();
             let ts: Vec<Option<i64>> = (0..n).map(|i| Some(now_us + i as i64 * 1_000)).collect();
+            #[allow(clippy::approx_constant)] // sample data, not pi: changing it would change the generated values
             let vals: Vec<Option<f64>> = (0..n).map(|i| Some((i as f64 * 3.14) % 100.0)).collect();
 
             let block = DataBlock::new(vec![
@@ -413,6 +414,6 @@ impl KafkaStreamSink {
 
 impl kore_stream::Sink for KafkaStreamSink {
     fn write_batch(&mut self, batch: &DataBlock) -> Result<(), kore_core::KoreError> {
-        self.producer.send(&self.topic, batch).map(|_| ()).map_err(|e| kore_core::KoreError::InvalidArgument(e))
+        self.producer.send(&self.topic, batch).map(|_| ()).map_err(kore_core::KoreError::InvalidArgument)
     }
 }

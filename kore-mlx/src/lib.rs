@@ -3,6 +3,9 @@
 //! All models work on `&[Vec<f64>]` feature matrices.
 //! DataBlock integration helpers convert columnar data to/from that format.
 
+// Style only: index loops stay as written; tuple types are local to one function.
+#![allow(clippy::needless_range_loop, clippy::type_complexity)]
+
 use kore_core::{Column, DataBlock, Value};
 use rayon::prelude::*;
 use std::collections::HashMap;

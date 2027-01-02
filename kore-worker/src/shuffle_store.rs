@@ -120,10 +120,7 @@ impl ShuffleStore {
     }
 
     fn spill_block(&self, shuffle_id: &str, partition: usize, block: &DataBlock) -> std::io::Result<SpillRef> {
-        let dir = self
-            .spill_dir
-            .as_ref()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "spill_dir must be Some for spill"))?;
+        let dir = self.spill_dir.as_ref().ok_or_else(|| std::io::Error::other("spill_dir must be Some for spill"))?;
         let path = dir.join(format!("kshuf-{shuffle_id}-p{partition}-{}.msg", spill_seq_next()));
         // Reuse the wire codec: msgpack + LZ4. Fast and shrinks numeric data.
         let msg = kore_net::KoreMsg::ShufflePush {

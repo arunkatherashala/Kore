@@ -7,6 +7,9 @@
 //! The rest of this file is a small local table writer/reader of its own (JSON manifests, not the
 //! Avro manifests of the spec); other engines cannot read what it writes.
 
+// Style only: tuple types are local to one function.
+#![allow(clippy::type_complexity)]
+
 pub mod avro;
 pub mod table;
 
@@ -415,7 +418,7 @@ fn load_files_from_metadata(root: &Path, _meta: &IcebergTableMeta) -> Vec<DataFi
                 .flatten()
                 .filter_map(|e| {
                     let path = e.path();
-                    if path.extension().map_or(false, |x| x == "kore") {
+                    if path.extension().is_some_and(|x| x == "kore") {
                         let rel = path.strip_prefix(root).ok()?.to_string_lossy().to_string();
                         let size = e.metadata().map(|m| m.len() as i64).unwrap_or(0);
                         Some(DataFile {

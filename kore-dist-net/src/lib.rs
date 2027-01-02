@@ -84,7 +84,7 @@ pub fn serialize_block(block: &DataBlock) -> SerializedBlock {
             match &col.data {
                 ColumnData::Int64(v) => {
                     // Pack: [null_bitmap][raw_i64_values]
-                    let nbytes = (v.len() + 7) / 8;
+                    let nbytes = v.len().div_ceil(8);
                     let mut bitmap = vec![0u8; nbytes];
                     let mut vals = Vec::with_capacity(v.len() * 8);
                     for (i, x) in v.iter().enumerate() {
@@ -105,7 +105,7 @@ pub fn serialize_block(block: &DataBlock) -> SerializedBlock {
                 }
                 ColumnData::Float64(v) => {
                     // Pack: [null_bitmap][raw_f64_values]
-                    let nbytes = (v.len() + 7) / 8;
+                    let nbytes = v.len().div_ceil(8);
                     let mut bitmap = vec![0u8; nbytes];
                     let mut vals = Vec::with_capacity(v.len() * 8);
                     for (i, x) in v.iter().enumerate() {
@@ -162,7 +162,7 @@ pub fn deserialize_block(sb: SerializedBlock) -> DataBlock {
                 "i64b" => {
                     // Unpack: [null_bitmap][raw_i64_values]
                     let bytes = if let Value::String(ref h) = col.values { hex_to_bytes(h) } else { vec![] };
-                    let nbytes = (n + 7) / 8;
+                    let nbytes = n.div_ceil(8);
                     if bytes.len() < nbytes {
                         return Column { name: col.name, data: ColumnData::Int64(vec![None; n]) };
                     }
@@ -183,7 +183,7 @@ pub fn deserialize_block(sb: SerializedBlock) -> DataBlock {
                 }
                 "f64b" => {
                     let bytes = if let Value::String(ref h) = col.values { hex_to_bytes(h) } else { vec![] };
-                    let nbytes = (n + 7) / 8;
+                    let nbytes = n.div_ceil(8);
                     if bytes.len() < nbytes {
                         return Column { name: col.name, data: ColumnData::Float64(vec![None; n]) };
                     }
@@ -248,7 +248,7 @@ impl WorkerRegistry {
 
 /// Send length-prefixed JSON message over TCP.
 pub fn send_message<T: serde::Serialize>(stream: &mut TcpStream, msg: &T) -> std::io::Result<()> {
-    let json = serde_json::to_vec(msg).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let json = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
     let len = json.len() as u64;
     stream.write_all(&len.to_le_bytes())?;
     stream.write_all(&json)?;
@@ -262,7 +262,7 @@ pub fn recv_message<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> s
     let len = u64::from_le_bytes(len_buf) as usize;
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
-    serde_json::from_slice(&buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+    serde_json::from_slice(&buf).map_err(std::io::Error::other)
 }
 
 // ─── Worker node ──────────────────────────────────────────────────────────────
@@ -414,7 +414,7 @@ pub fn distribute_query(
         return Err("No workers".to_string());
     }
 
-    let chunk = ((n + t - 1) / t).max(1);
+    let chunk = n.div_ceil(t).max(1);
 
     eprintln!("[kore-coord] Two-phase distribution: {} rows → {} workers ({} rows/worker)", n, t, chunk);
     eprintln!("[kore-coord] SQL: {}", &sql[..sql.len().min(80)]);

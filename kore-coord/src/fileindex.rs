@@ -266,6 +266,7 @@ impl FileIndex {
     /// - meta (`obj` NULL): `text` = `field=value` for `format`, `source`, `key_col` and one `prefix` per prefix;
     /// - object (`key` NULL, `obj` = its number): `text` = path, `size`, `modified`;
     /// - posting (`key` set): `key, obj, rg`, sorted (the writer delta/RLE-encodes them).
+    ///
     /// Written to `<path>.tmp` and renamed, so a reader never sees half a file.
     pub fn save(&self, path: &Path) -> Result<(), KoreError> {
         let io = |e: std::io::Error| KoreError::InvalidArgument(format!("file index {}: {e}", path.display()));

@@ -96,7 +96,7 @@ impl SortBasedShuffleWriter {
 
     /// Partition, sort, and write the block. Returns per-partition metadata.
     pub fn write(&self, block: &DataBlock, writer_id: &str) -> Result<Vec<PartitionFileMeta>, KoreError> {
-        std::fs::create_dir_all(&self.output_dir).map_err(|e| KoreError::Io(e))?;
+        std::fs::create_dir_all(&self.output_dir).map_err(KoreError::Io)?;
 
         let partitioner = HashPartitioner::new(self.n_partitions, self.key_cols.clone());
         let partitions = partitioner.partition(block);
@@ -119,7 +119,7 @@ impl SortBasedShuffleWriter {
             let file_name = format!("shuffle_{writer_id}_part{pid}.kore");
             let path = self.output_dir.join(&file_name);
 
-            KoreWriter::write_file(&path, &sorted).map_err(|e| KoreError::Io(e))?;
+            KoreWriter::write_file(&path, &sorted).map_err(KoreError::Io)?;
 
             let size = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
 
@@ -161,7 +161,7 @@ impl MergeBasedShuffleReader {
 
     /// Read and k-way merge multiple sorted partition files.
     pub fn merge(&self, paths: &[PathBuf]) -> Result<DataBlock, KoreError> {
-        let valid_paths: Vec<&PathBuf> = paths.iter().filter(|p| p.as_os_str().len() > 0).collect();
+        let valid_paths: Vec<&PathBuf> = paths.iter().filter(|p| !p.as_os_str().is_empty()).collect();
 
         if valid_paths.is_empty() {
             return Ok(DataBlock::empty());

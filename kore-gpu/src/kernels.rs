@@ -92,6 +92,12 @@ pub struct GPUHashJoin {
     build_table: HashMap<u64, Vec<usize>>,
 }
 
+impl Default for GPUHashJoin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GPUHashJoin {
     pub fn new() -> Self {
         Self { build_table: HashMap::new() }
@@ -100,7 +106,7 @@ impl GPUHashJoin {
     /// Build phase: create hash table from left side
     pub fn build(&mut self, left_keys: &[u64]) -> Result<(), String> {
         for (i, &key) in left_keys.iter().enumerate() {
-            self.build_table.entry(key).or_insert_with(Vec::new).push(i);
+            self.build_table.entry(key).or_default().push(i);
         }
         Ok(())
     }

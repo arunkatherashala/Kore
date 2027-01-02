@@ -1,7 +1,14 @@
 //! KORE NeuroSymbolic — Phase 8D: Neural-Symbolic Integration
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct NeuroSymbolicEngine {
     neural_weights: Vec<f32>,
     symbolic_rules: Vec<String>,
+}
+
+impl Default for NeuroSymbolicEngine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NeuroSymbolicEngine {

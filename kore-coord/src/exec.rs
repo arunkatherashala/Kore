@@ -323,7 +323,7 @@ fn shuffle_merge_partials(partials: Vec<DataBlock>, sql: &str) -> Result<DataBlo
     if keys.is_empty() {
         return Ok(merged);
     }
-    let np = (merged.num_rows.max(1)).min(32);
+    let np = merged.num_rows.clamp(1, 32);
     let part = HashPartitioner::new(np, keys);
     let parts = part.partition(&merged);
     HashPartitioner::merge(parts)
@@ -334,7 +334,7 @@ fn extract_group_by_key(lower_sql: &str) -> String {
         return String::new();
     };
     let tail = &lower_sql[pos + 8..];
-    tail.split(|c: char| c == ',' || c == ' ' || c == '\n').find(|s| !s.is_empty()).unwrap_or("").trim().to_string()
+    tail.split([',', ' ', '\n']).find(|s| !s.is_empty()).unwrap_or("").trim().to_string()
 }
 
 async fn register_table(addr: &str, table_name: &str, data: DataBlock) -> Result<(), std::io::Error> {
@@ -342,7 +342,7 @@ async fn register_table(addr: &str, table_name: &str, data: DataBlock) -> Result
     KoreFrame::write(&mut conn, &KoreMsg::RegisterTable { table_name: table_name.to_string(), data }).await?;
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::Pong | KoreMsg::RegisterAck { .. } => Ok(()),
-        KoreMsg::TaskError { message, .. } => Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::other(message)),
         _ => Ok(()),
     }
 }
@@ -352,7 +352,7 @@ async fn send_and_wait_ack(addr: &str, msg: KoreMsg) -> Result<(), std::io::Erro
     KoreFrame::write(&mut conn, &msg).await?;
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::ShuffleMapAck { .. } => Ok(()),
-        KoreMsg::TaskError { message, .. } => Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::other(message)),
         other => {
             Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("expected ShuffleMapAck, got {other:?}")))
         }
@@ -382,7 +382,7 @@ async fn send_reduce_task(
     .await?;
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::ShuffleReduceResult { result, .. } => Ok(result),
-        KoreMsg::TaskError { message, .. } => Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::other(message)),
         other => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("expected ShuffleReduceResult, got {other:?}"),
@@ -406,7 +406,7 @@ pub(crate) fn extract_group_by_keys(sql: &str) -> Vec<String> {
     let key_slice = &sql[tail_start..tail_start + cut];
     key_slice
         .split(',')
-        .map(|s| s.trim().split_whitespace().next().unwrap_or("").trim().to_string())
+        .map(|s| s.split_whitespace().next().unwrap_or("").trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -435,9 +435,7 @@ pub async fn send_task_local(
 
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::TaskResult { result, .. } => Ok(result),
-        KoreMsg::TaskError { message, .. } => {
-            Err(std::io::Error::new(std::io::ErrorKind::Other, format!("attempt {attempt}: {message}")))
-        }
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::other(format!("attempt {attempt}: {message}"))),
         other => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("unexpected: {:?}", other))),
     }
 }

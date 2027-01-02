@@ -3,6 +3,12 @@ pub struct CausalGraph {
     nodes: Vec<String>,
 }
 
+impl Default for CausalGraph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CausalGraph {
     pub fn new() -> Self {
         CausalGraph { nodes: Vec::new() }

@@ -16,10 +16,8 @@
 //! - Kinesis backend: 250K+ events/sec
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 // ─── Stream Source/Sink Connectors ─────────────────────────────────────────
@@ -135,7 +133,7 @@ impl Window {
             Window::Tumbling { duration_secs } => {
                 (event_time / 1000) / duration_secs // Bucket number
             }
-            Window::Sliding { duration_secs, slide_secs } => (event_time / 1000) / slide_secs,
+            Window::Sliding { duration_secs: _, slide_secs } => (event_time / 1000) / slide_secs,
             Window::Session { .. } => {
                 // Session grouping is event-driven, handled separately
                 0
@@ -151,6 +149,7 @@ pub struct StreamQuery {
     sql: String,
     window: Option<Window>,
     watermark_delay_secs: u64,
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     checkpoint_interval_secs: u64,
 }
 

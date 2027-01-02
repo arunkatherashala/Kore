@@ -5,6 +5,9 @@
 //!   • Gradient Boosting Regressor                — sequential residual fitting
 //!   • Gaussian Naive Bayes                       — log-space Gaussian likelihood
 
+// Style only: index loops in the numeric kernels stay as written.
+#![allow(clippy::needless_range_loop)]
+
 pub mod decision_tree;
 pub mod gradient_boost;
 pub mod naive_bayes;

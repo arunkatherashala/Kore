@@ -1,6 +1,13 @@
 //! KORE Meta-Learning — Phase 8C
 pub struct MetaLearner {
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     task_embeddings: Vec<Vec<f32>>,
+}
+
+impl Default for MetaLearner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MetaLearner {

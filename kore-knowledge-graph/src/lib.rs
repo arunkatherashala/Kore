@@ -12,6 +12,12 @@ pub struct KnowledgeGraph {
     triples: Vec<Triple>,
 }
 
+impl Default for KnowledgeGraph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KnowledgeGraph {
     pub fn new() -> Self {
         KnowledgeGraph { triples: Vec::new() }

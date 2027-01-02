@@ -20,6 +20,9 @@
 //!     Current: 27ms
 //!     Compiled: ~10ms
 
+// Style only: kernel entry points pass their state as plain arguments.
+#![allow(clippy::too_many_arguments)]
+
 use kore_core::types::{Column, ColumnData, DataBlock};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -86,7 +89,7 @@ impl LowCardGroupBy {
         // Step 3: Parallel aggregation using Rayon
         // Each thread accumulates into local array, merge at end
         let nthreads = rayon::current_num_threads();
-        let chunk = ((block.num_rows + nthreads - 1) / nthreads).max(1);
+        let chunk = block.num_rows.div_ceil(nthreads).max(1);
 
         // Build encoding lookup: col_idx → row → u8 ID
         let encodings: Vec<Vec<u8>> = gcols
@@ -403,7 +406,7 @@ fn q1_jit_slow(
     let total = nd1 * nd2;
 
     let nthreads = rayon::current_num_threads();
-    let chunk = ((n + nthreads - 1) / nthreads).max(1);
+    let chunk = n.div_ceil(nthreads).max(1);
     let local_results: Vec<Vec<(f64, u64)>> = (0..nthreads)
         .into_par_iter()
         .map(|t| {
@@ -465,7 +468,7 @@ fn q1_jit_strdict(
     let total = nd1 * nd2;
 
     let nthreads = rayon::current_num_threads();
-    let chunk = ((n + nthreads - 1) / nthreads).max(1);
+    let chunk = n.div_ceil(nthreads).max(1);
 
     // HOT LOOP: all array accesses are sequential u8/i64/f64 — L1/L2 cache friendly.
     // No heap pointer dereferences whatsoever. LLVM auto-vectorizes this.
@@ -541,7 +544,7 @@ pub fn q6_jit(
                 ) => {
                     let n = lineitem.num_rows;
                     let nthreads = rayon::current_num_threads();
-                    let chunk = ((n + nthreads - 1) / nthreads).max(1);
+                    let chunk = n.div_ceil(nthreads).max(1);
 
                     // Parallel SIMD-friendly scan: all conditions in one tight loop
                     let sums: Vec<f64> = (0..nthreads)

@@ -60,7 +60,7 @@ fn main() {
 
     let parquet_path = std::env::temp_dir().join("kore_demo_orders.parquet");
     let t0 = Instant::now();
-    kore_parquet::ParquetWriter::write_file(&ctx.get("orders").unwrap(), &parquet_path).expect("write parquet");
+    kore_parquet::ParquetWriter::write_file(ctx.get("orders").unwrap(), &parquet_path).expect("write parquet");
     let write_ms = t0.elapsed().as_millis();
     let file_size = std::fs::metadata(&parquet_path).map(|m| m.len()).unwrap_or(0);
     println!("  Wrote {} orders to Parquet: {} bytes in {}ms", n, file_size, write_ms);

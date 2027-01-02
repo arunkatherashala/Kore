@@ -258,7 +258,7 @@ impl ClusterConfig {
         }
         match self.mode {
             DeployMode::Standalone => {
-                if self.hosts.as_ref().map_or(true, |h| h.is_empty()) {
+                if self.hosts.as_ref().is_none_or(|h| h.is_empty()) {
                     return Err(KoreError::Config("Standalone mode requires at least one host".to_string()));
                 }
             }

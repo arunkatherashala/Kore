@@ -15,6 +15,9 @@
 //!   4. Aggregate with SIMD sum/min/max/count per batch
 //!   5. Merge partial aggregates at end
 
+// Style only: index loops in the numeric kernels stay as written.
+#![allow(clippy::needless_range_loop)]
+
 use kore_core::types::{Column, ColumnData, DataBlock};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -228,7 +231,7 @@ pub fn vectorized_filter(block: &DataBlock, filter: &VecFilter) -> Vec<usize> {
     // Parallel for large blocks — each thread handles its row range independently
     if n >= 100_000 {
         let nthreads = rayon::current_num_threads();
-        let chunk_sz = ((n + nthreads - 1) / nthreads).max(64);
+        let chunk_sz = n.div_ceil(nthreads).max(64);
         // Pre-locate columns once (shared across threads)
         let col_refs: Vec<Option<&Column>> = filter
             .conditions
@@ -434,7 +437,7 @@ pub fn vectorized_group_by(block: &DataBlock, row_indices: &[usize], spec: &Grou
     let nthreads = rayon::current_num_threads();
     let use_parallel = n_rows >= 500_000;
     let nchunks = if use_parallel { (nthreads * 2).max(1) } else { 1 };
-    let chunk_sz = ((n_rows + nchunks - 1) / nchunks).max(1);
+    let chunk_sz = n_rows.div_ceil(nchunks).max(1);
 
     // Pre-locate group columns
     let gcols: Vec<Option<&Column>> = spec

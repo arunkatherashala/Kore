@@ -1,3 +1,6 @@
+// Style only: tuple types are local to one function.
+#![allow(clippy::type_complexity)]
+
 use kore_arrow::memory_report;
 use kore_core::{Column, ColumnData, DataBlock};
 use kore_distributed::DistributedContext;
@@ -359,7 +362,7 @@ fn write_tpch_parquet(scale: usize, dir: &str) -> std::io::Result<Vec<(String, u
 
     for (name, block) in &tables {
         let path = format!("{dir}/{name}.parquet");
-        kore_parquet::ParquetWriter::write_file(block, &path).expect(&format!("write {name}.parquet"));
+        kore_parquet::ParquetWriter::write_file(block, &path).unwrap_or_else(|_| panic!("write {name}.parquet"));
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         files.push((name.to_string(), size));
     }
@@ -390,7 +393,7 @@ struct BenchResult {
 
 fn run_bench<F: FnMut() -> usize>(name: &str, desc: &str, mut f: F, spark_s: f64) -> BenchResult {
     // Warm up
-    let _warmup = {
+    {
         let t = Instant::now();
         let _ = t.elapsed();
     };
@@ -487,7 +490,7 @@ fn q3(orders: &DataBlock, lineitem: &DataBlock) -> usize {
     // Each thread accumulates a thread-local group map (small → L2 cache).
     let n = lineitem.num_rows;
     let nthreads = rayon::current_num_threads();
-    let chunk = (n + nthreads - 1) / nthreads;
+    let chunk = n.div_ceil(nthreads);
 
     // (revenue_sum, l_orderkey, o_orderdate, o_shippriority)
     let local_maps: Vec<HashMap<i64, (f64, i64, i64)>> = (0..nthreads)
@@ -571,11 +574,9 @@ fn q4(orders: &DataBlock, lineitem: &DataBlock) -> usize {
     };
     // Group by o_orderpriority — synthetic: use orderkey mod 5 as priority
     let mut groups: std::collections::HashMap<i64, u64> = std::collections::HashMap::new();
-    for (_i, ok) in o_key.iter().enumerate() {
-        if let Some(key) = ok {
-            if late_keys.contains(key) {
-                *groups.entry(key % 5).or_insert(0) += 1;
-            }
+    for key in o_key.iter().flatten() {
+        if late_keys.contains(key) {
+            *groups.entry(key % 5).or_insert(0) += 1;
         }
     }
     groups.len()
@@ -660,7 +661,7 @@ fn q7(
     let mut groups: HashMap<(i64, i64), f64> = HashMap::new();
     for i in 0..lineitem.num_rows {
         let ship = l_ship[i].unwrap_or(0);
-        if ship < 19950101 || ship > 19961231 {
+        if !(19950101..=19961231).contains(&ship) {
             continue;
         }
         let year = ship / 10000;
@@ -772,10 +773,10 @@ fn q8(
     let mut yearly: HashMap<i64, (f64, f64)> = HashMap::new();
     for i in 0..lineitem.num_rows {
         let ship = l_ship[i].unwrap_or(0);
-        if ship < 19950101 || ship > 19961231 {
+        if !(19950101..=19961231).contains(&ship) {
             continue;
         }
-        if l_pkey[i].map_or(false, |pk| target_keys.contains(&pk)) {
+        if l_pkey[i].is_some_and(|pk| target_keys.contains(&pk)) {
             let year = ship / 10000;
             let price = l_price[i].unwrap_or(0.0);
             let e = yearly.entry(year).or_insert((0.0, 0.0));
@@ -833,7 +834,7 @@ fn q9(_orders: &DataBlock, lineitem: &DataBlock, _supplier: &DataBlock, part: &D
     let n_nations = nation.num_rows;
     let mut groups: HashMap<(u8, i64), f64> = HashMap::new(); // (nation_idx, year)
     for i in 0..lineitem.num_rows {
-        if !l_pkey[i].map_or(false, |pk| green_parts.contains(&pk)) {
+        if !l_pkey[i].is_some_and(|pk| green_parts.contains(&pk)) {
             continue;
         }
         let year = l_ship[i].unwrap_or(0) / 10000;
@@ -863,7 +864,7 @@ fn q12(_orders: &DataBlock, lineitem: &DataBlock) -> usize {
     let mut groups: HashMap<u8, (u64, u64)> = HashMap::new(); // shipmode → (high_prio, low_prio)
     for i in 0..lineitem.num_rows {
         let ship = l_ship[i].unwrap_or(0);
-        if ship < 19940101 || ship > 19941231 {
+        if !(19940101..=19941231).contains(&ship) {
             continue;
         }
         let mode = (i % 7) as u8; // 7 shipping modes: AIR, TRUCK, RAIL, SHIP, REG AIR, FOB, MAIL
@@ -943,7 +944,7 @@ fn q14(lineitem: &DataBlock, part: &DataBlock) -> usize {
     let promo_keys: std::collections::HashSet<i64> = p_key
         .iter()
         .zip(p_type.iter())
-        .filter_map(|(k, t)| if t.as_deref().map_or(false, |s| s.starts_with("PROMO")) { k.map(|v| v) } else { None })
+        .filter_map(|(k, t)| if t.as_deref().is_some_and(|s| s.starts_with("PROMO")) { k.map(|v| v) } else { None })
         .collect();
     let l_pkey = match lineitem.columns.iter().find(|c| c.name == "l_partkey") {
         Some(c) => match &c.data {
@@ -976,12 +977,12 @@ fn q14(lineitem: &DataBlock, part: &DataBlock) -> usize {
     let (mut promo_rev, mut total_rev) = (0.0f64, 0.0f64);
     for i in 0..lineitem.num_rows {
         let ship = l_ship[i].unwrap_or(0);
-        if ship < 19950901 || ship > 19951001 {
+        if !(19950901..=19951001).contains(&ship) {
             continue;
         }
         let rev = l_price[i].unwrap_or(0.0) * (1.0 - l_disc[i].unwrap_or(0.0));
         total_rev += rev;
-        if l_pkey[i].map_or(false, |pk| promo_keys.contains(&pk)) {
+        if l_pkey[i].is_some_and(|pk| promo_keys.contains(&pk)) {
             promo_rev += rev;
         }
     }
@@ -1018,7 +1019,7 @@ fn q18(_customer: &DataBlock, orders: &DataBlock, lineitem: &DataBlock) -> usize
 
     let n = lineitem.num_rows;
     let n_threads = rayon::current_num_threads().max(1);
-    let chunk = (n + n_threads - 1) / n_threads;
+    let chunk = n.div_ceil(n_threads);
 
     let partial_maps: Vec<HashMap<i64, f64>> = (0..n_threads)
         .into_par_iter()
@@ -1149,7 +1150,7 @@ fn q19(lineitem: &DataBlock, part: &DataBlock) -> usize {
 
     let n = lineitem.num_rows;
     let n_threads = rayon::current_num_threads().max(1);
-    let chunk = (n + n_threads - 1) / n_threads;
+    let chunk = n.div_ceil(n_threads);
     let total_rev: f64 = (0..n_threads)
         .into_par_iter()
         .map(|t| {
@@ -1163,9 +1164,9 @@ fn q19(lineitem: &DataBlock, part: &DataBlock) -> usize {
                 }
                 let pk = l_pkey[i].unwrap_or(-1);
                 let qty = l_qty[i].unwrap_or(0.0);
-                let matches = (qty >= 1.0 && qty <= 11.0 && brand12_keys.contains(&pk))
-                    || (qty >= 10.0 && qty <= 20.0 && brand23_keys.contains(&pk))
-                    || (qty >= 20.0 && qty <= 30.0 && brand34_keys.contains(&pk));
+                let matches = ((1.0..=11.0).contains(&qty) && brand12_keys.contains(&pk))
+                    || ((10.0..=20.0).contains(&qty) && brand23_keys.contains(&pk))
+                    || ((20.0..=30.0).contains(&qty) && brand34_keys.contains(&pk));
                 if matches {
                     local_sum += l_price[i].unwrap_or(0.0) * (1.0 - disc);
                 }

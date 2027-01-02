@@ -48,7 +48,7 @@ impl HistogramData {
             self.max = val;
         }
         self.samples.push(val);
-        if self.samples.len() % 100 == 0 {
+        if self.samples.len().is_multiple_of(100) {
             self.recompute_percentiles();
         }
     }

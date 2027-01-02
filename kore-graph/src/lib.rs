@@ -55,6 +55,12 @@ pub struct Graph {
     pub adjacency: HashMap<VertexId, Vec<VertexId>>, // For quick neighbor lookup
 }
 
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Graph {
     pub fn new() -> Self {
         Self { vertices: HashMap::new(), edges: vec![], adjacency: HashMap::new() }
@@ -62,13 +68,13 @@ impl Graph {
 
     pub fn add_vertex(&mut self, id: VertexId, attrs: HashMap<String, String>) {
         self.vertices.insert(id.clone(), Vertex { id: id.clone(), attributes: attrs });
-        self.adjacency.entry(id).or_insert_with(Vec::new);
+        self.adjacency.entry(id).or_default();
     }
 
     pub fn add_edge(&mut self, src: VertexId, dst: VertexId, weight: f64) {
         self.edges.push(Edge { src: src.clone(), dst: dst.clone(), weight, attributes: HashMap::new() });
 
-        self.adjacency.entry(src).or_insert_with(Vec::new).push(dst);
+        self.adjacency.entry(src).or_default().push(dst);
     }
 
     pub fn num_vertices(&self) -> usize {
@@ -103,7 +109,7 @@ impl Graph {
         for _ in 0..num_iterations {
             let mut new_ranks = HashMap::new();
 
-            for (v_id, _) in &self.vertices {
+            for v_id in self.vertices.keys() {
                 // PageRank(v) = (1-d)/N + d * Σ(PageRank(u) / out_degree(u))
                 let mut rank = (1.0 - damping_factor) / n;
 
@@ -240,7 +246,7 @@ impl Graph {
         let mut triangles = 0u64;
         let mut vertex_triangles: HashMap<VertexId, u64> = HashMap::new();
 
-        for (u_id, _) in &self.vertices {
+        for u_id in self.vertices.keys() {
             let neighbors: Vec<_> = self.neighbors(u_id).into_iter().collect();
             for i in 0..neighbors.len() {
                 for j in (i + 1)..neighbors.len() {
@@ -281,7 +287,7 @@ impl Graph {
                 .unwrap_or_else(|_| ShortestPathResult { distances: HashMap::new(), predecessors: HashMap::new() });
 
             // Accumulation phase (simplified: count paths through each vertex)
-            for (v, _) in &self.vertices {
+            for v in self.vertices.keys() {
                 if v != s {
                     // Count paths from s through v
                     let mut count = 0.0;

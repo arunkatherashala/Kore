@@ -8,6 +8,12 @@ pub struct LogicEngine {
     clauses: Vec<Clause>,
 }
 
+impl Default for LogicEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LogicEngine {
     pub fn new() -> Self {
         LogicEngine { clauses: Vec::new() }

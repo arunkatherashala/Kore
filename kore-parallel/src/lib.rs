@@ -19,7 +19,7 @@ where
     F: Fn(usize) -> bool + Sync + Send,
 {
     let n = block.num_rows;
-    let keep: Vec<bool> = (0..n).into_par_iter().map(|r| pred(r)).collect();
+    let keep: Vec<bool> = (0..n).into_par_iter().map(pred).collect();
     let indices: Vec<usize> = keep.iter().enumerate().filter_map(|(i, &k)| if k { Some(i) } else { None }).collect();
     block.select_rows(&indices)
 }
@@ -137,22 +137,16 @@ pub fn par_group_by(block: &DataBlock, key_col: &str) -> Vec<(String, Vec<usize>
     // Parallel fold + reduce to build the group map
     let map: std::collections::HashMap<String, Vec<usize>> = (0..n)
         .into_par_iter()
-        .fold(
-            || std::collections::HashMap::<String, Vec<usize>>::new(),
-            |mut acc, r| {
-                acc.entry(keys[r].clone()).or_default().push(r);
-                acc
-            },
-        )
-        .reduce(
-            || std::collections::HashMap::<String, Vec<usize>>::new(),
-            |mut a, b| {
-                for (k, v) in b {
-                    a.entry(k).or_default().extend(v);
-                }
-                a
-            },
-        );
+        .fold(std::collections::HashMap::<String, Vec<usize>>::new, |mut acc, r| {
+            acc.entry(keys[r].clone()).or_default().push(r);
+            acc
+        })
+        .reduce(std::collections::HashMap::<String, Vec<usize>>::new, |mut a, b| {
+            for (k, v) in b {
+                a.entry(k).or_default().extend(v);
+            }
+            a
+        });
 
     let mut result: Vec<(String, Vec<usize>)> = map.into_iter().collect();
     result.sort_by(|a, b| a.0.cmp(&b.0)); // deterministic order

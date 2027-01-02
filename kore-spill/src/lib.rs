@@ -68,7 +68,7 @@ impl SpillManager {
     pub fn spill(&self, block: DataBlock) -> Result<SpilledHandle, KoreError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let path = self.tmp_dir.join(format!("kore_spill_{id}.kore"));
-        KoreWriter::write_file(&path, &block).map_err(|e| KoreError::Io(e))?;
+        KoreWriter::write_file(&path, &block).map_err(KoreError::Io)?;
         let bytes = Self::estimate_bytes(&block);
         self.track_free(bytes);
         Ok(SpilledHandle { path, rows: block.num_rows })
@@ -136,7 +136,7 @@ impl ExternalSort {
             .map(|(i, block)| {
                 let sorted = block.sort_by(&self.sort_col, self.ascending)?;
                 let path = self.tmp_dir.join(format!("kore_run_{i}.kore"));
-                KoreWriter::write_file(&path, &sorted).map_err(|e| KoreError::Io(e))?;
+                KoreWriter::write_file(&path, &sorted).map_err(KoreError::Io)?;
                 Ok(path)
             })
             .collect::<Result<Vec<_>, KoreError>>()?;
@@ -246,7 +246,7 @@ impl MemoryPool {
 
     /// Release `bytes` back to the pool (saturating subtraction).
     pub fn release(&self, bytes: usize) {
-        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
+        self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
     }
 
     pub fn usage(&self) -> usize {
@@ -337,7 +337,7 @@ impl QueryMemoryTracker {
     }
 
     pub fn release(&self, bytes: usize) {
-        self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
+        self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| Some(cur.saturating_sub(bytes))).ok();
         self.pool.release(bytes);
     }
 

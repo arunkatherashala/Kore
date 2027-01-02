@@ -263,12 +263,12 @@ pub fn choose_join_strategy_with_stats(
         let left_sorted = left_meta
             .and_then(|m| m.col(key))
             .and_then(|cs| cs.histogram.as_ref())
-            .map(|h| is_sorted_histogram(h))
+            .map(is_sorted_histogram)
             .unwrap_or(false);
         let right_sorted = right_meta
             .and_then(|m| m.col(key))
             .and_then(|cs| cs.histogram.as_ref())
-            .map(|h| is_sorted_histogram(h))
+            .map(is_sorted_histogram)
             .unwrap_or(false);
         if larger > 10_000_000 && left_sorted && right_sorted {
             return JoinStrategy::SortMerge;
@@ -353,7 +353,7 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
         let right_rows = catalog.get(&j.table.name).map(|m| m.row_count).unwrap_or(1_000);
         let left_meta = catalog.get(&stmt.from.name);
         let right_meta = catalog.get(&j.table.name);
-        let join_key_name = j.on.right_col.split('.').last().unwrap_or(&j.on.right_col);
+        let join_key_name = j.on.right_col.split('.').next_back().unwrap_or(&j.on.right_col);
         let strategy =
             choose_join_strategy_with_stats(left_rows, right_rows, left_meta, right_meta, Some(join_key_name));
 
@@ -416,7 +416,7 @@ fn plan_select(stmt: &SelectStmt, catalog: &Catalog) -> PhysicalPlan {
     }
 
     // 4. Aggregation — split into partial + exchange + final.
-    let has_agg = stmt.projections.iter().any(|p| projection_has_agg(p));
+    let has_agg = stmt.projections.iter().any(projection_has_agg);
     if !stmt.group_by.is_empty() || has_agg {
         let keys = stmt.group_by.clone();
         let aggs = stmt.projections.clone();

@@ -342,12 +342,10 @@ impl OptRule for PredicatePushdownRule {
                 .enumerate()
                 .find(|(_, (name, alias))| refs.iter().any(|r| r == name || alias.as_deref() == Some(r)));
 
-            if refs.len() == 1 || (refers_to_from && refers_to_join.is_none()) {
-                if refers_to_from && !refers_to_join.is_some() {
-                    stmt.from.push_filter = Some(Box::new(pred));
-                    pushed = true;
-                    continue;
-                }
+            if refers_to_from && refers_to_join.is_none() {
+                stmt.from.push_filter = Some(Box::new(pred));
+                pushed = true;
+                continue;
             }
             if let Some((idx, _)) = refers_to_join {
                 if !refers_to_from {
@@ -465,11 +463,10 @@ impl OptRule for LimitPushdownRule {
             && stmt.having.is_none()
             && stmt.order_by.len() == 1
             && !stmt.order_by[0].desc
+            && stmt.scan_limit.is_none()
         {
-            if stmt.scan_limit.is_none() {
-                stmt.scan_limit = Some(limit);
-                return true;
-            }
+            stmt.scan_limit = Some(limit);
+            return true;
         }
         false
     }
@@ -546,7 +543,7 @@ pub fn estimate_cost(query: &Query, catalog: &Catalog) -> QueryCost {
         let left_table = &stmt.from.name;
         let right_table = &join.table.name;
         let key = &join.on.right_col;
-        let col_name = key.split('.').last().unwrap_or(key);
+        let col_name = key.split('.').next_back().unwrap_or(key);
 
         if let Some(est) = catalog.estimate_join_rows(left_table, right_table, col_name) {
             let sel_adjusted = (sel * est as f64 / base_rows.max(1) as f64).min(1.0);
@@ -700,7 +697,7 @@ impl DynamicPruning {
     }
 
     fn simulated_filtered_keys(est_rows: usize) -> Vec<i64> {
-        let count = (est_rows / 10).max(1).min(100);
+        let count = (est_rows / 10).clamp(1, 100);
         (0..count as i64).collect()
     }
 

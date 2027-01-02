@@ -1,3 +1,6 @@
+// Style only: the index loop stays as written.
+#![allow(clippy::needless_range_loop)]
+
 use std::collections::HashMap;
 
 use pyo3::prelude::*;
@@ -16,7 +19,7 @@ fn value_to_py(py: Python<'_>, val: Value) -> PyObject {
     match val {
         Value::Int(i) => i.into_pyobject(py).unwrap().into_any().unbind(),
         Value::Float(f) => f.into_pyobject(py).unwrap().into_any().unbind(),
-        Value::Bool(b) => (&*b.into_pyobject(py).unwrap()).clone().into_any().unbind(),
+        Value::Bool(b) => (*b.into_pyobject(py).unwrap()).clone().into_any().unbind(),
         Value::Str(s) => s.into_pyobject(py).unwrap().into_any().unbind(),
         Value::Array(a) => format!("{:?}", a).into_pyobject(py).unwrap().into_any().unbind(),
         Value::Map(m) => format!("{:?}", m).into_pyobject(py).unwrap().into_any().unbind(),

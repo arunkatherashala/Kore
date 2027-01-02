@@ -69,10 +69,7 @@ impl QLearningAgent {
         let max_next_q = self.get_best_q_value(next_state, next_actions);
         let td_error = reward + self.discount_factor * max_next_q - current_q;
 
-        self.q_table
-            .entry(state.to_string())
-            .or_insert_with(HashMap::new)
-            .insert(action, current_q + self.learning_rate * td_error);
+        self.q_table.entry(state.to_string()).or_default().insert(action, current_q + self.learning_rate * td_error);
     }
 
     fn get_q_value(&self, state: &str, action: u32) -> f32 {
@@ -162,6 +159,10 @@ impl ReplayBuffer {
         batch
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn len(&self) -> usize {
         self.experiences.len()
     }
@@ -171,6 +172,7 @@ impl ReplayBuffer {
 pub struct MultiArmedBandit {
     arm_rewards: Vec<f32>,
     arm_counts: Vec<u32>,
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     temperature: f32,
 }
 

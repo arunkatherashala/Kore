@@ -146,7 +146,7 @@ impl Watermark {
     pub fn advance(&mut self, batch: &DataBlock) {
         if let Some(col) = batch.column(&self.timestamp_col) {
             let max_ts = match &col.data {
-                ColumnData::Int64(v) => v.iter().filter_map(|x| *x).max().unwrap_or(0) as i64,
+                ColumnData::Int64(v) => v.iter().filter_map(|x| *x).max().unwrap_or(0),
                 ColumnData::Float64(v) => v.iter().filter_map(|x| *x).map(|f| f as i64).max().unwrap_or(0),
                 _ => return,
             };
@@ -166,16 +166,13 @@ impl Watermark {
             None => return Ok(batch.clone()),
         };
         let indices: Vec<usize> = match &col.data {
-            ColumnData::Int64(v) => v
-                .iter()
-                .enumerate()
-                .filter(|(_, x)| x.map_or(false, |t| t as i64 >= self.current_ms))
-                .map(|(i, _)| i)
-                .collect(),
+            ColumnData::Int64(v) => {
+                v.iter().enumerate().filter(|(_, x)| x.is_some_and(|t| t >= self.current_ms)).map(|(i, _)| i).collect()
+            }
             ColumnData::Float64(v) => v
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| x.map_or(false, |t| t as i64 >= self.current_ms))
+                .filter(|(_, x)| x.is_some_and(|t| t as i64 >= self.current_ms))
                 .map(|(i, _)| i)
                 .collect(),
             _ => (0..batch.num_rows).collect(),
@@ -254,16 +251,13 @@ pub fn assign_sliding_windows(
     while start <= max_ts {
         let end = start + window_ms;
         let indices: Vec<usize> = match &ts_col.data {
-            ColumnData::Int64(v) => v
-                .iter()
-                .enumerate()
-                .filter(|(_, x)| x.map_or(false, |t| t >= start && t < end))
-                .map(|(i, _)| i)
-                .collect(),
+            ColumnData::Int64(v) => {
+                v.iter().enumerate().filter(|(_, x)| x.is_some_and(|t| t >= start && t < end)).map(|(i, _)| i).collect()
+            }
             ColumnData::Float64(v) => v
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| x.map_or(false, |t| t as i64 >= start && (t as i64) < end))
+                .filter(|(_, x)| x.is_some_and(|t| t as i64 >= start && (t as i64) < end))
                 .map(|(i, _)| i)
                 .collect(),
             _ => vec![],

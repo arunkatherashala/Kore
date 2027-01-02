@@ -71,8 +71,6 @@ impl DocumentChunker {
     fn chunk_fixed(&self, doc_id: &str, text: &str, size: usize, overlap: usize) -> Vec<Chunk> {
         let mut chunks = Vec::new();
         let chars: Vec<char> = text.chars().collect();
-        let mut idx = 0;
-
         for (chunk_idx, window) in chars.windows(size).enumerate().step_by(size - overlap) {
             let chunk_text: String = window.iter().collect();
             chunks.push(Chunk {
@@ -82,7 +80,6 @@ impl DocumentChunker {
                 chunk_idx,
                 tokens: chunk_text.split_whitespace().count(),
             });
-            idx += 1;
         }
 
         chunks
@@ -121,13 +118,21 @@ impl DocumentChunker {
 pub struct RAGPipeline {
     chunker: DocumentChunker,
     retriever: VectorRetriever,
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     context_window: usize,
     max_results: usize,
 }
 
 pub struct VectorRetriever {
     // Would connect to actual vector DB
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     results_cache: HashMap<String, Vec<RetrievalResult>>,
+}
+
+impl Default for VectorRetriever {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl VectorRetriever {

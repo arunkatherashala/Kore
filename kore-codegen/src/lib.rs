@@ -187,7 +187,7 @@ impl CompiledPred {
 #[inline]
 fn batch_f64<F: Fn(f64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<bool> {
     match block.columns.get(idx).map(|c| &c.data) {
-        Some(ColumnData::Float64(v)) => v.iter().map(|x| x.map(|f| pred(f)).unwrap_or(false)).collect(),
+        Some(ColumnData::Float64(v)) => v.iter().map(|x| x.map(&pred).unwrap_or(false)).collect(),
         Some(ColumnData::Int64(v)) => v.iter().map(|x| x.map(|i| pred(i as f64)).unwrap_or(false)).collect(),
         _ => vec![false; block.num_rows],
     }
@@ -196,7 +196,7 @@ fn batch_f64<F: Fn(f64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<
 #[inline]
 fn batch_i64<F: Fn(i64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<bool> {
     match block.columns.get(idx).map(|c| &c.data) {
-        Some(ColumnData::Int64(v)) => v.iter().map(|x| x.map(|i| pred(i)).unwrap_or(false)).collect(),
+        Some(ColumnData::Int64(v)) => v.iter().map(|x| x.map(&pred).unwrap_or(false)).collect(),
         Some(ColumnData::Float64(v)) => v.iter().map(|x| x.map(|f| pred(f as i64)).unwrap_or(false)).collect(),
         _ => vec![false; block.num_rows],
     }
@@ -205,7 +205,7 @@ fn batch_i64<F: Fn(i64) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<
 #[inline]
 fn batch_str<F: Fn(&str) -> bool>(block: &DataBlock, idx: usize, pred: F) -> Vec<bool> {
     match block.columns.get(idx).map(|c| &c.data) {
-        Some(ColumnData::Str(v)) => v.iter().map(|x| x.as_deref().map(|s| pred(s)).unwrap_or(false)).collect(),
+        Some(ColumnData::Str(v)) => v.iter().map(|x| x.as_deref().map(&pred).unwrap_or(false)).collect(),
         _ => vec![false; block.num_rows],
     }
 }

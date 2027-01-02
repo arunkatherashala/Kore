@@ -20,8 +20,8 @@ use kore_core::{ColumnData, DataBlock, KoreError};
 pub fn simd_sum(data: &[Option<f64>]) -> f64 {
     let mut acc = [0.0f64; 8];
     let vals: Vec<f64> = data.iter().filter_map(|x| *x).collect();
-    let chunks = vals.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, tail) = vals.as_chunks::<8>();
+    let rem = tail;
     for chunk in chunks {
         // 8 independent adds — LLVM vectorizes to 4×f64 SIMD or 8×f32
         for i in 0..8 {
@@ -36,8 +36,8 @@ pub fn simd_sum(data: &[Option<f64>]) -> f64 {
 pub fn simd_sum_i64(data: &[Option<i64>]) -> i64 {
     let mut acc = [0i64; 8];
     let vals: Vec<i64> = data.iter().filter_map(|x| *x).collect();
-    let chunks = vals.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, tail) = vals.as_chunks::<8>();
+    let rem = tail;
     for chunk in chunks {
         for i in 0..8 {
             acc[i] += chunk[i];
@@ -54,8 +54,8 @@ pub fn simd_min(data: &[Option<f64>]) -> Option<f64> {
     if vals.is_empty() {
         return None;
     }
-    let chunks = vals.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, tail) = vals.as_chunks::<8>();
+    let rem = tail;
     for chunk in chunks {
         for i in 0..8 {
             if chunk[i] < acc[i] {
@@ -80,8 +80,8 @@ pub fn simd_max(data: &[Option<f64>]) -> Option<f64> {
     if vals.is_empty() {
         return None;
     }
-    let chunks = vals.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, tail) = vals.as_chunks::<8>();
+    let rem = tail;
     for chunk in chunks {
         for i in 0..8 {
             if chunk[i] > acc[i] {
@@ -104,8 +104,8 @@ pub fn simd_count(data: &[Option<f64>]) -> usize {
     // Branchless: count truthy option values using map+sum
     let mut acc = [0usize; 8];
     let bits: Vec<usize> = data.iter().map(|x| x.is_some() as usize).collect();
-    let chunks = bits.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, tail) = bits.as_chunks::<8>();
+    let rem = tail;
     for chunk in chunks {
         for i in 0..8 {
             acc[i] += chunk[i];

@@ -315,7 +315,7 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
     }
 
     // Read columns
-    let validity_bytes = (num_rows + 7) / 8;
+    let validity_bytes = num_rows.div_ceil(8);
     let mut columns = Vec::with_capacity(num_fields);
     for field in &fields {
         // Validity bitmap
@@ -353,7 +353,7 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
                 ArrowColumn::Float64 { validity, values }
             }
             ArrowDataType::Boolean => {
-                let packed_len = (num_rows + 7) / 8;
+                let packed_len = num_rows.div_ceil(8);
                 if pos + packed_len > bytes.len() {
                     return Err(read_err());
                 }
@@ -400,7 +400,7 @@ pub fn deserialize_ipc(bytes: &[u8]) -> Result<ArrowBatch, KoreError> {
 // ─── Bitmap helpers ──────────────────────────────────────────────────────────
 
 fn write_validity_bitmap(buf: &mut Vec<u8>, validity: &[bool]) {
-    let num_bytes = (validity.len() + 7) / 8;
+    let num_bytes = validity.len().div_ceil(8);
     for byte_idx in 0..num_bytes {
         let mut byte = 0u8;
         for bit in 0..8 {
@@ -424,7 +424,7 @@ fn read_validity_bitmap(bytes: &[u8], num_rows: usize) -> Vec<bool> {
 }
 
 fn write_bool_packed(buf: &mut Vec<u8>, values: &[bool]) {
-    let num_bytes = (values.len() + 7) / 8;
+    let num_bytes = values.len().div_ceil(8);
     for byte_idx in 0..num_bytes {
         let mut byte = 0u8;
         for bit in 0..8 {
@@ -608,7 +608,7 @@ impl FlightService for KoreFlightService {
             descriptor.path.first().ok_or_else(|| KoreError::InvalidArgument("empty flight descriptor path".into()))?;
 
         // Convert all batches to DataBlocks and concatenate
-        let blocks: Vec<DataBlock> = batches.iter().map(|b| arrow_to_datablock(b)).collect::<Result<Vec<_>, _>>()?;
+        let blocks: Vec<DataBlock> = batches.iter().map(arrow_to_datablock).collect::<Result<Vec<_>, _>>()?;
 
         let combined = if blocks.is_empty() { DataBlock::empty() } else { DataBlock::concat(blocks)? };
 
@@ -619,7 +619,7 @@ impl FlightService for KoreFlightService {
     fn list_flights(&self) -> Result<Vec<FlightInfo>, KoreError> {
         let guard = self.tables.read().unwrap();
         let mut infos = Vec::with_capacity(guard.len());
-        for (_, block) in guard.iter() {
+        for block in guard.values() {
             let schema = ArrowSchema {
                 fields: block
                     .columns

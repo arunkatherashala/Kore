@@ -304,7 +304,7 @@ impl Coordinator {
                         coord
                             .execute_stage(&stage, &results_ref, &sql)
                             .await
-                            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                            .map_err(|e| std::io::Error::other(e.to_string()))
                     }
                 })
                 .await
@@ -488,7 +488,7 @@ impl Coordinator {
                     let right_parts = partition_block(right_data.clone(), n);
 
                     let mut join_results = Vec::new();
-                    for (lp, rp) in left_parts.into_iter().zip(right_parts.into_iter()) {
+                    for (lp, rp) in left_parts.into_iter().zip(right_parts) {
                         if lp.num_rows > 0 && rp.num_rows > 0 {
                             let joined = kore_sortmerge::hash_join(&lp, &rp, &join_info.left_key, &join_info.right_key);
                             if joined.num_rows > 0 {

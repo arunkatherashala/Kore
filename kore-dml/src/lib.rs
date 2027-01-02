@@ -314,10 +314,8 @@ pub fn merge_into(target: &mut DeltaTable, source: &DataBlock, join_key: &str) -
                                 t[tr] = s.get(sr).cloned().flatten();
                             }
                         }
-                        (ColumnData::Bool(t), ColumnData::Bool(s)) => {
-                            if tr < t.len() {
-                                t[tr] = s.get(sr).copied().flatten();
-                            }
+                        (ColumnData::Bool(t), ColumnData::Bool(s)) if tr < t.len() => {
+                            t[tr] = s.get(sr).copied().flatten();
                         }
                         _ => {}
                     }

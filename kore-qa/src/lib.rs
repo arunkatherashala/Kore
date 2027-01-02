@@ -1,5 +1,6 @@
 //! KORE QA — Phase 6C: Question Answering System
 pub struct QAEngine {
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     context: String,
 }
 

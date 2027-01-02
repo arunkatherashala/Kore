@@ -22,7 +22,7 @@ extern crate kore_parquet;
 // ─── Error buffer ─────────────────────────────────────────────────────────────
 
 thread_local! {
-    static LAST_ERROR: std::cell::RefCell<Option<CString>> = std::cell::RefCell::new(None);
+    static LAST_ERROR: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
 }
 
 fn set_error(msg: impl Into<Vec<u8>>) {
@@ -650,7 +650,7 @@ pub unsafe extern "C" fn kore_session_load_iceberg(
             CString::new(json).map(|cs| cs.into_raw()).unwrap_or(std::ptr::null_mut())
         }
         Err(e) => {
-            set_error(format!("{e}"));
+            set_error(e.to_string());
             std::ptr::null_mut()
         }
     }

@@ -14,6 +14,9 @@
 //!   Sort      (radix sort):       10-50×
 //!   Agg SUM:  100-500× (reduction tree on GPU SM)
 
+// Style only: index loops in the numeric kernels stay as written.
+#![allow(clippy::needless_range_loop)]
+
 use kore_core::types::{Column, ColumnData, DataBlock};
 
 // ─── GPU matrix operations (GEMM, batch norm, activations) ─────────────────────
@@ -281,10 +284,8 @@ fn buffer_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_>
 }
 
 /// GPU-accelerated sort.
-pub fn gpu_sort(block: DataBlock, sort_col: &str, descending: bool, device: &GpuDevice) -> DataBlock {
-    match device.backend {
-        _ => block.sort_by(sort_col, !descending).unwrap_or(block),
-    }
+pub fn gpu_sort(block: DataBlock, sort_col: &str, descending: bool, _device: &GpuDevice) -> DataBlock {
+    block.sort_by(sort_col, !descending).unwrap_or(block)
 }
 
 // ─── CPU SIMD implementations (always-on fallback) ───────────────────────────
@@ -311,7 +312,7 @@ fn cpu_group_by_simd(block: &DataBlock, group_cols: &[String], agg_col: &str) ->
     // Parallel chunk → local hashmap
     let nthreads = rayon::current_num_threads();
     let nchunks = if n >= 500_000 { nthreads * 2 } else { 1 };
-    let chunk_sz = ((n + nchunks - 1) / nchunks).max(1);
+    let chunk_sz = n.div_ceil(nchunks).max(1);
 
     type LocalResult = Vec<(u128, f64, usize, usize)>; // (key, sum, count, first_row)
     let locals: Vec<LocalResult> = (0..nchunks)

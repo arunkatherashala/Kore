@@ -93,7 +93,7 @@ pub fn gemm(
             for j in 0..n {
                 sum += a.get(i, j) * b.get(j, jk);
             }
-            *c_val = alpha * sum + *c_val;
+            *c_val += alpha * sum;
         });
     } else {
         // General case

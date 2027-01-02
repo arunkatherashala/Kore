@@ -335,20 +335,14 @@ pub fn coord_bind_addr() -> String {
 
 /// Use worker-local tables (register once, SQL-only tasks). Default ON.
 pub fn cluster_local_tables() -> bool {
-    match std::env::var("KORE_CLUSTER_LOCAL") {
-        Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
-        _ => true,
-    }
+    !matches!(std::env::var("KORE_CLUSTER_LOCAL"), Ok(v) if v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
 /// Use true worker↔worker network shuffle instead of coord-side repartition.
 /// Default OFF for now (opt in with `KORE_NET_SHUFFLE=1`) since Phase 9 is
 /// newer than the coord-side path and we roll it out behind a flag.
 pub fn network_shuffle_enabled() -> bool {
-    match std::env::var("KORE_NET_SHUFFLE") {
-        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => true,
-        _ => false,
-    }
+    matches!(std::env::var("KORE_NET_SHUFFLE"), Ok(v) if v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// Worker task listener bind (default loopback). The task protocol has no
@@ -374,7 +368,7 @@ pub fn partition_block(block: DataBlock, n: usize) -> Vec<DataBlock> {
         return vec![block];
     }
     let rows = block.num_rows;
-    let chunk = (rows + n - 1) / n; // ceiling division
+    let chunk = rows.div_ceil(n); // ceiling division
     (0..n)
         .map(|i| {
             let start = i * chunk;

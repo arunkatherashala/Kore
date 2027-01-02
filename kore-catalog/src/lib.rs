@@ -37,13 +37,13 @@ pub struct Histogram {
 
 impl Histogram {
     /// Build an equi-depth histogram from a sorted slice of `f64` values.
-    pub fn build(data: &mut Vec<f64>, n_buckets: usize) -> Self {
+    pub fn build(data: &mut [f64], n_buckets: usize) -> Self {
         if data.is_empty() || n_buckets == 0 {
             return Self { buckets: vec![], total: 0 };
         }
         data.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let total = data.len();
-        let target = (total + n_buckets - 1) / n_buckets;
+        let target = total.div_ceil(n_buckets);
         let mut buckets = Vec::new();
         let mut i = 0;
         while i < total {
@@ -348,7 +348,7 @@ impl Catalog {
             }
             Some(meta) => {
                 let growth = block.num_rows as f64 / meta.row_count.max(1) as f64;
-                if growth > 1.2 || growth < 0.8 {
+                if !(0.8..=1.2).contains(&growth) {
                     self.analyze(table_name, block);
                     true
                 } else {

@@ -150,8 +150,8 @@ impl Transformer for LabelEncoder {
             let mut idx = 0i64;
             for i in 0..data.num_rows {
                 if let kore_core::Value::Str(s) = col.data.get_value(i) {
-                    if !map.contains_key(&s) {
-                        map.insert(s, idx);
+                    if let std::collections::hash_map::Entry::Vacant(e) = map.entry(s) {
+                        e.insert(idx);
                         idx += 1;
                     }
                 }

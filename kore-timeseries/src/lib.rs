@@ -63,6 +63,7 @@ pub struct ARIMAModel {
     d: usize,
     q: usize,
     ar_coeffs: Vec<f64>,
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     ma_coeffs: Vec<f64>,
 }
 

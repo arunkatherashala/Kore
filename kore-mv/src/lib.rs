@@ -150,7 +150,7 @@ impl ViewRegistry {
 
     /// Mark all views that depend on `table_name` as stale (clear cache).
     pub fn invalidate_for_table(&mut self, table_name: &str) {
-        for (_, (def, cache)) in &mut self.views {
+        for (def, cache) in self.views.values_mut() {
             if def.base_tables.contains(&table_name.to_string()) {
                 *cache = None;
                 def.refreshed_at = None;

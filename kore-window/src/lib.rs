@@ -15,6 +15,9 @@
 //! FROM sales
 //! ```
 
+// Style only: index loops stay as written; tuple types are local to one function.
+#![allow(clippy::needless_range_loop, clippy::type_complexity)]
+
 use kore_core::{Column, ColumnData, DataBlock, KoreError};
 use std::collections::HashMap;
 
@@ -282,7 +285,7 @@ fn partition_key(block: &DataBlock, cols: &[String], row: usize) -> String {
         .join("\x00")
 }
 
-fn sort_indices(block: &DataBlock, indices: &mut Vec<usize>, order_by: &[WinOrder]) {
+fn sort_indices(block: &DataBlock, indices: &mut [usize], order_by: &[WinOrder]) {
     use rayon::slice::ParallelSliceMut;
 
     let m = indices.len();
@@ -541,7 +544,7 @@ fn compute_fn_for_partition(
     block: &DataBlock,
     sorted: &[usize],
     func: &WindowFn,
-    result: &mut Vec<f64>,
+    result: &mut [f64],
 ) -> Result<(), KoreError> {
     let m = sorted.len();
 

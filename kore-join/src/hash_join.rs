@@ -50,7 +50,7 @@ unsafe impl<T> Send for SendPtr<T> {}
 unsafe impl<T> Sync for SendPtr<T> {}
 impl<T> Clone for SendPtr<T> {
     fn clone(&self) -> Self {
-        SendPtr(self.0)
+        *self
     }
 }
 impl<T> Copy for SendPtr<T> {}
@@ -103,7 +103,7 @@ impl HashJoin {
         let left_keys = join_keys(left, &cfg.left_key)?;
         let n_left = left.num_rows;
         let n_threads = rayon::current_num_threads();
-        let chunk_sz = ((n_left + n_threads - 1) / n_threads).max(1);
+        let chunk_sz = n_left.div_ceil(n_threads).max(1);
 
         let local_pairs: Vec<Vec<(Option<usize>, Option<usize>)>> = (0..n_threads)
             .into_par_iter()
@@ -423,7 +423,7 @@ impl FlatTable {
             });
         }
         let range = (hi as i128 - lo as i128) as u128 + 1;
-        let direct = range <= (4 * n as u128 + 1024).max(1 << 16).min(1 << 27);
+        let direct = range <= (4 * n as u128 + 1024).clamp(1 << 16, 1 << 27);
         let (np, pshift, pbits, cap, sub);
         if direct {
             let r = range as usize;
@@ -547,7 +547,7 @@ impl FlatTable {
             };
         }
         let range = (hi as i128 - lo as i128) as u128 + 1;
-        if range <= (4 * n as u128 + 1024).max(1 << 16).min(1 << 27) {
+        if range <= (4 * n as u128 + 1024).clamp(1 << 16, 1 << 27) {
             let mut heads = vec![Self::NONE; range as usize];
             for i in (0..n).rev() {
                 if let Some(k) = keys[i] {
@@ -657,11 +657,11 @@ impl std::hash::Hasher for StrHasher {
         (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            self.write_u64(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.write_u64(u64::from_le_bytes(*c));
         }
-        let rem = chunks.remainder();
+        let rem = tail;
         let mut w = 0u64;
         for (i, &b) in rem.iter().enumerate() {
             w |= (b as u64) << (8 * i);

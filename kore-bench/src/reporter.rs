@@ -27,7 +27,7 @@ pub fn print_table(results: &[BenchResult]) {
 pub fn save_json(results: &[BenchResult], path: &str) -> std::io::Result<()> {
     let f = File::create(path)?;
     let mut w = BufWriter::new(f);
-    let json = serde_json::to_string_pretty(results).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let json = serde_json::to_string_pretty(results).map_err(std::io::Error::other)?;
     w.write_all(json.as_bytes())?;
     Ok(())
 }

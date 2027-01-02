@@ -94,6 +94,12 @@ pub struct Tokenizer {
     inv_vocab: HashMap<u32, String>,
 }
 
+impl Default for Tokenizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Tokenizer {
     pub fn new() -> Self {
         let mut vocab = HashMap::new();
@@ -146,7 +152,7 @@ impl LLMInference {
         let mut tokens = Vec::new();
         let input_tokens = self.tokenizer.encode(prompt);
 
-        for i in 0..params.max_tokens {
+        for _i in 0..params.max_tokens {
             let logits = self.forward_pass(&input_tokens)?;
             let token_id = self.sample_token(&logits, params.temperature, params.top_k)?;
             let logprob = logits[token_id as usize];
@@ -178,12 +184,12 @@ impl LLMInference {
 
     // Private methods
 
-    fn forward_pass(&self, tokens: &[u32]) -> Result<Vec<f32>, String> {
+    fn forward_pass(&self, _tokens: &[u32]) -> Result<Vec<f32>, String> {
         // Simplified: return random logits
         Ok((0..self.config.vocab_size).map(|_| rand::random::<f32>()).collect())
     }
 
-    fn sample_token(&self, logits: &[f32], temperature: f32, _top_k: usize) -> Result<u32, String> {
+    fn sample_token(&self, logits: &[f32], _temperature: f32, _top_k: usize) -> Result<u32, String> {
         // Simplified sampling
         let idx = logits
             .iter()

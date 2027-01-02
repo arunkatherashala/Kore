@@ -232,11 +232,11 @@ pub fn may_match(e: &Expr, stats: &dyn Fn(&str) -> Option<ColStats>) -> bool {
                 None => true,
             }
         }
-        Expr::IsNull(x) => match col_name(x).and_then(|c| stats(c)) {
+        Expr::IsNull(x) => match col_name(x).and_then(stats) {
             Some(s) => s.rows > 0 && s.nulls != Some(0),
             None => true,
         },
-        Expr::IsNotNull(x) => match col_name(x).and_then(|c| stats(c)) {
+        Expr::IsNotNull(x) => match col_name(x).and_then(stats) {
             Some(s) => !s.all_null(),
             None => true,
         },

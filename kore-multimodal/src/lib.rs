@@ -32,6 +32,7 @@ pub struct MultimodalEncoder {
     audio_encoder: AudioEncoder,
 }
 
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct TextEncoder {
     vocab_size: usize,
 }
@@ -42,6 +43,7 @@ impl TextEncoder {
     }
 }
 
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct ImageEncoder {
     width: u32,
     height: u32,
@@ -54,6 +56,7 @@ impl ImageEncoder {
     }
 }
 
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct AudioEncoder {
     sample_rate: u32,
 }
@@ -62,6 +65,12 @@ impl AudioEncoder {
     pub fn encode(&self, _audio_data: &[f32]) -> Vec<f32> {
         // Simulate audio encoding
         (0..384).map(|i| (i as f32 / 384.0).tan().abs()).collect()
+    }
+}
+
+impl Default for MultimodalEncoder {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -100,6 +109,12 @@ impl MultimodalEncoder {
 
 pub struct MultimodalAligner {
     embeddings: HashMap<String, MultimodalEmbedding>,
+}
+
+impl Default for MultimodalAligner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MultimodalAligner {

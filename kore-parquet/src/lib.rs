@@ -1401,7 +1401,7 @@ impl ParquetWriter {
             .columns
             .iter()
             .map(|c| {
-                let safe = c.name.replace('.', "_").replace(' ', "_");
+                let safe = c.name.replace(['.', ' '], "_");
                 match &c.data {
                     ColumnData::Int64(_) => format!("OPTIONAL INT64 {};", safe),
                     ColumnData::Float64(_) => format!("OPTIONAL DOUBLE {};", safe),

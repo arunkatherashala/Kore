@@ -37,7 +37,7 @@
 //! For 60 M rows × f64 the on-wire size is:
 //! * this codec:  60 M × 8 + 60 M/8 + ~20 header  ≈ **487.5 MB**
 //! * JSON:         ~1.4 GB (via `serde_json::to_vec` of the equivalent
-//!                          `Vec<Option<f64>>`)
+//!   `Vec<Option<f64>>`)
 //! * `DataBlock` msgpack (Phase 8): comparable to this codec but with the
 //!   Option<T> tag overhead — this codec still ~50 % smaller for numeric-
 //!   heavy columns.

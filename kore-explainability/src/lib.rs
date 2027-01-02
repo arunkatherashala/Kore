@@ -1,5 +1,5 @@
 //! KORE Explainability — Phase 5B: Model Interpretability
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub struct SHAPExplanation {

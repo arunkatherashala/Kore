@@ -16,6 +16,9 @@
 //! lib.kore_session_free(sess)
 //! ```
 
+// Style only: the index loop stays as written.
+#![allow(clippy::needless_range_loop)]
+
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 

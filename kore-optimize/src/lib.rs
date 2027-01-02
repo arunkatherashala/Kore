@@ -209,10 +209,8 @@ impl Optimizer {
             if stmt.scan_limit.is_none() {
                 stmt.scan_limit = Some(limit);
             }
-        } else if stmt.order_by.len() == 1 && !stmt.order_by[0].desc {
-            if stmt.scan_limit.is_none() {
-                stmt.scan_limit = Some(limit);
-            }
+        } else if stmt.order_by.len() == 1 && !stmt.order_by[0].desc && stmt.scan_limit.is_none() {
+            stmt.scan_limit = Some(limit);
         }
     }
 }
@@ -280,10 +278,10 @@ fn fold_expr(expr: &mut Expr) {
         }
         Expr::IsNotNull(inner) => {
             fold_expr(inner);
-            if !matches!(inner.as_ref(), Expr::Null) {
-                if matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)) {
-                    *expr = Expr::Bool(true);
-                }
+            if !matches!(inner.as_ref(), Expr::Null)
+                && matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_))
+            {
+                *expr = Expr::Bool(true);
             }
         }
         _ => {}
@@ -387,7 +385,7 @@ pub fn collect_stats(table_name: &str, block: &kore_core::DataBlock) -> TableSta
                     let max = vals.iter().copied().reduce(f64::max);
                     // Approx distinct (1% sampling)
                     let sample: std::collections::HashSet<u64> =
-                        vals.iter().step_by(100.max(1)).map(|f| f.to_bits()).collect();
+                        vals.iter().step_by(100).map(|f| f.to_bits()).collect();
                     (nulls, min, max, sample.len() * 100)
                 }
                 ColumnData::Int64(v) => {
@@ -395,13 +393,13 @@ pub fn collect_stats(table_name: &str, block: &kore_core::DataBlock) -> TableSta
                     let vals: Vec<i64> = v.iter().filter_map(|x| *x).collect();
                     let min = vals.iter().copied().min().map(|i| i as f64);
                     let max = vals.iter().copied().max().map(|i| i as f64);
-                    let sample: std::collections::HashSet<i64> = vals.iter().step_by(100.max(1)).copied().collect();
+                    let sample: std::collections::HashSet<i64> = vals.iter().step_by(100).copied().collect();
                     (nulls, min, max, sample.len() * 100)
                 }
                 ColumnData::Str(v) => {
                     let nulls = v.iter().filter(|x| x.is_none()).count();
                     let sample: std::collections::HashSet<&str> =
-                        v.iter().step_by(100.max(1)).filter_map(|x| x.as_deref()).collect();
+                        v.iter().step_by(100).filter_map(|x| x.as_deref()).collect();
                     (nulls, None, None, sample.len() * 100)
                 }
                 ColumnData::Bool(v) => {

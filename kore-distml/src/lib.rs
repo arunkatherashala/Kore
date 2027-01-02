@@ -8,6 +8,9 @@
 //! - **Distributed K-Means** — centroid update via two-phase reduce
 //! - **Distributed Gradient Boosting** — feature-parallel tree building
 
+// Style only: index loops in the numeric kernels stay as written.
+#![allow(clippy::needless_range_loop)]
+
 use serde::{Deserialize, Serialize};
 
 // ─── Distributed Linear Regression ───────────────────────────────────────────
@@ -48,7 +51,7 @@ impl DistributedLinearRegressor {
         let d = x[0].len() + 1; // +1 for bias
         self.weights = vec![0.0f64; d];
 
-        let chunk = (n + n_workers - 1) / n_workers;
+        let chunk = n.div_ceil(n_workers);
 
         for _epoch in 0..self.epochs {
             // Simulate gradient aggregation from each worker
@@ -149,7 +152,7 @@ impl DistributedKMeans {
         }
         let n = x.len();
         let d = x[0].len();
-        let chunk = (n + n_workers - 1) / n_workers;
+        let chunk = n.div_ceil(n_workers);
 
         // Initialize centroids with first k points
         self.centroids = x.iter().take(self.k).cloned().collect();

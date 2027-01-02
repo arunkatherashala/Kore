@@ -219,7 +219,7 @@ fn best_split(
                     }
 
                     valid += 1;
-                    if valid % step != 0 {
+                    if !valid.is_multiple_of(step) {
                         continue;
                     }
 
@@ -258,7 +258,7 @@ fn best_split(
                     }
 
                     valid += 1;
-                    if valid % step != 0 {
+                    if !valid.is_multiple_of(step) {
                         continue;
                     }
 

@@ -34,8 +34,8 @@ impl BloomFilter {
         let m = m.max(64);
         // k = (m/n) * ln(2)
         let k = ((m as f64 / expected_items as f64) * std::f64::consts::LN_2).round() as usize;
-        let k = k.max(1).min(15);
-        BloomFilter { bits: vec![0u64; (m + 63) / 64], num_bits: m, k }
+        let k = k.clamp(1, 15);
+        BloomFilter { bits: vec![0u64; m.div_ceil(64)], num_bits: m, k }
     }
 
     fn hashes(&self, key: u64) -> impl Iterator<Item = usize> + '_ {
@@ -61,8 +61,7 @@ impl BloomFilter {
     }
     /// Query a string key.
     pub fn may_contain_str(&self, s: &str) -> bool {
-        self.may_contain(fnv1a_str(s));
-        false || self.may_contain(fnv1a_str(s))
+        self.may_contain(fnv1a_str(s))
     }
 
     /// Estimated false positive rate given the number of insertions.

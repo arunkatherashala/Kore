@@ -1,4 +1,5 @@
 //! KORE Privacy — Phase 5C: Privacy-Preserving ML
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct DifferentialPrivacy {
     epsilon: f32,
     delta: f32,

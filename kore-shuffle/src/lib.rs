@@ -126,7 +126,7 @@ impl RangePartitioner {
     /// Sort block by sort_col, then split into n equal-size partitions.
     pub fn partition(&self, block: &DataBlock) -> Result<Vec<DataBlock>, KoreError> {
         let sorted = block.sort_by(&self.sort_col, self.ascending)?;
-        let chunk = (sorted.num_rows + self.n_partitions - 1) / self.n_partitions;
+        let chunk = sorted.num_rows.div_ceil(self.n_partitions);
         let parts = (0..self.n_partitions)
             .map(|p| {
                 let start = p * chunk;

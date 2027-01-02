@@ -30,14 +30,14 @@ impl<T: Copy + Default> ArrowArray<T> {
     /// Create a non-nullable array (all bits set, no validity overhead in logic).
     pub fn non_null(values: Vec<T>) -> Self {
         let len = values.len();
-        let nbytes = (len + 7) / 8;
+        let nbytes = len.div_ceil(8);
         Self { values, validity: vec![0xFF; nbytes], len }
     }
 
     /// Create from an Option vec — converts existing KORE format.
     pub fn from_option_vec(v: &[Option<T>]) -> Self {
         let len = v.len();
-        let nbytes = (len + 7) / 8;
+        let nbytes = len.div_ceil(8);
         let mut validity = vec![0u8; nbytes];
         let values: Vec<T> = v
             .iter()
@@ -87,7 +87,7 @@ pub struct ArrowStringArray {
 impl ArrowStringArray {
     pub fn from_option_vec(v: &[Option<String>]) -> Self {
         let len = v.len();
-        let nbytes = (len + 7) / 8;
+        let nbytes = len.div_ceil(8);
         let mut validity = vec![0u8; nbytes];
         let mut offsets = Vec::with_capacity(len + 1);
         let mut data = Vec::new();

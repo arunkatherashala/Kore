@@ -333,7 +333,7 @@ impl DeltaTable {
             return Ok(self.version);
         }
 
-        let filtered = current.select_rows(&keep);
+        let filtered = current.select_rows(keep);
         let new_version = self.version + 1;
 
         let mut actions: Vec<Action> = self
@@ -545,10 +545,8 @@ impl DeltaTable {
         let mut source_keys: HashSet<i64> = HashSet::new();
         if let Some(col) = source.columns.get(key_idx_source) {
             if let ColumnData::Int64(vals) = &col.data {
-                for v in vals {
-                    if let Some(k) = v {
-                        source_keys.insert(*k);
-                    }
+                for k in vals.iter().flatten() {
+                    source_keys.insert(*k);
                 }
             }
         }

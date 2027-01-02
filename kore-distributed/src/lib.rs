@@ -171,7 +171,7 @@ impl DistributedExecutor {
     fn distributed_group_by(&self, sql: &str, data: DataBlock) -> Result<DataBlock, String> {
         let n = data.num_rows;
         let t = self.num_workers;
-        let chunk = ((n + t - 1) / t).max(1);
+        let chunk = n.div_ceil(t).max(1);
 
         // PHASE 1: Each worker runs the FULL SQL on its slice (filter + local GROUP BY)
         // This is the key optimization: instead of returning raw rows, each worker
@@ -228,7 +228,7 @@ impl DistributedExecutor {
     fn distributed_global_agg(&self, sql: &str, data: DataBlock) -> Result<DataBlock, String> {
         let n = data.num_rows;
         let t = self.num_workers;
-        let chunk = ((n + t - 1) / t).max(1);
+        let chunk = n.div_ceil(t).max(1);
 
         // Each worker runs full SQL on its slice → tiny aggregated result (1 row).
         // Worker errors propagate (see distributed_group_by).
@@ -270,7 +270,7 @@ impl DistributedExecutor {
     fn distributed_filter(&self, sql: &str, data: DataBlock) -> Result<DataBlock, String> {
         let n = data.num_rows;
         let t = self.num_workers;
-        let chunk = ((n + t - 1) / t).max(1);
+        let chunk = n.div_ceil(t).max(1);
 
         let results: Vec<Result<DataBlock, String>> = (0..t)
             .into_par_iter()
@@ -695,11 +695,7 @@ fn extract_agg_and_alias(proj: &str) -> Option<(String, Option<String>)> {
         if let Some(_pos) = proj_lower.find(f) {
             let func = f.trim_end_matches('(').to_uppercase();
             // Find alias after AS or at end
-            let alias = if let Some(as_pos) = proj_lower.rfind(" as ") {
-                Some(proj[as_pos + 4..].trim().to_string())
-            } else {
-                None
-            };
+            let alias = proj_lower.rfind(" as ").map(|as_pos| proj[as_pos + 4..].trim().to_string());
             return Some((func, alias));
         }
     }
@@ -716,10 +712,7 @@ pub(crate) fn rewrite_table_name(sql: &str, new_name: &str) -> String {
     let lower = sql.to_lowercase();
     if let Some(from_pos) = lower.find(" from ") {
         let after_from = from_pos + 6;
-        let table_end = sql[after_from..]
-            .find(|c: char| c == ' ' || c == '\n' || c == '\r')
-            .map(|p| after_from + p)
-            .unwrap_or(sql.len());
+        let table_end = sql[after_from..].find([' ', '\n', '\r']).map(|p| after_from + p).unwrap_or(sql.len());
         format!("{} {} {}", &sql[..from_pos], "FROM", new_name) + &sql[table_end..]
     } else {
         sql.to_string()

@@ -7,10 +7,8 @@
 //! - <10ms queries over 1B vectors
 //! - 50-200× speedup vs linear scan
 
-use ndarray::{Array1, Array2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use uuid::Uuid;
 
 /// Vector with metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +51,7 @@ impl DistanceMetric {
 
 /// HNSW Index Node (Hierarchical Navigable Small World)
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 struct HNSWNode {
     vector_id: String,
     neighbors: Vec<Vec<String>>, // neighbors[layer]
@@ -60,6 +59,7 @@ struct HNSWNode {
 }
 
 /// Vector Database with HNSW indexing
+#[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
 pub struct VectorDB {
     vectors: HashMap<String, Vector>,
     hnsw_nodes: HashMap<String, HNSWNode>,
@@ -106,12 +106,12 @@ impl VectorDB {
     }
 
     /// Search for k nearest neighbors
-    pub fn search(&self, query: &[f32], k: usize, ef: usize) -> Result<Vec<(String, f32)>, String> {
+    pub fn search(&self, query: &[f32], k: usize, _ef: usize) -> Result<Vec<(String, f32)>, String> {
         if self.vectors.is_empty() {
             return Ok(Vec::new());
         }
 
-        let entry_point = self.entry_point.as_ref().ok_or("No vectors in index")?.clone();
+        let _entry_point = self.entry_point.as_ref().ok_or("No vectors in index")?.clone();
 
         let mut candidates: Vec<(String, f32)> = Vec::new();
 
@@ -184,7 +184,7 @@ impl EmbeddingModel {
     }
 
     /// Generate embedding (stub - would call actual ML model)
-    pub fn embed(&self, text: &str) -> Vec<f32> {
+    pub fn embed(&self, _text: &str) -> Vec<f32> {
         // In production: call Sentence-Transformers, OpenAI, etc.
         // For now: random embedding
         (0..self.dimension).map(|_| rand::random::<f32>()).collect()

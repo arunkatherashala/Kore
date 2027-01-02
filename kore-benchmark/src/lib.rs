@@ -483,6 +483,12 @@ pub struct BenchmarkComparison {
     pub results: Vec<BenchmarkResult>,
 }
 
+impl Default for BenchmarkComparison {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BenchmarkComparison {
     pub fn new() -> Self {
         Self { results: vec![] }

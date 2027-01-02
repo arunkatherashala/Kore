@@ -211,8 +211,8 @@ impl AqeOptimizer {
         let Some(s) = self.stats.get(stage_id) else { return 200 }; // Spark default
                                                                     // Aim for ~64 MB per partition
         let target_bytes = 64 * 1024 * 1024_usize;
-        let n = (s.size_bytes + target_bytes - 1) / target_bytes;
-        n.max(1).min(2000)
+        let n = s.size_bytes.div_ceil(target_bytes);
+        n.clamp(1, 2000)
     }
 
     /// Produce an optimisation decision for the given stage.
@@ -237,7 +237,7 @@ impl AqeOptimizer {
     /// List all recorded stage IDs sorted by size (largest first).
     pub fn stages_by_size(&self) -> Vec<(&str, usize)> {
         let mut v: Vec<_> = self.stats.iter().map(|(id, s)| (id.as_str(), s.size_bytes)).collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
         v
     }
 }

@@ -5,6 +5,9 @@
 //!   • Broadcast Join   — broadcast the smaller side; ideal when one side fits in memory
 //!   • Sort-Merge Join  — O(n log n + m log m); handles arbitrarily large tables
 
+// Style only: index loops in the numeric kernels stay as written.
+#![allow(clippy::needless_range_loop)]
+
 pub mod broadcast_join;
 pub mod hash_join;
 pub mod key;

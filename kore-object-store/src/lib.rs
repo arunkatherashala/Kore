@@ -132,7 +132,7 @@ impl ObjectStore for LocalStore {
         let p = self.resolve(path);
         let mut f = std::fs::File::open(&p).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;
         let size = f.metadata().map_err(|e| KoreError::InvalidArgument(e.to_string()))?.len();
-        if start.checked_add(len as u64).map_or(true, |e| e > size) {
+        if start.checked_add(len as u64).is_none_or(|e| e > size) {
             return Err(KoreError::InvalidArgument(format!("range {start}+{len} past end of {path} ({size} bytes)")));
         }
         f.seek(SeekFrom::Start(start)).map_err(|e| KoreError::InvalidArgument(e.to_string()))?;

@@ -3,6 +3,9 @@
 //! All algorithms work on raw `&[Vec<f64>]` feature matrices and implement
 //! the `kore_core::Estimator` trait for DataBlock compatibility.
 
+// Style only: the index loop stays as written.
+#![allow(clippy::needless_range_loop)]
+
 pub mod knn;
 pub mod linear;
 pub mod logistic;

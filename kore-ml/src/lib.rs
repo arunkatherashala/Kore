@@ -235,6 +235,12 @@ pub struct VotingEnsemble {
     pub weights: Vec<f64>,   // Voting weights
 }
 
+impl Default for VotingEnsemble {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VotingEnsemble {
     pub fn new() -> Self {
         Self { models: vec![], weights: vec![] }

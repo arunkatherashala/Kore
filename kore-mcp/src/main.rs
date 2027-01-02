@@ -249,7 +249,7 @@ fn load_csv_to_block(path: &str) -> Result<DataBlock, String> {
     // Infer types and build columns
     let columns: Vec<Column> = header
         .iter()
-        .zip(raw.into_iter())
+        .zip(raw)
         .map(|(name, vals)| {
             // Try i64
             let all_int = vals.iter().all(|v| v.as_deref().map(|s| s.parse::<i64>().is_ok()).unwrap_or(true));

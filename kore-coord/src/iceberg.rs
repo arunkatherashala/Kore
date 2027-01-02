@@ -306,7 +306,7 @@ fn read_deletes(
     let next = AtomicUsize::new(0);
     let acc: Mutex<HashMap<usize, Vec<u64>>> = Mutex::new(HashMap::new());
     let first_err: Mutex<Option<KoreError>> = Mutex::new(None);
-    let cols = vec!["file_path".to_string(), "pos".to_string()];
+    let cols = ["file_path".to_string(), "pos".to_string()];
     std::thread::scope(|s| {
         for _ in 0..opts.threads.clamp(1, 1024).min(todo.len()) {
             s.spawn(|| loop {

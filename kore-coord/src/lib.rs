@@ -9,6 +9,9 @@
 //!
 //! This mirrors Apache Spark's Driver + ClusterManager roles.
 
+// Style only: operator entry points pass their state as plain arguments and tuples.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 mod analyze;
 pub mod cloud;
 pub mod dag;
@@ -408,7 +411,7 @@ async fn send_task(
 
     match KoreFrame::read(&mut conn).await? {
         KoreMsg::TaskResult { result, .. } => Ok(result),
-        KoreMsg::TaskError { message, .. } => Err(std::io::Error::new(std::io::ErrorKind::Other, message)),
+        KoreMsg::TaskError { message, .. } => Err(std::io::Error::other(message)),
         other => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("unexpected: {:?}", other))),
     }
 }

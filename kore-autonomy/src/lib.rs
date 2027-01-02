@@ -3,6 +3,12 @@ pub struct AutonomousOptimizer {
     query_cost: f32,
 }
 
+impl Default for AutonomousOptimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AutonomousOptimizer {
     pub fn new() -> Self {
         AutonomousOptimizer { query_cost: 1.0 }

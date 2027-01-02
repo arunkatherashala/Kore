@@ -29,6 +29,7 @@ pub struct FinetuneConfig {
 
 pub struct LoRAAdapter {
     rank: usize,
+    #[allow(dead_code)] // set by the constructor, not read yet: the feature is unfinished
     alpha: f32,
     weight_a: Vec<Vec<f32>>,
     weight_b: Vec<Vec<f32>>,
@@ -49,7 +50,7 @@ impl LoRAAdapter {
         let mut output = vec![0.0; self.weight_b[0].len()];
 
         // Simplified: linear combination
-        for (i, &val) in x.iter().enumerate() {
+        for &val in x.iter() {
             for (j, _) in self.weight_b.iter().enumerate() {
                 output[j] += val * 0.1; // Simplified
             }

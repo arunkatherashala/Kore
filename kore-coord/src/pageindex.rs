@@ -286,7 +286,9 @@ fn rg_ranges(t: &LazyParquetTable, pred: &Pred<'_>, rg: usize, n: u64, fcols: &[
         })
         .collect();
     if cols.is_empty() {
-        return vec![0..n];
+        #[allow(clippy::single_range_in_vec_init)] // one page range covering every row
+        let all = vec![0..n];
+        return all;
     }
     let mut bounds: Vec<u64> = cols.iter().flat_map(|c| c.3.iter().map(|p| p.first_row)).filter(|&r| r < n).collect();
     bounds.push(n);

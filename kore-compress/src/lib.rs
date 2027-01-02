@@ -57,8 +57,7 @@ impl DictEncoded {
         let orig_bytes: usize = self
             .codes
             .iter()
-            .enumerate()
-            .map(|(_i, x)| x.as_ref().and_then(|&c| self.dict.get(c as usize)).map(|s| s.len() + 8).unwrap_or(8))
+            .map(|x| x.as_ref().and_then(|&c| self.dict.get(c as usize)).map(|s| s.len() + 8).unwrap_or(8))
             .sum();
         let comp_bytes = self.dict.iter().map(|s| s.len()).sum::<usize>() + self.codes.len() * 4; // 4 bytes per code
         if comp_bytes == 0 {
@@ -139,10 +138,10 @@ impl BitPacked {
     }
 
     pub fn pack(values: &[u64], bits: u8) -> Self {
-        let bits = bits.max(1).min(63);
+        let bits = bits.clamp(1, 63);
         let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
         let total_bits = values.len() * bits as usize;
-        let n_words = (total_bits + 63) / 64;
+        let n_words = total_bits.div_ceil(64);
         let mut packed = vec![0u64; n_words];
         for (i, &v) in values.iter().enumerate() {
             let bit_pos = i * bits as usize;
@@ -217,7 +216,7 @@ pub struct CompressedBlock {
 
 /// Automatically compress a DataBlock — choose the best codec per column.
 pub fn auto_compress(block: &DataBlock) -> CompressedBlock {
-    let columns = block.columns.iter().map(|col| compress_column(col)).collect();
+    let columns = block.columns.iter().map(compress_column).collect();
     CompressedBlock { num_rows: block.num_rows, columns }
 }
 

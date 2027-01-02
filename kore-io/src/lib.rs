@@ -722,10 +722,7 @@ impl NdJsonReader {
         }
 
         // Collect all keys
-        let keys: Vec<String> = {
-            let seen = indexmap_like(&records);
-            seen
-        };
+        let keys: Vec<String> = { indexmap_like(&records) };
 
         let n = records.len();
         let mut columns: Vec<Column> = Vec::new();

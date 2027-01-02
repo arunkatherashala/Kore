@@ -105,11 +105,13 @@ fn extract_group_keys(lower: &str) -> Vec<String> {
         .next()
         .unwrap_or("")
         .split(',')
-        .map(|s| s.trim().split_whitespace().next().unwrap_or("").to_string())
+        .map(|s| s.split_whitespace().next().unwrap_or("").to_string())
         .filter(|s| !s.is_empty())
         .collect()
 }
 
+// Unfinished: the replacement equals the original, so the SQL is returned unchanged.
+#[allow(clippy::no_effect_replace)]
 fn rewrite_table(sql: &str, table_name: &str) -> String {
     if sql.to_lowercase().contains("from data") {
         return sql.to_string();
