@@ -117,6 +117,7 @@ mod senses;
 #[cfg(test)]
 mod world_t_demo;
 mod authorize;
+mod voice_devices;
 mod chat;
 mod chat_tools;
 mod vpr;
