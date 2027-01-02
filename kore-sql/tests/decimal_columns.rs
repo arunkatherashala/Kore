@@ -188,3 +188,13 @@ fn sum_of_decimal_products_is_exact() {
         assert_eq!(nums(&c, "SELECT k, SUM(price) AS r FROM l GROUP BY k ORDER BY k", 1).len(), 3);
     }
 }
+
+/// Window ORDER BY over many rows and partitions (the parallel window paths).
+#[test]
+fn large_window_order_is_by_value() {
+    let (c, rows) = lines(300_000);
+    let sql = "SELECT k, price FROM (SELECT k, price, ROW_NUMBER() OVER (PARTITION BY k ORDER BY price DESC) AS r \
+               FROM l) q WHERE r = 1 ORDER BY k";
+    let top: Vec<Option<i64>> = (0..3).map(|g| rows.iter().filter(|r| r.2 == g).map(|r| r.0).max()).collect();
+    assert_eq!(col(&c, sql, 1), want(&top));
+}
