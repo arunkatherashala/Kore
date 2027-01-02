@@ -66,7 +66,10 @@ fn actual() -> String {
     ];
     for (name, b) in &blocks {
         line(&mut out, &format!("v2/{name}"), &KoreWriter::to_bytes(b));
-        line(&mut out, &format!("v2ver/{name}"), &KoreWriter::to_bytes_versioned(b, 3)[..]);
+        let mut ver = KoreWriter::to_bytes_versioned(b, 3);
+        let ts = ver.len() - 24;
+        ver[ts..ts + 8].fill(0); // the snapshot holds the clock
+        line(&mut out, &format!("v2ver/{name}"), &ver);
         line(&mut out, &format!("v3auto/{name}"), &KoreWriter::to_bytes_with(b, &WriteOptions::auto()).unwrap());
         line(&mut out, &format!("v3plain/{name}"), &KoreWriter::to_bytes_with(b, &WriteOptions::plain()).unwrap());
         line(&mut out, &format!("rules/{name}"), &rules::write(b, &RuleOptions::default()).unwrap());
