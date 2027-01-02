@@ -1224,9 +1224,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let grouped = !stmt.group_by.is_empty()
         || !stmt.group_exprs.is_empty()
         || items.iter().any(|i| has_agg_in(&i.expr))
-        || having.as_ref().is_some_and(&has_agg_in)
+        || having.as_ref().is_some_and(has_agg_in)
         || order_exprs.iter().any(&has_agg_in)
-        || qualify.as_ref().is_some_and(&has_agg_in);
+        || qualify.as_ref().is_some_and(has_agg_in);
 
     // ── window definitions resolved ──
     let resolve_windows = |e: &Expr| -> Result<Expr, KoreError> {
