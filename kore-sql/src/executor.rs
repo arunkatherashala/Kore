@@ -39,6 +39,8 @@ pub struct KqlContext {
     views: HashMap<String, String>,
     /// User-defined functions (stored as Arc for Clone-ability)
     udfs: HashMap<String, std::sync::Arc<dyn Fn(&[ExprVal]) -> ExprVal + Send + Sync>>,
+    /// Columns that were DECIMAL in their source, per table (see `mark_decimal_columns`).
+    decimal_columns: HashMap<String, Vec<String>>,
     /// Row count stats collected on register
     stats: HashMap<String, usize>,
     /// Soft working-memory budget (bytes) for ORDER BY / GROUP BY / JOIN.
@@ -142,6 +144,12 @@ impl KqlContext {
         self.register_raw(name, crate::general::unqualify_registered(block));
     }
 
+    /// Record which columns of `table` were DECIMAL in their source (they travel as fixed-scale text).
+    /// Call after registering the table; registering it again drops the record.
+    pub fn mark_decimal_columns(&mut self, table: &str, columns: &[String]) {
+        self.decimal_columns.insert(table.to_string(), columns.to_vec());
+    }
+
     /// `register` keeping the column names exactly as given: the engine's own intermediate tables
     /// (grouping sets, LATERAL VIEW, the outer row of a correlated subquery) are read back by their
     /// qualified names.
@@ -151,6 +159,7 @@ impl KqlContext {
         if !self.sources.is_empty() {
             self.sources.remove(&n);
         }
+        self.decimal_columns.remove(&n);
         self.tables.insert(n.clone(), crate::dateaccel::arc(block));
         self.stats.insert(n, row_count);
     }
