@@ -1022,7 +1022,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
                 if let (true, Some(j)) = (plain, j) {
                     // drop only on a definite failure: NULL and NaN stay for the outer WHERE to decide
                     let fails = |v: &V| -> bool {
-                        let x = match v { V::Int(i) => *i as f64, V::Float(f) if !f.is_nan() => *f, _ => return false };
+                        let x = match v { V::Int(i) if !k.is_nan() => *i as f64, V::Float(f) if !f.is_nan() && !k.is_nan() => *f, _ => return false };
                         !match op { BinOpKind::Gt => x > k, BinOpKind::Ge => x >= k, BinOpKind::Lt => x < k, BinOpKind::Le => x <= k, _ => true }
                     };
                     let keep: Vec<usize> = (0..ng).into_par_iter().filter(|&g| !fails(&vals[j][g])).collect();

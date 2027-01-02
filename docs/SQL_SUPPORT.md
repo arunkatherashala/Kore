@@ -99,6 +99,20 @@ catalog or tables). `query` also answers `SHOW TABLES`, `DESCRIBE t` and `EXPLAI
 | UDFs registered from Rust (`register_udf`) | supported | |
 | Unknown function names | error | never silently NULL |
 
+## DOUBLE comparisons: NaN and -0.0
+
+One rule everywhere, as in Spark and DuckDB:
+
+* NaN = NaN is true, whatever the NaN's sign or payload.
+* NaN is greater than every other value, including `+Infinity`.
+* `-0.0 = 0.0`.
+* NULL stays unknown.
+
+It covers `= <> < <= > >= <=>`, BETWEEN, IN / NOT IN, the CASE operand, MIN / MAX, ORDER BY, GROUP BY, DISTINCT,
+JOIN ON (equality and other conditions, ASOF included) and min/max statistics pruning
+(`kore-sql/tests/nan_compare.rs`). One limit: `kore_store::rowgroups::matching_groups` (a library call that the SQL
+engine does not make) still prunes float groups by statistics that leave NaN out.
+
 ## Known semantic differences (accepted, so be aware)
 
 * There is no DECIMAL column type: a decimal is a double when that is exact at its scale, otherwise exact decimal text. Literals, `+ - *`, SUM / AVG and CAST are exact; DOUBLE columns stay IEEE.

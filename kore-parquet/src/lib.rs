@@ -73,8 +73,10 @@ impl ParquetFilter {
         match self {
             ParquetFilter::Eq(_, val) => val < col_min || val > col_max,
             ParquetFilter::Lt(_, val) => col_min >= val,
-            ParquetFilter::Gt(_, val) => col_max <= val,
-            ParquetFilter::Between(_, lo, hi) => col_min > hi || col_max < lo,
+            // float min / max leave NaN out and NaN is above every number, so a float maximum cannot rule out `>`
+            ParquetFilter::Gt(_, val) => !matches!(col_max, ParquetValue::Float(_)) && col_max <= val,
+            ParquetFilter::Between(_, lo, hi) => col_min > hi
+                || (col_max < lo && !matches!(hi, ParquetValue::Float(h) if h.is_nan())),
             ParquetFilter::In(_, vals) => vals.iter().all(|v| v < col_min || v > col_max),
         }
     }

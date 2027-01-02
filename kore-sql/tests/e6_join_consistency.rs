@@ -64,13 +64,13 @@ fn cross_type_join_is_stricter_than_the_predicate() {
     assert_eq!(run(&Int(1), &Str("x".into())).2, 0);
 }
 
-/// Known predicate gaps (not changed here): the column-to-column filter compares through f64 / IEEE, so it says
-/// NaN <> NaN and 2^53+1 = 2^53.0. The join is exact and NaN = NaN, like GROUP BY.
+/// Known predicate gaps (not changed here): the column-to-column filter compares through f64, so it says
+/// 2^53+1 = 2^53.0. The join is exact. (NaN = NaN in the filter too since docs/reviews/NAN_COMPARE_EXIT.md.)
 #[test]
 fn nan_and_above_2_53_join_exactly_while_the_column_predicate_does_not() {
     use Value::{Float, Int};
     let nan = || Float(f64::NAN);
-    assert_eq!(run(&nan(), &nan()), (1, 1, 0));
+    assert_eq!(run(&nan(), &nan()), (1, 1, 1));
     let f = (1i64 << 53) as f64;
     assert_eq!(run(&Int((1 << 53) + 1), &Float(f)), (0, 0, 1));
 }

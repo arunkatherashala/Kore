@@ -4370,7 +4370,7 @@ impl KeyCol<'_> {
     #[inline(always)]
     fn bits(&self, r: usize) -> Option<u64> {
         let f = match self { KeyCol::I(v) => v[r].map(|x| x as f64), KeyCol::F(v) => v[r], KeyCol::O(v) => v[r] }?;
-        Some(if f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() })
+        Some(float_key(f))
     }
     /// `exact`: both sides of the comparison are BIGINT columns, so the raw integer is the key (an f64 would merge
     /// distinct values above 2^53).
@@ -5035,8 +5035,8 @@ fn decorrelate_expr(
                                         AggFunc::Sum   => vs.iter().sum(),
                                         AggFunc::Avg   => if vs.is_empty() { 0.0 } else { vs.iter().sum::<f64>() / vs.len() as f64 },
                                         AggFunc::Count => vs.len() as f64,
-                                        AggFunc::Min   => vs.iter().cloned().fold(f64::MAX, f64::min),
-                                        AggFunc::Max   => vs.iter().cloned().fold(f64::MIN, f64::max),
+                                        AggFunc::Min   => vs.iter().cloned().min_by(|a, b| crate::scalar::f64_cmp(*a, *b)).unwrap_or(f64::MAX),
+                                        AggFunc::Max   => vs.iter().cloned().max_by(|a, b| crate::scalar::f64_cmp(*a, *b)).unwrap_or(f64::MIN),
                                         _ => 0.0,
                                     };
                                     lookup.insert(k.clone(), agg * factor);
@@ -5313,8 +5313,8 @@ fn correlated_scalar_values(outer: &DataBlock, sq: &SelectStmt, ctx: &KqlContext
             acc.count += 1;
             if let Some(x) = to_f64(&v) {
                 acc.sum += x;
-                acc.min = Some(acc.min.map_or(x, |m| m.min(x)));
-                acc.max = Some(acc.max.map_or(x, |m| m.max(x)));
+                acc.min = Some(acc.min.map_or(x, |m| if crate::scalar::f64_lt(x, m) { x } else { m }));
+                acc.max = Some(acc.max.map_or(x, |m| if crate::scalar::f64_lt(m, x) { x } else { m }));
             }
         }
     }
@@ -5376,7 +5376,7 @@ fn corr_accumulate(
         let nf = funcs.len();
         #[derive(Clone)]
         struct FAcc { sum: f64, count: u64, min: f64, max: f64 }
-        let init = FAcc { sum: 0.0, count: 0, min: f64::INFINITY, max: f64::NEG_INFINITY };
+        let init = FAcc { sum: 0.0, count: 0, min: f64::NAN, max: f64::NEG_INFINITY };
         // one BIGINT key with a modest value range: a flat key -> slot table instead of hashing every inner row
         let direct: Option<(i64, Vec<u32>)> = if ik.len() == 1 && exact[0] && ns > 0 && !crate::testing::no_subq_direct() {
             let (mut lo, mut hi) = (i64::MAX, i64::MIN);
@@ -5419,8 +5419,8 @@ fn corr_accumulate(
                         let acc = &mut st[base + j];
                         acc.count += 1;
                         acc.sum += x;
-                        if x < acc.min { acc.min = x; }
-                        if x > acc.max { acc.max = x; }
+                        if crate::scalar::f64_lt(x, acc.min) { acc.min = x; }
+                        if crate::scalar::f64_lt(acc.max, x) { acc.max = x; }
                     }
                 }
             }
@@ -5432,8 +5432,8 @@ fn corr_accumulate(
                 if p.count == 0 { continue; }
                 m.count += p.count;
                 m.sum += p.sum;
-                if p.min < m.min { m.min = p.min; }
-                if p.max > m.max { m.max = p.max; }
+                if crate::scalar::f64_lt(p.min, m.min) { m.min = p.min; }
+                if crate::scalar::f64_lt(m.max, p.max) { m.max = p.max; }
             }
         }
         let cols: Vec<Column> = funcs.iter().enumerate().map(|(j, func)| {
@@ -6281,11 +6281,12 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                 if let Some(threshold) = lit_f64!(lit_expr) {
                     let cmp = |col_val: f64, thresh: f64, op: &BinOpKind, flip: bool| -> bool {
                         let (a, b) = if flip { (thresh, col_val) } else { (col_val, thresh) };
+                        use crate::scalar::{f64_eq, f64_le, f64_lt};
                         match op {
-                            BinOpKind::Gt => a > b,  BinOpKind::Ge => a >= b,
-                            BinOpKind::Lt => a < b,  BinOpKind::Le => a <= b,
-                            BinOpKind::Eq => (a - b).abs() < 1e-10,
-                            BinOpKind::Ne => (a - b).abs() >= 1e-10,
+                            BinOpKind::Gt => f64_lt(b, a),  BinOpKind::Ge => f64_le(b, a),
+                            BinOpKind::Lt => f64_lt(a, b),  BinOpKind::Le => f64_le(a, b),
+                            BinOpKind::Eq => f64_eq(a, b),
+                            BinOpKind::Ne => !f64_eq(a, b),
                             _ => false,
                         }
                     };
@@ -6434,7 +6435,7 @@ pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
                             (ExprVal::Str(a),   ExprVal::Str(b))   => a == b,
                             (ExprVal::Bool(a),  ExprVal::Bool(b))  => a == b,
                             _ => match (num_only(&lhs), num_only(&rhs)) {
-                                (Some(a), Some(b)) => a == b,
+                                (Some(a), Some(b)) => crate::scalar::f64_eq(a, b),
                                 _ => false,
                             },
                         };
@@ -6791,14 +6792,7 @@ fn eval_binop(op: &BinOpKind, l: ExprVal, r: ExprVal) -> ExprVal {
     match op {
         BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => {
             // exact on integers, numeric when one side is a number and the other a numeric string
-            let ord = match (&l, &r) {
-                (ExprVal::Float(a), ExprVal::Float(b)) if a.is_nan() || b.is_nan() => {
-                    // NaN = NaN is true in Spark and NaN sorts above every number
-                    Some(match (a.is_nan(), b.is_nan()) { (true, true) => Equal, (true, false) => Greater, _ => Less })
-                }
-                _ => crate::scalar::cmp_vals(&l, &r),
-            };
-            return match ord {
+            return match crate::scalar::cmp_vals(&l, &r) {
                 None => ExprVal::Null,
                 Some(o) => ExprVal::Bool(match op {
                     BinOpKind::Eq => o == Equal,
@@ -8181,8 +8175,8 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                 }
                 AggFunc::Sum => if vals.is_empty() { None } else { Some(vals.iter().sum()) },
                 AggFunc::Avg => if vals.is_empty() { None } else { Some(vals.iter().sum::<f64>() / vals.len() as f64) },
-                AggFunc::Min => vals.iter().copied().reduce(f64::min),
-                AggFunc::Max => vals.iter().copied().reduce(f64::max),
+                AggFunc::Min => vals.iter().copied().min_by(|a, b| crate::scalar::f64_cmp(*a, *b)),
+                AggFunc::Max => vals.iter().copied().max_by(|a, b| crate::scalar::f64_cmp(*a, *b)),
                 AggFunc::Stddev => {
                     if vals.len() < 2 { None } else {
                         let mean = vals.iter().sum::<f64>() / vals.len() as f64;
@@ -8198,7 +8192,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                 }
                 AggFunc::Median => {
                     if vals.is_empty() { None } else {
-                        let mut s = vals.clone(); s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        let mut s = vals.clone(); s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                         let m = s.len() / 2;
                         if s.len() % 2 == 0 { Some((s[m-1] + s[m]) / 2.0) } else { Some(s[m]) }
                     }
@@ -8206,7 +8200,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                 AggFunc::Percentile { p } => {
                     let pct: f64 = p.parse().unwrap_or(0.5);
                     if vals.is_empty() { None } else {
-                        let mut s = vals.clone(); s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        let mut s = vals.clone(); s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                         let idx = ((s.len() - 1) as f64 * pct) as usize;
                         Some(s[idx.min(s.len()-1)])
                     }
@@ -8505,8 +8499,8 @@ pub(crate) fn group_by_agg_ex(
                                 }
                                 AggFunc::Sum   => if vals.is_empty() { None } else { Some(vals.iter().sum()) },
                                 AggFunc::Avg   => if vals.is_empty() { None } else { Some(vals.iter().sum::<f64>() / vals.len() as f64) },
-                                AggFunc::Min   => vals.iter().copied().reduce(f64::min),
-                                AggFunc::Max   => vals.iter().copied().reduce(f64::max),
+                                AggFunc::Min   => vals.iter().copied().min_by(|a, b| crate::scalar::f64_cmp(*a, *b)),
+                                AggFunc::Max   => vals.iter().copied().max_by(|a, b| crate::scalar::f64_cmp(*a, *b)),
                                 AggFunc::Stddev => {
                                     if vals.len() < 2 { None } else {
                                         let mean = vals.iter().sum::<f64>() / vals.len() as f64;
@@ -8522,7 +8516,7 @@ pub(crate) fn group_by_agg_ex(
                                 }
                                 AggFunc::Median => {
                                     if vals.is_empty() { None } else {
-                                        let mut s = vals.clone(); s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                                        let mut s = vals.clone(); s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                                         let m = s.len() / 2;
                                         if s.len() % 2 == 0 { Some((s[m-1] + s[m]) / 2.0) } else { Some(s[m]) }
                                     }
@@ -8530,7 +8524,7 @@ pub(crate) fn group_by_agg_ex(
                                 AggFunc::Percentile { p } => {
                                     let pct: f64 = p.parse().unwrap_or(0.5);
                                     if vals.is_empty() { None } else {
-                                        let mut s = vals.clone(); s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                                        let mut s = vals.clone(); s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                                         let idx = ((s.len() - 1) as f64 * pct) as usize;
                                         Some(s[idx.min(s.len()-1)])
                                     }
@@ -10766,7 +10760,7 @@ mod like_bench {
                           ("iterative  ", &(|v: &str, p: &str| like_match(v, p)) as &dyn Fn(&str, &str) -> bool)] {
             run(f);
             let mut xs: Vec<f64> = (0..11).map(|_| run(f)).collect();
-            xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            xs.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
             println!("BENCH {name}: median {:.1} ns/match  min {:.1}  max {:.1}", xs[5], xs[0], xs[10]);
         }
     }

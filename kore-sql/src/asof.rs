@@ -267,7 +267,7 @@ pub(crate) fn asof_join(left: DataBlock, right: &DataBlock, on: &Expr, keep_unma
     } else if let (Some(a), Some(b)) = (ints(&lv), ints(&rv)) {
         matches(&a, &b, &lg, &rg, ngroups, op, |x, y| x.cmp(y))
     } else if let (Some(a), Some(b)) = (floats(&lv), floats(&rv)) {
-        matches(&a, &b, &lg, &rg, ngroups, op, |x, y| x.total_cmp(y))
+        matches(&a, &b, &lg, &rg, ngroups, op, |x, y| crate::scalar::f64_cmp(*x, *y))
     } else {
         return Err(err("the inequality compares text with a number"));
     };

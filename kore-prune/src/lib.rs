@@ -57,6 +57,8 @@ impl ColZone {
                     match x { None => z.null_count += 1, Some(f) => { if *f < mn { mn = *f; } if *f > mx { mx = *f; } } }
                 }
                 if mn.is_finite() { z.min_f64 = Some(mn); z.max_f64 = Some(mx); }
+                // NaN is above every number and equals NaN: with one present the upper bound is unknown
+                if v.iter().any(|x| matches!(x, Some(f) if f.is_nan())) { z.max_f64 = None; }
             }
             ColumnData::Str(v) => {
                 let mut mn: Option<&String> = None;
@@ -103,12 +105,12 @@ impl ColZone {
         )
     }
     pub fn can_be_lt_f64(&self, val: f64) -> bool {
-        self.min_f64.map(|mn| mn < val).unwrap_or(
+        self.min_f64.map(|mn| val.is_nan() || mn < val).unwrap_or(
             self.min_i64.map(|mn| (mn as f64) < val).unwrap_or(true)
         )
     }
     pub fn can_be_le_f64(&self, val: f64) -> bool {
-        self.min_f64.map(|mn| mn <= val).unwrap_or(
+        self.min_f64.map(|mn| val.is_nan() || mn <= val).unwrap_or(
             self.min_i64.map(|mn| (mn as f64) <= val).unwrap_or(true)
         )
     }
@@ -124,7 +126,7 @@ impl ColZone {
         let mn = self.min_f64.or(self.min_i64.map(|i| i as f64));
         let mx = self.max_f64.or(self.max_i64.map(|i| i as f64));
         match (mn, mx) {
-            (Some(min_v), Some(max_v)) => max_v >= lo && min_v <= hi,
+            (Some(min_v), Some(max_v)) => max_v >= lo && (hi.is_nan() || min_v <= hi),
             _ => true,
         }
     }

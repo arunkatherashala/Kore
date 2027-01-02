@@ -93,7 +93,8 @@ master moved to during this work); nothing in it depends on the width beyond tha
 - **CASE vs WHERE on NaN.** For a DOUBLE column holding NaN, `CASE WHEN x > 0.5 THEN ..` (row evaluator) takes the
   branch (NaN treated as greater, like Spark and DuckDB), while `WHERE x > 0.5` (column evaluator and the row filter)
   drops the row. Pre-existing and not changed here (it would change answers of existing paths); the CASE column skips
-  DOUBLE comparisons so it cannot introduce the difference. Worth a separate fix.
+  DOUBLE comparisons so it cannot introduce the difference. Worth a separate fix. (Fixed later: both now treat NaN
+  as greater, docs/SQL_SUPPORT.md.)
 - `git fetch` was run once at the start of this work, against the GitHub remote, before the no-network rule was
   applied; every later merge used refs already present locally.
 

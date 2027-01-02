@@ -2168,8 +2168,8 @@ pub(crate) fn window_typed(func: &WindowFn, spec: &WindowSpec, n: usize, ev: &mu
                 match (arg, tf) {
                     (Some(ColumnData::Int64(v)), TFn::Min) => v[a].unwrap() < v[b].unwrap(),
                     (Some(ColumnData::Int64(v)), _) => v[a].unwrap() > v[b].unwrap(),
-                    (Some(ColumnData::Float64(v)), TFn::Min) => v[a].unwrap().total_cmp(&v[b].unwrap()) == Ordering::Less,
-                    (Some(ColumnData::Float64(v)), _) => v[a].unwrap().total_cmp(&v[b].unwrap()) == Ordering::Greater,
+                    (Some(ColumnData::Float64(v)), TFn::Min) => crate::scalar::f64_cmp(v[a].unwrap(), v[b].unwrap()) == Ordering::Less,
+                    (Some(ColumnData::Float64(v)), _) => crate::scalar::f64_cmp(v[a].unwrap(), v[b].unwrap()) == Ordering::Greater,
                     _ => false,
                 }
             };

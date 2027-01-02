@@ -12,6 +12,7 @@
 //!
 //! Anything outside the supported shapes returns None and the caller runs the ordinary path.
 
+use crate::scalar::f64_lt;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use rayon::prelude::*;
@@ -553,7 +554,7 @@ enum Out<'a> {
 }
 
 #[inline]
-fn init(f: &AggFunc) -> f64 { match f { AggFunc::Min => f64::INFINITY, AggFunc::Max => f64::NEG_INFINITY, _ => 0.0 } }
+fn init(f: &AggFunc) -> f64 { match f { AggFunc::Min => f64::NAN, AggFunc::Max => f64::NEG_INFINITY, _ => 0.0 } }
 
 #[inline(always)]
 fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64], long_runs: bool) {
@@ -572,18 +573,18 @@ fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option
             acc[g] = a; cnt[g] = c;
         }
         match func {
-            AggFunc::Min => runs(sel, gid, get, acc, cnt, |a, x| if x < a { x } else { a }),
-            AggFunc::Max => runs(sel, gid, get, acc, cnt, |a, x| if x > a { x } else { a }),
+            AggFunc::Min => runs(sel, gid, get, acc, cnt, |a, x| if f64_lt(x, a) { x } else { a }),
+            AggFunc::Max => runs(sel, gid, get, acc, cnt, |a, x| if f64_lt(a, x) { x } else { a }),
             _ => runs(sel, gid, get, acc, cnt, |a, x| a + x),
         }
         return;
     }
     match func {
         AggFunc::Min => for (j, &i) in sel.iter().enumerate() {
-            if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; if x < acc[g] { acc[g] = x } }
+            if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; if f64_lt(x, acc[g]) { acc[g] = x } }
         },
         AggFunc::Max => for (j, &i) in sel.iter().enumerate() {
-            if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; if x > acc[g] { acc[g] = x } }
+            if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; if f64_lt(acc[g], x) { acc[g] = x } }
         },
         _ => for (j, &i) in sel.iter().enumerate() {
             if let Some(x) = get(i as usize) { let g = gid[j] as usize; cnt[g] += 1; acc[g] += x; }
@@ -597,8 +598,8 @@ fn accum(func: &AggFunc, sel: &[u32], gid: &[u32], get: impl Fn(usize) -> Option
 fn accum_global(func: &AggFunc, sel: &[u32], get: impl Fn(usize) -> Option<f64>, acc: &mut [f64], cnt: &mut [u64]) {
     let (mut a, mut c) = (acc[0], cnt[0]);
     match func {
-        AggFunc::Min => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if x < a { a = x; } } },
-        AggFunc::Max => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if x > a { a = x; } } },
+        AggFunc::Min => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if f64_lt(x, a) { a = x; } } },
+        AggFunc::Max => for &i in sel { if let Some(x) = get(i as usize) { c += 1; if f64_lt(a, x) { a = x; } } },
         _ => for &i in sel { if let Some(x) = get(i as usize) { c += 1; a += x; } },
     }
     acc[0] = a;
@@ -684,7 +685,7 @@ fn fast_int_stats(v: &[Option<i64>], seed: f64) -> ColStats {
         if let Some(x) = o { c += 1; s0 += *x as i128; mn = mn.min(*x); mx = mx.max(*x); }
     }
     if c == 0 {
-        return ColStats { sum: seed, mn: f64::INFINITY, mx: f64::NEG_INFINITY, c };
+        return ColStats { sum: seed, mn: f64::NAN, mx: f64::NEG_INFINITY, c };
     }
     // Beyond 2^40 the exact sum converted once can differ from the old sequential
     // f64 accumulation (and the integral-output check bails to the general path
@@ -1041,19 +1042,19 @@ impl<'a> Job<'a> {
                 let seed = self.specs.iter().enumerate()
                     .find(|(si, s)| spec_col[*si] == Some(ci) && matches!(s.func, AggFunc::Sum | AggFunc::Avg))
                     .map(|(si, _)| l.acc[si][0]).unwrap_or(0.0);
-                let (mut sum, mut mn, mut mx, mut c) = (seed, f64::INFINITY, f64::NEG_INFINITY, 0u64);
+                let (mut sum, mut mn, mut mx, mut c) = (seed, f64::NAN, f64::NEG_INFINITY, 0u64);
                 match g {
                     G::F(v) if full && self.block.num_rows >= 100_000
                         && !self.specs.iter().enumerate().any(|(si, s)| spec_col[si] == Some(ci) && matches!(s.func, AggFunc::Min | AggFunc::Max)) => {
                         let (s2, c2) = fast_float_sum(v, seed);
                         sum = s2; c = c2;
                     }
-                    G::F(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::F(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { c += 1; sum += x; if f64_lt(x, mn) { mn = x; } if f64_lt(mx, x) { mx = x; } } },
                     G::I(v) if full => {
                         let st = fast_int_stats(v, seed);
                         sum = st.sum; mn = st.mn; mx = st.mx; c = st.c;
                     }
-                    G::I(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { let x = x as f64; c += 1; sum += x; if x < mn { mn = x; } if x > mx { mx = x; } } },
+                    G::I(v) => for &i in sel.iter() { if let Some(x) = v[i as usize] { let x = x as f64; c += 1; sum += x; if f64_lt(x, mn) { mn = x; } if f64_lt(mx, x) { mx = x; } } },
                     G::N(col) if full => {
                         c = match &col.data {
                             ColumnData::Int64(v) => fast_count(&v[lo..hi]),
@@ -1072,8 +1073,8 @@ impl<'a> Job<'a> {
                         let (sum, mn, mx, c) = stats[ci];
                         l.cnt[si][0] += c;
                         match s.func {
-                            AggFunc::Min => if mn < l.acc[si][0] { l.acc[si][0] = mn; },
-                            AggFunc::Max => if mx > l.acc[si][0] { l.acc[si][0] = mx; },
+                            AggFunc::Min => if f64_lt(mn, l.acc[si][0]) { l.acc[si][0] = mn; },
+                            AggFunc::Max => if f64_lt(l.acc[si][0], mx) { l.acc[si][0] = mx; },
                             AggFunc::Count => {}
                             _ => l.acc[si][0] = sum,
                         }
@@ -1194,8 +1195,8 @@ fn fold_group(job: &Job, g: &mut Groups, gi: usize, l: &Local, lg: usize) {
         let (a, c) = (l.acc[si][lg], l.cnt[si][lg]);
         g.cnt[si][gi] += c;
         match s.func {
-            AggFunc::Min => if a < g.acc[si][gi] { g.acc[si][gi] = a },
-            AggFunc::Max => if a > g.acc[si][gi] { g.acc[si][gi] = a },
+            AggFunc::Min => if f64_lt(a, g.acc[si][gi]) { g.acc[si][gi] = a },
+            AggFunc::Max => if f64_lt(g.acc[si][gi], a) { g.acc[si][gi] = a },
             AggFunc::Count => {}
             _ => g.acc[si][gi] += a,
         }
@@ -1381,8 +1382,8 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                     let e = &mut st[si];
                     e.1 += 1;
                     match s.func {
-                        AggFunc::Min => if x < e.0 { e.0 = x },
-                        AggFunc::Max => if x > e.0 { e.0 = x },
+                        AggFunc::Min => if f64_lt(x, e.0) { e.0 = x },
+                        AggFunc::Max => if f64_lt(e.0, x) { e.0 = x },
                         _ => e.0 += x,
                     }
                 }
@@ -1401,8 +1402,8 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                 pa.cnt[si][g] += 1;
                 let a = &mut pa.acc[si][g];
                 match s.func {
-                    AggFunc::Min => if x < *a { *a = x },
-                    AggFunc::Max => if x > *a { *a = x },
+                    AggFunc::Min => if f64_lt(x, *a) { *a = x },
+                    AggFunc::Max => if f64_lt(*a, x) { *a = x },
                     _ => *a += x,
                 }
             }
@@ -1845,7 +1846,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
             // drop only on a definite failure: NULL and NaN stay for the caller's own filter to decide
             let keep = |g: usize| -> bool {
                 let v = match func { AggFunc::Count => cnt[g] as f64, _ if cnt[g] == 0 => return true, AggFunc::Avg => acc[g] / cnt[g] as f64, _ => acc[g] };
-                if v.is_nan() { return true; }
+                if v.is_nan() || k.is_nan() { return true; }
                 match op { BinOpKind::Gt => v > *k, BinOpKind::Ge => v >= *k, BinOpKind::Lt => v < *k, BinOpKind::Le => v <= *k, _ => true }
             };
             let ng0 = groups.first.len();

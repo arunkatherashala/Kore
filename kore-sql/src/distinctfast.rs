@@ -1576,9 +1576,9 @@ enum Lit { I(i64), F(f64) }
 fn pred_ok(col: &Column, r: usize, op: &BinOpKind, lit: Lit) -> bool {
     let ord = match (&col.data, lit) {
         (ColumnData::Int64(v), Lit::I(i)) => match v[r] { Some(x) => x.cmp(&i), None => return false },
-        (ColumnData::Int64(v), Lit::F(f)) => match v[r] { Some(x) => match (x as f64).partial_cmp(&f) { Some(o) => o, None => return false }, None => return false },
-        (ColumnData::Float64(v), Lit::I(i)) => match v[r] { Some(x) => match x.partial_cmp(&(i as f64)) { Some(o) => o, None => return false }, None => return false },
-        (ColumnData::Float64(v), Lit::F(f)) => match v[r] { Some(x) => match x.partial_cmp(&f) { Some(o) => o, None => return false }, None => return false },
+        (ColumnData::Int64(v), Lit::F(f)) => match v[r] { Some(x) => crate::scalar::f64_cmp(x as f64, f), None => return false },
+        (ColumnData::Float64(v), Lit::I(i)) => match v[r] { Some(x) => crate::scalar::f64_cmp(x, i as f64), None => return false },
+        (ColumnData::Float64(v), Lit::F(f)) => match v[r] { Some(x) => crate::scalar::f64_cmp(x, f), None => return false },
         _ => return false,
     };
     use std::cmp::Ordering::*;

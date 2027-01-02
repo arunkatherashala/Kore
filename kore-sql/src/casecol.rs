@@ -67,8 +67,7 @@ pub(crate) fn case_column(e: &Expr, block: &DataBlock) -> Option<ColumnData> {
 
 /// Conditions whose column-at-a-time value is known to match the row evaluator's WHEN test: AND / OR / NOT, IS [NOT]
 /// NULL, comparisons, IN, BETWEEN and LIKE of a column with text / integer / boolean literals, over columns that are
-/// not DOUBLE. Floating-point comparisons are left out on purpose: the row evaluator's CASE treats `NaN > x` as TRUE
-/// while the column evaluator (and WHERE) does not (docs/AGG_SPEED.md, findings).
+/// not DOUBLE. DOUBLE columns are left to the row evaluator.
 fn plain_cond(e: &Expr, block: &DataBlock) -> bool {
     use crate::ast::BinOpKind as B;
     let col_ok = |x: &Expr| -> bool {

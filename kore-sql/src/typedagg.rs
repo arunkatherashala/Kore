@@ -243,14 +243,14 @@ fn one(a: &TAgg, gid: &[u32], ng: usize, merged: bool) -> Result<Vec<V>, kore_co
                     b.into_iter().map(|x| x.map_or(V::Null, V::Int)).collect()
                 }
                 Some(ColumnData::Float64(v)) => {
-                    // `aggs::total_cmp` of two floats is `f64::total_cmp`; the first of equal values stays
+                    // as `aggs::total_cmp` of two floats (`scalar::f64_cmp`); the first of equal values stays
                     let mut b: Vec<Option<f64>> = vec![None; ng];
                     for r in 0..n {
                         let Some(x) = v[r] else { continue };
                         let g = &mut b[gid[r] as usize];
                         *g = Some(match *g {
                             None => x,
-                            Some(y) => { let o = x.total_cmp(&y); if (min && o.is_lt()) || (!min && o.is_gt()) { x } else { y } }
+                            Some(y) => { let o = crate::scalar::f64_cmp(x, y); if (min && o.is_lt()) || (!min && o.is_gt()) { x } else { y } }
                         });
                     }
                     b.into_iter().map(|x| x.map_or(V::Null, V::Float)).collect()

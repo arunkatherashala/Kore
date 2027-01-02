@@ -21,3 +21,6 @@ and 2^53+1 = 2^53.0 (spec J5 asks to pin current predicate behaviour; changing i
 
 Correction (2027-01-01): a plain column filter `WHERE a = b` still treats NaN as unequal, so NaN equality matches
 GROUP BY and DISTINCT but not WHERE. Open item: make WHERE agree.
+
+Closed (2027-01-02): WHERE and every other comparison now follow the same rule (docs/SQL_SUPPORT.md,
+kore-sql/tests/nan_compare.rs).

@@ -261,13 +261,14 @@ fn operand<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<V
 }
 
 fn cmp_ok(op: &BinOpKind, a: f64, b: f64) -> bool {
+    use crate::scalar::{f64_eq, f64_le, f64_lt};
     match op {
-        BinOpKind::Eq => a == b,
-        BinOpKind::Ne => a != b,
-        BinOpKind::Lt => a < b,
-        BinOpKind::Le => a <= b,
-        BinOpKind::Gt => a > b,
-        BinOpKind::Ge => a >= b,
+        BinOpKind::Eq => f64_eq(a, b),
+        BinOpKind::Ne => !f64_eq(a, b),
+        BinOpKind::Lt => f64_lt(a, b),
+        BinOpKind::Le => f64_le(a, b),
+        BinOpKind::Gt => f64_lt(b, a),
+        BinOpKind::Ge => f64_le(b, a),
         _ => false,
     }
 }
@@ -352,7 +353,14 @@ fn compare_const(op: &BinOpKind, l: &Val, r: &Val) -> Option<Vec<u8>> {
         (Val::F(_) | Val::Owned(_), Val::Num(_) | Val::NumI(_)) => {
             let v: &[Option<f64>] = match l { Val::F(v) => v, Val::Owned(v) => v, _ => unreachable!() };
             let c = match r { Val::Num(c) => *c, Val::NumI(c) => *c as f64, _ => unreachable!() };
-            cmp_loop(op, v, |a| a < c, |a| a <= c, |a| a > c, |a| a >= c, |a| a == c, |a| a != c)
+            // NaN is above every number; whether the constant is NaN is decided once, outside the loops
+            if c.is_nan() {
+                cmp_loop(op, v, |a: f64| !a.is_nan(), |_| true, |_| false, |a: f64| a.is_nan(), |a: f64| a.is_nan(), |a: f64| !a.is_nan())
+            } else {
+                // `!(a <= c)` is `a > c` or `a` is NaN
+                #[allow(clippy::neg_cmp_op_on_partial_ord)]
+                cmp_loop(op, v, |a| a < c, |a| a <= c, |a| !(a <= c), |a| !(a < c), |a| a == c, |a| a != c)
+            }
         }
         (Val::I(v), Val::NumI(c)) => {
             let c = *c;
@@ -548,7 +556,7 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
             let out: Vec<u8> = if let Some(hs) = int_set {
                 (0..n).map(|i| match v.int(i) { None => NULL, Some(a) => if hs.contains(&a) { TRUE } else { FALSE } }).collect()
             } else if v.is_num() {
-                let key = |f: f64| if f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() };
+                let key = |f: f64| if f == 0.0 { 0 } else if f.is_nan() { f64::NAN.to_bits() } else { f.to_bits() };
                 let cached = c.nums.lock().unwrap().get(&key_id).cloned();
                 let big: Option<std::sync::Arc<FxSet<u64>>> = match cached {
                     Some(h) => Some(h),
@@ -578,7 +586,7 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                 } else {
                     (0..n).map(|i| match v.num(i) {
                         None => NULL,
-                        Some(a) => if set.iter().any(|b| a == *b) { TRUE } else { FALSE },
+                        Some(a) => if set.iter().any(|b| crate::scalar::f64_eq(a, *b)) { TRUE } else { FALSE },
                     }).collect()
                 }
             } else if v.is_text() && !values.iter().all(|x| matches!(x, Expr::Str(_))) {

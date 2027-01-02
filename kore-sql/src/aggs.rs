@@ -74,7 +74,7 @@ type DSet<K> = std::collections::HashSet<K, kore_core::dict::StrBuildHasher>;
 /// Ordering used by MIN / MAX / sorting for non-NULL values; NaN sorts above all numbers.
 pub fn total_cmp(a: &V, b: &V) -> Ordering {
     if let (V::Float(x), V::Float(y)) = (a, b) {
-        return x.total_cmp(y);
+        return crate::scalar::f64_cmp(*x, *y);
     }
     cmp_vals(a, b).unwrap_or_else(|| {
         // incomparable kinds (string vs number that does not parse): order by type then text
@@ -225,7 +225,7 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
             if !(0.0..=1.0).contains(&p) { return Err(KoreError::InvalidArgument(format!("{name}: percentage must be between 0 and 1"))); }
             let mut xs = floats(&live);
             if xs.is_empty() { return Ok(V::Null); }
-            xs.sort_by(|a, b| a.total_cmp(b));
+            xs.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
             match name {
                 "PERCENTILE_DISC" | "PERCENTILE_APPROX" => {
                     // smallest value whose cumulative share reaches p

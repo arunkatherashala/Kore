@@ -81,10 +81,28 @@ pub fn str_to_int(s: &str, bits: u32) -> Option<i64> {
     if val < lo || val > hi { None } else { Some(val as i64) }
 }
 
+// ─── The one DOUBLE comparison rule (docs/SQL_SUPPORT.md) ────────────────────
+// NaN = NaN (any sign or payload), NaN is greater than every other value including +Infinity, -0.0 = 0.0.
+// Branch-free, so column loops stay vectorisable.
+
+#[inline(always)]
+pub fn f64_eq(a: f64, b: f64) -> bool { (a == b) | (a.is_nan() & b.is_nan()) }
+#[inline(always)]
+pub fn f64_lt(a: f64, b: f64) -> bool { (a < b) | (!a.is_nan() & b.is_nan()) }
+#[inline(always)]
+pub fn f64_le(a: f64, b: f64) -> bool { (a <= b) | b.is_nan() }
+#[inline]
+pub fn f64_cmp(a: f64, b: f64) -> Ordering {
+    match a.partial_cmp(&b) {
+        Some(o) => o,
+        None => a.is_nan().cmp(&b.is_nan()),
+    }
+}
+
 /// Exact i64 vs f64 ordering (9007199254740993 > 9007199254740992.0, which
 /// the f64 conversion of the integer would call equal).
 fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
-    if f.is_nan() { return None; }
+    if f.is_nan() { return Some(Ordering::Less); } // NaN is above every number
     if f >= 9223372036854775808.0 { return Some(Ordering::Less); } // 2^63
     if f < -9223372036854775808.0 { return Some(Ordering::Greater); }
     let fi = f.trunc() as i64;
@@ -151,10 +169,10 @@ pub fn cmp_vals(a: &V, b: &V) -> Option<Ordering> {
             }
             let x = parse_f64(s)?;
             let y = num(n)?;
-            let o = x.partial_cmp(&y)?;
+            let o = f64_cmp(x, y);
             Some(if matches!(a, V::Str(_)) { o } else { o.reverse() })
         }
-        _ => num(a)?.partial_cmp(&num(b)?),
+        _ => Some(f64_cmp(num(a)?, num(b)?)),
     }
 }
 
