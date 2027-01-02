@@ -1,0 +1,2 @@
+# One-time rustfmt commit: git config blame.ignoreRevsFile .git-blame-ignore-revs
+81b467aa3ad3aaeccc93cd836e08324e9ed183c6

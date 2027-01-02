@@ -137,11 +137,9 @@ jobs:
           assert len(top) == 3, top
           EOF
 
-  # Lint is reported but does not block yet: the tree has never been formatted. Remove continue-on-error after the
-  # one-time format commit. Tests, oracle and builds are blocking.
+  # Format is blocking. Clippy is reported but does not block until its existing findings are fixed.
   fmt:
     name: Format
-    continue-on-error: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
