@@ -198,3 +198,65 @@ fn large_window_order_is_by_value() {
     let top: Vec<Option<i64>> = (0..3).map(|g| rows.iter().filter(|r| r.2 == g).map(|r| r.0).max()).collect();
     assert_eq!(col(&c, sql, 1), want(&top));
 }
+
+/// TPC-H q17: a correlated scalar AVG over a DECIMAL column, compared with that column, at a size where the
+/// joined and grouped paths run in parallel.
+#[test]
+fn correlated_avg_of_a_decimal_column() {
+    let (np, n) = (20_000i64, 600_000i64);
+    let mut c = KqlContext::new();
+    let pk = Column::int64("p_partkey", (1..=np).map(Some).collect());
+    let brand =
+        Column::str_col("p_brand", (1..=np).map(|i| Some(if i % 100 == 0 { "B" } else { "A" }.into())).collect());
+    c.register("part", DataBlock::new(vec![pk, brand]).unwrap());
+    let keys: Vec<i64> = (0..n).map(|i| i % np + 1).collect();
+    let qty: Vec<i64> = (0..n).map(|i| ((i / np) * 7 + i % 3) % 50 * 100 + 100).collect();
+    let price: Vec<i64> = (0..n).map(|i| 90_000 + i % 1000).collect();
+    c.register(
+        "lineitem",
+        DataBlock::new(vec![
+            Column::int64("l_partkey", keys.iter().copied().map(Some).collect()),
+            dec_col("l_quantity", &qty.iter().copied().map(Some).collect::<Vec<_>>()),
+            dec_col("l_extendedprice", &price.iter().copied().map(Some).collect::<Vec<_>>()),
+        ])
+        .unwrap(),
+    );
+    c.mark_decimal_columns("lineitem", &["l_quantity".to_string(), "l_extendedprice".to_string()]);
+    let mut per = std::collections::HashMap::<i64, (i64, i64)>::new();
+    for i in 0..n as usize {
+        let e = per.entry(keys[i]).or_default();
+        e.0 += qty[i];
+        e.1 += 1;
+    }
+    // qty < 0.2 * avg  <=>  5 * qty * count < sum
+    let cents: i64 = (0..n as usize)
+        .filter(|&i| keys[i] % 100 == 0 && 5 * qty[i] * per[&keys[i]].1 < per[&keys[i]].0)
+        .map(|i| price[i])
+        .sum();
+    assert!(cents > 0);
+    let sql = "SELECT SUM(l_extendedprice) / 7.0 AS avg_yearly FROM lineitem, part WHERE p_partkey = l_partkey \
+               AND p_brand = 'B' AND l_quantity < (SELECT 0.2 * AVG(l_quantity) FROM lineitem WHERE l_partkey = p_partkey)";
+    let got = col(&c, sql, 0)[0].clone().unwrap_or_else(|| "NULL".into());
+    let got: f64 = got.parse().unwrap_or_else(|_| panic!("got {got}"));
+    let want = cents as f64 / 100.0 / 7.0;
+    assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+}
+
+/// A sum with more digits than a double's shortest text carries (TPC-H q1 sum_charge at SF 1).
+#[test]
+fn long_decimal_sums_keep_every_digit() {
+    let mut c = KqlContext::new();
+    let g = Column::str_col("g", ["a", "a", "b"].iter().map(|s| Some(s.to_string())).collect());
+    let v = Column::str_col(
+        "v",
+        ["55889619119.000000", "0.831932", "9.500000"].iter().map(|s| Some(s.to_string())).collect(),
+    );
+    c.register("t", DataBlock::new(vec![g, v]).unwrap());
+    c.mark_decimal_columns("t", &["v".to_string()]);
+    let big = Some("55889619119.831932".to_string());
+    assert_eq!(col(&c, "SELECT SUM(v) FROM t WHERE g = 'a'", 0), [big.clone()]);
+    assert_eq!(col(&c, "SELECT SUM(v * 1) FROM t WHERE g = 'a'", 0), [big.clone()]);
+    let sql = "SELECT g, SUM(v) AS s FROM t GROUP BY g ORDER BY s DESC";
+    assert_eq!(col(&c, sql, 0), [Some("a".to_string()), Some("b".to_string())]);
+    assert_eq!(col(&c, sql, 1)[0], big);
+}
