@@ -182,11 +182,6 @@ fn count_distinct(col: &Column) -> i64 {
     }
     let total = seg[BUCKETS * nch];
     let mut flat: Vec<u64> = Vec::with_capacity(total);
-    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
-    // come from the counts of the same keys), before flat is read.
-    unsafe {
-        flat.set_len(total);
-    }
     struct Scatter(*mut u64);
     // SAFETY: chunks write disjoint segment ranges (see seg construction).
     unsafe impl Sync for Scatter {}
@@ -213,6 +208,11 @@ fn count_distinct(col: &Column) -> i64 {
             cur[b] += 1;
         }
     });
+    // SAFETY: the scatter wrote every slot below `total` exactly once (segment sizes come
+    // from counts of the same rows), so all total elements are initialised.
+    unsafe {
+        flat.set_len(total);
+    }
     drop(keys);
     drop(counts);
     (0..BUCKETS)
@@ -481,11 +481,6 @@ fn distinct_keep_single(col: &Column) -> Vec<usize> {
     }
     let total = seg[BUCKETS * nch];
     let mut flat: Vec<(u64, u32)> = Vec::with_capacity(total);
-    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
-    // come from the counts of the same keys), before flat is read.
-    unsafe {
-        flat.set_len(total);
-    }
     struct Scatter(*mut (u64, u32));
     // SAFETY: chunks write disjoint segment ranges (see seg construction).
     unsafe impl Sync for Scatter {}
@@ -513,6 +508,11 @@ fn distinct_keep_single(col: &Column) -> Vec<usize> {
             cur[b] += 1;
         }
     });
+    // SAFETY: the scatter wrote every slot below `total` exactly once (segment sizes come
+    // from counts of the same rows), so all total elements are initialised.
+    unsafe {
+        flat.set_len(total);
+    }
     drop(keys);
     drop(nulls);
     drop(chunk_info);
@@ -801,11 +801,6 @@ fn group_highcard(gcol: &Column, group_out: &str, aggs: &[Option<SimpleAgg>], n:
         seg[BUCKETS * nch] = at;
     }
     let mut flat: Vec<(u64, u32)> = Vec::with_capacity(n);
-    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
-    // come from the counts of the same keys), before flat is read.
-    unsafe {
-        flat.set_len(n);
-    }
     struct Scatter(*mut (u64, u32));
     // SAFETY: chunks write disjoint segment ranges (see seg construction).
     unsafe impl Sync for Scatter {}
@@ -830,6 +825,11 @@ fn group_highcard(gcol: &Column, group_out: &str, aggs: &[Option<SimpleAgg>], n:
             cur[b] += 1;
         }
     });
+    // SAFETY: the scatter wrote every slot below `n` exactly once (segment sizes come
+    // from counts of the same rows), so all n elements are initialised.
+    unsafe {
+        flat.set_len(n);
+    }
     drop(keys);
     drop(counts);
     // phase 2: per bucket, aggregate into flat arrays (rep, count) per group; vals/cnts are
@@ -1262,11 +1262,6 @@ fn group_wide_int(
         seg[nseg * nch] = at;
     }
     let mut flat: Vec<u64> = Vec::with_capacity(n);
-    // SAFETY: every slot is written exactly once by the scatter below (segment sizes
-    // come from the counts of the same key column), before flat is read.
-    unsafe {
-        flat.set_len(n);
-    }
     struct Scatter(*mut u64);
     // SAFETY: chunks write disjoint segment ranges (see seg construction).
     unsafe impl Sync for Scatter {}
@@ -1291,6 +1286,11 @@ fn group_wide_int(
             cur[s] += 1;
         }
     });
+    // SAFETY: the scatter wrote every slot below `n` exactly once (segment sizes come
+    // from counts of the same rows), so all n elements are initialised.
+    unsafe {
+        flat.set_len(n);
+    }
     drop(counts);
     // per segment: direct-indexed counting arrays over its contiguous bucket range
     type SegOut = (usize, Vec<u32>, Vec<u32>, Vec<i64>, Vec<u32>, bool);
