@@ -565,7 +565,7 @@ impl<'a> Binder<'a> {
                     if owners.is_empty() {
                         continue;
                     }
-                    if scope.open || owners.iter().any(|s| s.cols.as_ref().map_or(true, |v| has_name(v, c))) {
+                    if scope.open || owners.iter().any(|s| s.cols.as_ref().is_none_or(|v| has_name(v, c))) {
                         return Ok(());
                     }
                     break;
@@ -576,7 +576,7 @@ impl<'a> Binder<'a> {
                 }
                 let full = format!("{q}.{c}");
                 if self.stack.iter().any(|sc| {
-                    sc.sources.iter().any(|s| s.cols.as_ref().map_or(false, |v| v.iter().any(|n| eq(n, &full))))
+                    sc.sources.iter().any(|s| s.cols.as_ref().is_some_and(|v| v.iter().any(|n| eq(n, &full))))
                 }) {
                     return Ok(());
                 }

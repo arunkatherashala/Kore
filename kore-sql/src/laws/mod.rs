@@ -242,7 +242,7 @@ impl KqlContext {
             }
         }
         let mut reg = self.register_laws(table, laws)?;
-        bad.extend(reg.unsupported.drain(..));
+        bad.append(&mut reg.unsupported);
         reg.unsupported = bad;
         Ok(reg)
     }

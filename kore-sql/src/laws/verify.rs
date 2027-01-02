@@ -174,7 +174,7 @@ fn in_set<'a>(v: View<'a>, set: &[Cat]) -> Test<'a> {
                     _ => None,
                 })
                 .collect();
-            Box::new(move |r| x[r].map_or(false, |a| s.contains(&a)))
+            Box::new(move |r| x[r].is_some_and(|a| s.contains(&a)))
         }
         View::S(x) => {
             let s: Vec<String> = set
@@ -184,7 +184,7 @@ fn in_set<'a>(v: View<'a>, set: &[Cat]) -> Test<'a> {
                     _ => None,
                 })
                 .collect();
-            Box::new(move |r| x[r].as_ref().map_or(false, |a| s.iter().any(|t| t == a)))
+            Box::new(move |r| x[r].as_ref().is_some_and(|a| s.iter().any(|t| t == a)))
         }
         View::D(c, d) => {
             let hit: Vec<bool> = d.iter().map(|w| set.iter().any(|t| matches!(t, Cat::S(s) if s == w))).collect();
@@ -195,22 +195,24 @@ fn in_set<'a>(v: View<'a>, set: &[Cat]) -> Test<'a> {
 }
 
 /// Non-NULL and outside the law's bound: `x > X'` (`gt`) or `x < 0` / `x <> b'`; a NaN always counts.
+// `!(a <= k)` and `!(a >= 0.0)` are deliberate: a NaN counts as a violation, so a law is never claimed over one.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn num_viol<'a>(v: View<'a>, op: NumViol) -> Test<'a> {
     match v {
         View::I(x) => match op {
-            NumViol::Gt(k) => Box::new(move |r| x[r].map_or(false, |a| a > k)),
-            NumViol::Lt0 => Box::new(move |r| x[r].map_or(false, |a| a < 0)),
-            NumViol::Ne(k) => Box::new(move |r| x[r].map_or(false, |a| a != k)),
+            NumViol::Gt(k) => Box::new(move |r| x[r].is_some_and(|a| a > k)),
+            NumViol::Lt0 => Box::new(move |r| x[r].is_some_and(|a| a < 0)),
+            NumViol::Ne(k) => Box::new(move |r| x[r].is_some_and(|a| a != k)),
         },
         View::F(x) => match op {
             NumViol::Gt(k) => {
                 let k = k as f64 / 100.0;
-                Box::new(move |r| x[r].map_or(false, |a| !(a <= k)))
+                Box::new(move |r| x[r].is_some_and(|a| !(a <= k)))
             }
-            NumViol::Lt0 => Box::new(move |r| x[r].map_or(false, |a| !(a >= 0.0))),
+            NumViol::Lt0 => Box::new(move |r| x[r].is_some_and(|a| !(a >= 0.0))),
             NumViol::Ne(k) => {
                 let k = k as f64 / 100.0;
-                Box::new(move |r| x[r].map_or(false, |a| !(a == k)))
+                Box::new(move |r| x[r].is_some_and(|a| !(a == k)))
             }
         },
         _ => Box::new(|_| true),

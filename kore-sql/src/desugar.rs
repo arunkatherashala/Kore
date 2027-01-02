@@ -713,7 +713,7 @@ fn rewrite_lateral(mut s: SelectStmt, ctx: &KqlContext) -> Result<(SelectStmt, K
                             _ => return Err(err("stack() needs a constant positive row count as its first argument")),
                         };
                         let k = gargs.len() - 1;
-                        let ncols = (k + n - 1) / n;
+                        let ncols = k.div_ceil(n);
                         def_names = (0..ncols).map(|i| format!("col{i}")).collect();
                         cols = vec![Vec::new(); ncols];
                         for r in 0..block.num_rows {

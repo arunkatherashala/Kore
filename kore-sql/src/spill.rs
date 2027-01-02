@@ -355,8 +355,7 @@ pub fn decode_block(buf: &[u8]) -> Result<DataBlock, KoreError> {
                     dict.push(c.string()?);
                 }
                 // u32 codes, little-endian (spill files are transient: no older layout to read)
-                let codes =
-                    c.take(n * 4)?.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                let codes = c.take(n * 4)?.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
                 ColumnData::StrDict { codes, dict }
             }
             t => return Err(KoreError::InvalidArgument(format!("bad spill column tag {t}"))),

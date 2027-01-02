@@ -213,10 +213,8 @@ fn set_consumer(sub: &SelectStmt, name: &str, banned: &[String]) -> Option<usize
     let mut ok = true;
     walk_stmt(sub, true, &mut |e| match e {
         Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. } | Expr::Star => ok = false,
-        Expr::Col(c) | Expr::QualCol(_, c) => {
-            if banned.iter().any(|b| b.eq_ignore_ascii_case(c)) {
-                ok = false;
-            }
+        Expr::Col(c) | Expr::QualCol(_, c) if banned.iter().any(|b| b.eq_ignore_ascii_case(c)) => {
+            ok = false;
         }
         _ => {}
     });
@@ -255,7 +253,7 @@ pub(crate) fn rewrite(query: &Query, ctx: &KqlContext) -> Option<Query> {
             tb.columns
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(n))
-                .map_or(false, |c| matches!(c.data, ColumnData::Int64(_)))
+                .is_some_and(|c| matches!(c.data, ColumnData::Int64(_)))
         };
         if !int_col(&p.key) || !int_col(&p.x) {
             continue;
@@ -364,7 +362,7 @@ pub(crate) fn push_union_keys(stmt: &SelectStmt, ctx: &KqlContext) -> Option<Sel
     let tables: Vec<&TableExpr> = std::iter::once(&stmt.from).chain(stmt.joins.iter().map(|j| &j.table)).collect();
     let alias_of = |t: &TableExpr| t.alias.clone().unwrap_or_else(|| t.name.clone());
     // the derived UNION ALL table
-    let di = tables.iter().position(|t| t.subquery.as_ref().map_or(false, |q| !q.set_ops.is_empty()));
+    let di = tables.iter().position(|t| t.subquery.as_ref().is_some_and(|q| !q.set_ops.is_empty()));
     dbgp(format!("union push: derived idx {:?} of {}", di, tables.len()));
     let di = di?;
     let dt = tables[di];
@@ -415,14 +413,14 @@ pub(crate) fn push_union_keys(stmt: &SelectStmt, ctx: &KqlContext) -> Option<Sel
         } else if cols.iter().any(|(_, cs)| cs.iter().any(|x| x == c)) {
             return None;
         }
-        names.iter().position(|n| n.as_deref().map_or(false, |n| n.eq_ignore_ascii_case(c)))
+        names.iter().position(|n| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(c)))
     };
     // the table a column belongs to
     let owner = |q: Option<&str>, c: &str| -> Option<usize> {
         let hits: Vec<usize> = cols
             .iter()
             .enumerate()
-            .filter(|(_, (a, cs))| q.map_or(true, |q| q.eq_ignore_ascii_case(a)) && cs.iter().any(|x| x == c))
+            .filter(|(_, (a, cs))| q.is_none_or(|q| q.eq_ignore_ascii_case(a)) && cs.iter().any(|x| x == c))
             .map(|(i, _)| i)
             .collect();
         if hits.len() == 1 && !(q.is_none() && names.iter().any(|n| n.as_deref() == Some(c))) {
@@ -488,7 +486,7 @@ pub(crate) fn push_union_keys(stmt: &SelectStmt, ctx: &KqlContext) -> Option<Sel
         .iter_mut()
         .map(|j| &mut j.table)
         .chain(std::iter::once(&mut out.from))
-        .find(|t| t.subquery.as_ref().map_or(false, |q| !q.set_ops.is_empty()) && alias_of(t) == da)?;
+        .find(|t| t.subquery.as_ref().is_some_and(|q| !q.set_ops.is_empty()) && alias_of(t) == da)?;
     let q = dsub.subquery.as_mut()?;
     let mut changed = false;
     let mut apply = |arm: &mut SelectStmt| {

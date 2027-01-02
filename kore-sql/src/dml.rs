@@ -63,7 +63,7 @@ fn find_top_kw(s: &str, kw: &str) -> Option<usize> {
                 _ if depth == 0
                     && up[i..].starts_with(kw)
                     && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
-                    && b.get(i + kw.len()).map_or(true, |n| !(n.is_ascii_alphanumeric() || *n == b'_')) =>
+                    && b.get(i + kw.len()).is_none_or(|n| !(n.is_ascii_alphanumeric() || *n == b'_')) =>
                 {
                     return Some(i)
                 }
@@ -80,7 +80,7 @@ fn strip_kw<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
     let t = s.trim_start();
     if t.len() >= kw.len()
         && t[..kw.len()].eq_ignore_ascii_case(kw)
-        && t[kw.len()..].chars().next().map_or(true, |c| !(c.is_alphanumeric() || c == '_'))
+        && t[kw.len()..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
     {
         Some(t[kw.len()..].trim_start())
     } else {
@@ -274,7 +274,7 @@ fn insert(ctx: &mut KqlContext, rest: &str) -> Result<(String, usize), KoreError
                             merged[k].push(coerce(v.clone(), &c.data, &c.name)?);
                         }
                     }
-                    None => merged[k].extend(std::iter::repeat(V::Null).take(rows)),
+                    None => merged[k].extend(std::iter::repeat_n(V::Null, rows)),
                 }
             }
             rebuild(&tbl, merged)
@@ -399,11 +399,9 @@ fn create(ctx: &mut KqlContext, rest: &str) -> Option<Result<(String, usize), Ko
     let is_view = if let Some(x) = strip_kw(r, "VIEW") {
         r = x;
         true
-    } else if let Some(x) = strip_kw(r, "TABLE") {
-        r = x;
-        false
     } else {
-        return None;
+        r = strip_kw(r, "TABLE")?;
+        false
     };
     let mut if_not_exists = false;
     if let Some(x) = strip_kw(r, "IF") {

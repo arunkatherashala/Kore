@@ -286,8 +286,8 @@ pub(crate) fn try_keyed_band(
             .iter()
             .find(|d| {
                 d.name.eq_ignore_ascii_case(n)
-                    || d.name.rsplit('.').next().map_or(false, |b| b.eq_ignore_ascii_case(n))
-                    || n.rsplit('.').next().map_or(false, |b| b.eq_ignore_ascii_case(&d.name))
+                    || d.name.rsplit('.').next().is_some_and(|b| b.eq_ignore_ascii_case(n))
+                    || n.rsplit('.').next().is_some_and(|b| b.eq_ignore_ascii_case(&d.name))
             })
             .map(|d| (d.src, Some((d.rid, d.idx))))
     };
@@ -853,7 +853,7 @@ pub(crate) fn try_band_group_join(
                     if rb.last() != Some(&b) {
                         rb.push(b);
                         rf.push(r as u32);
-                        st.extend(std::iter::repeat(St::default()).take(na));
+                        st.extend(std::iter::repeat_n(St::default(), na));
                     }
                     let base = st.len() - na;
                     for (ai, ag) in aggs.iter().enumerate() {

@@ -149,7 +149,7 @@ fn plan_of(inp: &AggInput) -> Plan {
         && inp
             .args
             .first()
-            .map_or(false, |a| a.iter().any(|v| matches!(v, V::Str(s) if crate::scalar::may_be_wide_decimal(s))))
+            .is_some_and(|a| a.iter().any(|v| matches!(v, V::Str(s) if crate::scalar::may_be_wide_decimal(s))))
     {
         return Plan::Fallback; // decimals too wide for a double compare by value
     }

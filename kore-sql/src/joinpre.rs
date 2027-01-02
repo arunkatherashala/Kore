@@ -68,7 +68,7 @@ pub(crate) fn prefilter_base(
                 Some(_) => return None,
                 // a bare name must not be a column of any joined table (unknown columns: a subquery = ambiguous)
                 None => {
-                    if other.iter().any(|(_, cs)| cs.as_ref().map_or(true, |cs| cs.contains(&c))) {
+                    if other.iter().any(|(_, cs)| cs.as_ref().is_none_or(|cs| cs.contains(&c))) {
                         return None;
                     }
                 }

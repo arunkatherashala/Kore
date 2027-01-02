@@ -32,11 +32,11 @@ impl std::hash::Hasher for WordHasher {
         (h ^ (h >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (h >> 32)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            self.write_u64(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.write_u64(u64::from_le_bytes(*c));
         }
-        let rem = chunks.remainder();
+        let rem = tail;
         let mut w = 0u64;
         for (i, &b) in rem.iter().enumerate() {
             w |= (b as u64) << (8 * i);

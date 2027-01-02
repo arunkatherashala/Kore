@@ -77,7 +77,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
     let arg = |i: usize| a.get(i).unwrap_or(&V::Null);
     match name {
         "MAP" => {
-            if a.len() % 2 != 0 {
+            if !a.len().is_multiple_of(2) {
                 crate::scalar::set_error("map() needs an even number of arguments (key, value pairs)");
                 return Some(V::Null);
             }

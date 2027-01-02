@@ -35,12 +35,12 @@ fn twiddles(n: usize) -> Vec<C> {
 }
 
 fn smallest_factor(n: usize) -> usize {
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         return 2;
     }
     let mut p = 3;
     while p * p <= n {
-        if n % p == 0 {
+        if n.is_multiple_of(p) {
             return p;
         }
         p += 2;
@@ -53,7 +53,7 @@ fn largest_factor(mut n: usize) -> usize {
     while n > 1 {
         let p = smallest_factor(n);
         big = big.max(p);
-        while n % p == 0 {
+        while n.is_multiple_of(p) {
             n /= p;
         }
     }

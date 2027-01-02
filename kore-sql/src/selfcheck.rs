@@ -18,18 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
 /// What the self-checking mode does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum VerifyMode {
+    #[default]
     Off,
     All,
     /// Check each eligible query with this probability (0..=1), deterministically from the seed.
     Sample(f64),
-}
-
-impl Default for VerifyMode {
-    fn default() -> Self {
-        VerifyMode::Off
-    }
 }
 
 impl VerifyMode {

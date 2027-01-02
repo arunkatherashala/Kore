@@ -100,7 +100,7 @@ pub fn call(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> V {
                 if l.params.len() >= 2 {
                     l.apply(&[x.clone(), V::Int(i as i64)], block, row)
                 } else {
-                    l.apply(&[x.clone()], block, row)
+                    l.apply(std::slice::from_ref(x), block, row)
                 }
             };
             match name {

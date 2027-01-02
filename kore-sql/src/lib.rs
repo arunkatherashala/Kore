@@ -11,6 +11,10 @@
 //! LIMIT  100
 //! ```
 
+// Style only: the index loops of the hot kernels stay as written, and the operator entry points pass their
+// state as plain arguments and tuples.
+#![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::too_many_arguments)]
+
 pub mod aggs;
 pub(crate) mod aggshadow;
 pub mod arrays;

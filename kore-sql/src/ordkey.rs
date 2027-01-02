@@ -181,9 +181,9 @@ pub(crate) fn try_order_key_shadow(stmt: &SelectStmt, ctx: &KqlContext) -> Optio
                         *sort_only.entry(nm).or_default() += 1;
                     }
                 }
-                Expr::Window { spec, .. } => {
+                Expr::Window { spec, .. }
                     // a RANGE / GROUPS frame may read the key values (offsets): keys of such windows are not sort-only
-                    if spec.frame.as_ref().map_or(true, |f| f.mode == FrameMode::Rows) {
+                    if spec.frame.as_ref().is_none_or(|f| f.mode == FrameMode::Rows) => {
                         for p in &spec.partition_by {
                             if let Some(nm) = ref_name(p) {
                                 *sort_only.entry(nm).or_default() += 1;
@@ -195,7 +195,6 @@ pub(crate) fn try_order_key_shadow(stmt: &SelectStmt, ctx: &KqlContext) -> Optio
                             }
                         }
                     }
-                }
                 _ => {}
             }
         });

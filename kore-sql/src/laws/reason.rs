@@ -155,7 +155,7 @@ impl Cons {
     }
     /// No row can satisfy this.
     fn empty(&self, int: bool) -> bool {
-        (self.isnull && self.nonnull) || (self.nonnull && self.values_empty(int))
+        self.nonnull && (self.isnull || self.values_empty(int))
     }
 }
 

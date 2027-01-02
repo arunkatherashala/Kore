@@ -225,7 +225,7 @@ fn evaluate_slow(
         _ => None,
     };
     // frame boundary value (in the transformed key space) `off` before / after the current row
-    let desc_key = spec.order_by.first().map_or(false, |o| o.desc);
+    let desc_key = spec.order_by.first().is_some_and(|o| o.desc);
     let shift = |off: Off, preceding: bool, row: usize, c: f64| -> f64 {
         match off {
             Off::None => c,
@@ -767,7 +767,7 @@ impl<'a> KCol<'a> {
             KData::Int(col.iter().map(|v| if let V::Int(i) = v { *i } else { 0 }).collect())
         } else if all_flt {
             KData::Flt(col.iter().map(|v| if let V::Float(f) = v { *f } else { 0.0 }).collect())
-        } else if let Some(ranks) = Some(()).filter(|_| all_txt).and_then(|_| wide_keys(col)) {
+        } else if let Some(ranks) = all_txt.then_some(()).and_then(|_| wide_keys(col)) {
             KData::Int(ranks)
         } else if all_txt {
             KData::Txt(col.iter().map(|v| if let V::Str(s) = v { s.as_str() } else { "" }).collect())
@@ -1818,7 +1818,7 @@ pub(crate) fn evaluate_cols_keep(
         }
         _ => None,
     };
-    let desc_key = spec.order_by.first().map_or(false, |o| o.desc);
+    let desc_key = spec.order_by.first().is_some_and(|o| o.desc);
     let shift = |off: Off, preceding: bool, row: usize, c: f64| -> f64 {
         match off {
             Off::None => c,
@@ -2734,7 +2734,7 @@ pub(crate) fn order_from_parts(
     // only the first row of every partition is compared: with `small` the key columns are cut down to those rows
     // first (the same values, so the same comparisons) instead of building a key per row of the whole input. When
     // most rows are partitions of their own, the cut copies nearly every text value, so the columns are read in place.
-    let small = !crate::testing::no_window_cols() && !(fast && firsts.len() * 2 > n);
+    let small = !(crate::testing::no_window_cols() || fast && firsts.len() * 2 > n);
     let mut cut: Vec<ColumnData> = Vec::new();
     for k in &keys[..np] {
         match k {
@@ -2851,7 +2851,7 @@ fn sort_part_keys(keys: &[KeyIn], items: &[OrderByItem], firsts: &[usize]) -> Op
         })
         .collect::<Option<_>>()?;
     let get = |k: usize, r: usize| -> Cell { cell(cols[k], r).unwrap_or(Cell::Null) };
-    if cols.iter().any(|c| cell(c, 0).is_none() && c.len() > 0) || firsts.len() >= u32::MAX as usize {
+    if cols.iter().any(|c| cell(c, 0).is_none() && !c.is_empty()) || firsts.len() >= u32::MAX as usize {
         return None;
     }
     let idx: Vec<usize> = match cols.len() {
@@ -3097,7 +3097,7 @@ pub(crate) fn window_typed(
     }
     let num_arg = matches!(arg, Some(ColumnData::Int64(_) | ColumnData::Float64(_)));
     let txt_arg = matches!(arg, Some(ColumnData::Str(_) | ColumnData::StrDict { .. }));
-    if arg.map_or(false, |a| a.len() != n) {
+    if arg.is_some_and(|a| a.len() != n) {
         return None;
     }
     let int_lit = |e: &Expr| match e {

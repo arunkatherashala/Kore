@@ -33,14 +33,12 @@ impl IntSet {
             .par_chunks(CHUNK)
             .map(|ch| {
                 let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-                for x in ch {
-                    if let Some(k) = x {
-                        if *k < lo {
-                            lo = *k;
-                        }
-                        if *k > hi {
-                            hi = *k;
-                        }
+                for k in ch.iter().flatten() {
+                    if *k < lo {
+                        lo = *k;
+                    }
+                    if *k > hi {
+                        hi = *k;
                     }
                 }
                 (lo, hi)
@@ -53,11 +51,9 @@ impl IntSet {
         if span <= MAX_SPAN as u128 && span <= 64 * v.len() as u128 + (1 << 20) {
             let words: Vec<AtomicU64> = (0..(span as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
             v.par_chunks(CHUNK).for_each(|ch| {
-                for x in ch {
-                    if let Some(k) = x {
-                        let d = k.wrapping_sub(lo) as u64;
-                        words[(d >> 6) as usize].fetch_or(1u64 << (d & 63), Ordering::Relaxed);
-                    }
+                for k in ch.iter().flatten() {
+                    let d = k.wrapping_sub(lo) as u64;
+                    words[(d >> 6) as usize].fetch_or(1u64 << (d & 63), Ordering::Relaxed);
                 }
             });
             let bits: Vec<u64> = words.into_iter().map(|w| w.into_inner()).collect();

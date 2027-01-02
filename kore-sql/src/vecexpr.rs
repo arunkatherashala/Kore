@@ -165,13 +165,11 @@ pub(crate) fn sub_slice(s: &str, start: usize, len: Option<usize>) -> &str {
         Some(0) => "",
         Some(l) => {
             let mut hi = s.len();
-            let mut taken = 1;
-            for (i, _) in s[lo..].char_indices().skip(1) {
+            for (taken, (i, _)) in s[lo..].char_indices().enumerate().skip(1) {
                 if taken == l {
                     hi = lo + i;
                     break;
                 }
-                taken += 1;
             }
             &s[lo..hi]
         }
@@ -309,7 +307,7 @@ fn date_in(expr: &Expr, values: &[Expr], block: &DataBlock, w: Win) -> Option<Ve
     Some(if set.len() <= 8 {
         days_run(a, |x| {
             let q = x / d;
-            set.iter().any(|&s| s == q)
+            set.contains(&q)
         })
     } else {
         let hs: std::collections::HashSet<i32> = set.into_iter().collect();
@@ -1018,7 +1016,7 @@ fn tri<'a>(e: &'a Expr, block: &'a DataBlock, w: Win, c: &Cache) -> Option<Vec<u
                         .map(|i| match v.text(i) {
                             None => NULL,
                             Some(a) => {
-                                if set.iter().any(|b| *b == a) {
+                                if set.contains(&a) {
                                     TRUE
                                 } else {
                                     FALSE

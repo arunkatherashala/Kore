@@ -326,12 +326,12 @@ pub fn aggregate(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         }
         "FIRST" | "ANY_VALUE" => {
             let ignore = name == "ANY_VALUE"
-                || inp.args.get(1).and_then(|a| a.first()).map_or(false, |v| matches!(v, V::Bool(true)));
+                || inp.args.get(1).and_then(|a| a.first()).is_some_and(|v| matches!(v, V::Bool(true)));
             let pool: Vec<usize> = if ignore { live.clone() } else { rows.clone() };
             pool.first().map(|&r| arg(0, r).clone()).unwrap_or(V::Null)
         }
         "LAST" => {
-            let ignore = inp.args.get(1).and_then(|a| a.first()).map_or(false, |v| matches!(v, V::Bool(true)));
+            let ignore = inp.args.get(1).and_then(|a| a.first()).is_some_and(|v| matches!(v, V::Bool(true)));
             let pool: &Vec<usize> = if ignore { &live } else { &rows };
             pool.last().map(|&r| arg(0, r).clone()).unwrap_or(V::Null)
         }
@@ -629,7 +629,7 @@ pub fn prepare_cols(
     col_of: &dyn Fn(&Expr) -> Option<Vec<V>>,
 ) -> Option<AggInput> {
     let (name, args, distinct, filter) = agg_parts(e)?;
-    let star = args.first().map_or(false, |a| matches!(a, Expr::Col(c) if c == "*") || matches!(a, Expr::Star));
+    let star = args.first().is_some_and(|a| matches!(a, Expr::Col(c) if c == "*") || matches!(a, Expr::Star));
     let mut vals: Vec<Vec<V>> = Vec::new();
     if !star {
         for a in &args {
@@ -650,15 +650,15 @@ pub fn prepare_cols(
     }
     let filter = filter.map(|f| (0..n).map(|r| matches!(ev(&f, r), V::Bool(true))).collect());
     let decimal_scale = if name == "SUM" || name == "AVG" {
-        args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).filter(|(_, d)| *d).map(|(s, _)| s)
+        args.first().and_then(crate::scalar::decimal_expr_scale).filter(|(_, d)| *d).map(|(s, _)| s)
     } else {
         None
     };
     let decimal_text = (name == "SUM" || name == "AVG")
-        && vals.first().map_or(false, |col| col.iter().any(|v| matches!(v, V::Str(s) if ExactDec::looks_decimal(s))));
+        && vals.first().is_some_and(|col| col.iter().any(|v| matches!(v, V::Str(s) if ExactDec::looks_decimal(s))));
     let free_text = decimal_text
         && decimal_scale.is_none()
-        && vals.first().map_or(false, |col| {
+        && vals.first().is_some_and(|col| {
             crate::scalar::fixed_scale(col.iter().filter_map(|v| match v {
                 V::Str(s) => Some(s.as_str()),
                 _ => None,
@@ -753,7 +753,7 @@ fn signal_agg(inp: &AggInput, rows: &[usize]) -> Result<V, KoreError> {
         _ => {
             let mut e = mag(f[0]).powi(2);
             for k in 1..f.len() {
-                let w = if n % 2 == 0 && k == n / 2 { 1.0 } else { 2.0 };
+                let w = if n.is_multiple_of(2) && k == n / 2 { 1.0 } else { 2.0 };
                 e += w * mag(f[k]).powi(2);
             }
             V::Float(e / n as f64)

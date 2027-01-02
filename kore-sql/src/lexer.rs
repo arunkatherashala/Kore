@@ -182,11 +182,11 @@ impl Lexer {
 
     fn skip_whitespace_and_comments(&mut self) {
         loop {
-            while self.peek().map_or(false, |c| c.is_whitespace()) {
+            while self.peek().is_some_and(|c| c.is_whitespace()) {
                 self.pos += 1;
             }
             if self.peek() == Some('-') && self.peek2() == Some('-') {
-                while self.peek().map_or(false, |c| c != '\n') {
+                while self.peek().is_some_and(|c| c != '\n') {
                     self.pos += 1;
                 }
             } else if self.peek() == Some('/') && self.peek2() == Some('*') {
@@ -222,7 +222,7 @@ impl Lexer {
                 self.pos += 1;
                 Token::Comma
             }
-            '.' if self.peek2().map_or(false, |c| c.is_ascii_digit()) => self.read_number()?,
+            '.' if self.peek2().is_some_and(|c| c.is_ascii_digit()) => self.read_number()?,
             '.' => {
                 self.pos += 1;
                 Token::Dot
@@ -251,7 +251,7 @@ impl Lexer {
                 // /*+ ... */ → Hint token
                 if self.peek2() == Some('*') && self.chars.get(self.pos + 2).copied() == Some('+') {
                     self.pos += 3; // skip /*+
-                    while self.peek().map_or(false, |c| c.is_whitespace()) {
+                    while self.peek().is_some_and(|c| c.is_whitespace()) {
                         self.pos += 1;
                     }
                     let start = self.pos;
@@ -454,7 +454,7 @@ impl Lexer {
         let start = self.pos;
         let mut is_float = false;
         let mut has_dot = false;
-        while self.peek().map_or(false, |c| c.is_ascii_digit() || c == '.') {
+        while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '.') {
             if self.peek() == Some('.') {
                 is_float = true;
                 has_dot = true;
@@ -470,7 +470,7 @@ impl Lexer {
             if self.peek() == Some('+') || self.peek() == Some('-') {
                 self.pos += 1;
             }
-            while self.peek().map_or(false, |c| c.is_ascii_digit()) {
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.pos += 1;
             }
         }
@@ -478,13 +478,13 @@ impl Lexer {
         // Spark literal suffixes: 10L, 1.5D, 2F, 3Y, 4S, 1.5BD
         let suffix_end = {
             let mut e = self.pos;
-            while self.chars.get(e).map_or(false, |c| c.is_ascii_alphabetic()) {
+            while self.chars.get(e).is_some_and(|c| c.is_ascii_alphabetic()) {
                 e += 1;
             }
             e
         };
         let suffix: String = self.chars[self.pos..suffix_end].iter().collect::<String>().to_ascii_uppercase();
-        let next_ok = !self.chars.get(suffix_end).map_or(false, |c| c.is_alphanumeric() || *c == '_');
+        let next_ok = !self.chars.get(suffix_end).is_some_and(|c| c.is_alphanumeric() || *c == '_');
         let mut suffix_taken = "";
         if next_ok && matches!(suffix.as_str(), "L" | "Y" | "S" | "D" | "F" | "BD") {
             self.pos = suffix_end;
@@ -530,7 +530,7 @@ impl Lexer {
 
     fn read_ident(&mut self) -> Token {
         let start = self.pos;
-        while self.peek().map_or(false, |c| c.is_alphanumeric() || c == '_') {
+        while self.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') {
             self.pos += 1;
         }
         let s: String = self.chars[start..self.pos].iter().collect();

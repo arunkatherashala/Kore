@@ -12,7 +12,7 @@ type V = ExprVal;
 pub const MARK: char = '\u{1}';
 
 thread_local! {
-    static USED: Cell<bool> = Cell::new(false);
+    static USED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Did the current statement create any array? (lets the final rendering step be skipped otherwise)
@@ -121,7 +121,7 @@ fn total(a: &V, b: &V) -> std::cmp::Ordering {
 
 fn dedupe(items: Vec<V>) -> Vec<V> {
     let mut seen = std::collections::HashSet::new();
-    items.into_iter().filter(|v| seen.insert(crate::aggs::row_key(&[v.clone()]))).collect()
+    items.into_iter().filter(|v| seen.insert(crate::aggs::row_key(std::slice::from_ref(v)))).collect()
 }
 
 /// Array functions. None = not an array function.
@@ -257,13 +257,19 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
         }
         "ARRAY_INTERSECT" => {
             let (x, y) = (need!(arr(0)), need!(arr(1)));
-            let ys: std::collections::HashSet<String> = y.iter().map(|v| crate::aggs::row_key(&[v.clone()])).collect();
-            encode(&dedupe(x.into_iter().filter(|v| ys.contains(&crate::aggs::row_key(&[v.clone()]))).collect()))
+            let ys: std::collections::HashSet<String> =
+                y.iter().map(|v| crate::aggs::row_key(std::slice::from_ref(v))).collect();
+            encode(&dedupe(
+                x.into_iter().filter(|v| ys.contains(&crate::aggs::row_key(std::slice::from_ref(v)))).collect(),
+            ))
         }
         "ARRAY_EXCEPT" => {
             let (x, y) = (need!(arr(0)), need!(arr(1)));
-            let ys: std::collections::HashSet<String> = y.iter().map(|v| crate::aggs::row_key(&[v.clone()])).collect();
-            encode(&dedupe(x.into_iter().filter(|v| !ys.contains(&crate::aggs::row_key(&[v.clone()]))).collect()))
+            let ys: std::collections::HashSet<String> =
+                y.iter().map(|v| crate::aggs::row_key(std::slice::from_ref(v))).collect();
+            encode(&dedupe(
+                x.into_iter().filter(|v| !ys.contains(&crate::aggs::row_key(std::slice::from_ref(v)))).collect(),
+            ))
         }
         "ARRAYS_OVERLAP" => {
             let (x, y) = (need!(arr(0)), need!(arr(1)));

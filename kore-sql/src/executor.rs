@@ -17,7 +17,7 @@ use kore_store;
 // Thread-local UDF registry populated before query execution
 thread_local! {
     /// Set when an uncorrelated scalar subquery returned more than one row while a predicate was being prepared.
-    static SUBQ_ERROR: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    static SUBQ_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {
@@ -215,7 +215,7 @@ impl KqlContext {
 
     pub fn drop_view(&mut self, name: &str) -> bool {
         let key = self.views.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
-        key.map_or(false, |k| self.views.remove(&k).is_some())
+        key.is_some_and(|k| self.views.remove(&k).is_some())
     }
 
     /// Drop a table.
@@ -931,11 +931,7 @@ impl KqlContext {
         // CREATE TEMP TABLE <name> AS SELECT ...
         // or CREATE TEMP TABLE <name> (col1 TYPE, ...)
         let upper = sql.to_uppercase();
-        let table_start = if upper.contains("TEMPORARY") {
-            upper.find("TABLE").unwrap() + 5
-        } else {
-            upper.find("TABLE").unwrap() + 5
-        };
+        let table_start = upper.find("TABLE").unwrap() + 5;
         let rest = sql[table_start..].trim();
         if let Some(as_pos) = rest.to_uppercase().find(" AS ") {
             let table_name = rest[..as_pos].trim();
@@ -1040,12 +1036,8 @@ impl KqlContext {
         let has_header = !opts_upper.contains("HEADER FALSE") && !opts_upper.contains("HEADER=FALSE");
         let delimiter: u8 = if opts_upper.contains("DELIMITER '\\t'") || opts_upper.contains("DELIMITER \"\\t\"") {
             b'\t'
-        } else if let Some(d) =
-            opts_str.to_uppercase().find("DELIMITER '").and_then(|p| opts_str.as_bytes().get(p + 11).copied())
-        {
-            d
         } else {
-            b','
+            opts_upper.find("DELIMITER '").and_then(|p| opts_str.as_bytes().get(p + 11).copied()).unwrap_or(b',')
         };
 
         // Auto-detect format from extension
@@ -1331,14 +1323,10 @@ impl KqlContext {
         let when_clauses = after_on[when_pos..].trim();
 
         // Get source rows
-        let source = self
-            .get(source_name)
-            .cloned()
-            .or_else(|| {
-                let r = self.query_raw(source_name).ok();
-                r
-            })
-            .ok_or_else(|| KoreError::InvalidArgument(format!("MERGE: source table '{}' not found", source_name)))?;
+        let source =
+            self.get(source_name).cloned().or_else(|| self.query_raw(source_name).ok()).ok_or_else(|| {
+                KoreError::InvalidArgument(format!("MERGE: source table '{}' not found", source_name))
+            })?;
 
         // Parse WHEN MATCHED / WHEN NOT MATCHED clauses
         let wc_upper = when_clauses.to_uppercase();
@@ -1368,8 +1356,8 @@ impl KqlContext {
         // Build: parse the ON condition as "<target_col> = <source_col>"
         let (join_target_col, join_source_col) = {
             let eq = on_cond.find('=').unwrap_or(on_cond.len());
-            let lhs = on_cond[..eq].trim().split('.').last().unwrap_or("").trim();
-            let rhs = on_cond[eq + 1..].trim().split('.').last().unwrap_or("").trim();
+            let lhs = on_cond[..eq].trim().split('.').next_back().unwrap_or("").trim();
+            let rhs = on_cond[eq + 1..].trim().split('.').next_back().unwrap_or("").trim();
             (lhs.to_string(), rhs.to_string())
         };
 
@@ -1467,15 +1455,13 @@ impl KqlContext {
 fn render_arrays(block: &mut DataBlock) {
     for c in &mut block.columns {
         if let ColumnData::Str(v) = &mut c.data {
-            for cell in v.iter_mut() {
-                if let Some(t) = cell {
-                    if t.starts_with(crate::arrays::MARK) {
-                        *t = crate::arrays::render(t);
-                    } else if t.starts_with(crate::maps::MARK) {
-                        *t = crate::maps::render(t);
-                    } else if t.starts_with(crate::structs::MARK) {
-                        *t = crate::structs::render(t);
-                    }
+            for t in v.iter_mut().flatten() {
+                if t.starts_with(crate::arrays::MARK) {
+                    *t = crate::arrays::render(t);
+                } else if t.starts_with(crate::maps::MARK) {
+                    *t = crate::maps::render(t);
+                } else if t.starts_with(crate::structs::MARK) {
+                    *t = crate::structs::render(t);
                 }
             }
         }
@@ -1572,7 +1558,7 @@ fn validate_functions(q: &Query, ctx: &KqlContext, sql: &str) -> Result<(), Kore
         let bad = |e: &Expr| {
             crate::ast_walk::any_node(e, &|x| matches!(x, Expr::Agg { .. } | Expr::AggX { .. } | Expr::Window { .. }))
         };
-        if s.where_clause.as_ref().map_or(false, bad) {
+        if s.where_clause.as_ref().is_some_and(bad) {
             return true;
         }
         let mut found = false;
@@ -1866,7 +1852,7 @@ fn try_left_join_count(stmt: &SelectStmt, ctx: &KqlContext) -> Result<Option<Dat
     let mut right_only = Vec::new();
     for c in conjuncts {
         let mut cols = Vec::new();
-        if !(crate::rewrite::referenced_cols(&c, &mut cols) && !cols.is_empty()) {
+        if !crate::rewrite::referenced_cols(&c, &mut cols) || cols.is_empty() {
             return Ok(None);
         }
         if cols.iter().any(|n| dup(n)) || !cols.iter().all(|n| find_col_in_block(n, &rn).is_some()) {
@@ -2452,7 +2438,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             && !stmt.projections.iter().any(|p| match p {
                 Projection::Expr { expr: Expr::Col(c), alias } => {
                     c.rsplit('.').next().unwrap_or(c).eq_ignore_ascii_case(o.col.rsplit('.').next().unwrap_or(&o.col))
-                        || alias.as_deref().map_or(false, |a| a.eq_ignore_ascii_case(&o.col))
+                        || alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&o.col))
                 }
                 Projection::Expr { alias: Some(a), .. } => a.eq_ignore_ascii_case(&o.col),
                 _ => false,
@@ -2695,7 +2681,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                                 src_block.num_rows,
                                 sets.len()
                             );
-                            if best.as_ref().map_or(true, |b| est < b.1) {
+                            if best.as_ref().is_none_or(|b| est < b.1) {
                                 best = Some((pos, est, sets));
                             }
                         }
@@ -2794,7 +2780,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             let lookup = {
                 let mut uniq = |pi: usize, name: &String| -> bool {
                     *unique_cache.entry(name.clone()).or_insert_with(|| match &lazies[pi] {
-                        Some(lz) => lz.keys.iter().find(|(_, n)| n == name).map_or(false, |(ci, n)| {
+                        Some(lz) => lz.keys.iter().find(|(_, n)| n == name).is_some_and(|(ci, n)| {
                             is_unique_key(
                                 &DataBlock {
                                     num_rows: pending[pi].num_rows,
@@ -2813,7 +2799,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                     }
                     let n_check = if plan_order { links.len() } else { 1 };
                     if links.iter().take(n_check).any(|l| uniq(*pi, &l.2))
-                        && best.map_or(true, |b| pending[*pi].num_rows < b.1)
+                        && best.is_none_or(|b| pending[*pi].num_rows < b.1)
                     {
                         best = Some((*pi, pending[*pi].num_rows));
                     }
@@ -3326,14 +3312,13 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             let b_in_result = find_col_in_block(&join.on.right_col, &probe);
             let b_in_right = find_col_in_block(&join.on.right_col, &right_block);
 
-            if a_in_result.is_some() && b_in_right.is_some() {
-                (a_in_result.unwrap(), b_in_right.unwrap())
-            } else if b_in_result.is_some() && a_in_right.is_some() {
-                (b_in_result.unwrap(), a_in_right.unwrap())
-            } else if a_in_result.is_some() {
-                (a_in_result.unwrap(), resolve_col_name(&join.on.right_col, right_alias))
-            } else {
-                (resolve_col_name(&join.on.left_col, base_alias), resolve_col_name(&join.on.right_col, right_alias))
+            match (a_in_result, b_in_right, b_in_result, a_in_right) {
+                (Some(a), Some(b), _, _) => (a, b),
+                (_, _, Some(b), Some(a)) => (b, a),
+                (Some(a), ..) => (a, resolve_col_name(&join.on.right_col, right_alias)),
+                _ => {
+                    (resolve_col_name(&join.on.left_col, base_alias), resolve_col_name(&join.on.right_col, right_alias))
+                }
             }
         };
 
@@ -3489,7 +3474,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
             if find_order_col_in_result(&col_raw, &result, &stmt.projections).is_some() {
                 continue;
             }
-            if let Some(name) = find_col_in_block(&o.col, &pre).or_else(|| find_col_in_block(&col_raw, &pre)) {
+            if let Some(name) = find_col_in_block(&o.col, pre).or_else(|| find_col_in_block(&col_raw, pre)) {
                 if result.columns.iter().any(|x| x.name == name) {
                     continue;
                 }
@@ -3611,7 +3596,7 @@ fn execute_select_inner(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBlock
                         })
                         .collect(),
                 ),
-                Some(ExprVal::Float(_)) => ColumnData::Float64(vals.iter().map(|v| to_f64(v)).collect()),
+                Some(ExprVal::Float(_)) => ColumnData::Float64(vals.iter().map(to_f64).collect()),
                 _ => ColumnData::Str(
                     vals.iter()
                         .map(|v| match v {
@@ -3843,10 +3828,10 @@ fn scoped_uncorrelated(sub: &SelectStmt, ctx: &KqlContext, parents: &std::collec
             Expr::ScalarSubquery(x)
             | Expr::Exists { subquery: x, .. }
             | Expr::InSubquery { subquery: x, .. }
-            | Expr::QuantSubquery { subquery: x, .. } => {
-                if !scoped_uncorrelated(x, ctx, &avail) {
-                    ok = false;
-                }
+            | Expr::QuantSubquery { subquery: x, .. }
+                if !scoped_uncorrelated(x, ctx, &avail) =>
+            {
+                ok = false;
             }
             _ => {}
         }
@@ -4135,14 +4120,12 @@ fn pack_int_keys(left: &[&[Option<i64>]], right: &[&[Option<i64>]]) -> Option<(V
             v.par_chunks(CH)
                 .map(|ch| {
                     let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-                    for x in ch {
-                        if let Some(k) = x {
-                            if *k < lo {
-                                lo = *k;
-                            }
-                            if *k > hi {
-                                hi = *k;
-                            }
+                    for k in ch.iter().flatten() {
+                        if *k < lo {
+                            lo = *k;
+                        }
+                        if *k > hi {
+                            hi = *k;
                         }
                     }
                     (lo, hi)
@@ -5437,7 +5420,7 @@ fn add_composite_key(block: &mut DataBlock, cols: &[String], name: &str) {
             // an integer hashes as the f64 of its value so it meets an equal DOUBLE key; values above 2^53 may
             // collide, which only adds candidates (the equalities are re-checked exactly afterwards)
             ColumnData::Int64(v) => fold(&mut h, v, par, |x| x.map_or(u64::MAX, |i| (i as f64).to_bits())),
-            ColumnData::Float64(v) => fold(&mut h, v, par, |x| x.map_or(u64::MAX, |f| float_key(f))),
+            ColumnData::Float64(v) => fold(&mut h, v, par, |x| x.map_or(u64::MAX, float_key)),
             ColumnData::Bool(v) => fold(&mut h, v, par, |x| x.map_or(2, |b| b as u64)),
             ColumnData::Str(v) => fold(&mut h, v, par, |x| x.as_deref().map_or(u64::MAX, fnv)),
             ColumnData::StrDict { codes, dict } => {
@@ -5484,7 +5467,7 @@ fn lazy_right_hash_join(
     alias: &str,
     on: &Expr,
     kind: &JoinKind,
-    ctx: &KqlContext,
+    _ctx: &KqlContext,
     keep: &std::collections::HashSet<String>,
 ) -> Result<Option<DataBlock>, KoreError> {
     use rayon::prelude::*;
@@ -5657,8 +5640,7 @@ fn hash_join_with_residual(
     // Only the key and the columns the rest of the statement reads survive the join (pure ON-filter columns
     // such as o_comment are never gathered). Needs integer keys and no residual over the joined rows.
     let keep_col = |name: &str, key: &str| -> bool {
-        name == key
-            || keep.map_or(true, |k| needs_col(k, name.rsplit('.').next().unwrap_or(name)) || needs_col(k, name))
+        name == key || keep.is_none_or(|k| needs_col(k, name.rsplit('.').next().unwrap_or(name)) || needs_col(k, name))
     };
     // (text keys on both sides too: row ids from `kore_join::join_text_row_ids`, the generic path's pairs)
     let is_text = |d: &ColumnData| matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. });
@@ -6378,15 +6360,11 @@ fn semi_join_mask(
     // The (small) outer side defines the set of keys that matter; the inner side is then scanned once, in
     // parallel, updating a per-outer-key state instead of building a hash table over every inner row.
     {
-        let ik: Option<Vec<KeyCol>> = eqs.iter().map(|(ie, _)| key_col(ie, &inner)).collect();
+        let ik: Option<Vec<KeyCol>> = eqs.iter().map(|(ie, _)| key_col(ie, inner)).collect();
         let ok: Option<Vec<KeyCol>> = eqs.iter().map(|(_, oe)| key_col(oe, outer)).collect();
-        let ne_i = nes.first().map(|(ie, _)| key_col(ie, &inner));
+        let ne_i = nes.first().map(|(ie, _)| key_col(ie, inner));
         let ne_o = nes.first().map(|(_, oe)| key_col(oe, outer));
-        let ne_ok = match (&ne_i, &ne_o) {
-            (None, None) => true,
-            (Some(Some(_)), Some(Some(_))) => true,
-            _ => false,
-        };
+        let ne_ok = matches!((&ne_i, &ne_o), (None, None) | (Some(Some(_)), Some(Some(_))));
         if let (Some(ik), Some(ok)) = (&ik, &ok) {
             if eqs.len() <= 2 && ne_ok {
                 use rayon::prelude::*;
@@ -6416,7 +6394,7 @@ fn semi_join_mask(
                 // One integral key whose values span a modest range: a flat slot table instead of hashing every inner row.
                 let direct: Option<(f64, Vec<u32>)> = if eqs.len() == 1 && ns > 0 {
                     let (mut lo, mut hi, mut ok_int) = (f64::MAX, f64::MIN, true);
-                    for (k, _) in slots.iter() {
+                    for k in slots.keys() {
                         let f = f64::from_bits(k.0);
                         if f.fract() != 0.0 || f.abs() > 1e15 {
                             ok_int = false;
@@ -6445,7 +6423,7 @@ fn semi_join_mask(
                 let direct_i: Option<(i64, Vec<u32>)> =
                     if eqs.len() == 1 && exact[0] && ns > 0 && !crate::testing::no_semi_direct_int() {
                         let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-                        for (k, _) in slots.iter() {
+                        for k in slots.keys() {
                             let x = k.0 as i64;
                             if x < lo {
                                 lo = x;
@@ -6646,7 +6624,7 @@ fn semi_join_mask(
     let mut map: HashMap<Vec<u8>, Group> = HashMap::with_capacity(inner.num_rows.min(1 << 20));
     let mut kb = Vec::new();
     for r in 0..inner.num_rows {
-        let vals: Vec<ExprVal> = eqs.iter().map(|(ie, _)| eval_expr(ie, &inner, r)).collect();
+        let vals: Vec<ExprVal> = eqs.iter().map(|(ie, _)| eval_expr(ie, inner, r)).collect();
         kb.clear();
         if !key_bytes(&vals, &mut kb) {
             continue;
@@ -6654,7 +6632,7 @@ fn semi_join_mask(
         let g = map.entry(kb.clone()).or_insert(Group { first: None, multi: false });
         if let Some((ine, _)) = nes.first() {
             let mut vb = Vec::new();
-            if key_bytes(&[eval_expr(ine, &inner, r)], &mut vb) {
+            if key_bytes(&[eval_expr(ine, inner, r)], &mut vb) {
                 match &g.first {
                     None => g.first = Some(vb),
                     Some(f) if *f != vb => g.multi = true,
@@ -6676,7 +6654,7 @@ fn semi_join_mask(
                     Some((_, oe)) => {
                         let mut vb = Vec::new();
                         key_bytes(&[eval_expr(oe, outer, r)], &mut vb)
-                            && (g.multi || g.first.as_ref().map_or(false, |f| *f != vb))
+                            && (g.multi || g.first.as_ref().is_some_and(|f| *f != vb))
                     }
                 },
             };
@@ -6697,9 +6675,7 @@ fn prefix_columns(mut block: DataBlock, alias: &str) -> DataBlock {
 }
 
 pub(crate) fn resolve_col_name(name: &str, default_alias: &str) -> String {
-    if name.contains('.') {
-        name.to_string()
-    } else if default_alias.is_empty() {
+    if name.contains('.') || default_alias.is_empty() {
         name.to_string()
     } else {
         format!("{}.{}", default_alias, name)
@@ -6727,9 +6703,11 @@ fn find_order_col_in_result(col: &str, result: &DataBlock, projections: &[Projec
     let col_short = col.rsplit('.').next().unwrap_or(col);
     let col_prefix = if col.contains('.') { col.split('.').next() } else { None };
     if let Some(pfx) = col_prefix {
-        if let Some(c) = result.columns.iter().find(|c| {
-            c.name.starts_with(&format!("{pfx}.")) && c.name.rsplit('.').next().map_or(false, |s| s == col_short)
-        }) {
+        if let Some(c) = result
+            .columns
+            .iter()
+            .find(|c| c.name.starts_with(&format!("{pfx}.")) && (c.name.rsplit('.').next() == Some(col_short)))
+        {
             return Some(c.name.clone());
         }
     }
@@ -6756,10 +6734,8 @@ fn find_order_col_in_result(col: &str, result: &DataBlock, projections: &[Projec
                 }
                 _ => continue,
             };
-            if expr_col == col || expr_col == col_short {
-                if result.columns.iter().any(|rc| rc.name == alias.as_str()) {
-                    return Some(alias.clone());
-                }
+            if (expr_col == col || expr_col == col_short) && result.columns.iter().any(|rc| rc.name == alias.as_str()) {
+                return Some(alias.clone());
             }
         }
     }
@@ -6829,7 +6805,7 @@ fn select_rows_owned(block: DataBlock, keep: &[usize]) -> DataBlock {
         .into_par_iter()
         .map(|c| {
             let Column { name, data } = c;
-            let in_range = keep.last().map_or(true, |&l| l < data.len());
+            let in_range = keep.last().is_none_or(|&l| l < data.len());
             let data = match data {
                 ColumnData::Str(mut v) if in_range => {
                     ColumnData::Str(keep.iter().map(|&i| std::mem::take(&mut v[i])).collect())
@@ -7559,7 +7535,7 @@ fn corr_accumulate(
     const NO: u32 = u32::MAX;
     let mut slots: HashMap<(u64, u64), u32, std::hash::BuildHasherDefault<FxHasher>> = HashMap::default();
     let outer_slot: Vec<u32> = (0..outer_rows)
-        .map(|r| match key(&ok, r) {
+        .map(|r| match key(ok, r) {
             None => NO,
             Some(k) => {
                 let next = slots.len() as u32;
@@ -7580,7 +7556,7 @@ fn corr_accumulate(
     // one BIGINT key with a modest value range: a flat key -> slot table instead of hashing every inner row
     let direct: Option<(i64, Vec<u32>)> = if ik.len() == 1 && exact[0] && ns > 0 && !crate::testing::no_subq_direct() {
         let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-        for (k, _) in slots.iter() {
+        for k in slots.keys() {
             let v = k.0 as i64;
             lo = lo.min(v);
             hi = hi.max(v);
@@ -7635,7 +7611,7 @@ fn corr_accumulate(
                         s
                     }
                     None => {
-                        let Some(k) = key(&ik, r) else { continue };
+                        let Some(k) = key(ik, r) else { continue };
                         let Some(&s) = slots.get(&k) else { continue };
                         s
                     }
@@ -7719,8 +7695,8 @@ fn corr_accumulate(
         })
         .collect();
     let agg_block = DataBlock { columns: cols, num_rows: ns };
-    let finals = crate::vecexpr::num_vec(&rewritten, &agg_block)
-        .unwrap_or_else(|| (0..ns).map(|i| to_f64(&eval_expr(&rewritten, &agg_block, i))).collect());
+    let finals = crate::vecexpr::num_vec(rewritten, &agg_block)
+        .unwrap_or_else(|| (0..ns).map(|i| to_f64(&eval_expr(rewritten, &agg_block, i))).collect());
     let out = outer_slot.iter().map(|&s| if s == NO { empty_val } else { finals[s as usize] }).collect();
     out
 }
@@ -7728,12 +7704,7 @@ fn corr_accumulate(
 /// Decompose a WHERE clause into correlation conditions (inner.key = outer.expr)
 /// and plain filter conditions. The inner_table name is used to identify which
 /// side of an equality is the "inner" correlated column.
-fn collect_corr_and_filters<'a>(
-    expr: &'a Expr,
-    inner_table: &str,
-    corr: &mut Vec<(String, Expr)>,
-    filters: &mut Vec<Expr>,
-) {
+fn collect_corr_and_filters(expr: &Expr, inner_table: &str, corr: &mut Vec<(String, Expr)>, filters: &mut Vec<Expr>) {
     match expr {
         Expr::BinOp { op: BinOpKind::And, left, right } => {
             collect_corr_and_filters(left, inner_table, corr, filters);
@@ -7810,7 +7781,7 @@ fn execute_grouping_sets(stmt: &SelectStmt, ctx: &KqlContext) -> Result<DataBloc
         sub.limit = None;
         sub.offset = None;
         let kept: Vec<usize> = (0..stmt.projections.len())
-            .filter(|&i| key_of(&stmt.projections[i]).map_or(true, |g| mask >> g & 1 == 1))
+            .filter(|&i| key_of(&stmt.projections[i]).is_none_or(|g| mask >> g & 1 == 1))
             .collect();
         sub.projections = kept.iter().map(|&i| stmt.projections[i].clone()).collect();
         let got = execute_select(&sub, ctx)?;
@@ -8742,8 +8713,8 @@ fn eval_batch(expr: &Expr, block: &DataBlock) -> Vec<bool> {
                             )
                         };
                         return match op {
-                            BinOpKind::Eq => v.iter().map(|x| x.as_deref().map_or(false, text_eq)).collect(),
-                            BinOpKind::Ne => v.iter().map(|x| x.as_deref().map_or(false, |a| !text_eq(a))).collect(),
+                            BinOpKind::Eq => v.iter().map(|x| x.as_deref().is_some_and(text_eq)).collect(),
+                            BinOpKind::Ne => v.iter().map(|x| x.as_deref().is_some_and(|a| !text_eq(a))).collect(),
                             _ => (0..n).map(|r| eval_bool(expr, block, r)).collect(),
                         };
                     }
@@ -9017,15 +8988,6 @@ pub(crate) fn eval_expr(expr: &Expr, block: &DataBlock, row: usize) -> ExprVal {
 
 // ─── Scalar function evaluation ───────────────────────────────────────────────
 
-/// Items of an array-valued expression (None when it does not evaluate to an array).
-pub(crate) fn array_items(e: &Expr, block: &DataBlock, row: usize) -> Option<Vec<ExprVal>> {
-    let v = eval_expr(e, block, row);
-    if matches!(v, ExprVal::Null) {
-        return Some(Vec::new());
-    }
-    crate::arrays::decode(&v)
-}
-
 fn eval_func(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> ExprVal {
     let arg = |i: usize| args.get(i).map(|e| eval_expr(e, block, row)).unwrap_or(ExprVal::Null);
 
@@ -9110,8 +9072,7 @@ fn eval_func(name: &str, args: &[Expr], block: &DataBlock, row: usize) -> ExprVa
                 return ExprVal::Null;
             }
             let (mut out, mut k) = (Vec::new(), 0i64);
-            loop {
-                let Some(cur) = crate::datetime::add_unit(&da, unit, k * n) else { break };
+            while let Some(cur) = crate::datetime::add_unit(&da, unit, k * n) {
                 let past = if n > 0 { cur.epoch_secs() > db.epoch_secs() } else { cur.epoch_secs() < db.epoch_secs() };
                 if past || out.len() > LIMIT {
                     break;
@@ -9603,7 +9564,7 @@ fn sort_col_name(block: &DataBlock, col: &str) -> Option<String> {
             if let Some(pfx) = col_prefix {
                 block.columns.iter().find(|c| {
                     let starts = c.name.starts_with(&format!("{pfx}."));
-                    let ends = c.name.rsplit('.').next().map_or(false, |s| s == col_short);
+                    let ends = c.name.rsplit('.').next() == Some(col_short);
                     starts && ends
                 })
             } else {
@@ -9619,7 +9580,7 @@ fn sort_col_name(block: &DataBlock, col: &str) -> Option<String> {
                 None
             }
         })
-        .or_else(|| ci_find_col(&block, col).or_else(|| ci_find_col(&block, col_short)))
+        .or_else(|| ci_find_col(block, col).or_else(|| ci_find_col(block, col_short)))
         .map(|c| c.name.clone())
 }
 
@@ -9629,9 +9590,7 @@ fn sort_block_nulls(
     desc: bool,
     nulls_first: Option<bool>,
 ) -> Result<DataBlock, KoreError> {
-    // NULLS FIRST/LAST: default is NULLs last for ASC, NULLs first for DESC
-    let nf = nulls_first.unwrap_or(desc);
-
+    // NULLS FIRST/LAST: default is NULLs first for ASC, NULLs last for DESC (Spark)
     let col_name = sort_col_name(&block, col)
         .ok_or_else(|| KoreError::InvalidArgument(format!("ORDER BY column not found: {col}")))?;
 
@@ -9656,7 +9615,7 @@ fn sort_block_nulls(
             ColumnData::Float64(v) => v.iter().any(|x| x.is_none()),
             ColumnData::Bool(v) => v.iter().any(|x| x.is_none()),
             ColumnData::Str(v) => v.iter().any(|x| x.is_none()),
-            ColumnData::StrDict { codes, .. } => codes.iter().any(|&c| c == u32::MAX),
+            ColumnData::StrDict { codes, .. } => codes.contains(&u32::MAX),
         };
         // NaN keys too: the core sort compares doubles with `partial_cmp`, which leaves NaN unordered
         // (docs/BRAIN_NEEDS.md; old behaviour behind `testing::set_old_float_order`)
@@ -9860,7 +9819,7 @@ fn top_n_indices_ex(
             ColumnData::StrDict { codes, dict }
                 if codes.iter().all(|&c| c == u32::MAX || (c as usize) < dict.len()) =>
             {
-                let n = codes.iter().any(|&c| c == u32::MAX);
+                let n = codes.contains(&u32::MAX);
                 (K::D(codes, dict), n)
             }
             _ => return None,
@@ -10343,7 +10302,7 @@ fn project(mut block: DataBlock, projections: &[Projection]) -> Result<DataBlock
                                     col.name == full
                                         || (cn > nm
                                             && col.name.as_bytes()[cn - nm - 1] == b'.'
-                                            && &col.name[cn - nm..] == full)
+                                            && col.name[cn - nm..] == full)
                                 })
                             }
                             _ => true, // complex exprs always prefer pre-computed
@@ -10553,9 +10512,9 @@ fn par_safe(e: &Expr) -> bool {
         }
         Expr::Between { expr, low, high, .. } => par_safe(expr) && par_safe(low) && par_safe(high),
         Expr::Case { operand, branches, else_val } => {
-            operand.as_deref().map_or(true, par_safe)
+            operand.as_deref().is_none_or(par_safe)
                 && branches.iter().all(|(c, v)| par_safe(c) && par_safe(v))
-                && else_val.as_deref().map_or(true, par_safe)
+                && else_val.as_deref().is_none_or(par_safe)
         }
         Expr::FuncCall { name, args } => {
             let up = name.to_ascii_uppercase();
@@ -10634,18 +10593,6 @@ fn text_project(expr: &Expr, block: &DataBlock) -> Option<ColumnData> {
             _ => None,
         }
     };
-    let text_at = |d: &ColumnData| -> Option<Vec<Option<String>>> {
-        match d {
-            ColumnData::Str(v) => Some(v.clone()),
-            ColumnData::StrDict { codes, dict } => Some(
-                codes
-                    .par_iter()
-                    .map(|&c| if c == kore_core::DICT_NULL { None } else { dict.get(c as usize).cloned() })
-                    .collect(),
-            ),
-            _ => None,
-        }
-    };
     match expr {
         Expr::FuncCall { name, args }
             if args.len() == 2
@@ -10668,7 +10615,7 @@ fn text_project(expr: &Expr, block: &DataBlock) -> Option<ColumnData> {
         Expr::Case { operand: None, branches, else_val }
             if !branches.is_empty()
                 && branches.iter().all(|(_, v)| matches!(v.as_ref(), Expr::Str(_)))
-                && else_val.as_ref().map_or(true, |e| matches!(e.as_ref(), Expr::Str(_))) =>
+                && else_val.as_ref().is_none_or(|e| matches!(e.as_ref(), Expr::Str(_))) =>
         {
             let wc = crate::vecexpr::WinCtx::new();
             let conds: Vec<Vec<u8>> =
@@ -10960,29 +10907,6 @@ fn exprvals_to_column(name: String, vals: Vec<ExprVal>) -> Column {
 
 // ─── Fast column extraction helpers ──────────────────────────────────────────
 
-/// Collect outer QualCol references from inside a subquery predicate.
-/// These are columns like m1.kind or o1.cust_id that come from the OUTER query
-/// and must be kept in the outer block's column pruning step.
-fn collect_outer_quals(expr: &Expr, set: &mut std::collections::HashSet<String>) {
-    match expr {
-        Expr::QualCol(_, c) => {
-            set.insert(c.clone());
-        }
-        Expr::BinOp { left, right, .. } => {
-            collect_outer_quals(left, set);
-            collect_outer_quals(right, set);
-        }
-        Expr::Not(e) | Expr::IsNull(e) | Expr::IsNotNull(e) => collect_outer_quals(e, set),
-        Expr::In { expr: e, values, .. } => {
-            collect_outer_quals(e, set);
-            for v in values {
-                collect_outer_quals(v, set);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Collect all bare column names referenced anywhere in an expression.
 fn collect_cols_expr(expr: &Expr, set: &mut std::collections::HashSet<String>) {
     match expr {
@@ -11133,8 +11057,6 @@ fn used_columns(stmt: &SelectStmt) -> std::collections::HashSet<String> {
     set
 }
 
-/// Find a column by exact name or table-prefix suffix match.
-
 /// Case-insensitive column lookup (Spark resolves identifiers case-insensitively); only used after an exact match failed.
 pub(crate) fn ci_find_col<'a>(block: &'a DataBlock, name: &str) -> Option<&'a Column> {
     block.columns.iter().find(|c| {
@@ -11231,11 +11153,11 @@ fn extract_f64_all(col: &Column) -> Vec<f64> {
 
 pub(crate) fn is_null_at(c: &Column, r: usize) -> bool {
     match &c.data {
-        ColumnData::Int64(v) => v.get(r).map_or(true, |x| x.is_none()),
-        ColumnData::Float64(v) => v.get(r).map_or(true, |x| x.is_none()),
-        ColumnData::Bool(v) => v.get(r).map_or(true, |x| x.is_none()),
-        ColumnData::Str(v) => v.get(r).map_or(true, |x| x.is_none()),
-        ColumnData::StrDict { codes, .. } => codes.get(r).map_or(true, |&c| c == u32::MAX),
+        ColumnData::Int64(v) => v.get(r).is_none_or(|x| x.is_none()),
+        ColumnData::Float64(v) => v.get(r).is_none_or(|x| x.is_none()),
+        ColumnData::Bool(v) => v.get(r).is_none_or(|x| x.is_none()),
+        ColumnData::Str(v) => v.get(r).is_none_or(|x| x.is_none()),
+        ColumnData::StrDict { codes, .. } => codes.get(r).is_none_or(|&c| c == u32::MAX),
     }
 }
 
@@ -11270,7 +11192,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
             let agg_col = if is_direct { find_col(&block, &col_name) } else { None };
             // Direct col: fast column-at-a-time; complex expr: row-at-a-time
             let vals: Vec<f64> = if is_direct {
-                agg_col.map(|c| extract_f64_all(c)).unwrap_or_default()
+                agg_col.map(extract_f64_all).unwrap_or_default()
             } else if let Some(v) = crate::vecexpr::num_vec(inner, &block) {
                 v.into_iter().flatten().collect()
             } else {
@@ -11352,7 +11274,7 @@ fn global_agg(block: DataBlock, projections: &[Projection]) -> Result<DataBlock,
                         let mut s = vals.clone();
                         s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                         let m = s.len() / 2;
-                        if s.len() % 2 == 0 {
+                        if s.len().is_multiple_of(2) {
                             Some((s[m - 1] + s[m]) / 2.0)
                         } else {
                             Some(s[m])
@@ -11482,12 +11404,12 @@ fn group_by_agg(block: DataBlock, group_cols: &[String], projections: &[Projecti
 fn fnv64(bytes: &[u8]) -> u64 {
     const M: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (bytes.len() as u64).wrapping_mul(M);
-    let mut chunks = bytes.chunks_exact(8);
-    for c in &mut chunks {
-        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_le_bytes(*c);
         h = (h ^ w).wrapping_mul(M).rotate_left(29);
     }
-    let rem = chunks.remainder();
+    let rem = tail;
     if !rem.is_empty() {
         let mut w = 0u64;
         for (i, &b) in rem.iter().enumerate() {
@@ -11591,7 +11513,7 @@ pub(crate) fn group_by_agg_ex(
     let nthreads = rayon::current_num_threads();
     // Use parallelism for any table large enough to benefit (~50K+ rows).
     let nchunks = if n >= 50_000 { (nthreads * 2).max(1) } else { 1 };
-    let chunk_sz = ((n + nchunks - 1) / nchunks).max(1);
+    let chunk_sz = n.div_ceil(nchunks).max(1);
 
     // ── build_chunk: no-allocation hot loop ───────────────────────────────────
     type LocalMap = Vec<(u128, Vec<usize>)>;
@@ -11778,7 +11700,7 @@ pub(crate) fn group_by_agg_ex(
                                         let mut s = vals.clone();
                                         s.sort_by(|a, b| crate::scalar::f64_cmp(*a, *b));
                                         let m = s.len() / 2;
-                                        if s.len() % 2 == 0 {
+                                        if s.len().is_multiple_of(2) {
                                             Some((s[m - 1] + s[m]) / 2.0)
                                         } else {
                                             Some(s[m])
@@ -14038,7 +13960,7 @@ fn decimal_scale_of(e: &Expr) -> Option<i64> {
             crate::scalar::decimal_expr_scale(expr).filter(|(_, d)| *d).map(|(s, _)| s)
         }
         Expr::AggX { name, args, .. } if name == "SUM" || name == "AVG" => {
-            args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).filter(|(_, d)| *d).map(|(s, _)| s)
+            args.first().and_then(crate::scalar::decimal_expr_scale).filter(|(_, d)| *d).map(|(s, _)| s)
         }
         _ => crate::scalar::decimal_expr_scale(e).filter(|(_, d)| *d).map(|(s, _)| s),
     }
@@ -14067,10 +13989,8 @@ fn apply_decimal_display(block: &mut DataBlock, q: &Query) {
             // format at the decimal scale only when that reproduces the
             // value exactly (an AVG can carry more scale than its input:
             // 0.105 must not display as 0.10/0.11)
-            let exact = v
-                .iter()
-                .flatten()
-                .all(|f| format!("{:.*}", scale.clamp(0, 38) as usize, f).parse::<f64>().map_or(false, |g| g == *f));
+            let exact =
+                v.iter().flatten().all(|f| format!("{:.*}", scale.clamp(0, 38) as usize, f).parse::<f64>() == Ok(*f));
             if !exact {
                 continue;
             }
@@ -14130,7 +14050,7 @@ fn apply_decimal_column_display(block: &mut DataBlock, q: &Query, ctx: &KqlConte
         }
         let mut found = tables
             .iter()
-            .filter(|t| tab.map_or(true, |x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
+            .filter(|t| tab.is_none_or(|x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
             .filter_map(|t| ctx.get(&t.name))
             .filter_map(|b| b.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)));
         let s = match (found.next(), found.next()) {
@@ -14502,12 +14422,12 @@ fn reads_any_col(e: &Expr) -> bool {
         Expr::In { expr, values, .. } => reads_any_col(expr) || values.iter().any(reads_any_col),
         Expr::Between { expr, low, high, .. } => reads_any_col(expr) || reads_any_col(low) || reads_any_col(high),
         Expr::Case { operand, branches, else_val } => {
-            operand.as_deref().map_or(false, reads_any_col)
+            operand.as_deref().is_some_and(reads_any_col)
                 || branches.iter().any(|(c, v)| reads_any_col(c) || reads_any_col(v))
-                || else_val.as_deref().map_or(false, reads_any_col)
+                || else_val.as_deref().is_some_and(reads_any_col)
         }
         Expr::FuncCall { name, args } if name.eq_ignore_ascii_case("CAST") || name.eq_ignore_ascii_case("TRY_CAST") => {
-            args.first().map_or(true, reads_any_col)
+            args.first().is_none_or(reads_any_col)
         }
         Expr::FuncCall { args, .. } => args.iter().any(reads_any_col),
         _ => true,

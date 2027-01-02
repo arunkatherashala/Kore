@@ -23,7 +23,7 @@ pub fn parse_query_opts(sql: &str, dquote_strings: bool) -> Result<Query, KoreEr
 }
 
 /// `parse_query_opts` that also reads the Snowflake-only syntax (`x::type`) when `sf_dialect` (docs/SF_COVERAGE.md).
-pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, sf_dialect: bool) -> Result<Query, KoreError> {
+pub(crate) fn parse_query_dialect(sql: &str, dquote_strings: bool, _sf_dialect: bool) -> Result<Query, KoreError> {
     // `x::type` is Postgres/DuckDB/Snowflake syntax, not Snowflake-only: lex it in every dialect
     // (a bare ':' was a lexer error before, so no previously-valid query changes meaning).
     let mut lexer = Lexer::with_dquote_strings(sql, dquote_strings).with_double_colon(true);
@@ -334,10 +334,9 @@ impl Parser {
         let mut order_by = Vec::new();
         loop {
             let word = self.peek_ident_upper();
-            if self.peek() == &Token::Order && self.peek2() == &Token::By {
-                self.pos += 2;
-                order_by = self.parse_order_by_list()?;
-            } else if matches!(word.as_str(), "CLUSTER" | "SORT") && self.peek2() == &Token::By {
+            if (self.peek() == &Token::Order || matches!(word.as_str(), "CLUSTER" | "SORT"))
+                && self.peek2() == &Token::By
+            {
                 self.pos += 2;
                 order_by = self.parse_order_by_list()?;
             } else if word == "DISTRIBUTE" && self.peek2() == &Token::By {
@@ -1037,7 +1036,7 @@ impl Parser {
                 let e = Box::new(self.parse_expr(0)?);
                 // FIRST_VALUE(x, true) ignores NULLs
                 let ignore = if self.consume_if(&Token::Comma) {
-                    matches!(self.parse_expr(0)?, Expr::Bool(true)) || false
+                    matches!(self.parse_expr(0)?, Expr::Bool(true))
                 } else {
                     false
                 };
@@ -2276,28 +2275,28 @@ impl Parser {
             Token::LBracket => {
                 let elements = if self.peek() != &Token::RBracket { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RBracket)?;
-                return Ok(Expr::Array(elements));
+                Ok(Expr::Array(elements))
             }
             // ARRAY(1, 2, 3) → Array literal
             Token::Array if self.peek() == &Token::LParen => {
                 self.expect(&Token::LParen)?;
                 let elements = if self.peek() != &Token::RParen { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RParen)?;
-                return Ok(Expr::Array(elements));
+                Ok(Expr::Array(elements))
             }
             // MAP('a', 1, 'b', 2) → FuncCall("MAP", ...)
             Token::Map if self.peek() == &Token::LParen => {
                 self.expect(&Token::LParen)?;
                 let args = if self.peek() != &Token::RParen { self.parse_expr_list()? } else { vec![] };
                 self.expect(&Token::RParen)?;
-                return Ok(Expr::FuncCall { name: "MAP".to_string(), args });
+                Ok(Expr::FuncCall { name: "MAP".to_string(), args })
             }
             // EXPLODE(expr)
             Token::Explode if self.peek() == &Token::LParen => {
                 self.expect(&Token::LParen)?;
                 let inner = self.parse_expr(0)?;
                 self.expect(&Token::RParen)?;
-                return Ok(Expr::Explode(Box::new(inner)));
+                Ok(Expr::Explode(Box::new(inner)))
             }
             Token::LParen => {
                 // If next token is SELECT → scalar subquery: (SELECT ...)

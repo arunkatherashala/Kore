@@ -132,7 +132,7 @@ pub(crate) fn parse_fixed(s: &str) -> Option<Option<Dt>> {
 /// The general parser (every accepted shape).
 pub(crate) fn parse_general(s: &str) -> Option<Dt> {
     let s = s.trim();
-    let (date_part, time_part) = match s.find(|c| c == ' ' || c == 'T') {
+    let (date_part, time_part) = match s.find([' ', 'T']) {
         Some(i) => (&s[..i], Some(s[i + 1..].trim())),
         None => (s, None),
     };
@@ -531,7 +531,7 @@ pub fn parse_pattern(s: &str, pat: &str) -> Option<Dt> {
                 mo = idx as i64 + 1;
                 i += if n == 3 { 3 } else { MONTH_NAMES[idx].len() };
             }
-            'M' | 'L' => mo = read_num(&mut i, 1, if n == 2 || fixed { 2 } else { 2 })?,
+            'M' | 'L' => mo = read_num(&mut i, 1, 2)?,
             'd' => d = read_num(&mut i, 1, 2)?,
             'H' => {
                 h = read_num(&mut i, 1, 2)?;

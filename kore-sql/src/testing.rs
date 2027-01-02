@@ -637,7 +637,7 @@ pub fn set_no_bind_check(on: bool) {
 pub(crate) fn no_bind_check() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     NO_BIND_CHECK.load(Ordering::Relaxed)
-        || *ENV.get_or_init(|| std::env::var("KORE_NO_BIND_CHECK").map_or(false, |v| v == "1"))
+        || *ENV.get_or_init(|| std::env::var("KORE_NO_BIND_CHECK").is_ok_and(|v| v == "1"))
 }
 
 /// Run only the static column-binding check on `sql` against the tables / views registered in `ctx` (nothing is executed).

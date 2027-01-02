@@ -66,10 +66,10 @@ pub fn needs_general(s: &SelectStmt) -> bool {
     let decimal_agg = |e: &Expr| {
         any_node(e, &|x| match x {
             Expr::Agg { func: AggFunc::Sum | AggFunc::Avg, expr } => {
-                crate::scalar::decimal_expr_scale(expr).map_or(false, |(_, d)| d)
+                crate::scalar::decimal_expr_scale(expr).is_some_and(|(_, d)| d)
             }
             Expr::AggX { name, args, .. } if name == "SUM" || name == "AVG" => {
-                args.first().and_then(|a| crate::scalar::decimal_expr_scale(a)).map_or(false, |(_, d)| d)
+                args.first().and_then(crate::scalar::decimal_expr_scale).is_some_and(|(_, d)| d)
             }
             _ => false,
         })
@@ -172,7 +172,7 @@ fn ungrouped_projection(s: &SelectStmt) -> bool {
         if any_node(expr, &is_agg) {
             continue;
         }
-        if alias.as_ref().map_or(false, |a| s.group_by.iter().any(|g| g.eq_ignore_ascii_case(a))) {
+        if alias.as_ref().is_some_and(|a| s.group_by.iter().any(|g| g.eq_ignore_ascii_case(a))) {
             continue;
         }
         let mut cols = Vec::new();
@@ -225,8 +225,7 @@ pub fn big_int_exprs(projections: &[Projection], having: Option<&Expr>, block: &
             int_bound(expr, &|c| column_bound(block, c)).is_some_and(|b| b * rows >= EXACT)
         })
     };
-    projections.iter().any(|p| matches!(p, Projection::Expr { expr, .. } if risky(expr)))
-        || having.is_some_and(|h| risky(h))
+    projections.iter().any(|p| matches!(p, Projection::Expr { expr, .. } if risky(expr))) || having.is_some_and(risky)
 }
 
 /// True when `+ - *` in an inner-join ON predicate could leave BIGINT. Such a predicate must not move to WHERE:
@@ -243,7 +242,7 @@ pub fn on_may_overflow(s: &SelectStmt, ctx: &KqlContext) -> bool {
         };
         std::iter::once(&s.from)
             .chain(s.joins.iter().map(|j| &j.table))
-            .filter(|t| tab.map_or(true, |x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
+            .filter(|t| tab.is_none_or(|x| t.alias.as_deref().unwrap_or(&t.name).eq_ignore_ascii_case(x)))
             .filter_map(|t| ctx.get(&t.name))
             .filter_map(|b| column_bound(b, &Expr::Col(name.to_string())))
             .reduce(f64::max)
@@ -349,13 +348,9 @@ pub fn block_needs_general(s: &SelectStmt, block: &DataBlock) -> bool {
                     Expr::Col(c) => c.clone(),
                     _ => unreachable!(),
                 };
-                block
-                    .columns
-                    .iter()
-                    .find(|c| c.name == name || c.name.ends_with(&format!(".{name}")))
-                    .map_or(false, |c| {
-                        matches!(c.data, ColumnData::Str(_) | ColumnData::StrDict { .. } | ColumnData::Bool(_))
-                    })
+                block.columns.iter().find(|c| c.name == name || c.name.ends_with(&format!(".{name}"))).is_some_and(
+                    |c| matches!(c.data, ColumnData::Str(_) | ColumnData::StrDict { .. } | ColumnData::Bool(_)),
+                )
             }
             Expr::Int(_) | Expr::Float(_) | Expr::Star => false,
             other => (0..block.num_rows.min(32)).any(|r| matches!(eval_expr(other, block, r), V::Str(_) | V::Bool(_))),
@@ -689,17 +684,14 @@ fn quantified(lhs: &V, set: &[V], op: &BinOpKind, all: bool) -> Option<bool> {
     }
     let mut unknown = false;
     for v in set {
-        let r = match cmp_vals(lhs, v) {
-            None => None,
-            Some(o) => Some(match op {
-                BinOpKind::Eq => o.is_eq(),
-                BinOpKind::Ne => o.is_ne(),
-                BinOpKind::Lt => o.is_lt(),
-                BinOpKind::Le => o.is_le(),
-                BinOpKind::Gt => o.is_gt(),
-                _ => o.is_ge(),
-            }),
-        };
+        let r = cmp_vals(lhs, v).map(|o| match op {
+            BinOpKind::Eq => o.is_eq(),
+            BinOpKind::Ne => o.is_ne(),
+            BinOpKind::Lt => o.is_lt(),
+            BinOpKind::Le => o.is_le(),
+            BinOpKind::Gt => o.is_gt(),
+            _ => o.is_ge(),
+        });
         match (r, all) {
             (Some(true), false) => return Some(true),
             (Some(false), true) => return Some(false),
@@ -1081,14 +1073,14 @@ fn typed_agg_plan(
         if matches!(kind, Kind::Min | Kind::Max)
             && arg
                 .as_ref()
-                .and_then(|e| direct(e))
-                .map_or(false, |ci| crate::scalar::wide_decimal_ranks(&input.columns[ci].data).is_some())
+                .and_then(direct)
+                .is_some_and(|ci| crate::scalar::wide_decimal_ranks(&input.columns[ci].data).is_some())
         {
             return None;
         }
         // decimal SUM/AVG is exact in aggs::aggregate, not f64 here
         if matches!(kind, Kind::Sum | Kind::Avg)
-            && arg.as_ref().and_then(|e| crate::scalar::decimal_expr_scale(e)).map_or(false, |(_, d)| d)
+            && arg.as_ref().and_then(crate::scalar::decimal_expr_scale).is_some_and(|(_, d)| d)
         {
             return None;
         }
@@ -1125,7 +1117,7 @@ fn typed_agg_plan(
             TArg::Input(ci) => Some(&input.columns[*ci].data),
             TArg::Own(j) => Some(&own[*j].data),
         };
-        if col.map_or(false, |c| c.len() != n_in) || !covers(kind, col) {
+        if col.is_some_and(|c| c.len() != n_in) || !covers(kind, col) {
             if crate::executor::prof_on() {
                 eprintln!("[prof] typed plan refused: {kind:?} over {:?}", col.map(|c| c.dtype()));
             }
@@ -1232,9 +1224,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     let grouped = !stmt.group_by.is_empty()
         || !stmt.group_exprs.is_empty()
         || items.iter().any(|i| has_agg_in(&i.expr))
-        || having.as_ref().map_or(false, |h| has_agg_in(h))
-        || order_exprs.iter().any(|e| has_agg_in(e))
-        || qualify.as_ref().map_or(false, |q| has_agg_in(q));
+        || having.as_ref().is_some_and(&has_agg_in)
+        || order_exprs.iter().any(&has_agg_in)
+        || qualify.as_ref().is_some_and(&has_agg_in);
 
     // ── window definitions resolved ──
     let resolve_windows = |e: &Expr| -> Result<Expr, KoreError> {
@@ -1261,7 +1253,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     }
     let having = having.map(|h| resolve_windows(&h)).transpose()?;
     let qualify = qualify.map(|q| resolve_windows(&q)).transpose()?;
-    let order_exprs: Vec<Expr> = order_exprs.iter().map(|e| resolve_windows(e)).collect::<Result<_, _>>()?;
+    let order_exprs: Vec<Expr> = order_exprs.iter().map(&resolve_windows).collect::<Result<_, _>>()?;
 
     // ORDER BY expressions with select aliases substituted (computed here, before the input may be moved below)
     let order_pre: Vec<Option<Expr>> = {
@@ -1348,7 +1340,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             let nested = match a {
                 Expr::Agg { expr, .. } => has_agg_in(expr),
                 Expr::AggX { args, filter, .. } => {
-                    args.iter().any(|x| has_agg_in(x)) || filter.as_ref().map_or(false, |f| has_agg_in(f))
+                    args.iter().any(&has_agg_in) || filter.as_ref().is_some_and(|f| has_agg_in(f))
                 }
                 _ => false,
             };
@@ -1430,7 +1422,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
         {
             None
         } else {
-            spec.exprs.iter().map(|e| direct(e)).collect()
+            spec.exprs.iter().map(&direct).collect()
         };
         // typed grouping (typedagg.rs): every key a column, every aggregate a covered one over a typed column
         let typed_plan = typed_agg_plan(&spec, &key_srcs, &aggs_list, &input, n_in, shared, &direct, &exact_cols);
@@ -1745,9 +1737,9 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     gprof!("grouping done rows={}", n);
 
     // ── rewritten expressions ──
-    let mut items_g: Vec<Expr> = items_exprs.iter().map(|e| rewrite(e)).collect::<Result<_, _>>()?;
-    let having_g = having.as_ref().map(|h| rewrite(h)).transpose()?;
-    let mut qualify_g = qualify.as_ref().map(|q| rewrite(q)).transpose()?;
+    let mut items_g: Vec<Expr> = items_exprs.iter().map(&rewrite).collect::<Result<_, _>>()?;
+    let having_g = having.as_ref().map(&rewrite).transpose()?;
+    let mut qualify_g = qualify.as_ref().map(&rewrite).transpose()?;
     let mut order_g: Vec<Option<Expr>> = Vec::new();
     for o in &order_pre {
         order_g.push(match o {
@@ -1856,7 +1848,7 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
             };
             let same_parts = last_window_spec
                 .as_ref()
-                .map_or(false, |s| s.partition_by == spec.partition_by && s.order_by == spec.order_by);
+                .is_some_and(|s| s.partition_by == spec.partition_by && s.order_by == spec.order_by);
             let typed = if fast {
                 window::window_typed(
                     func,
@@ -2066,26 +2058,24 @@ pub fn run(stmt: &SelectStmt, input: DataBlock, ctx: &KqlContext) -> Result<Data
     } else if let Some(o) = qualified_order.take().filter(|o| o.len() == n) {
         crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order = o;
-    } else if let Some(o) =
-        Some(()).filter(|_| qualify_g.is_none() && !crate::testing::no_typed_sort()).and_then(|_| {
-            // key-sorted partitions are already in output order: take their rows instead of
-            // cloning 1M indices through order_from_parts (same conditions it checks there)
-            let spec = last_window_spec.as_ref()?;
-            let key_sorted = last_window_parts.as_ref().map_or(false, |p| p.key_sorted && p.rows.len() == n);
-            let keys_ok = spec.partition_by.iter().all(|e| match e {
-                Expr::Col(name) => crate::executor::cell_col(&g_block, name).map_or(false, |c| {
-                    matches!(c.data, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })
-                }),
-                _ => false,
-            });
-            if key_sorted && keys_ok && !crate::testing::no_fast_window() {
-                return last_window_parts.take().map(|p| p.rows);
-            }
-            // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
-            // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
-            last_window_parts.as_ref().and_then(|p| parts_order(&g_block, p))
-        })
-    {
+    } else if let Some(o) = (qualify_g.is_none() && !crate::testing::no_typed_sort()).then_some(()).and_then(|_| {
+        // key-sorted partitions are already in output order: take their rows instead of
+        // cloning 1M indices through order_from_parts (same conditions it checks there)
+        let spec = last_window_spec.as_ref()?;
+        let key_sorted = last_window_parts.as_ref().is_some_and(|p| p.key_sorted && p.rows.len() == n);
+        let keys_ok = spec.partition_by.iter().all(|e| match e {
+            Expr::Col(name) => crate::executor::cell_col(&g_block, name).is_some_and(|c| {
+                matches!(c.data, ColumnData::Int64(_) | ColumnData::Str(_) | ColumnData::StrDict { .. })
+            }),
+            _ => false,
+        });
+        if key_sorted && keys_ok && !crate::testing::no_fast_window() {
+            return last_window_parts.take().map(|p| p.rows);
+        }
+        // the window already sorted every partition: sort the partitions by their key and concatenate them (the same
+        // order as sorting all rows by partition keys then ORDER BY keys, see order_from_parts)
+        last_window_parts.as_ref().and_then(|p| parts_order(&g_block, p))
+    }) {
         crate::testing::WINDOW_ORDER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order = o;
     } else if let Some(spec) = &last_window_spec {

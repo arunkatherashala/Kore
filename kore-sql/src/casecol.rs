@@ -38,7 +38,7 @@ pub(crate) fn case_column(e: &Expr, block: &DataBlock) -> Option<ColumnData> {
     let results: Vec<&Expr> = branches.iter().map(|(_, v)| v.as_ref()).chain(else_val.as_deref()).collect();
     for r in &results {
         if let Some(t) = kind(r)? {
-            if ty.map_or(false, |u| u != t) {
+            if ty.is_some_and(|u| u != t) {
                 return None;
             }
             ty = Some(t);

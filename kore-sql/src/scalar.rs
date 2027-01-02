@@ -20,7 +20,7 @@ pub fn fmt_f64(f: f64) -> String {
         return if f > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
     let a = f.abs();
-    if a != 0.0 && (a >= 1e7 || a < 1e-3) {
+    if a != 0.0 && !(1e-3..1e7).contains(&a) {
         let s = format!("{:e}", f); // 1.5e-5 / 1e20
         let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
         let m = if m.contains('.') { m.to_string() } else { format!("{m}.0") };
@@ -330,7 +330,7 @@ fn cast_mode(v: V, ty: &str, p: Option<i64>, s: Option<i64>, strict: bool) -> V 
                 Some(Ok(f)) => V::Float(f),
                 Some(Err(DecimalCastErr::Overflow)) => fail(strict, &orig, &ty),
                 Some(Err(DecimalCastErr::PrecisionLoss(exact))) => V::Str(exact),
-                None if text.as_deref().map_or(false, ExactDec::looks_decimal) => {
+                None if text.as_deref().is_some_and(ExactDec::looks_decimal) => {
                     // plain decimal text the exact path could not take
                     // (precision/scale outside the supported range, or a
                     // magnitude beyond the exact cap): loud, never f64-rounded
@@ -586,7 +586,7 @@ impl ExactDec {
             }
             None => digits_ok(mant),
         };
-        mant_ok && exp.map_or(true, digits_ok)
+        mant_ok && exp.is_none_or(digits_ok)
     }
 
     pub fn from_i64(i: i64) -> ExactDec {
@@ -982,7 +982,7 @@ pub fn decimal_binop(
     };
     let texty = |v: &V| matches!(v, V::Str(s) if ExactDec::looks_decimal(s));
     let numeric = |v: &V| matches!(v, V::Int(_) | V::Float(_)) || texty(v);
-    if !typed && !(texty(lv) && numeric(rv) || texty(rv) && numeric(lv)) {
+    if !(typed || texty(lv) && numeric(rv) || texty(rv) && numeric(lv)) {
         return None;
     }
     let operand = |v: &V, d: Option<(i64, bool)>| -> Option<ExactDec> {
@@ -1129,7 +1129,7 @@ fn wide_decimals(c: &kore_core::ColumnData) -> Option<Vec<Option<ExactDec>>> {
         out.push(match s {
             None => None,
             Some(s) => {
-                if !s.as_bytes().first().map_or(false, |b| b.is_ascii_digit() || *b == b'-') {
+                if !s.as_bytes().first().is_some_and(|b| b.is_ascii_digit() || *b == b'-') {
                     return None;
                 }
                 let d = ExactDec::parse(s)?;
@@ -1347,7 +1347,7 @@ fn trim_chars(s: &str, set: &str, lead: bool, trail: bool) -> String {
 }
 
 thread_local! {
-    static EVAL_ERROR: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    static EVAL_ERROR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Record a failure raised while evaluating a scalar function (the row interpreter has no error channel); the
@@ -1650,7 +1650,7 @@ fn group3(digits: &str) -> String {
     let n = digits.len();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
+        if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -2540,9 +2540,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             best.cloned().unwrap_or(V::Null)
         }
         "NULLIF" => {
-            if matches!(arg(0), V::Null) {
-                V::Null
-            } else if eq_vals(arg(0), arg(1)) == Some(true) {
+            if matches!(arg(0), V::Null) || eq_vals(arg(0), arg(1)) == Some(true) {
                 V::Null
             } else {
                 arg(0).clone()
@@ -2749,8 +2747,9 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             let ls = schema.to_ascii_lowercase();
             if ls.starts_with("array<") || ls.starts_with("map<") || ls.starts_with("struct<") {
                 crate::structs::json_to_value(&parsed, &schema)
-            } else if let Some(_) =
-                crate::structs::parse_schema(&schema).filter(|f| f.len() > 1 || ls.contains(' ') || ls.contains(':'))
+            } else if crate::structs::parse_schema(&schema)
+                .filter(|f| f.len() > 1 || ls.contains(' ') || ls.contains(':'))
+                .is_some()
             {
                 crate::structs::json_to_value(&parsed, &format!("struct<{}>", schema))
             } else {

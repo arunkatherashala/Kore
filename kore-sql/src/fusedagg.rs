@@ -86,12 +86,12 @@ impl std::hash::Hasher for WHasher {
         (h ^ (h >> 32)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(26)
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for c in chunks {
+            let w = u64::from_le_bytes(*c);
             self.write_u64(w);
         }
-        let rem = chunks.remainder();
+        let rem = tail;
         if !rem.is_empty() {
             let mut w = 0u64;
             for (i, &b) in rem.iter().enumerate() {
@@ -593,6 +593,7 @@ fn ln_of(x: f64) -> f64 {
 /// (the platform `ln` is too, so the two may differ in the last bit). Zero, negative, subnormal, infinite and NaN
 /// inputs take the platform `ln`.
 #[inline]
+#[allow(clippy::excessive_precision)] // the constants are kept digit for digit as in fdlibm's e_log.c
 pub(crate) fn fast_ln(x: f64) -> f64 {
     const LN2_HI: f64 = 6.931_471_803_691_238_164_90e-01;
     const LN2_LO: f64 = 1.908_214_929_270_587_700_02e-10;
@@ -1052,27 +1053,23 @@ fn fast_int_stats(v: &[Option<i64>], seed: f64) -> ColStats {
     }
     let (mut s0, mut s1, mut s2, mut s3) = (0i128, 0i128, 0i128, 0i128);
     let (mut mn, mut mx, mut c) = (i64::MAX, i64::MIN, 0u64);
-    let mut chunks = v.chunks_exact(4);
-    for ch in &mut chunks {
+    let (chunks, tail) = v.as_chunks::<4>();
+    for ch in chunks {
         s0 += ch[0].unwrap_or(0) as i128;
         s1 += ch[1].unwrap_or(0) as i128;
         s2 += ch[2].unwrap_or(0) as i128;
         s3 += ch[3].unwrap_or(0) as i128;
-        for o in ch {
-            if let Some(x) = o {
-                c += 1;
-                mn = mn.min(*x);
-                mx = mx.max(*x);
-            }
-        }
-    }
-    for o in chunks.remainder() {
-        if let Some(x) = o {
+        for x in ch.iter().flatten() {
             c += 1;
-            s0 += *x as i128;
             mn = mn.min(*x);
             mx = mx.max(*x);
         }
+    }
+    for x in tail.iter().flatten() {
+        c += 1;
+        s0 += *x as i128;
+        mn = mn.min(*x);
+        mx = mx.max(*x);
     }
     if c == 0 {
         return ColStats { sum: seed, mn: f64::NAN, mx: f64::NEG_INFINITY, c };
@@ -1082,16 +1079,14 @@ fn fast_int_stats(v: &[Option<i64>], seed: f64) -> ColStats {
     // for SUM anyway); keep the old semantics there by recomputing its way.
     if mn <= -(1i64 << 40) || mx >= (1i64 << 40) {
         let (mut sum, mut mnf, mut mxf) = (seed, f64::INFINITY, f64::NEG_INFINITY);
-        for o in v {
-            if let Some(x) = o {
-                let x = *x as f64;
-                sum += x;
-                if x < mnf {
-                    mnf = x;
-                }
-                if x > mxf {
-                    mxf = x;
-                }
+        for x in v.iter().flatten() {
+            let x = *x as f64;
+            sum += x;
+            if x < mnf {
+                mnf = x;
+            }
+            if x > mxf {
+                mxf = x;
             }
         }
         return ColStats { sum, mn: mnf, mx: mxf, c };
@@ -1110,19 +1105,17 @@ fn fast_float_sum(v: &[Option<f64>], seed: f64) -> (f64, u64) {
     }
     let (mut a0, mut a1, mut a2, mut a3) = (0f64, 0f64, 0f64, 0f64);
     let mut c = 0u64;
-    let mut chunks = v.chunks_exact(4);
-    for ch in &mut chunks {
+    let (chunks, tail) = v.as_chunks::<4>();
+    for ch in chunks {
         a0 += ch[0].unwrap_or(0.0);
         a1 += ch[1].unwrap_or(0.0);
         a2 += ch[2].unwrap_or(0.0);
         a3 += ch[3].unwrap_or(0.0);
         c += ch.iter().filter(|o| o.is_some()).count() as u64;
     }
-    for o in chunks.remainder() {
-        if let Some(x) = o {
-            c += 1;
-            a0 += *x;
-        }
+    for x in tail.iter().flatten() {
+        c += 1;
+        a0 += *x;
     }
     (seed + ((a0 + a1) + (a2 + a3)), c)
 }
@@ -1172,13 +1165,11 @@ unsafe fn int_stats_avx512(v: &[Option<i64>]) -> (i64, i64, i64, u64) {
         let mut mx = *buf.iter().max().unwrap();
         _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
         let mut c: u64 = buf.iter().sum::<i64>() as u64;
-        for o in &v[i..] {
-            if let Some(x) = o {
-                c += 1;
-                sum += *x;
-                mn = mn.min(*x);
-                mx = mx.max(*x);
-            }
+        for x in v[i..].iter().flatten() {
+            c += 1;
+            sum += *x;
+            mn = mn.min(*x);
+            mx = mx.max(*x);
         }
         (sum, mn, mx, c)
     }
@@ -1211,11 +1202,9 @@ unsafe fn float_sum_avx512(v: &[Option<f64>]) -> (f64, u64) {
         let mut buf = [0i64; 4];
         _mm256_storeu_si256(buf.as_mut_ptr() as *mut _, vcnt);
         let mut c: u64 = buf.iter().sum::<i64>() as u64;
-        for o in &v[i..] {
-            if let Some(x) = o {
-                c += 1;
-                sum += *x;
-            }
+        for x in v[i..].iter().flatten() {
+            c += 1;
+            sum += *x;
         }
         (sum, c)
     }
@@ -1911,7 +1900,6 @@ fn run_local(job: &Job) -> Option<Groups> {
 /// `key1` / `keym`: the group key of every row in `rows` order (single integer key / several parts), so the partition
 /// pass reads keys sequentially instead of at random rows of the key columns (empty with `KORE_NO_PART_KEYS`).
 struct WinOut {
-    lo: usize,
     rows: Vec<u32>,
     off: [u32; NPART + 1],
     vals: Vec<Vec<Option<f64>>>,
@@ -2044,7 +2032,7 @@ fn run_partitioned(job: &Job) -> Option<Groups> {
                         None => keym.extend(rows.iter().map(|&r| key_of(&job.parts, r as usize))),
                     }
                 }
-                Some(WinOut { lo, rows, off, vals, key1, keym })
+                Some(WinOut { rows, off, vals, key1, keym })
             },
         )
         .collect();
@@ -2635,7 +2623,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
         && parts.iter().all(|p| match p {
             KeyPart::D(_, true) => true,
             KeyPart::U(ids) if !crate::testing::no_dense_agg() => {
-                ids.par_iter().copied().filter(|&i| i != u32::MAX).max().map_or(true, |m| m < 255)
+                ids.par_iter().copied().filter(|&i| i != u32::MAX).max().is_none_or(|m| m < 255)
             }
             _ => false,
         });
@@ -2809,9 +2797,7 @@ pub(crate) fn run(req: Request) -> Option<DataBlock> {
             };
             let kept = mask.iter().filter(|&&m| m).count();
             if kept < ng0 {
-                let pick =
-                    |v: &Vec<usize>| -> Vec<usize> { v.iter().zip(&mask).filter(|p| *p.1).map(|p| *p.0).collect() };
-                groups.first = pick(&groups.first);
+                groups.first = groups.first.iter().zip(&mask).filter(|p| *p.1).map(|p| *p.0).collect();
                 for a in groups.acc.iter_mut() {
                     *a = a.iter().zip(&mask).filter(|p| *p.1).map(|p| *p.0).collect();
                 }

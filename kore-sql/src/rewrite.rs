@@ -212,9 +212,9 @@ pub fn referenced_cols(e: &Expr, out: &mut Vec<String>) -> bool {
         Expr::BinOp { left, right, .. } => referenced_cols(left, out) && referenced_cols(right, out),
         Expr::Not(x) | Expr::IsNull(x) | Expr::IsNotNull(x) => referenced_cols(x, out),
         Expr::Case { operand, branches, else_val } => {
-            operand.as_ref().map_or(true, |o| referenced_cols(o, out))
+            operand.as_ref().is_none_or(|o| referenced_cols(o, out))
                 && branches.iter().all(|(c, r)| referenced_cols(c, out) && referenced_cols(r, out))
-                && else_val.as_ref().map_or(true, |x| referenced_cols(x, out))
+                && else_val.as_ref().is_none_or(|x| referenced_cols(x, out))
         }
         Expr::In { expr, values, .. } => referenced_cols(expr, out) && values.iter().all(|v| referenced_cols(v, out)),
         Expr::Between { expr, low, high, .. } => {
@@ -243,9 +243,9 @@ pub fn contains_agg(e: &Expr) -> bool {
         Expr::BinOp { left, right, .. } => contains_agg(left) || contains_agg(right),
         Expr::Not(x) | Expr::IsNull(x) | Expr::IsNotNull(x) | Expr::Explode(x) => contains_agg(x),
         Expr::Case { operand, branches, else_val } => {
-            operand.as_ref().map_or(false, |o| contains_agg(o))
+            operand.as_ref().is_some_and(|o| contains_agg(o))
                 || branches.iter().any(|(c, r)| contains_agg(c) || contains_agg(r))
-                || else_val.as_ref().map_or(false, |x| contains_agg(x))
+                || else_val.as_ref().is_some_and(|x| contains_agg(x))
         }
         Expr::In { expr, values, .. } => contains_agg(expr) || values.iter().any(contains_agg),
         Expr::Between { expr, low, high, .. } => contains_agg(expr) || contains_agg(low) || contains_agg(high),
@@ -260,7 +260,7 @@ pub fn contains_agg(e: &Expr) -> bool {
 
 /// Replace every aggregate in `e` by a column reference to a hidden aggregate output.
 fn replace_aggs(e: &Expr, hidden: &mut Vec<(String, Expr)>) -> Expr {
-    let mut r = |x: &Expr, h: &mut Vec<(String, Expr)>| Box::new(replace_aggs(x, h));
+    let r = |x: &Expr, h: &mut Vec<(String, Expr)>| Box::new(replace_aggs(x, h));
     match e {
         Expr::Agg { .. } => {
             if let Some((name, _)) = hidden.iter().find(|(_, a)| a == e) {
@@ -318,7 +318,7 @@ pub fn lift_aggregates(stmt: &SelectStmt) -> Option<SelectStmt> {
         matches!(p, Projection::Expr { expr, .. }
         if !matches!(expr, Expr::Agg { .. } | Expr::Window { .. }) && contains_agg(expr))
     };
-    let having_aggs = stmt.having.as_ref().map_or(false, contains_agg);
+    let having_aggs = stmt.having.as_ref().is_some_and(contains_agg);
     if !stmt.projections.iter().any(nested) && !having_aggs {
         return None;
     }
@@ -433,7 +433,7 @@ pub fn lift_aggregates(stmt: &SelectStmt) -> Option<SelectStmt> {
                     for p in &stmt.projections {
                         if let Projection::Expr { expr, alias: Some(al) } = p {
                             if !contains_agg(expr)
-                                && col_ref(expr).map_or(false, |c| {
+                                && col_ref(expr).is_some_and(|c| {
                                     c == full || (!full.contains('.') && c.rsplit('.').next() == Some(bare.as_str()))
                                 })
                             {

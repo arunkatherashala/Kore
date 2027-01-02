@@ -124,14 +124,13 @@ pub(crate) fn try_join_chain(
             let a_in_right = find_col_in_block(&join.on.left_col, &rblk);
             let b_in_result = find_col_in_block(&join.on.right_col, &pblk);
             let b_in_right = find_col_in_block(&join.on.right_col, &rblk);
-            if a_in_result.is_some() && b_in_right.is_some() {
-                (a_in_result.unwrap(), b_in_right.unwrap())
-            } else if b_in_result.is_some() && a_in_right.is_some() {
-                (b_in_result.unwrap(), a_in_right.unwrap())
-            } else if a_in_result.is_some() {
-                (a_in_result.unwrap(), resolve_col_name(&join.on.right_col, right_alias))
-            } else {
-                (resolve_col_name(&join.on.left_col, base_alias), resolve_col_name(&join.on.right_col, right_alias))
+            match (a_in_result, b_in_right, b_in_result, a_in_right) {
+                (Some(a), Some(b), _, _) => (a, b),
+                (_, _, Some(b), Some(a)) => (b, a),
+                (Some(a), ..) => (a, resolve_col_name(&join.on.right_col, right_alias)),
+                _ => {
+                    (resolve_col_name(&join.on.left_col, base_alias), resolve_col_name(&join.on.right_col, right_alias))
+                }
             }
         };
         let Some(&(_, ls, lci)) = cols.iter().find(|c| c.0 == lk) else { return Ok(None) };

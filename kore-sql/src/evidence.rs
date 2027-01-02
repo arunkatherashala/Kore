@@ -724,8 +724,7 @@ impl EvidenceRecord {
         let col = |n: &str| b.columns.iter().find(|c| c.name == n).ok_or_else(|| bad(format!("no column {n}")));
         let (cs, ci, ck, cv) = (col("section")?, col("item")?, col("key")?, col("value")?);
         let g = |c: &Column, r: usize| c.data.get_str(r).unwrap_or("").to_string();
-        let mut rec = EvidenceRecord::default();
-        rec.version = match (0..b.num_rows)
+        let version = match (0..b.num_rows)
             .find(|&r| g(cs, r) == "record" && g(ck, r) == "format")
             .map(|r| g(cv, r))
             .as_deref()
@@ -734,6 +733,7 @@ impl EvidenceRecord {
             Some("kore-evidence v2") => 2,
             other => return Err(bad(format!("not a kore-evidence v1 or v2 table (format {other:?})"))),
         };
+        let mut rec = EvidenceRecord { version, ..Default::default() };
         let num = |v: &str| v.parse::<u64>().map_err(|_| bad(format!("not a number: {v}")));
         for r in 0..b.num_rows {
             let (s, i, k, v) = (g(cs, r), g(ci, r), g(ck, r), g(cv, r));

@@ -194,7 +194,7 @@ pub fn call(name: &str, a: &[V]) -> Option<V> {
             Some(encode(&a.iter().enumerate().map(|(i, v)| (format!("col{}", i + 1), v.clone())).collect::<Vec<_>>()))
         }
         "NAMED_STRUCT" => {
-            if a.len() % 2 != 0 {
+            if !a.len().is_multiple_of(2) {
                 crate::scalar::set_error("named_struct() needs an even number of arguments (name, value pairs)");
                 return Some(V::Null);
             }
@@ -280,7 +280,7 @@ fn interval_secs(v: Option<&V>) -> Option<i64> {
     let t = s.trim().to_ascii_lowercase();
     let t = t.strip_prefix("interval").unwrap_or(&t).trim().to_string();
     let words: Vec<&str> = t.split_whitespace().collect();
-    if words.is_empty() || words.len() % 2 != 0 {
+    if words.is_empty() || !words.len().is_multiple_of(2) {
         return None;
     }
     let mut total = 0i64;

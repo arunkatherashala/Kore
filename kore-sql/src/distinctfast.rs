@@ -22,12 +22,12 @@ fn hash_str(s: &str) -> u64 {
     const M: u64 = 0x9E37_79B9_7F4A_7C15;
     let bytes = s.as_bytes();
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (bytes.len() as u64).wrapping_mul(M);
-    let mut chunks = bytes.chunks_exact(8);
-    for c in &mut chunks {
-        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_le_bytes(*c);
         h = (h ^ w).wrapping_mul(M).rotate_left(29);
     }
-    let rem = chunks.remainder();
+    let rem = tail;
     if !rem.is_empty() {
         let mut w = 0u64;
         for (i, &b) in rem.iter().enumerate() {
@@ -659,7 +659,7 @@ fn select_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Option<Da
                     h = h
                         .wrapping_add(v as u128 | (tag << 64))
                         .wrapping_mul(0x9e3779b97f4a7c15_f39cc0605cedc835u128)
-                        .rotate_left(((ci as u32 * 13 + 7) % 127) as u32);
+                        .rotate_left((ci as u32 * 13 + 7) % 127);
                 }
                 (h, r as u32)
             })
@@ -913,10 +913,8 @@ fn group_highcard(gcol: &Column, group_out: &str, aggs: &[Option<SimpleAgg>], n:
                                         vals[gi] = x;
                                     }
                                 }
-                                SimpleKind::MaxInt => {
-                                    if x > vals[gi] {
-                                        vals[gi] = x;
-                                    }
+                                SimpleKind::MaxInt if x > vals[gi] => {
+                                    vals[gi] = x;
                                 }
                                 _ => {}
                             }
@@ -935,10 +933,8 @@ fn group_highcard(gcol: &Column, group_out: &str, aggs: &[Option<SimpleAgg>], n:
                                             vals[gi * na + sl] = x;
                                         }
                                     }
-                                    SimpleKind::MaxInt => {
-                                        if x > vals[gi * na + sl] {
-                                            vals[gi * na + sl] = x;
-                                        }
+                                    SimpleKind::MaxInt if x > vals[gi * na + sl] => {
+                                        vals[gi * na + sl] = x;
                                     }
                                     _ => {}
                                 }
@@ -1331,10 +1327,8 @@ fn group_wide_int(
                                     vals[local] = x;
                                 }
                             }
-                            SimpleKind::MaxInt => {
-                                if x > vals[local] {
-                                    vals[local] = x;
-                                }
+                            SimpleKind::MaxInt if x > vals[local] => {
+                                vals[local] = x;
                             }
                             _ => {}
                         }
@@ -1353,10 +1347,8 @@ fn group_wide_int(
                                         vals[local * na + sl] = x;
                                     }
                                 }
-                                SimpleKind::MaxInt => {
-                                    if x > vals[local * na + sl] {
-                                        vals[local * na + sl] = x;
-                                    }
+                                SimpleKind::MaxInt if x > vals[local * na + sl] => {
+                                    vals[local * na + sl] = x;
                                 }
                                 _ => {}
                             }
@@ -1564,8 +1556,8 @@ fn group_count_distinct(stmt: &SelectStmt, src: &DataBlock, alias: &str) -> Opti
     let mut rep: HashMap<(u64, bool), usize, BuildHasherDefault<FxHasher>> = HashMap::default();
     let mut rows_per: HashMap<(u64, bool), i64, BuildHasherDefault<FxHasher>> = HashMap::default();
     for (r, &g) in ghash.iter().enumerate() {
-        if !rep.contains_key(&g) {
-            rep.insert(g, r);
+        if let std::collections::hash_map::Entry::Vacant(e) = rep.entry(g) {
+            e.insert(r);
             order.push(g);
         }
         *rows_per.entry(g).or_insert(0) += 1;
@@ -2581,8 +2573,8 @@ pub(crate) fn try_group_join(
     // GROUP BY must name the join key (either side's spelling)
     let gname = stmt.group_by[0].rsplit('.').next().unwrap_or(&stmt.group_by[0]);
     let gqual = stmt.group_by[0].rsplit_once('.').map(|(t, _)| t);
-    let key_ok = (gname.eq_ignore_ascii_case(&shape.lname) && gqual.map_or(true, |t| t.eq_ignore_ascii_case(alias)))
-        || (gname.eq_ignore_ascii_case(&shape.rname) && gqual.map_or(true, |t| t.eq_ignore_ascii_case(right_alias)));
+    let key_ok = (gname.eq_ignore_ascii_case(&shape.lname) && gqual.is_none_or(|t| t.eq_ignore_ascii_case(alias)))
+        || (gname.eq_ignore_ascii_case(&shape.rname) && gqual.is_none_or(|t| t.eq_ignore_ascii_case(right_alias)));
     if !key_ok {
         return None;
     }

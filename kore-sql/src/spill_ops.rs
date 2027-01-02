@@ -44,7 +44,7 @@ fn bytes_per_row(b: &DataBlock) -> usize {
 
 fn n_partitions(total_bytes: usize, limit: usize) -> usize {
     let half = (limit / 2).max(1);
-    ((total_bytes + half - 1) / half).clamp(2, MAX_PARTITIONS)
+    total_bytes.div_ceil(half).clamp(2, MAX_PARTITIONS)
 }
 
 // ─── Sort ────────────────────────────────────────────────────────────────────
@@ -106,7 +106,6 @@ fn row_keys(block: &DataBlock, cols: &[usize], row: usize) -> Vec<Key> {
 }
 
 /// Stable lexicographic multi-key sort, entirely in memory.
-#[allow(dead_code)]
 #[allow(dead_code)]
 pub(crate) fn sort_multi_in_memory(block: &DataBlock, keys: &[(usize, bool)]) -> DataBlock {
     let cols: Vec<usize> = keys.iter().map(|k| k.0).collect();
@@ -199,10 +198,10 @@ pub(crate) fn external_sort(block: &DataBlock, keys: &[(usize, bool)], sc: &Spil
 
     // Rows per run: a run needs its keys + a sorted copy of one page at a time.
     let mut run_rows = (sc.limit / (3 * bytes_per_row(block))).max(MIN_RUN_ROWS);
-    if (n + run_rows - 1) / run_rows > MAX_RUNS {
-        run_rows = (n + MAX_RUNS - 1) / MAX_RUNS;
+    if n.div_ceil(run_rows) > MAX_RUNS {
+        run_rows = n.div_ceil(MAX_RUNS);
     }
-    let page_rows = run_rows.min(MAX_PAGE_ROWS).max(1);
+    let page_rows = run_rows.clamp(1, MAX_PAGE_ROWS);
 
     let mut dir = SpillDir::create(sc.dir, sc.stats.clone())?;
 
