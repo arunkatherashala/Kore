@@ -658,7 +658,13 @@ impl ExactDec {
     /// to display in full, otherwise exact decimal text.
     pub fn to_value(&self) -> V {
         match self.exact_f64() {
-            Some(f) if self.int_digits() <= 15 => V::Float(f),
+            // ... and its shortest text (what JSON and casts print) still shows every digit
+            Some(f)
+                if self.int_digits() <= 15
+                    && ExactDec::from_f64_shortest(f).map_or(false, |d| d.cmp_exact(self) == Ordering::Equal) =>
+            {
+                V::Float(f)
+            }
             _ => V::Str(self.to_text()),
         }
     }
@@ -1133,7 +1139,7 @@ fn wide_decimals(c: &kore_core::ColumnData) -> Option<Vec<Option<ExactDec>>> {
                     return None;
                 }
                 let d = ExactDec::parse(s)?;
-                wide |= d.int_digits() > 15 && matches!(d.to_value(), V::Str(_));
+                wide |= matches!(d.to_value(), V::Str(_));
                 Some(d)
             }
         });

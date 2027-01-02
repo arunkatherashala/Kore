@@ -6217,6 +6217,25 @@ fn key_col<'a>(e: &Expr, block: &'a DataBlock) -> Option<KeyCol<'a>> {
     crate::vecexpr::num_vec(e, block).map(KeyCol::O)
 }
 
+/// `key_col` for an aggregate argument (never for a join key): a text column whose values are all numbers, which
+/// is how DECIMAL columns arrive, is read as numbers.
+fn val_col<'a>(e: &Expr, block: &'a DataBlock) -> Option<KeyCol<'a>> {
+    key_col(e, block).or_else(|| {
+        let name = match e {
+            Expr::Col(c) => c.clone(),
+            Expr::QualCol(t, c) => format!("{t}.{c}"),
+            _ => return None,
+        };
+        let d = &find_col(block, &name)?.data;
+        if !matches!(d, ColumnData::Str(_) | ColumnData::StrDict { .. }) {
+            return None;
+        }
+        let vals: Option<Vec<Option<f64>>> =
+            (0..block.num_rows).map(|r| d.get_str(r).map_or(Some(None), |s| s.parse().ok().map(Some))).collect();
+        vals.map(KeyCol::O)
+    })
+}
+
 /// EXISTS / NOT EXISTS as a hash semi/anti join. Supports one table in the subquery, any number of
 /// correlated equalities, inner-only filters and at most one correlated `<>`.
 /// Returns one flag per outer row, or None when the subquery has a shape this does not cover.
@@ -7334,7 +7353,7 @@ fn correlated_scalar_values(
                     corr.iter().map(|(ie, _)| key_col(&crate::rewrite::unqualify(ie, &alias), inner)).collect();
                 let ok: Option<Vec<KeyCol>> = corr.iter().map(|(_, oe)| key_col(oe, outer)).collect();
                 let av: Option<Vec<KeyCol>> =
-                    arg_exprs.iter().map(|e| key_col(&crate::rewrite::unqualify(e, &alias), inner)).collect();
+                    arg_exprs.iter().map(|e| val_col(&crate::rewrite::unqualify(e, &alias), inner)).collect();
                 if let (Some(ik), Some(ok), Some(av)) = (ik, ok, av) {
                     prof!(__td, "corr direct filter n={:?}", sel.as_ref().map(|s| s.len()));
                     let out = corr_accumulate(
@@ -7430,7 +7449,7 @@ fn correlated_scalar_values(
     if corr.len() <= 2 {
         let ik: Option<Vec<KeyCol>> = (0..corr.len()).map(|i| key_col(&Expr::Col(format!("__k{i}")), &rows)).collect();
         let ok: Option<Vec<KeyCol>> = corr.iter().map(|(_, oe)| key_col(oe, outer)).collect();
-        let av: Option<Vec<KeyCol>> = (0..funcs.len()).map(|j| key_col(&Expr::Col(format!("__a{j}")), &rows)).collect();
+        let av: Option<Vec<KeyCol>> = (0..funcs.len()).map(|j| val_col(&Expr::Col(format!("__a{j}")), &rows)).collect();
         if let (Some(ik), Some(ok), Some(av)) = (ik, ok, av) {
             let out = corr_accumulate(
                 &ik,
